@@ -430,7 +430,7 @@ public sealed class InspectionServer
             }
             catch (Exception ex)
             {
-                var err = new IcicleError(IcicleErrorCodes.MethodFailed, $"Method \"{method}\" failed: {ex.Message}");
+                var err = new IcicleError(IcicleErrorCodes.MethodFailed, $"Method \"{method}\" failed: {ex.Message}", innerException: ex);
                 return hasId ? MakeErrorResponse(idNode, err) : null;
             }
         }

@@ -321,8 +321,8 @@ Send it to play a sound once: a click, a coin, a hit. It is heard at the same lo
 | --- | --- | --- | --- |
 | `clip` | `icicle.audio` Asset |  | The sound. |
 | `bus` | `master`, `music`, `sfx`, `voice`, `ui` | `"sfx"` | The bus of the mixer it goes through. |
-| `gain` | number | `1` | How loud: 1 is as recorded. |
-| `pitch` | number | `1` | How fast and how high: 2 is an octave up. |
+| `gain` | number, at least 0 | `1` | How loud: 1 is as recorded. |
+| `pitch` | number, 0.01 to 16 | `1` | How fast and how high: 2 is an octave up. |
 
 ### With `[plugins."icicle.physics.jolt"]`
 

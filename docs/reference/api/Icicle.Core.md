@@ -368,7 +368,6 @@ Used in: Benchmark, Crowd, FeatureGallery, Orrery, PhysicsPile, Swarm.
 - `void Set<T>(Entity entity, in T value)`: Writes the `T` of `entity`, which gains one when it has none.
 - `void Remove<T>(Entity entity)` and 1 more
 - `void Despawn(Entity entity)`: Removes the Entity and everything below it at the next Sync Point; nothing happens when it is gone by then.
-- `void Mark()`: Starts a fresh temporary-entity numbering scope (used between Slices).
 - `void Replay(World world)`: Replays all recorded commands against `world` and clears the buffer.
 - `void Clear()`
 
@@ -500,11 +499,11 @@ Used in: Benchmark, Crowd, FeatureGallery, LanternTrail, Orrery, PhysicsPile, Sw
 
 `record struct Entity : IEquatable<Entity>`
 
-Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`.
+Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`, whose bits 32 to 62 tell which Commands.
 
 Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, ThirdPerson, TidalStation.
 
-- `Entity(ulong Raw)`: Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`.
+- `Entity(ulong Raw)`: Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`, whose bits 32 to 62 tell which Commands.
 - `ulong Raw`: The whole handle as one number, which no other Entity of this World ever has: useful to vary something from Entity to Entity.
 - `static uint MaxGeneration = 2147483647`
 - `static uint RetiredGeneration = 2147483648`
@@ -516,7 +515,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `bool IsTemporary`
 - `uint TempId`
 - `static Entity FromParts(uint index, uint generation)`
-- `static Entity Temporary(uint id)`
+- `static Entity Temporary(uint id, uint scope = 0)`
 - `static Entity FromSigned(long value)`: Converts a signed integer (negative values map to temporary entity handles: -1 -> 0, -2 -> 1).
 
 ## ExecutorMode
@@ -562,7 +561,7 @@ Used in: DawnCloister.
 - `object Read(ReadOnlySpan<uint> words, int wordOffset)`
 - `FieldSchema Default(object fallback)`: Encodes `fallback` via XOR mask so all-zero memory reads as `fallback`.
 - `FieldSchema Animatable(bool asRotation = false, bool discrete = false)`: Marks this field as drivable by animation clips (`asRotation` requires a 4-float quaternion).
-- `FieldSchema Bounds(double? min = null, double? max = null)`: The least and the greatest value of the number, or of each number of a vector; Scenes, the Inspector and the Dev Console refuse others, but a System that writes the field is not checked.
+- `FieldSchema Bounds(double? min = null, double? max = null)`: The least and the greatest value of the number, or of each number of a vector; Scenes, the Inspector and the Dev Console refuse others, and so does a Message that is sent, but a System that writes a Component or Resource is not checked.
 - `FieldSchema Slider(double min, double max, double? step = null)`
 - `FieldSchema Color(string space = "linear", bool premultiplied = false)`
 - `FieldSchema Unit(string symbol)`: The unit that the Inspector shows beside the value, such as `m` or `°`.
@@ -594,10 +593,12 @@ Used in: DawnCloister.
 - `static FieldSchema Mat4x3f`
 - `static FieldSchema Mat4x4f`
 - `static FieldSchema EntityRef`
-- `static FieldSchema AssetRef(string kind)`
+- `static FieldSchema AssetRef(string kind, bool required = false)`
 - `static FieldSchema LazyAssetRef(string kind, int maxBytes = 256)`: Lazy asset reference backed by `FieldKind.FixedString` (`FieldSchema.IsAsset` is `false`). Does not trigger eager scene preloading or strong `AssetReferrers` references, while still emitting Asset Picker hints in JSON Schema and canonicalizing via `AssetStore.CanonicalRef`.
 - `static FieldSchema Array(FieldSchema of, int length)`
 - `static FieldSchema EnumOf(params string[] names)`
+- `static string EnumName(string[] names, uint value)`: The name that files and the protocol have for a value of an enum; throws when it is none of `names`.
+- `static ArgumentOutOfRangeException Unnamed(string id, string field, string[] names, long value)`: What a Component, Resource or Message throws that is given an enum value without a name: a file could not hold it.
 - `static FieldSchema FixedString(int bytes)`
 - `static object MapLeaves(FieldSchema field, object value, Func<FieldSchema, object, object> leaf)`: Recursively transforms scalar leaves of a field's managed value.
 
@@ -809,6 +810,7 @@ Used in: StarCatch, TidalStation.
 
 - `string Backend`
 - `void Write(string key, string value)`: Writes without waiting, which is how a System saves. Values go out in the order they were written, the game does not close before they are out, and one that cannot be written is an error in the log.
+- `Task WrittenAsync()`: Ends when everything written so far is out.
 - `ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default(CancellationToken))`: Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.
 - `ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default(CancellationToken))`: The value kept under `key`, or null. A Game reads what it needs in the `start` of its Plugin.
 - `ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default(CancellationToken))`
@@ -942,13 +944,14 @@ Used in: Benchmark, Crowd, DawnCloister, NightWatch, Orrery, PhysicsPile, Platfo
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
 - `string? Unit`: The unit that the Inspector shows beside the value, such as `m` or `°`.
-- `double Min`: The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field is not checked.
-- `double Max`: The greatest value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field is not checked.
+- `double Min`: The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of a Component or Resource is not checked, one that sends a Message is.
+- `double Max`: The greatest value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of a Component or Resource is not checked, one that sends a Message is.
 - `double[]? Slider`: The range of a slider: from, to and, when it has one, the step.
 - `bool Color`: Whether the vector is a linear RGB or RGBA color.
 - `bool Premultiplied`: Whether the RGB of the color is multiplied by its alpha.
 - `bool AsNumber`: Whether files and the protocol hold the bool as the number 0 or 1.
 - `string? AssetKind`: The kind of Asset an `AssetHandle` names. On a fixed string: an Asset that is only loaded when someone asks for it.
+- `bool Required`: Whether a Message that names no Asset here is refused where it is sent.
 - `bool Animatable`: Whether Animation Clips may drive it.
 - `bool Rotation`: Whether Animation Clips drive it as a rotation.
 - `bool Discrete`: Whether Animation Clips switch it from value to value without blending.
@@ -1275,7 +1278,7 @@ Sends Messages of type `T`.
 
 Used in: NightWatch, PhysicsPile, StarCatch.
 
-- `void Write(in T message)`: Sends the Message: Systems that run later read it in this Step, the others in the next.
+- `void Write(in T message)`: Sends the Message: Systems that run later read it in this Step, the others in the next. One with a value out of its bounds, or without an Asset it needs, throws.
 
 ## Mulberry32
 
@@ -1291,7 +1294,7 @@ Used in: Crowd, Orrery.
 
 `struct Mut<T> : IQueryTerm<Mut<T>>`
 
-A Component that a Query writes. Each set of `Mut.Value` writes the whole Component.
+A Component that a Query writes. Each set of `Mut.Value` writes the whole Component. It is a place in the World and not a value, so it cannot be kept beyond the loop: keep the Entity, or a copy of `Mut.Value`.
 
 Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
@@ -1306,7 +1309,7 @@ A Component that a row of a Query may lack.
 Used in: NightWatch, TidalStation.
 
 - `bool HasValue`: Whether the Entity has the Component.
-- `bool TryGet(out T value)`
+- `bool TryGet(out T value)`: The Component; false when the Entity has none, and then the value is zeros and not to be used.
 
 ## PlayerStorage
 
@@ -1427,8 +1430,8 @@ Used in: NightWatch.
 - `bool Any()`: Whether any Entity matches now.
 - `int Count()`: How many rows there are now.
 - `bool Has(Entity entity)`: Whether the Entity is one of those that match now.
-- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)`: The terms of `entity`; false when it is not one of this Query's.
-- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)`: The terms of the first row, for what a World has one of; false when it has none.
+- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)`: The terms of `entity`; false when it is not one of this Query's. Then do not use the terms: they are zeros and not the defaults of their Components, and a zeroed Entity field names the first Entity of the World.
+- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)`: The terms of the first row, for what a World has one of; false when it has none, and then the terms are not to be used, as with `Query.TryGet`.
 - `Enumerator GetEnumerator()`
 
 ## Query\<T1, T2, T3, T4>
@@ -1444,8 +1447,8 @@ Used in: NightWatch, Platformer, TidalStation.
 - `bool Any()`: Whether any Entity matches now.
 - `int Count()`: How many rows there are now.
 - `bool Has(Entity entity)`: Whether the Entity is one of those that match now.
-- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4)`: The terms of `entity`; false when it is not one of this Query's.
-- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4)`: The terms of the first row, for what a World has one of; false when it has none.
+- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4)`: The terms of `entity`; false when it is not one of this Query's. Then do not use the terms: they are zeros and not the defaults of their Components, and a zeroed Entity field names the first Entity of the World.
+- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4)`: The terms of the first row, for what a World has one of; false when it has none, and then the terms are not to be used, as with `Query.TryGet`.
 - `Enumerator GetEnumerator()`
 
 ## Query\<T1, T2, T3>
@@ -1461,8 +1464,8 @@ Used in: Benchmark, Crowd, FeatureGallery, FirstPerson, NightWatch, Orrery, Plat
 - `bool Any()`: Whether any Entity matches now.
 - `int Count()`: How many rows there are now.
 - `bool Has(Entity entity)`: Whether the Entity is one of those that match now.
-- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3)`: The terms of `entity`; false when it is not one of this Query's.
-- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3)`: The terms of the first row, for what a World has one of; false when it has none.
+- `bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3)`: The terms of `entity`; false when it is not one of this Query's. Then do not use the terms: they are zeros and not the defaults of their Components, and a zeroed Entity field names the first Entity of the World.
+- `bool TryFirst(out T1 value1, out T2 value2, out T3 value3)`: The terms of the first row, for what a World has one of; false when it has none, and then the terms are not to be used, as with `Query.TryGet`.
 - `Enumerator GetEnumerator()`
 
 ## Query\<T1, T2>
@@ -1478,8 +1481,8 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 - `bool Any()`: Whether any Entity matches now.
 - `int Count()`: How many rows there are now.
 - `bool Has(Entity entity)`: Whether the Entity is one of those that match now.
-- `bool TryGet(Entity entity, out T1 value1, out T2 value2)`: The terms of `entity`; false when it is not one of this Query's.
-- `bool TryFirst(out T1 value1, out T2 value2)`: The terms of the first row, for what a World has one of; false when it has none.
+- `bool TryGet(Entity entity, out T1 value1, out T2 value2)`: The terms of `entity`; false when it is not one of this Query's. Then do not use the terms: they are zeros and not the defaults of their Components, and a zeroed Entity field names the first Entity of the World.
+- `bool TryFirst(out T1 value1, out T2 value2)`: The terms of the first row, for what a World has one of; false when it has none, and then the terms are not to be used, as with `Query.TryGet`.
 - `Enumerator GetEnumerator()`
 
 ## Query\<T1>
@@ -1495,8 +1498,8 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 - `bool Any()`: Whether any Entity matches now.
 - `int Count()`: How many rows there are now.
 - `bool Has(Entity entity)`: Whether the Entity is one of those that match now.
-- `bool TryGet(Entity entity, out T1 value1)`: The terms of `entity`; false when it is not one of this Query's.
-- `bool TryFirst(out T1 value1)`: The terms of the first row, for what a World has one of; false when it has none.
+- `bool TryGet(Entity entity, out T1 value1)`: The terms of `entity`; false when it is not one of this Query's. Then do not use the terms: they are zeros and not the defaults of their Components, and a zeroed Entity field names the first Entity of the World.
+- `bool TryFirst(out T1 value1)`: The terms of the first row, for what a World has one of; false when it has none, and then the terms are not to be used, as with `Query.TryGet`.
 - `Enumerator GetEnumerator()`
 
 ## ResMut\<T>
@@ -1570,7 +1573,7 @@ The random numbers of the game, as a parameter of a System. The seed that the ga
 Used in: StarCatch.
 
 - `float Next()`: A number from 0 up to 1, and never 1 itself.
-- `float Range(float min, float max)`: A number from `min` up to `max`.
+- `float Range(float min, float max)`: A number from `min` up to `max`, and never `max` itself when it is the greater one.
 
 ## Row\<T1, T2>
 
@@ -2071,7 +2074,7 @@ Live storage of Entities, aligned SoA Chunks, Hierarchy links, Resources, and Me
 Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `T Get<T>(Entity entity)`: The `T` of `entity`, which has to have one.
-- `bool TryGet<T>(Entity entity, out T value)`: Reads the `T` of `entity`; false when the Entity is gone or has none.
+- `bool TryGet<T>(Entity entity, out T value)`: Reads the `T` of `entity`; false when the Entity is gone or has none, and then the value is zeros and not to be used.
 - `void Set<T>(Entity entity, in T value)`: Writes the `T` of `entity`, which gains one when it has none.
 - `bool Has<T>(Entity entity)`
 - `void Remove<T>(Entity entity)`

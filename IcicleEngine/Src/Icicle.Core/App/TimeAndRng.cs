@@ -121,8 +121,13 @@ public readonly struct Rng : ISystemParam<Rng>
     /// <summary>A number from 0 up to 1, and never 1 itself.</summary>
     public float Next() => (Xoshiro256StarStar.NextUInt64(_world) >> 40) * (1f / (1 << 24));
 
-    /// <summary>A number from <paramref name="min"/> up to <paramref name="max"/>.</summary>
-    public float Range(float min, float max) => min + (max - min) * Next();
+    /// <summary>A number from <paramref name="min"/> up to <paramref name="max"/>, and never <paramref name="max"/> itself when it is the greater one.</summary>
+    public float Range(float min, float max)
+    {
+        var value = min + (max - min) * Next();
+        // The sum is rounded, which can reach max although Next never reaches 1.
+        return min < max ? MathF.Min(value, MathF.BitDecrement(max)) : value;
+    }
 
     static SystemParam? ISystemParam<Rng>.Declare() => SystemParam.ResMut(CoreResources.Rng);
     static Rng ISystemParam<Rng>.Bind(SystemContext context, string name) => new(context.UndeclaredWorld);

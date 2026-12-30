@@ -360,7 +360,7 @@ public sealed class Query
     public void ForEachChunk(Action<Chunk, int, int> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
-        for (var walk = Walk(); walk.MoveNext();) visitor(walk.Chunk, walk.From, walk.To);
+        for (var walk = Walk(); walk.Unmoved() && walk.MoveNext();) visitor(walk.Chunk, walk.From, walk.To);
     }
 
     /// <summary>The Chunks this Query reaches, one at a time. Reaching one marks what the Query writes as changed.</summary>
@@ -432,15 +432,15 @@ public sealed class Query
     public void ForEach(Action<Entity, RowCursor> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
-        ForEachChunk((chunk, from, to) =>
+        for (var walk = Walk(); walk.Unmoved() && walk.MoveNext();)
         {
-            _sharedCursor.Chunk = chunk;
-            for (var row = from; row < to; row++)
+            _sharedCursor.Chunk = walk.Chunk;
+            for (var row = walk.From; walk.Unmoved() && row < walk.To; row++)
             {
                 _sharedCursor.Row = row;
-                visitor(chunk.AllEntities[row], _sharedCursor);
+                visitor(walk.Chunk.AllEntities[row], _sharedCursor);
             }
-        });
+        }
     }
 
     public bool Has(Entity entity)

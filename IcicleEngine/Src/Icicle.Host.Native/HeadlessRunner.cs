@@ -14,7 +14,8 @@ public sealed record RunError(
     string Message,
     string? Hint = null,
     string? Path = null,
-    IReadOnlyList<string>? Candidates = null);
+    IReadOnlyList<string>? Candidates = null,
+    JsonArray? Issues = null);
 
 public sealed record ShotOutcome(
     string Name,
@@ -105,6 +106,7 @@ public static class HeadlessRunner
         if (err.Hint is not null) obj["hint"] = err.Hint;
         if (err.Path is not null) obj["path"] = err.Path;
         if (err.Candidates is not null) obj["candidates"] = JsonUtil.StringArray(err.Candidates);
+        if (err.Issues is not null) obj["issues"] = err.Issues.DeepClone();
         return obj;
     }
 
@@ -359,11 +361,11 @@ public static class HeadlessRunner
                 hint: se.Hint,
                 path: se.Path,
                 candidates: se.Candidates),
-            AppBuildError abe => new IcicleError("icicle.build_failed", abe.Message),
+            AppBuildError abe => new IcicleError("icicle.build_failed", abe.Message, innerException: abe),
             GpuException ge => new IcicleError(IcicleErrorCodes.Gpu, ge.Message, innerException: ge),
             _ => new IcicleError("icicle.runtime_error", ex.Message, innerException: ex),
         };
-        return new RunError(err.JsonRpcCode, err.Code, err.Message, err.Hint, err.Path, err.Candidates);
+        return new RunError(err.JsonRpcCode, err.Code, err.Message, err.Hint, err.Path, err.Candidates, err.Data?["issues"] as JsonArray);
     }
 
     /// <summary>

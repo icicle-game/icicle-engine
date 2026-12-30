@@ -480,6 +480,9 @@ public sealed class TypedSystemTests
             Assert.StartsWith("The rows of this Query moved", Assert.Throws<InvalidOperationException>(() => app.Step(0.1)).Message, StringComparison.Ordinal);
         }
 
+        // Nor can a place that is written be kept until its row is another's.
+        Assert.True(typeof(Mut<Hat>).IsByRefLike);
+
         // Entities of another kind may come and go.
         await using var other = await RunAsync(static (world, _, hat) =>
         {
@@ -519,6 +522,83 @@ public sealed class TypedSystemTests
     }
 
     [Fact]
+    public async Task AnEntityThatAnEarlierRunWasYetToSpawnIsNobodyInThisOne()
+    {
+        foreach (var use in (Action<Commands, Entity>[])
+        [
+            static (commands, kept) => commands.Despawn(kept),
+            static (commands, kept) => commands.Set(commands.Spawn(), new Follow(1f) { Target = kept }),
+        ])
+        {
+            var kept = Entity.None;
+            await using var app = await StartAsync(SystemDefinition.Define("typed.keep", on: CoreSchedules.Update, run: (Commands commands) =>
+            {
+                var spawned = commands.Spawn(new Hat { Height = 1f });
+                if (kept.IsNone) kept = spawned;
+                else use(commands, kept);
+            }));
+            app.Step(0.1);
+            Assert.StartsWith("Entity(Temp:0) comes from other Commands", Assert.Throws<InvalidOperationException>(() => app.Step(0.1)).Message, StringComparison.Ordinal);
+            Assert.Equal(2, Query<Hat>.In(app.World).Count());
+        }
+    }
+
+    [Fact]
+    public async Task ALoopByNameWhoseRowsMoveStopsAsWell()
+    {
+        await using var app = await StartAsync();
+        var world = app.World;
+        foreach (var loop in (Action<Query>[])
+        [
+            query => query.ForEach((entity, _) => world.Despawn(entity)),
+            query => query.ForEachChunk((chunk, from, _) => world.Despawn(chunk.AllEntities[from])),
+        ])
+        {
+            for (var i = 0; i < 4; i++) world.Spawn(new Hat { Height = i });
+            Assert.StartsWith("The rows of this Query moved", Assert.Throws<InvalidOperationException>(() => loop(Query<Mut<Hat>>.In(world).Rows)).Message, StringComparison.Ordinal);
+        }
+        Assert.Equal(6, Query<Hat>.In(world).Count());
+    }
+
+    [Fact]
+    public async Task ARandomNumberFromARangeNeverReachesItsEnd()
+    {
+        List<float> drawn = [];
+        await using var app = await StartAsync(SystemDefinition.Define("typed.draw", on: CoreSchedules.Update, run: (Rng random) => drawn.Add(random.Range(1f, 2f))));
+        // With this state the generator gives 64 ones, so Next is as close to 1 as it can be.
+        app.World.GetResourceWords(CoreResources.Rng)[3] = 0xC71C71C7;
+        app.World.GetResourceWords(CoreResources.Rng)[4] = 0x4FC71C71;
+        app.Step(0.1);
+        Assert.Equal([1.9999999f], drawn);
+    }
+
+    [Fact]
+    public async Task AValueThatItsEnumDoesNotNameIsRefusedWhereItIsWritten()
+    {
+        await using var app = await StartAsync();
+        var world = app.World;
+        var entity = world.Spawn(new Speed(2f) { Mood = Mood.Calm });
+        var wrong = new Speed(9f) { Mood = (Mood)7 };
+        foreach (var write in (Action[])
+        [
+            () => world.Set(entity, wrong),
+            () => world.Insert(entity, wrong),
+            () => world.Spawn(wrong),
+            () => new Commands().Set(entity, wrong),
+            () => { foreach (Mut<Speed> speed in Query<Mut<Speed>>.In(world)) speed.Value = wrong; },
+        ])
+        {
+            Assert.StartsWith("7 is not one of calm, veryAngry, which \"mood\" of \"typed.Speed\" can be.", Assert.Throws<ArgumentOutOfRangeException>(write).Message, StringComparison.Ordinal);
+        }
+        Assert.Equal((2f, Mood.Calm), (world.Get<Speed>(entity).Value, world.Get<Speed>(entity).Mood));
+        Assert.Equal(1, Query<Speed>.In(world).Count());
+
+        // Words written past the type are not saved under the name of another value either.
+        world.GetRawWords(entity, Speed.Definition)[Speed.Definition.Schema.GetField("mood").WordOffset] ^= 6u;
+        Assert.Throws<InvalidOperationException>(() => SceneCodec.SaveScene(world));
+    }
+
+    [Fact]
     public async Task AParallelSystemDoesNotRaceWithItself()
     {
         Assert.Equal(
@@ -555,6 +635,26 @@ public sealed class TypedSystemTests
                 Assert.Equal(1f, app.World.Get<Hat>(hat).Height);
             }
         }
+    }
+
+    [Fact]
+    public async Task AParallelSystemThatCannotRunInParallelSaysWhatPreventsIt()
+    {
+        foreach (var (system, why) in ((SystemDefinition, string)[])
+        [
+            (SystemDefinition.Define("typed.push", on: CoreSchedules.Update, parallel: true, run: static (Query<Mut<Hat>> hats, Journal journal) => { }), "reads the Resource \"typed.Journal\""),
+            (SystemDefinition.Define("typed.push", on: CoreSchedules.Update, parallel: true, run: static (Query<Mut<Hat>> hats, ResOpt<Journal> journal) => { }), "reads the Resource \"typed.Journal\""),
+            (SystemDefinition.Define("typed.push", on: CoreSchedules.Update, parallel: true, pinned: true, run: static (Query<Mut<Hat>> hats) => { }), "is pinned"),
+            (SystemDefinition.Define("typed.push", on: CoreSchedules.Extract, parallel: true, run: static (Query<Hat> hats) => { }), $"is in Schedule \"{CoreSchedules.Extract}\""),
+        ])
+        {
+            var issue = Assert.Single((await Assert.ThrowsAsync<AppBuildError>(() => StartAsync(system))).Issues);
+            Assert.Equal("system/parallel", issue.Code);
+            Assert.StartsWith($"System \"typed.push\" is parallel, but {why}", issue.Message, StringComparison.Ordinal);
+        }
+
+        await using var app = await StartAsync(SystemDefinition.Define("typed.push", on: CoreSchedules.Update, parallel: true, run: static (Query<Mut<Hat>> hats, TimeData time, AssetStore assets) => { }));
+        app.Step(0.1);
     }
 
     [Fact]

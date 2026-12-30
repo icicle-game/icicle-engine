@@ -257,7 +257,7 @@ public sealed class ProjectController
     public void Failed(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        _problem = (m => m.Format(I18nKeys.StartNotAProject, ("path", path)), StartProblemLocation.List, null);
+        (_problem, _repair) = ((m => m.Format(I18nKeys.StartNotAProject, ("path", path)), StartProblemLocation.List, null), null);
     }
 
     /// <summary>Returns the current recent-project entries for <c>editor.state</c>.</summary>
@@ -974,7 +974,7 @@ public sealed class ProjectController
         });
     }
 
-    // Without the codes of a build error, and without how to do by hand what a button does.
+    // Without how to do by hand what a button does.
     private static string ReasonOf(Exception error, bool repairs)
     {
         string Told(string message, string? hint) => repairs || string.IsNullOrEmpty(hint) ? message : $"{message} {hint}";

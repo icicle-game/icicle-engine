@@ -37,7 +37,7 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
             throw new AppBuildError(problems);
         return new(plugins, tables.Where(static table => table.Value is JsonObject { Count: > 0 })
             .ToDictionary(static table => table.Key, static table => (JsonObject)table.Value!.DeepClone(), StringComparer.Ordinal),
-            project is null || Published ? null : id => offered.Except(on).FirstOrDefault(plugin => Contents(plugin, game).Contains(id)) is { } off
+            project is null || Published ? null : id => offered.Except(on).FirstOrDefault(plugin => plugin.Name == id || Contents(plugin, game).Contains(id)) is { } off
                 ? [off.Name, .. NeedsOf(off, game).Where(need => !tables.ContainsKey(need))]
                 : []);
     }

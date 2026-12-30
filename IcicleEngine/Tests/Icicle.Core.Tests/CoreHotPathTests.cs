@@ -234,10 +234,9 @@ public sealed class CoreHotPathTests
         Assert.Null(world.Get(only, tag));
         world.Despawn(only);
 
-        // In-place temp entity resolution respects Mark() slice boundaries.
+        // Temporary Entities are resolved in place.
         var a0 = cmd.Spawn(pos.Init());
         cmd.Spawn(link.Init(("target", a0)));
-        cmd.Mark();
         var b0 = cmd.Spawn(pos.Init());
         cmd.Spawn(link.Init(("target", b0)));
         cmd.Replay(world);

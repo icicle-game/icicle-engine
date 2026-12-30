@@ -316,7 +316,8 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
             var isDrawn = false;
             for (var i = 0; i < views.Views.Count && !isDrawn; i++) isDrawn = views.Views[i].Window == window && views.Views[i].Path.Id == UiRenderer.PathId;
             if (isDrawn) _undrawn.Remove(window);
-            else if (!_undrawn.TryGetValue(window, out var since)) _undrawn[window] = now;
+            // What still loads may be the Scene with the camera, so the second begins when nothing does.
+            else if (!_undrawn.TryGetValue(window, out var since) || (since <= now && AssetStore.Of(_world!) is { HasPendingWork: true })) _undrawn[window] = now;
             else if (now - since >= 1.0)
             {
                 _undrawn[window] = double.PositiveInfinity;

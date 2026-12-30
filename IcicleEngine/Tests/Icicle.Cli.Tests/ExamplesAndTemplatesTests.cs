@@ -77,6 +77,14 @@ public sealed class ExamplesAndTemplatesTests
     [InlineData("system")]
     [InlineData("icicle")]
     [InlineData("time")]
+    [InlineData("equals")]
+    [InlineData("to-string")]
+    [InlineData("get-type")]
+    [InlineData("get-hash-code")]
+    [InlineData("reference-equals")]
+    [InlineData("memberwise-clone")]
+    [InlineData("finalize")]
+    [InlineData("icicle-component")]
     public async Task ANewScriptCompilesWhateverItsNameIs(string name)
     {
         var folder = Directory.CreateTempSubdirectory("icicle-new-script").FullName;

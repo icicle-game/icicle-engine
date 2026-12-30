@@ -18,7 +18,6 @@ public sealed class Commands : ISystemParam<Commands>
         SetWords,
         Remove,
         Despawn,
-        Mark,
     }
 
     private readonly record struct Record(
@@ -37,12 +36,15 @@ public sealed class Commands : ISystemParam<Commands>
     private int _wordLen;
     private uint _nextTemp;
 
+    /// <summary>Goes into every temporary handle, so that one kept from other Commands is told apart: the Tick of the System, or how often they were emptied.</summary>
+    internal uint Scope { get; set; }
+
     public bool IsEmpty => _records.Count == 0;
 
     /// <summary>Records a deferred entity spawn and returns a temporary <see cref="Entity"/> handle.</summary>
     public Entity Spawn(params ComponentInit[] inits)
     {
-        var temp = Entity.Temporary(_nextTemp++);
+        var temp = Entity.Temporary(_nextTemp++, Scope);
         var count = inits.Length;
         var offset = _initLen;
         if (count > 0)
@@ -98,30 +100,20 @@ public sealed class Commands : ISystemParam<Commands>
     public void Despawn(Entity entity) =>
         _records.Add(new Record(OpKind.Despawn, entity, null, null));
 
-    /// <summary>Starts a fresh temporary-entity numbering scope (used between Slices).</summary>
-    public void Mark()
-    {
-        _nextTemp = 0;
-        _records.Add(new Record(OpKind.Mark, default, null, null));
-    }
-
     /// <summary>Replays all recorded commands against <paramref name="world"/> and clears the buffer.</summary>
     public void Replay(World world)
     {
         if (_records.Count == 0) return;
         _reals.Clear();
         var reals = _reals;
-        var realBase = 0;
 
         Entity Resolve(Entity e)
         {
             if (!e.IsTemporary) return e;
-            var idx = realBase + (int)e.TempId;
-            if ((uint)idx >= (uint)reals.Count)
-            {
-                throw new InvalidOperationException($"Unknown temporary Entity {e}.");
-            }
-            return reals[idx];
+            var id = e.TempId;
+            if (id >= (uint)reals.Count || e != Entity.Temporary(id, Scope))
+                throw new InvalidOperationException($"{e} comes from other Commands, and only the System that spawned it can use it, in the same run: find the Entity with a Query later.");
+            return reals[(int)id];
         }
 
         // True when the words held a temporary Entity.
@@ -174,9 +166,6 @@ public sealed class Commands : ISystemParam<Commands>
                 ref readonly var rec = ref records[ri];
                 switch (rec.Kind)
                 {
-                    case OpKind.Mark:
-                        realBase = reals.Count;
-                        break;
                     case OpKind.Spawn:
                     {
                         var span = rec.WordCount > 0
@@ -244,5 +233,6 @@ public sealed class Commands : ISystemParam<Commands>
         }
         _wordLen = 0;
         _nextTemp = 0;
+        Scope++;
     }
 }

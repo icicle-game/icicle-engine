@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -73,6 +74,7 @@ public sealed class FieldSchema
         EnumNames = enumNames;
         Minimum = JsonSchemaValidator.TryGetDouble(json["minimum"], out var min) ? min : null;
         Maximum = JsonSchemaValidator.TryGetDouble(json["maximum"], out var max) ? max : null;
+        IsRequired = json["x-icicle"]?["required"] is not null;
     }
 
     public FieldKind Kind { get; }
@@ -91,6 +93,7 @@ public sealed class FieldSchema
     public bool IsEntity => Kind == FieldKind.Entity;
     public bool IsAsset => AssetKind is not null;
     public bool IsLazyAsset => LazyAssetKind is not null;
+    internal bool IsRequired { get; }
     public JsonObject JsonSchema => (JsonObject)_json.DeepClone();
     public string? Description => (string?)_json["description"];
 
@@ -173,7 +176,7 @@ public sealed class FieldSchema
 
     /// <summary>
     /// The least and the greatest value of the number, or of each number of a vector; Scenes, the Inspector and the Dev Console
-    /// refuse others, but a System that writes the field is not checked.
+    /// refuse others, and so does a Message that is sent, but a System that writes a Component or Resource is not checked.
     /// </summary>
     public FieldSchema Bounds(double? min = null, double? max = null) =>
         EachItem(json =>
@@ -540,7 +543,8 @@ public sealed class FieldSchema
         },
         (words, at) => new Entity(words[at] | ((ulong)words[at + 1] << 32)));
 
-    public static FieldSchema AssetRef(string kind)
+    /// <param name="required">Whether a Message without the Asset is refused where it is sent.</param>
+    public static FieldSchema AssetRef(string kind, bool required = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(kind);
         var typeArr = new JsonArray();
@@ -548,10 +552,11 @@ public sealed class FieldSchema
         typeArr.Add((JsonNode?)JsonValue.Create("null"));
         var json = new JsonObject
         {
-            ["type"] = typeArr,
-            ["pattern"] = $"^({Regex.Escape(kind)}:|$)",
+            ["type"] = required ? "string" : typeArr,
+            ["pattern"] = required ? $"^{Regex.Escape(kind)}:" : $"^({Regex.Escape(kind)}:|$)",
             ["x-icicle"] = new JsonObject { ["asset"] = kind },
         };
+        if (required) json["x-icicle"]!["required"] = true;
         return new FieldSchema(
             FieldKind.Asset,
             4,
@@ -684,13 +689,17 @@ public sealed class FieldSchema
                 if (idx < 0) throw new ArgumentOutOfRangeException(nameof(value), $"\"{name}\" is not one of {string.Join(", ", copy)}.");
                 words[at] = (uint)idx;
             },
-            (words, at) =>
-            {
-                var idx = words[at];
-                return idx < (uint)copy.Length ? copy[idx] : copy[0];
-            },
+            (words, at) => EnumName(copy, words[at]),
             enumNames: copy);
     }
+
+    /// <summary>The name that files and the protocol have for a value of an enum; throws when it is none of <paramref name="names"/>.</summary>
+    public static string EnumName(string[] names, uint value) =>
+        value < (uint)names.Length ? names[value] : throw new InvalidOperationException($"{(int)value} is not one of {string.Join(", ", names)}.");
+
+    /// <summary>What a Component, Resource or Message throws that is given an enum value without a name: a file could not hold it.</summary>
+    public static ArgumentOutOfRangeException Unnamed(string id, string field, string[] names, long value) =>
+        new(nameof(value), $"{value} is not one of {string.Join(", ", names)}, which \"{field}\" of \"{id}\" can be.");
 
     public static FieldSchema FixedString(int bytes)
     {
@@ -793,6 +802,32 @@ internal readonly record struct HandleLeaf(int WordOffset, bool IsEntity, uint M
     internal Entity ReadEntity(ReadOnlySpan<uint> record) =>
         new((record[WordOffset] ^ Mask0) | ((ulong)(record[WordOffset + 1] ^ Mask1) << 32));
 }
+
+/// <summary>A number with a least or a greatest value.</summary>
+internal readonly record struct BoundedLeaf(string Field, FieldSchema Item, int WordOffset, uint Mask0, uint Mask1)
+{
+    internal string? Problem(ReadOnlySpan<uint> record)
+    {
+        var low = record[WordOffset] ^ Mask0;
+        var isFloat = Item.Kind == FieldKind.F32;
+        var value = Item.Kind switch
+        {
+            FieldKind.F32 => BitConverter.UInt32BitsToSingle(low),
+            FieldKind.F64 => BitConverter.UInt64BitsToDouble(low | ((ulong)(record[WordOffset + 1] ^ Mask1) << 32)),
+            FieldKind.I32 => (int)low,
+            _ => low,
+        };
+        if (!double.IsFinite(value)) return $"\"{Field}\" is not a finite number";
+        // A float is compared as one: 0.1f is no less than a Min of 0.1.
+        if (Item.Minimum is { } min && value < (isFloat ? (float)min : min)) return Outside(value, isFloat, $"below the Min {min.ToString(CultureInfo.InvariantCulture)} of \"{Field}\"");
+        if (Item.Maximum is { } max && value > (isFloat ? (float)max : max)) return Outside(value, isFloat, $"above the Max {max.ToString(CultureInfo.InvariantCulture)} of \"{Field}\"");
+        return null;
+
+        static string Outside(double value, bool isFloat, string where) =>
+            $"{(isFloat ? ((float)value).ToString(CultureInfo.InvariantCulture) : value.ToString(CultureInfo.InvariantCulture))} is {where}";
+    }
+}
+
 internal readonly record struct LazyAssetLeaf(int WordOffset, int WordCount, FieldSchema Field);
 
 public sealed record SchemaField(string Name, FieldSchema Field, int ByteOffset, int WordOffset);
@@ -828,6 +863,7 @@ public sealed class ComponentSchema
         uint[]? fullMask = null;
         List<HandleLeaf>? leaves = null;
         List<LazyAssetLeaf>? lazyLeaves = null;
+        List<BoundedLeaf>? bounded = null;
         var hasEntities = false;
         foreach (var f in fields)
         {
@@ -842,11 +878,46 @@ public sealed class ComponentSchema
                 }
             }
             CollectHandleLeaves(f.Field, f.WordOffset, f.Field.Mask, 0, ref leaves, ref lazyLeaves, ref hasEntities);
+            CollectBoundedLeaves(f.Name, f.Field, f.WordOffset, f.Field.Mask, 0, ref bounded);
         }
+        _bounded = bounded is null ? [] : [.. bounded];
+        _required = [.. fields.Where(static f => f.Field.IsRequired)];
         FullMask = fullMask;
         HandleLeaves = leaves is null ? [] : [.. leaves];
         LazyAssetLeaves = lazyLeaves is null ? [] : [.. lazyLeaves];
         HasEntityLeaves = hasEntities;
+    }
+
+    private readonly BoundedLeaf[] _bounded;
+    private readonly SchemaField[] _required;
+
+    private static void CollectBoundedLeaves(string name, FieldSchema field, int baseWord, uint[]? mask, int maskOffset, ref List<BoundedLeaf>? leaves)
+    {
+        if (field.Element is { } item)
+        {
+            for (var i = 0; i < field.ElementCount; i++) CollectBoundedLeaves(name, item, baseWord + field.ItemWordOffset(i), mask, maskOffset + field.ItemWordOffset(i), ref leaves);
+            return;
+        }
+        // Every value of 32 bits is within the bounds that a whole number has by itself.
+        if (field.Kind is not (FieldKind.F32 or FieldKind.F64 or FieldKind.I32 or FieldKind.U32) ||
+            (field.Minimum, field.Maximum) is (null, null) or ((double)int.MinValue, (double)int.MaxValue) or (0d, (double)uint.MaxValue)) return;
+        (leaves ??= []).Add(new(name, field, baseWord, mask?[maskOffset] ?? 0u, field.Kind == FieldKind.F64 ? mask?[maskOffset + 1] ?? 0u : 0u));
+    }
+
+    /// <summary>The first field of <paramref name="record"/> that names no Asset although it has to; null when there is none.</summary>
+    internal string? MissingAsset(ReadOnlySpan<uint> record)
+    {
+        foreach (var field in _required)
+            if ((record[field.WordOffset] ^ (field.Field.Mask?[0] ?? 0u)) == 0u) return field.Name;
+        return null;
+    }
+
+    /// <summary>What is wrong with the first number of <paramref name="record"/> that is outside of its bounds; null when none is.</summary>
+    internal string? OutOfBounds(ReadOnlySpan<uint> record)
+    {
+        foreach (var leaf in _bounded)
+            if (leaf.Problem(record) is { } problem) return problem;
+        return null;
     }
 
     private static void CollectHandleLeaves(
@@ -969,6 +1040,25 @@ public sealed class ComponentSchema
     public int UnmaskedOffset(string name) =>
         GetField(name) is { Field.Mask: null, WordOffset: var at } ? at : throw new InvalidOperationException($"Field \"{name}\" has a default, so its words are not its value.");
 
+    /// <summary>The fields of a generated schema; <paramref name="at"/> is the one that is being made.</summary>
+    public delegate (string Name, FieldSchema Field)[] FieldList(ref string? at);
+
+    /// <summary>Makes the schema of a generated Component, Resource or Message; an error says whose it is, and which field is wrong.</summary>
+    public static ComponentSchema Of(string id, FieldList fields)
+    {
+        string? at = null;
+        try
+        {
+            var made = fields(ref at);
+            at = null;
+            return Create(made);
+        }
+        catch (Exception wrong)
+        {
+            throw new InvalidOperationException($"{(at is null ? "" : $"\"{at}\" of ")}\"{id}\": {wrong.Message}", wrong);
+        }
+    }
+
     public static ComponentSchema Create(params (string Name, FieldSchema Field)[] fields)
     {
         if (fields.Length == 0) return Empty;
@@ -983,7 +1073,9 @@ public sealed class ComponentSchema
             end = offset + field.Size;
             align = Math.Max(align, field.Align);
         }
-        return new ComponentSchema(list, FieldSchema.RoundUp(align, end), align);
+        var made = new ComponentSchema(list, FieldSchema.RoundUp(align, end), align);
+        // An Entity that leaves the field alone would hold a value that no Scene accepts.
+        return made.OutOfBounds(new uint[made.StrideWords]) is { } wrong ? throw new ArgumentException($"the default {wrong}.") : made;
     }
 
     public Dictionary<string, object?> ReadRecord(ReadOnlySpan<uint> words, int baseWord)

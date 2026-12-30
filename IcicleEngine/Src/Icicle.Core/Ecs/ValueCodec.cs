@@ -25,12 +25,13 @@ public sealed class SceneError : Exception
     {
         var id = ids[0];
         var plugins = registry.OffPluginsOf(id);
-        var candidates = plugins.Count == 0 ? RegistryRules.Closest(id, known) : null;
+        var hint = registry.HowToRegister(id);
+        var candidates = hint is null ? RegistryRules.Closest(id, known) : null;
         return new(
             $"{path}.{id}",
             plugins is [var plugin, ..] ? $"is of the Plugin \"{plugin}\", which is not on" : "is not saved state of this App",
             candidates,
-            plugins.Count > 0 ? EnginePlugins.HowToTurnOn(plugins) : candidates is [var closest, ..] ? $"Did you mean \"{closest}\"?" : null)
+            hint ?? (candidates is [var closest, ..] ? $"Did you mean \"{closest}\"?" : null))
         {
             Unregistered = id,
             TurnOn = plugins.Count > 0 ? [.. ids.SelectMany(registry.OffPluginsOf).Distinct()] : [],

@@ -266,7 +266,8 @@ public sealed record PluginResolution(
 
 public sealed record PluginResolveOptions(
     IReadOnlyList<string>? Without = null,
-    IReadOnlyDictionary<string, JsonObject>? Configure = null);
+    IReadOnlyDictionary<string, JsonObject>? Configure = null,
+    Func<string, IReadOnlyList<string>>? OffPluginsOf = null);
 
 /// <summary>Orders Plugins DFS post-order, resolves Backend contracts, and arbitrates configs by outer requires.</summary>
 public static class PluginResolver
@@ -278,8 +279,8 @@ public static class PluginResolver
         PluginResolveOptions? options = null)
     {
         var issues = new List<BuildIssue>();
-        void AddIssue(string code, string id, IReadOnlyList<string> plugins, string message, string? hint = null) =>
-            issues.Add(new BuildIssue(code, message, plugins.Count > 0 ? plugins[0] : null, id, "plugin", plugins, hint));
+        void AddIssue(string code, string id, IReadOnlyList<string> plugins, string message, string? hint = null, IReadOnlyList<string>? turnOn = null) =>
+            issues.Add(new BuildIssue(code, message, plugins.Count > 0 ? plugins[0] : null, id, "plugin", plugins, hint) { TurnOn = turnOn ?? [] });
 
         var byName = new Dictionary<string, IPlugin>(StringComparer.Ordinal);
         var done = new HashSet<string>(StringComparer.Ordinal);
@@ -376,11 +377,14 @@ public static class PluginResolver
         {
             if (!seen.Contains(name))
             {
+                var off = options?.Configure?.ContainsKey(name) == true ? options.OffPluginsOf?.Invoke(name) ?? [] : [];
                 AddIssue(
                     "plugin/unknown",
                     name,
                     [],
-                    $"The App options name Plugin \"{name}\", which is not in the App.");
+                    $"The App options name Plugin \"{name}\", which is not in the App.",
+                    off.Count > 0 ? EnginePlugins.HowToTurnOn(off) : null,
+                    off);
             }
         }
 

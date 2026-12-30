@@ -83,6 +83,9 @@ internal sealed record AppStart
 
     public LentHostOptions? Lent { get; init; }
 
+    /// <summary>Runs once the App is built, before it starts and reads what the player has saved.</summary>
+    public Func<Task>? Built { get; init; }
+
     /// <summary>Runs once the App has started; a failure aborts the start.</summary>
     public Func<App, Task>? Adopt { get; init; }
 
@@ -361,6 +364,7 @@ public sealed class OpenedLaunch : IDisposable
             revision?.LogWarnings(app);
             if (start.BuildOnly)
                 return (app, plugin, revision);
+            if (start.Built is not null) await start.Built().ConfigureAwait(false);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (start.Adopt is not null)
                 await start.Adopt(app).ConfigureAwait(false);

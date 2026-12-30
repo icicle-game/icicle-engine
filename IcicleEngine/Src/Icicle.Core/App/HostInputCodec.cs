@@ -1,11 +1,12 @@
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
 /// <summary>
 /// The one JSON form of a <see cref="HostInputEvent"/>, which <c>input.send</c>, <c>editor.input</c> and Run Scripts read
-/// and a recording writes. A field that is left out takes its default. An unknown kind, phase or modifier, a value of the
-/// wrong type, and a missing field that has no default are refused.
+/// and a recording writes. A field that is left out takes its default. An unknown field, kind, phase or modifier, a value of
+/// the wrong type, and a missing field that has no default are refused.
 /// </summary>
 public static class HostInputCodec
 {
@@ -14,6 +15,9 @@ public static class HostInputCodec
         ArgumentNullException.ThrowIfNull(ev);
         var window = ev.StringOrNull("window") ?? "main";
         var kind = ev.String("kind");
+        string[] known = ["kind", "window", .. FieldsOf(ev, kind)];
+        if (ev.Names.FirstOrDefault(name => !known.Contains(name)) is { } unknown)
+            throw ev.Invalid(unknown, $"is not a field of a {kind} event, which has {string.Join(", ", known)}");
         return kind switch
         {
             "pointer" => DecodePointer(ev, window),
@@ -31,9 +35,23 @@ public static class HostInputCodec
                 (GamepadButton)(ev.IntegerOrNull("buttons") ?? 0),
                 GamepadTracker.NormalizeAxes(ev.NumbersOrNull("axes") is { } axes ? Array.ConvertAll(axes, static axis => (float)axis) : null)),
             "touch" => new TouchInputEvent(window, Phase<TouchPhase>(ev), ev.IntegerOrNull("touchId") ?? 0, ev.Number("x"), ev.Number("y")),
-            _ => throw ev.Invalid("kind", $"must be pointer, wheel, key, text, ime, drop, focus, gamepad or touch, not \"{kind}\""),
+            _ => throw new UnreachableException(),
         };
     }
+
+    private static string[] FieldsOf(JsonFields ev, string kind) => kind switch
+    {
+        "pointer" => ["phase", "pointerId", "x", "y", "button", "buttons", "modifiers", "dx", "dy"],
+        "wheel" => ["x", "y", "dx", "dy", "modifiers"],
+        "key" => ["phase", "down", "code", "key", "repeat", "modifiers"],
+        "text" => ["text"],
+        "ime" => ["phase", "text", "cursor"],
+        "drop" => ["x", "y", "paths"],
+        "focus" => ["focused", "background"],
+        "gamepad" => ["gamepadId", "connected", "buttons", "axes"],
+        "touch" => ["phase", "touchId", "x", "y"],
+        _ => throw ev.Invalid("kind", $"must be pointer, wheel, key, text, ime, drop, focus, gamepad or touch, not \"{kind}\""),
+    };
 
     public static JsonObject Encode(HostInputEvent value)
     {

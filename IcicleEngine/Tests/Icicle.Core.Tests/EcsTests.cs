@@ -175,7 +175,7 @@ public sealed class EcsTests
             ("clamped", clamped),
             ("minOnly", minOnly),
             ("maxOnly", maxOnly),
-            ("count", FieldSchema.I32.Bounds(min: 1, max: 5)),
+            ("count", FieldSchema.I32.Bounds(min: 1, max: 5).Default(1)),
             ("uv", vecBounded));
 
         var ok = ValueCodec.DecodeFields(
@@ -586,7 +586,6 @@ public sealed class EcsTests
         var cmds = new Commands();
         var t0 = cmds.Spawn();
         var t1 = cmds.Spawn(link.Init(("target", t0)), CoreComponents.ChildOf.Init(("parent", t0)));
-        cmds.Mark(); // new slice resets temporary numbering independently
         var s0 = cmds.Spawn();
         var s1 = cmds.Spawn(link.Init(("target", s0)));
         cmds.Despawn(Entity.FromParts(999, 0)); // dead target skipped silently

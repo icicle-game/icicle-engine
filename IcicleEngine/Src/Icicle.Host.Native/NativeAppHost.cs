@@ -822,12 +822,21 @@ public sealed class NativeAppHost : IAsyncDisposable
                     await change.WriteAsync(ct).ConfigureAwait(false);
                     written = true;
                     _revisions.Wrote(revision, change.Path);
-                }).ConfigureAwait(false);
+                },
+                // What the earlier build saved last may still be on its way to the disk.
+                built: () => old.App.World.FindObjectResource<HostStorage>(StoragePlugin.Resource)?.WrittenAsync().WaitAsync(ct) ?? Task.CompletedTask).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             held?.Dispose();
-            if (written) await change!.RevertAsync().ConfigureAwait(false);
+            if (written)
+            {
+                try { await change!.RevertAsync().ConfigureAwait(false); }
+                catch (Exception kept)
+                {
+                    throw new IcicleError((ex as IcicleError)?.Code ?? IcicleErrorCodes.MethodFailed, $"{ex.Message} {ProjectManifestCodec.FileName} was not put back: {kept.Message}", innerException: ex);
+                }
+            }
             // The App still is what the file describes.
             if (change is not null) throw;
             CheckSame();
@@ -944,7 +953,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         Action checkBeforeCommit,
         CancellationToken ct,
         OutOfSight? hidden = null,
-        Func<Task>? begun = null)
+        Func<Task>? begun = null,
+        Func<Task>? built = null)
     {
         var isEditor = explicitPlugin is not null;
         LoadedGameRevision? loadedRev = null;
@@ -968,6 +978,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 AssignIds = !_options.ReadOnly,
                 WatchAssets = _options.WatchCode,
                 Lent = player.Of(lent) with { PresentationTargets = lent.PresentationTargets ?? hidden?.Windows ?? WindowTextures.PresentationTargets(request.AppId) },
+                Built = built,
                 Adopt = async started =>
                 {
                     if (_options.OnStarting is { } onStarting) await onStarting(request.AppId, started).ConfigureAwait(false);
@@ -984,10 +995,20 @@ public sealed class NativeAppHost : IAsyncDisposable
             }, ct).ConfigureAwait(false);
 
             var startPaused = request.Paused ?? false;
+            string? firstStepFailed = null;
             // While paused an App only draws again what it has, so an Edit App takes its first Step here. That Step has dt 0.
             if (startPaused && app.Mode == AppMode.Edit)
             {
-                lock (_tickGate) app.Step(0);
+                try
+                {
+                    lock (_tickGate) app.Step(0);
+                }
+                catch (Exception ex)
+                {
+                    // The Project opens all the same, as it does when a running App fails: where else would its author repair it.
+                    firstStepFailed = $"The first Step failed: {ex.Message}";
+                    app.Log.Write(LogLevel.Error, "host", firstStepFailed);
+                }
             }
             var code = new LoadedCode(revision > 0 ? revision : null);
             Entry? entry = null;
@@ -1032,7 +1053,10 @@ public sealed class NativeAppHost : IAsyncDisposable
                 loadedRev,
                 driver,
                 startPaused,
-                request.History ? beginning : null);
+                request.History ? beginning : null)
+            {
+                LastError = firstStepFailed,
+            };
 
             Action<double>? pendingToSchedule;
             lock (_gate)

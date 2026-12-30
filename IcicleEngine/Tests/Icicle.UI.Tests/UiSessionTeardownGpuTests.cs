@@ -48,6 +48,38 @@ public sealed class UiSessionTeardownGpuTests
     }
 
     [Fact]
+    public async Task AWindowUiIsNotReportedWhileTheSceneThatMayHaveItsCameraStillLoads()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var disk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var level = AssetKindDefinition.DefineAsync<string>("test.level", async (_, _) =>
+        {
+            await disk.Task;
+            return "level";
+        });
+        var files = MemoryAssetSource.FromText("test.disk", new Dictionary<string, string> { ["first.level"] = "level" });
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin, new PluginDefinition("test", register: [level, files])], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 32 });
+        int Warnings() => app.Log.Read().Records.Count(static r => r.Message.Contains("no camera draws it", StringComparison.Ordinal));
+
+        app.World.Resource<UiRuntime>().SetWindowUi("main", new UiNode { Key = "score", Text = new UiText("1", new TextStyle("ui", 12, 16)) });
+        app.Assets.Load("test.level:first.level");
+        for (var i = 0; i < 5; i++) app.Step(0.5);
+        Assert.Equal(0, Warnings());
+
+        // It came, and there still is no camera.
+        disk.SetResult();
+        await app.Assets.SettledAsync();
+        app.Step(0.5);
+        Assert.Equal(0, Warnings());
+        for (var i = 0; i < 5; i++) app.Step(0.5);
+        Assert.Equal(1, Warnings());
+    }
+
+    [Fact]
     public async Task AWindowUiThatNoCameraDrawsIsReportedOnce()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

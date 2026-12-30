@@ -584,6 +584,12 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal("Turn On Physics, acme.weather and Open", Says("repair"));
         Assert.Null(host.CurrentPath);
 
+        // The folder that the Editor was started with has nothing to do with that.
+        controller.Failed("/home/dev/photos");
+        Assert.Equal(("“/home/dev/photos” isn't a project.", null), (Says("text"), Says("repair")));
+        Assert.False((await registry.RunAsync("project.open", new JsonObject { ["path"] = "/home/dev/alpha" })).Ok);
+        Assert.False((await registry.RunAsync("project.open-turned-on")).Ok);
+
         Assert.True((await registry.RunAsync("project.open-turned-on")).Ok);
         Assert.Equal(["icicle.physics.jolt", "acme.weather"], session.TurnedOn[^1]);
         Assert.Equal("/home/dev/alpha", host.CurrentPath);

@@ -3,7 +3,7 @@ namespace Icicle.Core;
 /// <summary>
 /// Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation
 /// (up to <see cref="MaxGeneration"/>; once exhausted the index retires permanently).
-/// Bit 63 marks temporary entities allocated by deferred <see cref="Commands"/>.
+/// Bit 63 marks temporary entities allocated by deferred <see cref="Commands"/>, whose bits 32 to 62 tell which Commands.
 /// </summary>
 /// <param name="Raw">The whole handle as one number, which no other Entity of this World ever has: useful to vary something from
 /// Entity to Entity.</param>
@@ -41,7 +41,9 @@ public readonly record struct Entity(ulong Raw)
         return new Entity(index | ((ulong)generation << 32));
     }
 
-    public static Entity Temporary(uint id) => new(TemporaryBit | id);
+    /// <param name="id">Which of the Entities that these Commands spawn.</param>
+    /// <param name="scope">Which Commands, of which the lower 31 bits are kept.</param>
+    public static Entity Temporary(uint id, uint scope = 0) => new(TemporaryBit | ((scope & GenerationMask) << 32) | id);
 
     /// <summary>Converts a signed integer (negative values map to temporary entity handles: -1 -> 0, -2 -> 1).</summary>
     public static Entity FromSigned(long value) =>

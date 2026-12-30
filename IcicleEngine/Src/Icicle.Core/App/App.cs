@@ -291,8 +291,10 @@ public sealed class App : IAsyncDisposable
         var roots = new List<PluginRef>(plugins.Count + 1) { CoreAppPlugin };
         roots.AddRange(plugins);
 
-        var resolution = PluginResolver.Resolve(roots, new PluginResolveOptions(without, configure));
-        var regBuilder = new RegistryBuilder(resolution.Graph, offPluginsOf);
+        var resolution = PluginResolver.Resolve(roots, new PluginResolveOptions(without, configure, offPluginsOf));
+        var regBuilder = new RegistryBuilder(resolution.Graph, offPluginsOf, without is { Count: > 0 }
+            ? id => Collect(plugins).Registry.Added.FirstOrDefault(entry => entry.Id == id).Plugin
+            : null);
         var placements = new Dictionary<string, SystemPlacement>(StringComparer.Ordinal);
         var added = new Dictionary<IRegistryKind, List<object>>(ReferenceEqualityComparer.Instance);
 

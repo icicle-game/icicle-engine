@@ -135,7 +135,20 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
         Assert.False((await PluginAsync("icicle.nav")).ContainsKey("configuredBy"));
 
         var twice = await Assert.ThrowsAsync<IcicleError>(() => SetAsync("""{ "icicle.nav": {}, "icicle.physics.jolt": { "substeps": 3 } }"""));
-        Assert.Equal("plugin/config-twice \"icicle.physics.jolt\" has options in project.icicle and in \"game\". Keep one.", twice.Message);
+        Assert.Equal("\"icicle.physics.jolt\" has options in project.icicle and in \"game\". Keep one.", twice.Message);
+        Assert.Equal("""[{"code":"plugin/config-twice","entryId":"icicle.physics.jolt"}]""", JsonUtil.ToCompactJson(twice.Data!["issues"]));
+    }
+
+    [Fact]
+    public void AGameThatCannotBeBuiltTellsACommandLineWhichProblemsItHas()
+    {
+        var (exitCode, json) = HeadlessRunner.FormatCliError(new AppBuildError([
+            new BuildIssue("system/unregistered", "System \"game.hud\" uses \"game.Score\", which no Plugin registers.", "game", "game.hud"),
+            new BuildIssue("plugin/not-turned-on", "\"game\" requires \"icicle.nav\".", "game", "icicle.nav", Hint: "Add its table.")]));
+        Assert.Equal(3, exitCode);
+        var error = Assert.Single(JsonNode.Parse(json)!["errors"]!.AsArray())!;
+        Assert.Equal("System \"game.hud\" uses \"game.Score\", which no Plugin registers.\n\"game\" requires \"icicle.nav\". Add its table.", (string?)error["message"]);
+        Assert.Equal("""[{"code":"system/unregistered","entryId":"game.hud"},{"code":"plugin/not-turned-on","entryId":"icicle.nav"}]""", JsonUtil.ToCompactJson(error["issues"]));
     }
 
     [Fact]
@@ -193,6 +206,47 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
         Assert.Equal(before, Manifest);
         Assert.Same(app, _host.TryGetApp("main"));
         Assert.Null(_host.Apps().Single().LastError);
+    }
+
+    [Fact]
+    public async Task AFailureAfterTheFileWasWrittenIsToldAlthoughAnotherProgramChangedTheFileToo()
+    {
+        const string Meanwhile = "icicle.tests.meanwhile";
+        Write("Src/Game.cs", $$"""
+            using Icicle.Core;
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game", requires: [Icicle.Physics.Nav.NavPlugin.Instance], register:
+                    [SystemDefinition.Define("game.step", on: CoreSchedules.PostUpdate, run: static (TimeData _) => (System.AppDomain.CurrentDomain.GetData("{{Meanwhile}}") as System.Action)?.Invoke())]);
+            }
+            """);
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { Engine = CliEnginePlugins.Default, Mode = AppMode.Edit },
+            RequestFrame = static _ => { },
+            Paused = true,
+        });
+        await host.OpenProjectAsync(_root);
+        Task? disposing = null;
+        // The first Step of the new build: the file is written, and the build has not taken its place.
+        AppDomain.CurrentDomain.SetData(Meanwhile, () =>
+        {
+            File.AppendAllText(ManifestFile, "# another program\n");
+            disposing = Task.Run(() => host.DisposeAppAsync("main"));
+            Assert.True(SpinWait.SpinUntil(() => host.TryGetApp("main") is null, TimeSpan.FromSeconds(10)));
+        });
+        try
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(() => host.SetPluginsAsync(JsonNode.Parse("""{ "icicle.nav": {}, "icicle.audio": {} }""")!.AsObject()));
+            Assert.Contains("The App \"main\" changed meanwhile.", error.Message, StringComparison.Ordinal);
+            Assert.Contains("another program changed project.icicle meanwhile", error.Message, StringComparison.Ordinal);
+            Assert.Contains("# another program", Manifest, StringComparison.Ordinal);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.SetData(Meanwhile, null);
+        }
+        await disposing!;
     }
 
     [Fact]

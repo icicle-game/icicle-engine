@@ -35,6 +35,24 @@ public class MessageDefinition : IDefinedEntry
     public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null) where T : unmanaged =>
         new(id, schema, readRow, writeRow);
 
+    /// <summary>The words of a Message with these fields; throws when it cannot be sent.</summary>
+    internal uint[] WordsOf(IReadOnlyDictionary<string, object?>? values)
+    {
+        var words = new uint[Schema.StrideWords];
+        Schema.ClearRecord(words);
+        Schema.WriteRecord(words, 0, values);
+        Refuse(words);
+        return words;
+    }
+
+    /// <summary>Throws for a Message that whoever reads it could do nothing with, while the one who sends it can still be told.</summary>
+    internal void Refuse(Span<uint> words)
+    {
+        Schema.RefuseTemporary(words, Id);
+        if ((Schema.MissingAsset(words) is { } field ? $"it needs a \"{field}\"" : Schema.OutOfBounds(words)) is { } problem)
+            throw new ArgumentException($"\"{Id}\" was not sent: {problem}.");
+    }
+
     public override string ToString() => Id;
 }
 
@@ -296,15 +314,7 @@ public sealed unsafe class MessageStore : IDisposable
         return span;
     }
 
-    public void Write(MessageDefinition m, IReadOnlyDictionary<string, object?>? value = null)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var log = LogOf(m);
-        var span = EnsureSlot(log, out var at, clearSlot: false);
-        m.Schema.ClearRecord(span.Slice(at, log.StrideWords));
-        m.Schema.WriteRecord(span, at, value);
-        log.End++;
-    }
+    public void Write(MessageDefinition m, IReadOnlyDictionary<string, object?>? value = null) => WriteWords(m, m.WordsOf(value));
 
     public void Write<T>(MessageDefinition<T> m, in T value) where T : unmanaged
     {
@@ -313,7 +323,7 @@ public sealed unsafe class MessageStore : IDisposable
         var span = EnsureSlot(log, out var at, clearSlot: false);
         span.Slice(at, log.StrideWords).Clear();
         m.Codec.Write(span, at, in value);
-        m.Schema.RefuseTemporary(span.Slice(at, log.StrideWords), m.Id);
+        m.Refuse(span.Slice(at, log.StrideWords));
         log.End++;
     }
 
@@ -537,14 +547,7 @@ public sealed class MessageReader
 /// <summary>Writer passed to Systems to emit buffered Messages deterministically. Each Message reaches the sink in the words of its schema.</summary>
 public sealed class MessageWriter(Action<MessageDefinition, uint[]> sink, MessageDefinition message)
 {
-    public void Write(IReadOnlyDictionary<string, object?>? value = null)
-    {
-        var words = new uint[message.Schema.StrideWords];
-        message.Schema.ClearRecord(words);
-        message.Schema.WriteRecord(words, 0, value);
-        message.Schema.RefuseTemporary(words, message.Id);
-        sink(message, words);
-    }
+    public void Write(IReadOnlyDictionary<string, object?>? value = null) => sink(message, message.WordsOf(value));
 
     public void Write(params (string Name, object? Value)[] fields)
     {
@@ -557,7 +560,7 @@ public sealed class MessageWriter(Action<MessageDefinition, uint[]> sink, Messag
     {
         var words = new uint[typed.Schema.StrideWords];
         typed.Codec.Write(words, 0, in value);
-        typed.Schema.RefuseTemporary(words, typed.Id);
+        typed.Refuse(words);
         sink(typed, words);
     }
 }

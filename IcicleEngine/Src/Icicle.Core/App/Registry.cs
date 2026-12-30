@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Icicle.Core;
@@ -175,6 +176,9 @@ public interface IRegistry
     /// or Asset Kind, would be registered: the one that does it, then those it needs. Empty when there is none.
     /// </summary>
     IReadOnlyList<string> OffPluginsOf(string id) => [];
+
+    /// <summary>What would make this App register <paramref name="id"/>, when a Plugin has it that is off or left out; null when there is no such Plugin.</summary>
+    string? HowToRegister(string id) => null;
 }
 
 /// <summary>One problem found while assembling or validating an App.</summary>
@@ -205,12 +209,16 @@ public sealed class AppBuildError : Exception
     }
 
     private static string FormatIssues(IReadOnlyList<BuildIssue> issues) =>
-        string.Join(
-            '\n',
-            issues.Select(i =>
-                string.IsNullOrEmpty(i.Hint)
-                    ? $"{i.Code} {i.Message}"
-                    : $"{i.Code} {i.Message} {i.Hint}"));
+        string.Join('\n', issues.Select(static i => string.IsNullOrEmpty(i.Hint) ? i.Message : $"{i.Message} {i.Hint}"));
+
+    /// <summary>The codes of the issues behind <paramref name="error"/>, for programs, as its message is for people; null when there are none.</summary>
+    internal static JsonArray? CodesOf(Exception? error)
+    {
+        while (error is not (null or AppBuildError)) error = error.InnerException;
+        return error is AppBuildError build
+            ? new JsonArray([.. build.Issues.Select(static i => new JsonObject { ["code"] = i.Code, ["entryId"] = i.EntryId })])
+            : null;
+    }
 }
 
 /// <summary>Namespace, identifier, fuzzy-suggestion, and requires-graph rules for the Registry.</summary>
@@ -375,10 +383,13 @@ public sealed class RegistryBuilder
     private readonly List<Op> _ops = [];
 
     private readonly Func<string, IReadOnlyList<string>>? _offPluginsOf;
+    private readonly Func<string, string?>? _leftOutPluginOf;
 
     /// <param name="offPluginsOf">Answers <see cref="IRegistry.OffPluginsOf"/>.</param>
-    public RegistryBuilder(IReadOnlyDictionary<string, IReadOnlyList<string>>? requires = null, Func<string, IReadOnlyList<string>>? offPluginsOf = null)
+    /// <param name="leftOutPluginOf">The Plugin that registers an id but was left out of this App alone; null when there is none.</param>
+    public RegistryBuilder(IReadOnlyDictionary<string, IReadOnlyList<string>>? requires = null, Func<string, IReadOnlyList<string>>? offPluginsOf = null, Func<string, string?>? leftOutPluginOf = null)
     {
+        _leftOutPluginOf = leftOutPluginOf;
         _requires = requires ?? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         _offPluginsOf = offPluginsOf;
     }
@@ -671,16 +682,22 @@ public sealed class RegistryBuilder
             frozenById[kind] = map;
         }
 
-        return new FrozenRegistry(kindOrder, frozen, frozenById, _offPluginsOf);
+        return new FrozenRegistry(kindOrder, frozen, frozenById, _offPluginsOf, _leftOutPluginOf);
     }
 
     private sealed class FrozenRegistry(
         List<IRegistryKind> kinds,
         Dictionary<IRegistryKind, List<UntypedRegistryEntry>> entries,
         Dictionary<IRegistryKind, Dictionary<string, UntypedRegistryEntry>> byId,
-        Func<string, IReadOnlyList<string>>? offPluginsOf) : IRegistry
+        Func<string, IReadOnlyList<string>>? offPluginsOf,
+        Func<string, string?>? leftOutPluginOf) : IRegistry
     {
         public IReadOnlyList<string> OffPluginsOf(string id) => offPluginsOf?.Invoke(id) ?? [];
+
+        public string? HowToRegister(string id) =>
+            OffPluginsOf(id) is { Count: > 0 } off ? EnginePlugins.HowToTurnOn(off)
+            : leftOutPluginOf?.Invoke(id) is { } plugin ? $"The Plugin \"{plugin}\" registers it, but --without leaves that out."
+            : null;
 
         public IReadOnlyList<IRegistryKind> GetKinds() => kinds;
 

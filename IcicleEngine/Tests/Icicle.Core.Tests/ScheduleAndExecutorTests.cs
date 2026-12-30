@@ -25,6 +25,31 @@ public sealed class ScheduleAndExecutorTests
         Assert.Equal(["Warn the pipeline failed", "Error the disk is full"], echoed);
     }
 
+    private sealed class ClockByHand : TimeProvider
+    {
+        public long Seconds;
+        public override long TimestampFrequency => 1;
+        public override long GetTimestamp() => Seconds;
+    }
+
+    [Fact]
+    public void WarningsThatTakeTurnsAreEchoedOnceUntilTheyStayAway()
+    {
+        var clock = new ClockByHand();
+        var echoed = new List<string>();
+        var log = new EngineLog(static () => 0u, echo: record => echoed.Add($"{clock.Seconds} {record.Message}"), clock: clock);
+        for (; clock.Seconds < 60; clock.Seconds++)
+        {
+            log.Write(LogLevel.Warn, "game", "the sky is empty");
+            log.Write(LogLevel.Warn, "game", "the ground is empty");
+        }
+        clock.Seconds += 10;
+        log.Write(LogLevel.Warn, "game", "the sky is empty");
+
+        Assert.Equal(["0 the sky is empty", "0 the ground is empty", "70 the sky is empty"], echoed);
+        Assert.Equal(121, log.End);
+    }
+
     [Fact]
     public void ScheduleBuilderLinearizesWithKahnEarliestTieBreakAndDetectsCyclesAndAmbiguities()
     {
@@ -373,7 +398,7 @@ public sealed class ScheduleAndExecutorTests
         }
 
         var rented = new List<Commands>();
-        for (var i = 0; i < 8; i++) rented.Add(ExecutorPools.RentCommands());
+        for (var i = 0; i < 8; i++) rented.Add(ExecutorPools.RentCommands(0));
         try
         {
             Assert.Equal(rented.Count, rented.Distinct(ReferenceEqualityComparer.Instance).Count());

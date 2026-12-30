@@ -94,7 +94,12 @@ internal static class ExecutorPools
         if (Outputs.Count < MaxPooled) Outputs.Add(output);
     }
 
-    public static Commands RentCommands() => CommandBuffers.TryTake(out var c) ? c : new Commands();
+    public static Commands RentCommands(uint tick)
+    {
+        if (!CommandBuffers.TryTake(out var c)) c = new Commands();
+        c.Scope = tick;
+        return c;
+    }
 
     public static void ReturnCommands(Commands cmd)
     {
@@ -307,7 +312,7 @@ public sealed class ScheduleRuns
             {
                 foreach (var name in owner._commandParams)
                 {
-                    var buf = ExecutorPools.RentCommands();
+                    var buf = ExecutorPools.RentCommands(owner.Tick);
                     CommandsMap[name] = buf;
                     output.Commands.Add(buf);
                 }
@@ -489,7 +494,7 @@ public sealed class ScheduleRuns
             Commands? firstCmd = null;
             foreach (var name in _commandParams)
             {
-                var buf = ExecutorPools.RentCommands();
+                var buf = ExecutorPools.RentCommands(Tick);
                 _appCommands[name] = buf;
                 output.Commands.Add(buf);
                 firstCmd ??= buf;

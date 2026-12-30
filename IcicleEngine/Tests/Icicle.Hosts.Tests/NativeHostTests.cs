@@ -1198,6 +1198,62 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Theory]
+    [InlineData("[IcicleField(Color = true)] public float Tint;", "Game.cs(5,", "'Tint' of 'Unit' is no Vector3 or Vector4, so it cannot be a color")]
+    [InlineData("[IcicleField(Required = true)] public AssetHandle Model;", "Game.cs(5,", "'Model' of 'Unit' is Required, which only the Asset of a Message can be")]
+    [InlineData("[IcicleField(Rotation = true)] public Vector3 Turn;", "Game.cs(5,", "'Turn' of 'Unit' is no Quaternion, so it cannot be a rotation")]
+    [InlineData("[IcicleField(Slider = new[] { 5d })] public float Speed;", "Game.cs(5,", "'Speed' of 'Unit' has a Slider of 1 numbers, which takes the least, the greatest and, when it has one, the step")]
+    [InlineData("public FixedString32 Name = \"a name of more than thirty-two bytes\";", "Game.cs(5,", "'Name' of 'Unit' has a text of 36 bytes, which is longer than its 32")]
+    [InlineData("public Pace Gait = (Pace)7; public enum Pace { Walk, Run }", "\"gait\" of \"game.Unit\"", "7 is not one of walk, run.")]
+    [InlineData("[IcicleField(Min = 1, Max = 3)] public float Speed = 5f;", "\"game.Unit\"", "the default 5 is above the Max 3 of \"speed\".")]
+    [InlineData("[IcicleField(Min = 1)] public Vector2 Size = new(2f, 0.5f);", "\"game.Unit\"", "the default 0.5 is below the Min 1 of \"size\".")]
+    public void RoslynGameLoader_NamesTheFieldWhoseDefinitionIsWrong(string member, string where, string why)
+    {
+        var file = Path.Combine(MakeDir("component-fields"), "Game.cs");
+        File.WriteAllText(file, $$"""
+            using System.Numerics;
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit")]
+            public partial struct Unit { {{member}} public Unit() { } }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [Unit.Definition]);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.Contains(where, error.Message);
+        Assert.Contains(why, error.Message);
+        Assert.DoesNotContain(".g.cs", error.Message);
+    }
+
+    [Fact]
+    public void RoslynGameLoader_NamesWhatAComponentRequiresThatIsNone()
+    {
+        var file = Path.Combine(MakeDir("component-requires"), "Game.cs");
+        File.WriteAllText(file, """
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit", Requires = [typeof(Transform), typeof(Body), typeof(string)])]
+            public partial struct Unit;
+
+            [IcicleComponent("game.Body")]
+            public partial struct Body;
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [Unit.Definition, Body.Definition]);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.Contains("'Unit' requires 'string', which is no Component", Assert.Single(error.Message.Split('\n')[1..]));
+    }
+
+    [Theory]
     [InlineData("[IcicleComponent(\"game.Unit\")] public partial struct Unit(float speed) { public float Speed = speed; }")]
     [InlineData("[IcicleMessage(\"game.Unit\")] public partial record struct Unit(float Speed);")]
     [InlineData("[IcicleComponent(\"game.Unit\")] public partial struct Unit<T> { public float Speed; }")]
@@ -1444,6 +1500,42 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("two", await Storage().GetAsync("test"));
     }
 
+    private sealed class DiskThatTakesItsTime : HostStorage
+    {
+        private readonly MemoryStorage _disk = new();
+        public override string Backend => "slow";
+        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) => _disk.GetAsync(key, cancellationToken);
+        public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(300, cancellationToken);
+            await _disk.SetAsync(key, value, cancellationToken);
+        }
+        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) => _disk.RemoveAsync(key, cancellationToken);
+        public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => _disk.KeysAsync(prefix, cancellationToken);
+    }
+
+    [Fact]
+    public async Task ARebuiltAppFindsWhatTheEarlierOneSavedLast()
+    {
+        List<string?> found = [];
+        var disk = new DiskThatTakesItsTime();
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("test.saver",
+                    register: [SystemDefinition.Define("test.save", on: CoreSchedules.Startup, run: static (HostStorage storage) => storage.Write("best", "12"))],
+                    start: async (ctx, _, ct) => found.Add(await ctx.World.Resource<HostStorage>().GetAsync("best", ct))),
+            },
+            Lend = _ => new LentHostOptions { Storage = disk },
+            Paused = true,
+            RequestFrame = _ => { },
+        });
+        host.TryGetApp("main")!.Step(0.1);
+        await host.RebuildAsync("main");
+        Assert.Equal([null, "12"], found);
+    }
+
     [Fact]
     public async Task OpenAndCloseProject_KeepsCurrentStateOnInvalidPath()
     {
@@ -1524,6 +1616,32 @@ public sealed class NativeHostTests : IDisposable
         var single = await RebuildAsync(new JsonObject { ["appId"] = "main", ["executor"] = "single" });
         Assert.NotEqual(parallel, single);
         Assert.Equal(single, await RebuildAsync(new JsonObject { ["appId"] = "main" }));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NativeAppHost_OpensAnEditAppWhoseFirstStepFailsAndSaysWhy(bool paused)
+    {
+        var frames = new Queue<Action<double>>();
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                Mode = AppMode.Edit,
+                GamePlugin = new PluginDefinition("test.torn", register:
+                    [SystemDefinition.Define("test.tear", on: CoreSchedules.PostUpdate, run: static (TimeData _) => throw new InvalidOperationException("the map is torn"))]),
+            },
+            Paused = paused,
+            RequestFrame = frames.Enqueue,
+            WatchCode = false,
+        });
+        while (frames.TryDequeue(out var frame)) frame(0);
+
+        var main = Assert.Single(host.Apps());
+        Assert.Equal("paused", main.Status);
+        Assert.Contains("the map is torn", main.LastError);
+        Assert.Contains(host.TryGetApp("main")!.Log.Read(minLevel: LogLevel.Error).Records, static record => record.Message.Contains("the map is torn"));
     }
 
     [Fact]

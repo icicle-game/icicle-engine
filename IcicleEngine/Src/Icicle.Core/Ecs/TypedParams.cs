@@ -27,13 +27,13 @@ public enum TermAccess
 }
 
 /// <summary>One term of a typed Query: a Component by its own type to read it, or <see cref="Mut{T}"/>, <see cref="Opt{T}"/>, <see cref="With{T}"/>, <see cref="Without{T}"/> or <see cref="Changed{T}"/> of one.</summary>
-public interface IQueryTerm<TSelf> where TSelf : IQueryTerm<TSelf>
+public interface IQueryTerm<TSelf> where TSelf : IQueryTerm<TSelf>, allows ref struct
 {
     static abstract ComponentDefinition Component { get; }
     static abstract TermAccess Access { get; }
 
     /// <summary>The value of the term for one row. <paramref name="column"/> is not valid when the Chunk has no words of the Component.</summary>
-    static abstract TSelf At(in ColumnView column, int row);
+    static abstract TSelf At(scoped in ColumnView column, int row);
 }
 
 /// <summary>A Component as a type: what <see cref="IcicleComponentAttribute"/> makes of a partial struct.</summary>
@@ -47,7 +47,7 @@ public interface IComponent<TSelf> : IQueryTerm<TSelf> where TSelf : unmanaged, 
     static TermAccess IQueryTerm<TSelf>.Access => TermAccess.Read;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static TSelf IQueryTerm<TSelf>.At(in ColumnView column, int row) => column.IsValid ? TSelf.ReadRow(column.RowWords(row), 0) : default;
+    static TSelf IQueryTerm<TSelf>.At(scoped in ColumnView column, int row) => column.IsValid ? TSelf.ReadRow(column.RowWords(row), 0) : default;
 }
 
 /// <summary>A Resource as a type: a class with its Definition, or what <see cref="IcicleResourceAttribute"/> makes of a partial struct. A System reads it by naming the type as a parameter.</summary>
@@ -65,13 +65,16 @@ public interface IMessage<TSelf> where TSelf : unmanaged, IMessage<TSelf>
     static abstract MessageDefinition<TSelf> Definition { get; }
 }
 
-/// <summary>A Component that a Query writes. Each set of <see cref="Value"/> writes the whole Component.</summary>
-public readonly struct Mut<T> : IQueryTerm<Mut<T>> where T : unmanaged, IComponent<T>
+/// <summary>
+/// A Component that a Query writes. Each set of <see cref="Value"/> writes the whole Component. It is a place in the World and not
+/// a value, so it cannot be kept beyond the loop: keep the Entity, or a copy of <see cref="Value"/>.
+/// </summary>
+public readonly ref struct Mut<T> : IQueryTerm<Mut<T>> where T : unmanaged, IComponent<T>
 {
     private readonly ColumnView _column;
     private readonly int _row;
 
-    private Mut(in ColumnView column, int row)
+    private Mut(scoped in ColumnView column, int row)
     {
         _column = column;
         _row = row;
@@ -96,7 +99,7 @@ public readonly struct Mut<T> : IQueryTerm<Mut<T>> where T : unmanaged, ICompone
     static TermAccess IQueryTerm<Mut<T>>.Access => TermAccess.Write;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Mut<T> IQueryTerm<Mut<T>>.At(in ColumnView column, int row) => new(in column, row);
+    static Mut<T> IQueryTerm<Mut<T>>.At(scoped in ColumnView column, int row) => new(in column, row);
 }
 
 /// <summary>A Component that a row of a Query may lack.</summary>
@@ -113,6 +116,7 @@ public readonly struct Opt<T> : IQueryTerm<Opt<T>> where T : unmanaged, ICompone
     /// <summary>Whether the Entity has the Component.</summary>
     public bool HasValue { get; }
 
+    /// <summary>The Component; false when the Entity has none, and then the value is zeros and not to be used.</summary>
     public bool TryGet(out T value)
     {
         value = _value;
@@ -123,7 +127,7 @@ public readonly struct Opt<T> : IQueryTerm<Opt<T>> where T : unmanaged, ICompone
     static TermAccess IQueryTerm<Opt<T>>.Access => TermAccess.Optional;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static Opt<T> IQueryTerm<Opt<T>>.At(in ColumnView column, int row) =>
+    static Opt<T> IQueryTerm<Opt<T>>.At(scoped in ColumnView column, int row) =>
         column.Component is null ? default : new(column.IsValid ? T.ReadRow(column.RowWords(row), 0) : default);
 }
 
@@ -132,7 +136,7 @@ public readonly struct With<T> : IQueryTerm<With<T>> where T : unmanaged, ICompo
 {
     static ComponentDefinition IQueryTerm<With<T>>.Component => T.Definition;
     static TermAccess IQueryTerm<With<T>>.Access => TermAccess.With;
-    static With<T> IQueryTerm<With<T>>.At(in ColumnView column, int row) => default;
+    static With<T> IQueryTerm<With<T>>.At(scoped in ColumnView column, int row) => default;
 }
 
 /// <summary>Leaves out the rows that have a <typeparamref name="T"/>.</summary>
@@ -140,7 +144,7 @@ public readonly struct Without<T> : IQueryTerm<Without<T>> where T : unmanaged, 
 {
     static ComponentDefinition IQueryTerm<Without<T>>.Component => T.Definition;
     static TermAccess IQueryTerm<Without<T>>.Access => TermAccess.Without;
-    static Without<T> IQueryTerm<Without<T>>.At(in ColumnView column, int row) => default;
+    static Without<T> IQueryTerm<Without<T>>.At(scoped in ColumnView column, int row) => default;
 }
 
 /// <summary>Keeps the Chunks where a <typeparamref name="T"/> may have been written since the System last ran.</summary>
@@ -148,7 +152,7 @@ public readonly struct Changed<T> : IQueryTerm<Changed<T>> where T : unmanaged, 
 {
     static ComponentDefinition IQueryTerm<Changed<T>>.Component => T.Definition;
     static TermAccess IQueryTerm<Changed<T>>.Access => TermAccess.Changed;
-    static Changed<T> IQueryTerm<Changed<T>>.At(in ColumnView column, int row) => default;
+    static Changed<T> IQueryTerm<Changed<T>>.At(scoped in ColumnView column, int row) => default;
 }
 
 /// <summary>A Resource that a System writes.</summary>
@@ -204,7 +208,10 @@ public readonly struct MessageWriter<T> : ISystemParam<MessageWriter<T>> where T
 
     private MessageWriter(MessageWriter writer) => _writer = writer;
 
-    /// <summary>Sends the Message: Systems that run later read it in this Step, the others in the next.</summary>
+    /// <summary>
+    /// Sends the Message: Systems that run later read it in this Step, the others in the next. One with a value out of its bounds,
+    /// or without an Asset it needs, throws.
+    /// </summary>
     public void Write(in T message) => _writer.Write(T.Definition, in message);
 
     static SystemParam? ISystemParam<MessageWriter<T>>.Declare() => SystemParam.WriteMessages(T.Definition);

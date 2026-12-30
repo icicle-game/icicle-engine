@@ -7,9 +7,14 @@ public static class ScriptTemplate
 {
     public const string Extension = ".cs";
 
-    // What the script itself and the code generated for its struct name, and the class every Game has.
+    // What the script itself and the code generated for its struct name, the class every Game has, and the members of every class,
+    // which hide a struct of their name.
     private static readonly FrozenSet<string> TakenNames =
-        new[] { "CoreSchedules", "Definition", "Game", "Icicle", "Lift", "Mut", "Query", "ReadRow", "Speed", "System", "SystemDefinition", "TimeData", "Transform", "Vector3", "WriteRow" }.ToFrozenSet(StringComparer.Ordinal);
+        new[]
+        {
+            "CoreSchedules", "Definition", "Game", "Icicle", "Lift", "Mut", "Query", "ReadRow", "Speed", "System", "SystemDefinition", "TimeData", "Transform", "Vector3", "WriteRow",
+            "Equals", "Finalize", "GetHashCode", "GetType", "MemberwiseClone", "ReferenceEquals", "ToString",
+        }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Returns starter C# source for a script located at <paramref name="stem"/> (path without extension).</summary>
     public static string Generate(string stem)

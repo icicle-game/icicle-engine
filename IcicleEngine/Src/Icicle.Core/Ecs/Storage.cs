@@ -40,7 +40,7 @@ public abstract class HostStorage : IResource<HostStorage>
     }
 
     /// <summary>Ends when everything written so far is out.</summary>
-    internal Task WrittenAsync()
+    public Task WrittenAsync()
     {
         lock (_writing) return _written;
     }

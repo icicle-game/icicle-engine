@@ -625,7 +625,6 @@ public static class ScheduleBuilder
             foreach (var (kind, definition) in entry.Enabled ? entry.Value.Needs() : [])
             {
                 if (registered.Contains(definition.Id)) continue;
-                var off = registry.OffPluginsOf(definition.Id);
                 issues.Add(new BuildIssue(
                     "system/unregistered",
                     $"System \"{entry.Id}\" uses the {kind} \"{definition.Id}\", which no Plugin of this App registers.",
@@ -633,11 +632,11 @@ public static class ScheduleBuilder
                     entry.Id,
                     SystemDefinition.Kind.Id,
                     [entry.Plugin],
-                    off.Count > 0 ? EnginePlugins.HowToTurnOn(off) : null)
-                { TurnOn = off });
+                    registry.HowToRegister(definition.Id))
+                { TurnOn = registry.OffPluginsOf(definition.Id) });
             }
 
-            var slicingError = ValidateSlicing(entry.Value);
+            var slicingError = ValidateSlicing(entry.Value, placement?.Schedule);
             if (slicingError is not null)
             {
                 issues.Add(new BuildIssue(
@@ -821,7 +820,7 @@ public static class ScheduleBuilder
         return new BuiltSchedules(frozenSchedules, new ScheduleReport(reportEntries, hash));
     }
 
-    private static string? ValidateSlicing(SystemDefinition s)
+    private static string? ValidateSlicing(SystemDefinition s, string? schedule)
     {
         if (s.SlicePartitions.HasValue && (s.ParallelParam is null || s.SlicePartitions.Value < 1))
         {
@@ -832,10 +831,6 @@ public static class ScheduleBuilder
         {
             return $"System \"{s.Id}\" is sliced by \"{s.ParallelParam}\", which is not one of its Query parameters.";
         }
-        if (s.SlicePartitions is > 1 && slicedParam.QuerySpec!.Terms.Any(t => t.Component.IsObject))
-        {
-            return $"System \"{s.Id}\" partitions a Query that accesses an Object Component.";
-        }
         const string rule = "slices may run at once, so it may write only through its Queries, Commands and Messages";
         foreach (var p in s.Params.Values)
         {
@@ -843,7 +838,14 @@ public static class ScheduleBuilder
                 return $"Sliced System \"{s.Id}\" takes the World; {rule}.";
             if (p.Kind == SystemParamKind.Resource && p.IsWrite)
                 return $"Sliced System \"{s.Id}\" writes Resource \"{p.Resource!.Id}\"; {rule}.";
+            if (p.QuerySpec?.Terms.FirstOrDefault(static term => term.Component.IsObject) is { } held)
+                return $"System \"{s.Id}\" is parallel, but uses the Component \"{held.Component.Id}\", which holds an object that only the main thread may use.";
+            // Some Resources are not thread-safe in a browser alone. A System that reads one runs on the main thread there.
+            if (p.Resource is { IsObject: true, ThreadSafe: false } resource && !OperatingSystem.IsBrowser())
+                return $"System \"{s.Id}\" is parallel, but reads the Resource \"{resource.Id}\", which only the main thread may use: define it with threadSafe: true when several threads can read it at once, or leave parallel out.";
         }
+        if (s.Pinned) return $"System \"{s.Id}\" is parallel, but is pinned to the main thread as well: leave one of the two out.";
+        if (schedule == CoreSchedules.Extract) return $"System \"{s.Id}\" is parallel, but is in Schedule \"{schedule}\", where every System runs on the main thread.";
         return null;
     }
 

@@ -68,6 +68,7 @@ public sealed class IcicleError : Exception
         Code = code;
         JsonRpcCode = jsonRpcCode ?? IcicleErrorCodes.GetJsonRpcCode(code);
         Data = data;
+        if (AppBuildError.CodesOf(innerException) is { } codes) (Data = (JsonObject?)data?.DeepClone() ?? [])["issues"] = codes;
         Hint = hint;
         Path = path;
         Candidates = candidates;

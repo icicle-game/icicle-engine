@@ -1121,12 +1121,47 @@ public sealed class AudioRuntimeAndProtocolTests
     }
 
     [Theory]
-    [InlineData(0f, 1f, null)]
-    [InlineData(-1f, 1f, null)]
-    [InlineData(float.NaN, 1f, "its pitch is not a finite number")]
-    [InlineData(1f, float.NaN, "its gain is not a finite number")]
-    public async Task ASoundEndsWhateverItsPitchIsAndNoneStartsWithoutANumber(float pitch, float gain, string? refused)
+    [InlineData(1f, 1f, false, "it needs a \"clip\"")]
+    [InlineData(0f, 1f, true, "0 is below the Min 0.01 of \"pitch\"")]
+    [InlineData(17f, 1f, true, "17 is above the Max 16 of \"pitch\"")]
+    [InlineData(1f, -0.5f, true, "-0.5 is below the Min 0 of \"gain\"")]
+    [InlineData(float.NaN, 1f, true, "\"pitch\" is not a finite number")]
+    [InlineData(1f, float.PositiveInfinity, true, "\"gain\" is not a finite number")]
+    public async Task ASoundThatCannotBePlayedIsRefusedWhereItIsSent(float pitch, float gain, bool hasClip, string why)
     {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 4_800) });
+        var sent = 0;
+        var send = SystemDefinition.Define("test.send", on: CoreSchedules.Update, run: (MessageWriter<PlaySound> sounds, AssetStore assets) =>
+        {
+            sounds.Write(new PlaySound(hasClip ? assets.Load("icicle.audio:a.wav") : default) { Pitch = pitch, Gain = gain });
+            sent++;
+        });
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem, send]), AudioPlugin.Instance]));
+        await app.StartAsync();
+
+        var expected = $"\"icicle.PlaySound\" was not sent: {why}.";
+        Assert.Equal(expected, Assert.Throws<ArgumentException>(() => app.Step(0.1)).Message);
+        Assert.Equal(0, sent);
+        Assert.Equal(expected, Assert.Throws<ArgumentException>(() => app.World.Send(new PlaySound(hasClip ? app.Assets.Load("icicle.audio:a.wav") : default) { Pitch = pitch, Gain = gain })).Message);
+
+        // The good one before it is not sent either, for the call failed.
+        if (!float.IsFinite(pitch) || !float.IsFinite(gain)) return;
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
+        JsonObject Values(float p, float g, bool clip) => new() { ["clip"] = clip ? "icicle.audio:a.wav" : "", ["pitch"] = p, ["gain"] = g };
+        var error = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.write_messages", new JsonObject
+        {
+            ["message"] = "icicle.PlaySound",
+            ["values"] = new JsonArray(Values(1f, 1f, true), Values(pitch, gain, hasClip)),
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, error.Code);
+        Assert.Contains("values[1]", error.Message, StringComparison.Ordinal);
+        Assert.Equal((0L, 0L), app.World.Messages.Live(AudioMessages.PlaySound));
+    }
+
+    [Fact]
+    public async Task ASoundEndsHoweverSlowlyItPlays()
+    {
+        const float pitch = 0.01f;
         var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 4_800) });
         var fake = new FakeAudioBackend();
         await using var app = App.Create(new AppOptions(
@@ -1136,20 +1171,11 @@ public sealed class AudioRuntimeAndProtocolTests
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
 
-        app.World.Send(new PlaySound(clip) { Pitch = pitch, Gain = gain });
-        var error = Record.Exception(() => app.Step(0.1));
-        if (refused is not null)
-        {
-            Assert.Contains(refused, error?.ToString());
-            Assert.Empty(fake.Played);
-        }
-        else
-        {
-            Assert.Null(error);
-            Assert.Equal(0.01f, Assert.Single(fake.Played).Params.Pitch, 4);
-            // A tenth of a second at a hundredth of its speed.
-            for (var i = 0; i < 110; i++) app.Step(0.1);
-        }
+        app.World.Send(new PlaySound(clip) { Pitch = pitch });
+        app.Step(0.1);
+        Assert.Equal(pitch, Assert.Single(fake.Played).Params.Pitch, 4);
+        // A tenth of a second at a hundredth of its speed.
+        for (var i = 0; i < 110; i++) app.Step(0.1);
         Assert.Empty(app.World.Resource<AudioRuntime>().Status(app.World, app.Assets, app.World.Resource<AudioMixer>()).ActiveVoices);
     }
 }

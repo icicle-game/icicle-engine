@@ -371,7 +371,7 @@ internal sealed class StateTreePlan
             if (ctx.Registry.OffPluginsOf(name) is [var plugin, ..] off)
                 throw new FormatException($"{of}: \"{name}\" is of the Plugin \"{plugin}\", which is not on. {EnginePlugins.HowToTurnOn(off)}");
             var close = RegistryRules.Closest(name, ctx.Registry.GetEntries(ComponentDefinition.Kind).Select(static c => c.Value.Id));
-            throw new FormatException($"{of}: there is no Component \"{name}\"{(close.Count > 0 ? $"; did you mean {string.Join(", ", close)}?" : "")}");
+            throw new FormatException($"{of}: there is no Component \"{name}\"{(ctx.Registry.HowToRegister(name) is { } how ? $". {how}" : close.Count > 0 ? $"; did you mean {string.Join(", ", close)}?" : "")}");
         }
 
         Dictionary<string, object?> Values(ComponentDefinition component, JsonObject json, string at) => ValueCodec.DecodeFields(

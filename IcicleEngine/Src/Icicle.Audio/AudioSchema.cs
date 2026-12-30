@@ -274,16 +274,18 @@ public partial struct AudioFinished
 public partial struct PlaySound
 {
     /// <summary>The sound.</summary>
-    [IcicleField(AssetKind = AudioAssets.AssetKindId)]
+    [IcicleField(AssetKind = AudioAssets.AssetKindId, Required = true)]
     public AssetHandle Clip;
 
     /// <summary>The bus of the mixer it goes through.</summary>
     public AudioBus Bus = AudioBus.Sfx;
 
     /// <summary>How loud: 1 is as recorded.</summary>
+    [IcicleField(Min = 0)]
     public float Gain = 1f;
 
     /// <summary>How fast and how high: 2 is an octave up.</summary>
+    [IcicleField(Min = 0.01, Max = 16)]
     public float Pitch = 1f;
 
     public PlaySound(AssetHandle clip) => Clip = clip;

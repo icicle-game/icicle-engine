@@ -50,13 +50,13 @@ public sealed class IcicleFieldAttribute : Attribute
     /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c> or <c>°</c>.</summary>
     public string? Unit { get; set; }
     /// <summary>
-    /// The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field is
-    /// not checked.
+    /// The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of
+    /// a Component or Resource is not checked, one that sends a Message is.
     /// </summary>
     public double Min { get; set; } = double.NaN;
     /// <summary>
-    /// The greatest value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field
-    /// is not checked.
+    /// The greatest value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of
+    /// a Component or Resource is not checked, one that sends a Message is.
     /// </summary>
     public double Max { get; set; } = double.NaN;
 
@@ -74,6 +74,9 @@ public sealed class IcicleFieldAttribute : Attribute
 
     /// <summary>The kind of Asset an <see cref="AssetHandle"/> names. On a fixed string: an Asset that is only loaded when someone asks for it.</summary>
     public string? AssetKind { get; set; }
+
+    /// <summary>Whether a Message that names no Asset here is refused where it is sent.</summary>
+    public bool Required { get; set; }
 
     /// <summary>Whether Animation Clips may drive it.</summary>
     public bool Animatable { get; set; }

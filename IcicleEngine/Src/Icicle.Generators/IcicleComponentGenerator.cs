@@ -29,6 +29,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
 
     private static readonly DiagnosticDescriptor WrongShape = Error("ICICLE008", "Not a plain struct", "'{0}' {1}");
 
+    private static readonly DiagnosticDescriptor WrongOption = Error("ICICLE009", "Option does not fit", "'{0}' {1}");
+
     private static DiagnosticDescriptor Error(string id, string title, string message) =>
         new(id, title, message, "Icicle.Generators", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
@@ -153,6 +155,11 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             return new Output(hint, "", problems.ToImmutable());
         }
 
+        foreach (var required in found.Attributes[0].NamedArguments.Where(static a => a.Key == "Requires" && !a.Value.IsNull).SelectMany(static a => a.Value.Values).Select(static v => v.Value as ITypeSymbol))
+        {
+            if (required is null || !IsComponent(required)) Report(WrongOption, symbol, symbol.Name, $"requires '{required?.ToDisplayString() ?? "null"}', which is no Component");
+        }
+
         List<Field> fields = [];
         var own = symbol.InstanceConstructors.Where(static c => !c.IsImplicitlyDeclared).Select(static c => c.DeclaringSyntaxReferences[0].GetSyntax()).OfType<ConstructorDeclarationSyntax>().ToArray();
         var ownDefaults = own.Any(static c => c.ParameterList.Parameters.Count == 0);
@@ -219,6 +226,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             field.Offset = at / 4;
             Describe(field, declared, shape.Size);
             fields.Add(field);
+            if (ProblemOf(field, declared, shape.Size, entry, found.SemanticModel.Compilation) is { } unfit) Report(WrongOption, declared, declared.Name, $"of '{symbol.Name}' {unfit}");
             // A zeroed Entity is the first one of a World. The constructor written here sets None, those of the author do not.
             if (field.Kind == Kind.Entity && declared.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is VariableDeclaratorSyntax { Initializer: null }) &&
                 own.FirstOrDefault(c => !c.Initializer.IsKind(SyntaxKind.ThisConstructorInitializer) && !c.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name => name.Identifier.ValueText == declared.Name)) is { } leaves)
@@ -248,6 +256,34 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             ? "has parameters after its name: declare each field, and a constructor inside when you want one"
             : null;
     }
+
+    private static bool IsComponent(ITypeSymbol type) =>
+        type.GetAttributes().Any(static a => a.AttributeClass?.ToDisplayString() == "Icicle.Core.IcicleComponentAttribute") ||
+        type.AllInterfaces.Any(static i => i.Name == "IComponent" && i.ContainingNamespace.ToDisplayString() == "Icicle.Core");
+
+    /// <summary>What the schema would refuse about an option or the initial text of the field; null when all of it fits.</summary>
+    private static string? ProblemOf(Field field, IFieldSymbol declared, int size, Entry entry, Compilation compilation)
+    {
+        var given = Options(declared);
+        bool Is(string key) => given.TryGetValue(key, out var value) && value.Value is true;
+        var parts = field.Length > 0 && field.Kind == Kind.Float ? field.Length : field.Length > 0 ? 0 : field.Kind switch { Kind.Vector3 => 3, Kind.Vector4 or Kind.Quaternion => 4, _ => 0 };
+        if (Is("Color") && parts is not (3 or 4)) return "is no Vector3 or Vector4, so it cannot be a color";
+        if (Is("Rotation") && (parts != 4 || field.Length > 0)) return "is no Quaternion, so it cannot be a rotation";
+        if (Is("Required") && (entry != Entry.Message || field.Kind != Kind.AssetHandle || field.Length > 0)) return "is Required, which only the Asset of a Message can be";
+        if (given.TryGetValue("Slider", out var slider) && slider is { Kind: TypedConstantKind.Array, IsNull: false, Values.Length: not (2 or 3) })
+            return $"has a Slider of {slider.Values.Length} numbers, which takes the least, the greatest and, when it has one, the step";
+        if (field.Kind != Kind.Text) return null;
+        foreach (var text in declared.DeclaringSyntaxReferences.Select(static r => r.GetSyntax()).OfType<VariableDeclaratorSyntax>().Where(static v => v.Initializer is not null))
+        {
+            if (compilation.GetSemanticModel(text.SyntaxTree).GetConstantValue(text.Initializer!.Value).Value is string initial && Encoding.UTF8.GetByteCount(initial) is var bytes && bytes > size)
+                return $"has a text of {bytes} bytes, which is longer than its {size}";
+        }
+        return null;
+    }
+
+    private static Dictionary<string, TypedConstant> Options(IFieldSymbol declared) =>
+        declared.GetAttributes().Where(static a => a.AttributeClass?.ToDisplayString() == FieldAttribute)
+            .SelectMany(static a => a.NamedArguments).ToDictionary(static p => p.Key, static p => p.Value);
 
     private static string Escaped(string name) => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
@@ -294,8 +330,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
     private static void Describe(Field field, IFieldSymbol declared, int size)
     {
         field.Name = CamelCase(declared.Name);
-        var given = declared.GetAttributes().Where(static a => a.AttributeClass?.ToDisplayString() == FieldAttribute)
-            .SelectMany(static a => a.NamedArguments).ToDictionary(static p => p.Key, static p => p.Value);
+        var given = Options(declared);
         T? Of<T>(string key) where T : class => given.TryGetValue(key, out var value) && value.Kind != TypedConstantKind.Array ? value.Value as T : null;
         bool Is(string key) => given.TryGetValue(key, out var value) && value.Value is true;
         string? Number(string key) => given.TryGetValue(key, out var value) && value.Value is double number && !double.IsNaN(number) ? Literal(number) : null;
@@ -312,7 +347,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             Kind.Bool => field.AsNumber ? "U32" : "Bool",
             Kind.Enum => $"EnumOf(__icicleNames_{field.Index})",
             Kind.Entity => "EntityRef",
-            Kind.AssetHandle => $"AssetRef({Literal(kind is { Length: > 0 } ? kind : "icicle.asset")})",
+            Kind.AssetHandle => $"AssetRef({Literal(kind is { Length: > 0 } ? kind : "icicle.asset")}{(Is("Required") ? ", required: true" : "")})",
             Kind.Vector2 => "Vec2f",
             Kind.Vector3 => "Vec3f",
             Kind.Vector4 or Kind.Quaternion => "Vec4f",
@@ -374,7 +409,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
     {
         Kind.Bool when field.AsNumber => $"({value} ? 1u : 0u)",
         Kind.Byte or Kind.Flags => $"unchecked((uint){value})",
-        Kind.Enum => $"__icicleNames_{field.Index}[(int){value}]",
+        Kind.Enum => $"{Core}FieldSchema.EnumName(__icicleNames_{field.Index}, unchecked((uint){value}))",
         Kind.AssetHandle => value + ".Value",
         Kind.Text => value + ".ToString()",
         Kind.Vector2 or Kind.Vector3 or Kind.Vector4 or Kind.Quaternion or Kind.Matrix4x4 => $"new float[] {{ {string.Join(", ", Parts(field.Kind).Select(p => $"{value}.{p}"))} }}",
@@ -423,8 +458,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         text.Append("    private static class __Icicle\n    {\n");
         if (defaults) text.Append($"    private static readonly {type} __icicleDefaults = new {type}();\n");
         foreach (var field in fields.Where(static f => f.Kind == Kind.Enum))
-            text.Append($"    private static readonly string[] __icicleNames_{field.Index} = [{string.Join(", ", field.Names.Select(Literal))}];\n");
-        text.Append($"    private static readonly {Core}ComponentSchema __icicleSchema = {(fields.Count == 0 ? Core + "ComponentSchema.Empty" : $"{Core}ComponentSchema.Create(\n        {string.Join(",\n        ", fields.Select(static f => $"({Literal(f.Name)}, {f.Schema})"))})")}{description};\n");
+            text.Append($"    public static readonly string[] __icicleNames_{field.Index} = [{string.Join(", ", field.Names.Select(Literal))}];\n");
+        text.Append($"    private static readonly {Core}ComponentSchema __icicleSchema = {(fields.Count == 0 ? Core + "ComponentSchema.Empty" : $"{Core}ComponentSchema.Of({Literal(id)}, static (ref string? at) =>\n        [\n        {string.Join(",\n        ", fields.Select(static f => $"(at = {Literal(f.Name)}, {f.Schema})"))}])")}{description};\n");
         foreach (var field in fields.Where(static f => f.HasDefault))
         {
             var mask = $"__icicleSchema.Fields[{field.Index}].Field.Mask!";
@@ -441,6 +476,12 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         text.Append($"\n{inline}    public static {type} ReadRow(global::System.ReadOnlySpan<uint> words, int baseWord)\n    {{\n        {type} value = default;\n");
         foreach (var field in fields) text.Append(Read(field));
         text.Append($"        return value;\n    }}\n\n{inline}    public static void WriteRow(global::System.Span<uint> words, int baseWord, in {type} value)\n    {{\n");
+        // Before anything is written, so that a refused value leaves the row as it was.
+        foreach (var field in fields.Where(static f => f.Kind == Kind.Enum))
+        {
+            var (at, indent) = field.Length > 0 ? ($"value.{field.Member}[i]", $"        for (var i = 0; i < {field.Length}; i++)\n    ") : ($"value.{field.Member}", "");
+            text.Append($"{indent}        if (unchecked((uint){at}) >= {field.Names.Length}u) throw {Core}FieldSchema.Unnamed({Literal(id)}, {Literal(field.Name)}, __Icicle.__icicleNames_{field.Index}, (long){at});\n");
+        }
         foreach (var field in fields) text.Append(Write(field));
         text.Append("    }\n}\n");
         foreach (var _ in outer) text.Append("}\n");

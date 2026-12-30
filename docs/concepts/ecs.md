@@ -63,6 +63,34 @@ static readonly SystemDefinition Fall = SystemDefinition.Define(
 
 引擎的一部分插件是可选的，由 `project.icicle` 决定，见[可选插件](plugins.md)。
 
+## 哪里错，就在哪里报错
+
+引擎不猜，也不带着错误的值往下走。
+
+- **字段说明自己接受什么。** 场景、检查器和命令行都按 `Min` 和 `Max` 检查，消息在发出时检查，默认值也必须合适。系统改组件时不检查，需要的话自己用 `Math.Clamp`。
+- **`Mut<A>` 只在循环里有效**，存到外面编译不过。以后还要改同一个实体，记住 `Entity`，再用 `TryGet` 去取。它返回 false 时，不要用取出来的值。
+- **`Commands.Spawn` 给的 `Entity` 只在这个系统这一次运行里能用。** 以后用 `Query` 去找。
+- **`parallel: true` 是一句保证。** 系统用了只能由一个线程碰的东西，游戏就不启动，并说明是哪个参数。
+
+```csharp
+/// <summary>有人敲门时发出。</summary>
+[IcicleMessage("mygame.Knock")]
+public partial struct Knock
+{
+    /// <summary>听到的声音。没有声音的 Knock 发不出去。</summary>
+    [IcicleField(AssetKind = "icicle.audio", Required = true)]
+    public AssetHandle Sound;
+
+    /// <summary>多用力，1 是平常敲门。</summary>
+    [IcicleField(Min = 0, Max = 3)]
+    public float Force = 1f;
+
+    public Knock(AssetHandle sound) => Sound = sound;
+}
+```
+
+`knocks.Write(new Knock(sound) { Force = 5f })` 会在发出它的系统里报错，说 5 超过了 `force` 的上限 3，而不是等到收消息的那一边才出问题。
+
 ## 场景和素材
 
 **场景**（`.scene`）是一份实体和组件的清单，是文本文件，可以在编辑器里改，也可以手改。**素材**（Asset）是图片、模型、声音、材质这些文件。它们用 10 个字符的编号互相引用，所以改名和移动不会断开引用；编号写在文件里，或者旁边的 `.import`、`.uid` 文件里，要一起移动。

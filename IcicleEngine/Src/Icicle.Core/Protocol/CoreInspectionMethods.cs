@@ -815,7 +815,7 @@ public static class CoreInspectionMethods
             var w = ctx.App.World;
             var msg = ResolveMessage(w, p.String("message"), "message");
             var list = p.Json("values")!.AsArray();
-            var decoded = new List<Dictionary<string, object?>>(list.Count);
+            var decoded = new List<uint[]>(list.Count);
             try
             {
                 var lazyCanonical = AssetStore.Of(w) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
@@ -828,14 +828,15 @@ public static class CoreInspectionMethods
                         (raw, at) => raw is null ? Entity.None : ValueCodec.ResolveEntity(w, raw, at),
                         (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(w, aNode, at, kind, allowInline: false),
                         lazyCanonical);
-                    decoded.Add(d);
+                    try { decoded.Add(msg.WordsOf(d)); }
+                    catch (ArgumentException ex) { throw IcicleError.InvalidParams($"values[{i}]", $"cannot be used: {ex.Message.TrimEnd('.')}"); }
                 }
             }
             catch (SceneError ex)
             {
                 throw ex.ToInvalidParams();
             }
-            foreach (var d in decoded) w.Messages.Write(msg, d);
+            foreach (var words in decoded) w.Messages.WriteWords(msg, words);
             return new JsonObject { ["written"] = decoded.Count };
         });
 

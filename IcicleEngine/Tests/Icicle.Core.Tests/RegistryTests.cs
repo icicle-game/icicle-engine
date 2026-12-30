@@ -37,6 +37,7 @@ public sealed class RegistryTests
         var ex = Assert.Throws<AppBuildError>(() => builder.Build());
         Assert.Single(ex.Issues);
         Assert.Equal("registry/two-engines", ex.Issues[0].Code);
+        Assert.Equal(ex.Issues[0].Message, ex.Message);
     }
 
     [Fact]

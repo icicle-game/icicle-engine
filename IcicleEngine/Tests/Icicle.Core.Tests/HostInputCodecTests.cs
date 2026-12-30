@@ -116,4 +116,15 @@ public sealed class HostInputCodecTests
         var error = Assert.Throws<IcicleError>(() => Read(json));
         Assert.Equal((IcicleErrorCodes.InvalidParams, $"events[0].{field}"), (error.Code, error.Path));
     }
+
+    [Theory]
+    [InlineData("""{"kind":"key","code":"KeyA","ctrlKey":true}""", "ctrlKey", "is not a field of a key event, which has kind, window, phase, down, code, key, repeat, modifiers")]
+    [InlineData("""{"kind":"wheel","x":1,"y":2,"deltaY":120}""", "deltaY", "is not a field of a wheel event, which has kind, window, x, y, dx, dy, modifiers")]
+    [InlineData("""{"kind":"text","text":"a","phase":"down"}""", "phase", "is not a field of a text event, which has kind, window, text")]
+    public void AFieldThatNoSuchEventHasIsRefusedWithTheOnesItHas(string json, string field, string why)
+    {
+        var error = Assert.Throws<IcicleError>(() => Read(json));
+        Assert.Equal((IcicleErrorCodes.InvalidParams, $"events[0].{field}"), (error.Code, error.Path));
+        Assert.Contains(why, error.Message);
+    }
 }

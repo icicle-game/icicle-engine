@@ -188,4 +188,25 @@ public sealed class EnginePluginsTests : IDisposable
 
         Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("--without", "icicle.nav", "icicle.NavAgent", "The Plugin \"icicle.nav\" registers it, but --without leaves that out.")]
+    [InlineData("--config", """icicle.audio={"voices":8}""", null, "[plugins.\"icicle.audio\"]")]
+    public async Task AFlagThatNamesAPluginSaysWhatWasWrongWithIt(string flag, string value, string? used, string hint)
+    {
+        TurnOn("icicle.nav");
+        File.WriteAllText(Path.Combine(_root, "Src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game", register:
+                    [SystemDefinition.Define("game.walk", on: CoreSchedules.Update, run: static (Query<Icicle.Physics.Nav.NavAgent> agents) => { })]);
+            }
+            """);
+        var stdout = new StringWriter();
+        await CliApp.RunAsync(["run", _root, "--frames", "1", flag, value], new CliIo(stdout, TextWriter.Null, TextReader.Null));
+        var message = Assert.Single(JsonNode.Parse(stdout.ToString())!["errors"]!.AsArray())!.ToJsonString();
+        if (used is not null) Assert.Contains(used, message, StringComparison.Ordinal);
+        Assert.Contains(System.Text.Encodings.Web.JavaScriptEncoder.Default.Encode(hint), message, StringComparison.Ordinal);
+    }
 }
