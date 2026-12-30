@@ -31,7 +31,7 @@ Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动
 | **WebGPU** | `libwgpu_native`（通过 `[LibraryImport]` 直连 `wgpu-native` C ABI） | 浏览器 `navigator.gpu`，经由 `icicle-browser.js`（`[JSImport]`）桥接 |
 | **窗口 / 音频 / 超分 SDK** | `libicicle_desktop`（GLFW 3.4 + miniaudio 0.11.26 及内置 stb_vorbis 1.22 Ogg Vorbis 解码器 + Vulkan 超分探测） | DOM / Web Audio API / WGSL TSR & FSR |
 | **文本塑形与光栅化** | `libicicle_text`（FreeType 2.15.0 + HarfBuzz 15.1.0，`itx_*` 导出） | 按需加载 `IcicleEngine/Native/Wasm/icicle-text.wasm`（`14` 个 `itx_*` 导出） |
-| **刚体与角色物理** | 按需加载 `libicicle_jolt`（`JoltPhysics v5.7.0`，MIT，`CROSS_PLATFORM_DETERMINISTIC`，`35` 个 `ij_*` 导出） | 按需加载 `IcicleEngine/Native/Wasm/icicle-jolt.wasm`（SIMD128，`~135 KiB` `.br`，与原生逐位一致） |
+| **刚体与角色物理** | 按需加载 `libicicle_jolt`（`JoltPhysics v5.7.0`，MIT，`CROSS_PLATFORM_DETERMINISTIC`，`35` 个 `ij_*` 导出） | 按需加载 `IcicleEngine/Native/Wasm/icicle-jolt.wasm`（SIMD128，`~140 KiB` `.br`，与原生逐位一致） |
 
 其余全部模块——ECS、TOML 1.0、WESL 着色器链接器、Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR、2.5D NavMesh + SSFA、PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM 导入器、GPU UI、编辑器、IO、CLI 与 MCP——均为 **100% 纯 C#** 实现。
 
@@ -86,13 +86,13 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 - **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
-- **功能陈列馆（`feature-gallery`）**：八个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载和世界中的 UI。
+- **功能陈列馆（`feature-gallery`）**：九个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载、世界中的 UI 和布娃娃。
 - **性能测试（`benchmark`）**：六种负载、四个档位。左右键换负载，上下键换档位。
 - **人群、物理积木、天体仪、群游**（`crowd`、`physics-pile`、`orrery`、`swarm`）：成千上万的动画角色、刚体、层级实体和精灵。
 
 ### 选择项目的插件
 
-`project.icicle` 列出项目启用的可选插件：动画、音频、脚部 IK、逻辑图、导航、粒子、物理、根运动、状态树、UI 和 VRM 材质。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
+`project.icicle` 列出项目启用的可选插件：动画、音频、脚部 IK、逻辑图、导航、粒子、物理、布娃娃、根运动、状态树、UI 和 VRM 材质。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
 
 ```toml
 [plugins."icicle.animation"]

@@ -467,6 +467,22 @@ _Avoid_: Sync, Sync key, Render state cache
 Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
 _Avoid_: Game window, Game panel, Play view
 
+**Past Step**:
+暂停的 Play App 从 Step History 里重新显示的一步。画面、层级和 Inspector 都是那一步的值，这时不能修改；粒子、声音、全局光照和游戏界面仍是现在的样子。
+_Avoid_: Replay（那是用录制重新运行）, Undo（撤销改的是文档）, Frame
+
+**Step History**:
+Play App 最近若干步之后的 World，由 Editor 保存，最多 256 MB。派生自运行过程，不进 World Hash；发布的游戏没有它。
+_Avoid_: Snapshot list, Undo history
+
+**World Image**:
+World 在一步之后的状态。没有变化的部分与上一步的共用，World 可以换上它显示，再逐位换回来。
+_Avoid_: Snapshot（回滚用的快照由游戏提供）, Save, Copy
+
+**Continuing**:
+从头重新运行游戏直到一个 Past Step，再由新的 App 从那里往下走。途中核对 World Hash，不同就停下并保留原来的 App。
+_Avoid_: Rewind（单说“倒带”只指查看）, Rollback, Load
+
 **Asset Browser**:
 Editor 中按目录浏览 Project 的资产与代码的 Panel；在其中选中的 Asset 由 Inspector 检视。
 _Avoid_: Content Browser, Project panel, Asset panel
@@ -966,6 +982,18 @@ _Avoid_: Scene query, Raycast（只是其中一种）, Trace
 **Physics Interpolation**:
 在前后两次 Physics Step 的位姿之间、按 fixed update 剩余时间插出的显示用位姿；只改 GlobalTransform，不改 Transform，不影响 World Hash。
 _Avoid_: Smoothing, Extrapolation, Render transform
+
+**Ragdoll**:
+由物理带动关节的人物，是放在 Animation Player 上的 Component。打开 `limp` 时瘫软，关闭后从躺着的姿态过渡回动画。
+_Avoid_: Physical animation, Active ragdoll（带动力、会自己站稳的那种，引擎没有）
+
+**Ragdoll Part**:
+一个 Joint 在人物瘫软时的胶囊体、质量和转动限制，挂在上方最近的另一个 Ragdoll Part 上。
+_Avoid_: Bone collider, Limb body
+
+**Limp**:
+人物的姿态由物理决定、而不是由动画决定的状态。
+_Avoid_: Dead, Knocked out（那是游戏的说法）
 
 ### 资产
 

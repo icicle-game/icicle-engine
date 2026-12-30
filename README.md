@@ -31,7 +31,7 @@ All other CPU algorithms live in memory-safe, pure managed `.NET 11` C# with **z
 | **WebGPU** | `libwgpu_native` (direct `wgpu-native` C ABI via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
 | **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 with its bundled stb_vorbis 1.22 Ogg Vorbis decoder + Vulkan upscaler probe) | DOM / Web Audio API / WGSL TSR & FSR |
 | **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, `itx_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-text.wasm` (`14` `itx_*` exports) |
-| **Rigid-Body & Character Physics** | On-demand `libicicle_jolt` (`JoltPhysics v5.7.0`, MIT, `CROSS_PLATFORM_DETERMINISTIC`, `35` `ij_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-jolt.wasm` (SIMD128, `~135 KiB` `.br`, bit-exact with Native) |
+| **Rigid-Body & Character Physics** | On-demand `libicicle_jolt` (`JoltPhysics v5.7.0`, MIT, `CROSS_PLATFORM_DETERMINISTIC`, `35` `ij_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-jolt.wasm` (SIMD128, `~140 KiB` `.br`, bit-exact with Native) |
 
 Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR, 2.5D NavMesh + SSFA, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM importers, GPU UI, Editor, CLI, and MCP — is **100% pure C#**.
 
@@ -93,7 +93,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 
 ### Choose the Plugins of a Project
 
-`project.icicle` lists the optional Plugins of a Project: animation, audio, foot IK, logic graphs, navigation, particles, physics, Root Motion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
+`project.icicle` lists the optional Plugins of a Project: animation, audio, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
 
 ```toml
 [plugins."icicle.animation"]

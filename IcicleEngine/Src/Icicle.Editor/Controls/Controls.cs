@@ -52,6 +52,20 @@ public sealed record ToggleSpec(
     bool Disabled = false,
     UiTooltip? Tooltip = null);
 
+/// <param name="Hint">What it is for, in one line under the title.</param>
+/// <param name="Strong">Whether the title stands out, as that of a value that was changed does.</param>
+public sealed record CardRowSpec(
+    string Key,
+    string Title,
+    string? Hint = null,
+    IconName? Icon = null,
+    UiColor? IconColor = null,
+    bool Strong = false,
+    bool Disabled = false,
+    bool TitleVerbatim = false,
+    bool HintVerbatim = false,
+    UiTooltip? Tooltip = null);
+
 public sealed record SegmentedOption(string Value, string Label, IconName? Icon = null, UiTooltip? Tooltip = null);
 
 public sealed record SegmentedSpec(
@@ -325,6 +339,69 @@ public static class EditorControls
                         Background = knob,
                     },
                 },
+            ],
+        };
+    }
+
+    /// <summary>Rows in one frame, with a line between them.</summary>
+    public static UiNode Card(DesignTokens tokens, string key, IReadOnlyList<UiNode> rows)
+    {
+        ArgumentNullException.ThrowIfNull(tokens);
+        ArgumentNullException.ThrowIfNull(rows);
+        var line = new UiBorder(new Sides(tokens.Stroke.Hairline, 0.0, 0.0, 0.0), tokens.Color.Border.Subtle);
+        return new UiNode
+        {
+            Key = key,
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Column,
+                FlexShrink = 0.0,
+                Radius = tokens.Radius.Md,
+                Border = new UiBorder(tokens.Stroke.Hairline, tokens.Color.Border.Subtle),
+                Overflow = OverflowMode.Clip,
+            },
+            Children = [.. rows.Select((row, at) => at == 0 ? row : row with { Style = (row.Style ?? new UiStyle()) with { Border = line } })],
+        };
+    }
+
+    /// <summary>One row of a <see cref="Card"/>: what it is about on the left, and <paramref name="right"/>, which shows or changes it, at the right edge.</summary>
+    public static UiNode CardRow(DesignTokens tokens, CardRowSpec spec, params IReadOnlyList<UiNode> right)
+    {
+        ArgumentNullException.ThrowIfNull(tokens);
+        ArgumentNullException.ThrowIfNull(spec);
+        UiNode Line(string key, TypeToken type, string text, UiColor color, bool verbatim) => new()
+        {
+            Key = key,
+            Text = new UiText(text, TextStyleOf(type), Verbatim: verbatim, MaxLines: 1),
+            Style = new UiStyle { MinWidth = 0.0, Color = spec.Disabled ? tokens.Color.Text.Disabled : color },
+        };
+        return new UiNode
+        {
+            Key = spec.Key,
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                Gap = tokens.Space[3],
+                Height = spec.Hint is null ? 40.0 : 52.0,
+                FlexShrink = 0.0,
+                Padding = Edges.Symmetric(0.0, tokens.Space[4]),
+            },
+            Children =
+            [
+                .. spec.Icon is { } icon ? (UiNode[])[IconNode("icon", icon, tokens.Size.Icon, new UiStyle { Color = spec.IconColor })] : [],
+                new UiNode
+                {
+                    Key = "label",
+                    Tooltip = spec.Tooltip,
+                    Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = 2.0, FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0 },
+                    Children =
+                    [
+                        Line("text", spec.Strong ? tokens.Type.BodyStrong : tokens.Type.Body, spec.Title, tokens.Color.Text.Primary, spec.TitleVerbatim),
+                        .. spec.Hint is { } hint ? (UiNode[])[Line("hint", tokens.Type.Caption, hint, tokens.Color.Text.Secondary, spec.HintVerbatim)] : [],
+                    ],
+                },
+                .. right,
             ],
         };
     }

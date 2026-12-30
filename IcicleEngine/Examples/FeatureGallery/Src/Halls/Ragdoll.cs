@@ -74,7 +74,9 @@ public static class RagdollHall
                     case FallerAct.Stands when input.JustPressed("push"):
                         // Down the stairs first, then on its back, and so on.
                         var push = faller.Falls++ % 2 == 0 ? new Vector3(0.3f, 0.6f, -3f) : new Vector3(0.2f, 0.4f, 2.2f);
+                        #region fall
                         ragdoll.Value = ragdoll.Value with { Limp = true, Velocity = push };
+                        #endregion
                         act = FallerAct.Lies;
                         break;
 
@@ -84,6 +86,7 @@ public static class RagdollHall
                             if (velocity.Linear.Length() > 0.1f) faller.Since = 0f;
                         }
                         if (faller.Since < 1.2f) break;
+                        #region get up
                         var lies = RagdollPose.Root(world, faller.Figure);
                         var turned = Quaternion.CreateFromAxisAngle(Vector3.UnitY, lies.Yaw);
                         // Both clips end above the feet, which is not where the hips lie.
@@ -92,6 +95,7 @@ public static class RagdollHall
                         at.Value = at.Value with { Translation = ground + new Vector3(0f, Middle, 0f), Rotation = turned };
                         ragdoll.Value = ragdoll.Value with { Limp = false };
                         graph.Value = graph.Value.WithParam(lies.FaceUp ? OnBackParam : OnBellyParam, 1f);
+                        #endregion
                         act = FallerAct.Rises;
                         break;
 

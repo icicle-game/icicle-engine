@@ -77,7 +77,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             JsonSchemaValidator.ObjectSchema(options.ToDictionary(static o => o.Name, static o => o.Schema));
 
         var physics = Options(
-            ("maxBodies", JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240).WithDescription("How many bodies there can be at once.")),
+            ("maxBodies", JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240).WithDescription("How many bodies there can be at once. Bodies beyond it are not simulated.")),
             ("workerThreads", new() { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema()), ["default"] = 0 }),
             ("interpolate", JsonSchemaValidator.BoolSchema().WithDefault(true)));
         return new JsonObject
@@ -308,8 +308,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             return _content[plugin]?.ToJsonString() ?? "no table";
         }
 
-        Assert.Equal("How many bodies there can be at once.", Find(Field("icicle.physics.jolt", "maxBodies"), "label")!.Tooltip!.Description);
-        await PressAsync(Find(Field("icicle.physics.jolt", "interpolate"), "check"));
+        await PressAsync(Find(Field("icicle.physics.jolt", "interpolate"), "switch"));
         Assert.Equal("""{"icicle.physics.jolt":{"interpolate":false},"icicle.nav":{},"acme.weather":{}}""", Content);
         await PressAsync(Find(Field("icicle.physics.jolt", "interpolate"), "reset"));
         Assert.Equal("""{"icicle.physics.jolt":{},"icicle.nav":{},"acme.weather":{}}""", Content);
@@ -340,6 +339,28 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         // What the Game's code sets is not for the file to set.
         Press(Find(Tabs, "icicle.nav"));
         Assert.Equal(["Navigation", "Finds ways around obstacles and walks Nav Agents along them.", "Set by the Game's code. Remove them there to set them here."], Texts(Page));
+    }
+
+    [Fact]
+    public async Task AnOptionSaysWhatItIsForUnderItsNameAndHasItsFieldAtTheRightEdge()
+    {
+        await OpenAsync("icicle.physics.jolt", "acme.weather");
+        await PressAsync(Find(Tabs, "icicle.physics.jolt"));
+        // One sentence has room in the row, and its tooltip has all of it.
+        var label = Find(Find(Page, "icicle.physics.jolt.maxBodies"), "label")!;
+        Assert.Equal(["Max Bodies", "How many bodies there can be at once."], Texts(label));
+        Assert.Equal("How many bodies there can be at once. Bodies beyond it are not simulated.", label.Tooltip!.Description);
+
+        _rig.Show(("settings", new Drawn(this)));
+        await _rig.SettleAsync();
+        LaidOutUiNode At(string key) => _rig.Tree.FindKey(key) ?? throw new InvalidOperationException($"Nothing \"{key}\" is drawn.");
+        var card = At("options");
+        var rows = new[] { "maxBodies", "workerThreads", "interpolate" }.Select(option => At($"icicle.physics.jolt.{option}")).ToArray();
+        var fields = rows.Select(row => _rig.Tree.PaintList.Single(part => part.Node.Key == "control" && part.Parent?.Id == row.Id)).ToArray();
+        Assert.Single(rows.Select(static row => row.Height).Distinct());
+        Assert.All(fields, field => Assert.Equal(card.X + card.Width - 17.0, field.X + field.Width, 1.0));
+        // A number does not stretch over the page.
+        Assert.InRange(fields[0].Width, 80.0, 160.0);
     }
 
     [Fact]

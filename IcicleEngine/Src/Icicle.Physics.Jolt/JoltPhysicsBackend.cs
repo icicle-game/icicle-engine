@@ -52,14 +52,14 @@ public static class JoltPhysicsPlugin
         requires: [PhysicsPlugin.Instance],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
+            ["substeps"] = Count("Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work.", 1),
+            ["velocityIterations"] = Count("How often one Step works out the speeds of touching and joined bodies. More makes stacks and joints firmer, and a Step slower.", 8),
+            ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true).WithDescription("Draws bodies between their last two Steps, so that they move smoothly at every frame rate."),
+            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0, ["description"] = "How many more threads a Step uses. auto takes as many as the CPU has to spare." },
             // The most that Jolt can count; IcicleJolt.cpp has the same numbers.
             ["maxBodies"] = Count("How many bodies there can be at once. Bodies beyond it are not simulated.", 10240, 8_388_608),
             ["maxBodyPairs"] = Count("How many pairs of bodies close to each other one Step can look at. Pairs beyond it pass through each other.", 65536, 107_374_182),
             ["maxContactConstraints"] = Count("How many touching pairs of bodies one Step can keep apart. Pairs beyond it pass through each other.", 10240, 8_521_760),
-            ["workerThreads"] = new JsonObject { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema(0, int.MaxValue)), ["default"] = 0, ["description"] = "How many more threads a Step uses. auto takes as many as the CPU has to spare." },
-            ["velocityIterations"] = Count("How often one Step works out the speeds of touching and joined bodies. More makes stacks and joints firmer, and slower to simulate.", 8),
-            ["substeps"] = Count("Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work.", 1),
-            ["interpolate"] = JsonSchemaValidator.BoolSchema().WithDefault(true).WithDescription("Draws bodies between their last two Steps, so that they move smoothly at every frame rate."),
         }),
         registerFactory: static cfg =>
         {

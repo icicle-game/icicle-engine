@@ -14,8 +14,10 @@ The guides and concepts are written in Chinese for now. The tutorial and the ref
 | --- | --- |
 | [State Trees](guides/state-trees.md) | Decide what a character does next |
 | [Root Motion](guides/root-motion.md) | Let a clip carry its character along |
+| [Ragdolls](guides/ragdolls.md) | Let a figure fall limp and get up again |
 | [Building blocks](guides/building-blocks.md) | Tile maps, sprite frames, a camera that follows, languages, rollback |
 | [Dev Console](guides/dev-console.md) | Change settings of the running game |
+| [Rewind](guides/rewind.md) | Go back to a past Step in the Editor, and play on from there |
 | [Record and check](guides/record-and-check.md) | Record a play session, play it back, write a check |
 | [Publishing](guides/publish.md) | Desktop and Web, patches, ECS threads |
 | [Android and iOS](guides/mobile.md) | Export and build the native projects |

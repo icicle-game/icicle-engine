@@ -669,6 +669,8 @@
     "viewportHint": "下次启动时保留，吸附除外。",
     "cameraSpeed": "相机速度",
     "viewMode": "视图模式",
+    "interface": "界面",
+    "camera": "相机",
     "snapping": "吸附",
     "play": "运行",
     "snapStep": "吸附步长",
@@ -752,6 +754,21 @@
     "icicle.rootMotion": "让动画带着角色走，双脚不打滑。",
     "icicle.ragdoll": "让人物瘫倒在地，再自己站起来。",
     "icicle.ui": "绘制游戏的菜单和 HUD，并把输入交给它们。"
+  },
+  "optionHints": {
+    "icicle.app.seed": "种子相同，每次运行得到的随机数就相同。",
+    "icicle.app.fixedStep": "两次固定更新相隔的时间，与帧率无关。设为 0 会关闭固定更新。",
+    "icicle.app.maxFixedSteps": "一帧里最多运行几次固定更新。帧再长，游戏就跳过这段时间，不再追赶。",
+    "icicle.render.width": "没有窗口时画面的宽度。有窗口时以窗口大小为准。",
+    "icicle.render.height": "没有窗口时画面的高度。有窗口时以窗口大小为准。",
+    "icicle.physics.jolt.maxBodies": "同时最多有多少个刚体。超出的刚体不参与模拟。",
+    "icicle.physics.jolt.maxBodyPairs": "每一步最多检查多少对靠近的刚体。超出的会互相穿过。",
+    "icicle.physics.jolt.maxContactConstraints": "每一步最多分开多少对接触的刚体。超出的会互相穿过。",
+    "icicle.physics.jolt.workerThreads": "每一步另外使用几个线程。填 auto 会用上 CPU 的空闲线程。",
+    "icicle.physics.jolt.velocityIterations": "每一步反复计算接触和关节速度的次数。越多，堆叠和关节越稳，模拟也越慢。",
+    "icicle.physics.jolt.substeps": "把每一步再分成几小步。越多，高速物体和高塔越稳，计算量也成倍增加。",
+    "icicle.physics.jolt.interpolate": "在最近两步之间平滑地绘制刚体，任何帧率下都看着连贯。",
+    "icicle.particles.budget": "所有粒子最多占用的显存，单位是字节。不填则只受 GPU 限制。"
   },
   "palette": {
     "entry": "{category}：{title}",

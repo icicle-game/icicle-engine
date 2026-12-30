@@ -185,6 +185,7 @@ public sealed record CurveFieldSpec(
     UiTooltip? LabelTooltip = null,
     bool LabelVerbatim = false);
 
+/// <param name="Cards">Whether each field is a row of an <see cref="EditorControls.Card"/>, with the first sentence of what its tooltip says under its name.</param>
 public sealed record FieldsOptions(
     Action Rebuild,
     Func<UiSurface?> Surface,
@@ -192,7 +193,8 @@ public sealed record FieldsOptions(
     Action<string>? Reverted = null,
     bool ResizableLabels = false,
     Func<UiText, double?>? Measure = null,
-    bool PadSides = false);
+    bool PadSides = false,
+    bool Cards = false);
 
 /// <summary>
 /// Full suite of Inspector property field widgets (Bool/Checkbox/Toggle, Int, Float/Number, String/Text,
@@ -214,6 +216,7 @@ public sealed class EditorFields
     private const double LeastField = 96.0;
     private const double StripeWidth = 3.0;
     private const double ColorPopoverWidth = 300.0;
+    private const double CardField = 160.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
 
     private sealed class NumberEditState(string initial)
@@ -607,7 +610,7 @@ public sealed class EditorFields
             disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null));
         return FieldRow(ctx, spec.Key, spec.Label, sw, modified && !disabled,
             spec.HasDefault ? () => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim, cardWidth: null);
     }
 
     public UiNode Dropdown(BuildContext ctx, DropdownFieldSpec spec)
@@ -1440,9 +1443,25 @@ public sealed class EditorFields
         UiNode? labelExtra = null,
         UiTooltip? labelTooltip = null,
         bool labelVerbatim = false,
-        double? controlWidth = null)
+        double? controlWidth = null,
+        double? cardWidth = CardField)
     {
         var t = ctx.Tokens;
+        if (_options.Cards)
+        {
+            var row = new CardRowSpec(key, label, labelTooltip?.Description is { } about ? FirstSentence(about) : null,
+                Strong: modified, Disabled: disabledReason is not null, TitleVerbatim: labelVerbatim, HintVerbatim: labelVerbatim, Tooltip: labelTooltip);
+            return EditorControls.CardRow(t, row,
+            [
+                .. modified && onReset is not null ? (UiNode[])[ResetButton(ctx, onReset)] : [],
+                new UiNode
+                {
+                    Key = "control",
+                    Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexShrink = 0.0, Width = cardWidth },
+                    Children = [control],
+                },
+            ]);
+        }
         var labelKids = new List<UiNode>(2)
         {
             new()
@@ -1461,12 +1480,7 @@ public sealed class EditorFields
         };
         if (labelExtra is not null) labelKids.Add(labelExtra);
 
-        if (modified && onReset is not null)
-        {
-            labelKids.Add(EditorControls.IconButton(t, new IconButtonSpec(
-                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
-                Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset())));
-        }
+        if (modified && onReset is not null) labelKids.Add(ResetButton(ctx, onReset));
 
         var resizable = _options.ResizableLabels;
         if (resizable)
@@ -1523,6 +1537,16 @@ public sealed class EditorFields
                 },
             ],
         };
+    }
+
+    private static UiNode ResetButton(BuildContext ctx, Action onReset) => EditorControls.IconButton(ctx.Tokens, new IconButtonSpec(
+        "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
+        Size: ResetSlot, Glyph: ctx.Tokens.Size.IconXs, OnClick: _ => onReset()));
+
+    private static string FirstSentence(string text)
+    {
+        var (latin, chinese) = (text.IndexOf(". ", StringComparison.Ordinal), text.IndexOf('。'));
+        return latin >= 0 ? text[..(latin + 1)] : chinese >= 0 ? text[..(chinese + 1)] : text;
     }
 
     /// <summary>The line between a label and its field. Dragging it in one row moves it in all of them; a double click puts it back.</summary>

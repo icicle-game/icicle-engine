@@ -49,7 +49,6 @@ public interface ISettingsHost
 public sealed class SettingsModal
 {
     public const double DefaultCameraSpeed = 4.0;
-    private const double LabelWidth = 168.0;
     private const double CardWidth = 168.0;
     private const double CardPreviewHeight = 76.0;
 
@@ -125,7 +124,7 @@ public sealed class SettingsModal
         _fields = new EditorFields(new FieldsOptions(
             Rebuild: () => _host.Rebuild(),
             Surface: () => _host.Surface(),
-            LabelWidth: LabelWidth,
+            Cards: true,
             Reverted: field => _host.Registry.CreateContext(CommandSource.Button, interactive: true)
                 .Status(m => m.Format(I18nKeys.InspectorReverted, ("field", field)))));
     }
@@ -326,39 +325,6 @@ public sealed class SettingsModal
         UiNode Icon(string key, IconName name, UiColor? color = null) =>
             EditorControls.IconNode(key, name, t.Size.Icon, color.HasValue ? new UiStyle { Color = color.Value } : null);
 
-        UiNode Row(string key, string name, UiNode control, string? hint = null)
-        {
-            var labelChildren = hint is null
-                ? new[] { Label("name", t.Type.Body, name, t.Color.Text.Primary) }
-                : new[]
-                {
-                    Label("name", t.Type.Body, name, t.Color.Text.Primary),
-                    Label("hint", t.Type.Caption, hint, t.Color.Text.Tertiary),
-                };
-            return new UiNode
-            {
-                Key = key,
-                Style = new UiStyle
-                {
-                    FlexDirection = FlexDirection.Row,
-                    AlignItems = AlignItems.Center,
-                    JustifyContent = JustifyContent.SpaceBetween,
-                    Gap = t.Space[4],
-                    MinHeight = t.Space[8] + t.Space[1],
-                },
-                Children =
-                [
-                    new UiNode
-                    {
-                        Key = "label",
-                        Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexShrink = 1.0, MinWidth = 0.0 },
-                        Children = labelChildren,
-                    },
-                    control,
-                ],
-            };
-        }
-
         UiNode SecondaryButton(string key, string name, Action press, string? reason = null)
         {
             var disabled = reason is not null;
@@ -393,18 +359,7 @@ public sealed class SettingsModal
             };
         }
 
-        UiNode Section(string key, string title, IReadOnlyList<UiNode> children)
-        {
-            var list = new UiNode[children.Count + 1];
-            list[0] = Label("title", t.Type.Heading, title, t.Color.Text.Primary);
-            for (var i = 0; i < children.Count; i++) list[i + 1] = children[i];
-            return new UiNode
-            {
-                Key = key,
-                Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = t.Space[1] },
-                Children = list,
-            };
-        }
+        UiNode Section(string key, string title, params IReadOnlyList<UiNode> rows) => SettingsFrame.Section(t, key, title, rows);
 
         UiNode CommandChoice(string key, string name, IReadOnlyList<MenuCommand> items)
         {
@@ -452,28 +407,13 @@ public sealed class SettingsModal
             return CommandChoice(key, name, items);
         }
 
-        UiNode Flag(string key, string name, bool on, string command, string arg) =>
+        UiNode Flag(string key, string name, bool on, string command, string arg, string? hint = null) =>
             _fields.Toggle(ctx, new FieldSpec<bool>(
                 Key: key,
                 Label: name,
                 Value: on,
-                OnEdit: e => Run(command, new JsonObject { [arg] = e.Apply(on) })));
-
-        UiNode Hinted(UiNode field, string hint) => new()
-        {
-            Key = $"{field.Key}-hinted",
-            Style = new UiStyle { FlexDirection = FlexDirection.Column },
-            Children =
-            [
-                field,
-                new UiNode
-                {
-                    Key = "hint",
-                    Style = new UiStyle { Padding = new Edges(0.0, t.Size.Pad.Panel, 0.0, t.Size.Pad.Panel + LabelWidth) },
-                    Children = [Label("text", t.Type.Caption, hint, t.Color.Text.Tertiary)],
-                },
-            ],
-        };
+                OnEdit: e => Run(command, new JsonObject { [arg] = e.Apply(on) }),
+                LabelTooltip: hint is null ? null : new UiTooltip(name, Description: hint)));
 
         UiNode BuildPreview(ThemeEntry entry)
         {
@@ -676,48 +616,48 @@ public sealed class SettingsModal
 
             return
             [
-                CommandChoice("language", msg.Get(I18nKeys.SettingsLanguage), _host.Appearance.Languages()),
-                Section("themes", msg.Get(I18nKeys.SettingsTheme), [
-                    new UiNode
-                    {
-                        Key = "cards",
-                        Role = UiRole.RadioGroup,
-                        Name = msg.Get(I18nKeys.SettingsTheme),
-                        Style = new UiStyle
+                new UiNode
+                {
+                    Key = "themes",
+                    Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = t.Space[3], FlexShrink = 0.0 },
+                    Children =
+                    [
+                        Label("title", t.Type.Heading, msg.Get(I18nKeys.SettingsTheme), t.Color.Text.Primary),
+                        new UiNode
                         {
-                            FlexDirection = FlexDirection.Row,
-                            FlexWrap = FlexWrap.Wrap,
-                            Gap = t.Space[3],
-                            Padding = Edges.Symmetric(t.Space[2], 0.0),
+                            Key = "cards",
+                            Role = UiRole.RadioGroup,
+                            Name = msg.Get(I18nKeys.SettingsTheme),
+                            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, Gap = t.Space[3] },
+                            Children = cards,
                         },
-                        Children = cards,
-                    },
-                    new UiNode
-                    {
-                        Key = "theme-actions",
-                        Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[2] },
-                        Children = themeActions,
-                    },
-                ]),
-                Choice(
-                    "density",
-                    msg.Get(I18nKeys.SettingsDensity),
-                    EditorPreferences.Densities,
-                    now.Density,
-                    static (m, d) => m.Get(d == Density.Default ? I18nKeys.SettingsDensityDefault : I18nKeys.SettingsDensityCompact),
-                    "view.density",
-                    static d => new JsonObject { ["density"] = d == Density.Default ? "default" : "compact" }),
-                Choice(
-                    "ui-scale",
-                    msg.Get(I18nKeys.SettingsUiScale),
-                    EditorPreferences.UiScales,
-                    now.UiScale,
-                    static (m, ratio) => m.Format(I18nKeys.ShellUiScale, ("ratio", ratio)),
-                    "view.ui-scale",
-                    static scale => new JsonObject { ["scale"] = scale }),
-                Hinted(
-                    Flag("reduce-motion", msg.Get(I18nKeys.SettingsReduceMotion), now.ReduceMotion, "view.reduce-motion", "enabled"),
-                    msg.Get(I18nKeys.SettingsReduceMotionHint)),
+                        new UiNode
+                        {
+                            Key = "theme-actions",
+                            Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[2] },
+                            Children = themeActions,
+                        },
+                    ],
+                },
+                Section("interface", msg.Get(I18nKeys.SettingsInterface),
+                    CommandChoice("language", msg.Get(I18nKeys.SettingsLanguage), _host.Appearance.Languages()),
+                    Choice(
+                        "density",
+                        msg.Get(I18nKeys.SettingsDensity),
+                        EditorPreferences.Densities,
+                        now.Density,
+                        static (m, d) => m.Get(d == Density.Default ? I18nKeys.SettingsDensityDefault : I18nKeys.SettingsDensityCompact),
+                        "view.density",
+                        static d => new JsonObject { ["density"] = d == Density.Default ? "default" : "compact" }),
+                    Choice(
+                        "ui-scale",
+                        msg.Get(I18nKeys.SettingsUiScale),
+                        EditorPreferences.UiScales,
+                        now.UiScale,
+                        static (m, ratio) => m.Format(I18nKeys.ShellUiScale, ("ratio", ratio)),
+                        "view.ui-scale",
+                        static scale => new JsonObject { ["scale"] = scale }),
+                    Flag("reduce-motion", msg.Get(I18nKeys.SettingsReduceMotion), now.ReduceMotion, "view.reduce-motion", "enabled", msg.Get(I18nKeys.SettingsReduceMotionHint))),
             ];
         }
 
@@ -988,25 +928,26 @@ public sealed class SettingsModal
 
             return
             [
-                Choice(
-                    "view-mode",
-                    msg.Get(I18nKeys.SettingsViewMode),
-                    ViewModes.Select(static x => x.Mode),
-                    mode,
-                    static (m, value) => m.Get("viewport", ViewModes.FirstOrDefault(x => string.Equals(x.Mode, value, StringComparison.Ordinal)).MessageKey ?? "modeLit"),
-                    "viewport.view-mode",
-                    static value => new JsonObject { ["mode"] = value }),
-                _fields.Number(ctx, new NumberFieldSpec(
-                    Key: "camera-speed",
-                    Label: msg.Get(I18nKeys.SettingsCameraSpeed),
-                    Value: speed,
-                    Number: new NumberSpec(Min: 0.05, Max: 200.0, Unit: "m/s"),
-                    OnEdit: e =>
-                    {
-                        if (e.Phase is FieldPhase.Set or FieldPhase.Step or FieldPhase.End)
-                            Run("viewport.camera-speed", new JsonObject { ["speed"] = e.Apply(speed) });
-                    })),
-                Section("snapping", msg.Get(I18nKeys.SettingsSnapping), [
+                Section("camera", msg.Get(I18nKeys.SettingsCamera),
+                    Choice(
+                        "view-mode",
+                        msg.Get(I18nKeys.SettingsViewMode),
+                        ViewModes.Select(static x => x.Mode),
+                        mode,
+                        static (m, value) => m.Get("viewport", ViewModes.FirstOrDefault(x => string.Equals(x.Mode, value, StringComparison.Ordinal)).MessageKey ?? "modeLit"),
+                        "viewport.view-mode",
+                        static value => new JsonObject { ["mode"] = value }),
+                    _fields.Number(ctx, new NumberFieldSpec(
+                        Key: "camera-speed",
+                        Label: msg.Get(I18nKeys.SettingsCameraSpeed),
+                        Value: speed,
+                        Number: new NumberSpec(Min: 0.05, Max: 200.0, Unit: "m/s"),
+                        OnEdit: e =>
+                        {
+                            if (e.Phase is FieldPhase.Set or FieldPhase.Step or FieldPhase.End)
+                                Run("viewport.camera-speed", new JsonObject { ["speed"] = e.Apply(speed) });
+                        }))),
+                Section("snapping", msg.Get(I18nKeys.SettingsSnapping),
                     Flag("snap", msg.Get(I18nKeys.ViewportSnap), v.Snap.Move.Enabled, "viewport.toggle-snap", "enabled"),
                     Choice(
                         "snap-step",
@@ -1024,17 +965,14 @@ public sealed class SettingsModal
                         v.Snap.Rotate.Step,
                         static (m, value) => m.Format(I18nKeys.ViewportDegrees, ("value", value)),
                         "viewport.angle-snap-step",
-                        static step => new JsonObject { ["step"] = step }),
-                ]),
-                Section("show", msg.Get(I18nKeys.ViewportShow), [
+                        static step => new JsonObject { ["step"] = step })),
+                Section("show", msg.Get(I18nKeys.ViewportShow),
                     Flag("grid", msg.Get(I18nKeys.ViewportShowGrid), v.Show.Grid, "viewport.toggle-grid", "visible"),
                     Flag("gizmos", msg.Get(I18nKeys.ViewportShowGizmos), v.Show.Gizmos, "viewport.toggle-gizmos", "visible"),
                     Flag("outline", msg.Get(I18nKeys.ViewportShowOutline), v.Show.Outline, "viewport.toggle-outline", "visible"),
-                    Flag("stats", msg.Get(I18nKeys.ViewportShowStats), v.Show.Stats, "viewport.toggle-stats", "visible"),
-                ]),
-                Section("play", msg.Get(I18nKeys.SettingsPlay), [
-                    Flag("focus-game-view", msg.Get(I18nKeys.CommandsPlayFocusGameView), _host.FocusGameView(), "play.toggle-focus-game-view", "enabled"),
-                ]),
+                    Flag("stats", msg.Get(I18nKeys.ViewportShowStats), v.Show.Stats, "viewport.toggle-stats", "visible")),
+                Section("play", msg.Get(I18nKeys.SettingsPlay),
+                    Flag("focus-game-view", msg.Get(I18nKeys.CommandsPlayFocusGameView), _host.FocusGameView(), "play.toggle-focus-game-view", "enabled")),
             ];
         }
 
@@ -1050,34 +988,36 @@ public sealed class SettingsModal
                     ? m.Get(I18nKeys.SettingsUpscalerAuto)
                     : (StatusBarView.Upscalers.TryGetValue(backend, out var label) ? label : backend);
 
-            UiNode ValueRow(string key, string name, string shown, UiColor? color = null) => Row(
-                key,
-                name,
-                new UiNode
-                {
-                    Key = "value",
-                    Text = TextOf(t.Type.Body, shown, verbatim: true),
-                    Style = new UiStyle { Color = color ?? t.Color.Text.Secondary, FlexShrink = 0.0 },
-                });
+            UiNode ValueRow(string key, string name, string shown, UiColor? color = null) =>
+                EditorControls.CardRow(t, new CardRowSpec(key, name), Label("value", t.Type.Body, shown, color ?? t.Color.Text.Secondary, verbatim: true));
 
             var error = _host.UpscalingError();
             var running = feed.Upscaler;
-            var list = new List<UiNode>(6)
+            var page = new List<UiNode>(3)
             {
-                Flag("enabled", msg.Get(I18nKeys.SettingsUpscalingEnabled), requested.Enabled, "viewport.upscaling", "enabled"),
-                Choice(
-                    "upscaler",
-                    msg.Get(I18nKeys.SettingsUpscaler),
-                    UpscalerChoices,
-                    requested.Backend,
-                    UpscalerName,
-                    "viewport.upscaling",
-                    static backend => new JsonObject { ["enabled"] = true, ["backend"] = backend }),
+                SettingsFrame.Section(t, "asked", title: null,
+                    Flag("enabled", msg.Get(I18nKeys.SettingsUpscalingEnabled), requested.Enabled, "viewport.upscaling", "enabled"),
+                    Choice(
+                        "upscaler",
+                        msg.Get(I18nKeys.SettingsUpscaler),
+                        UpscalerChoices,
+                        requested.Backend,
+                        UpscalerName,
+                        "viewport.upscaling",
+                        static backend => new JsonObject { ["enabled"] = true, ["backend"] = backend }),
+                    Choice(
+                        "quality",
+                        msg.Get(I18nKeys.SettingsQuality),
+                        UpscaleQualities,
+                        requested.Quality,
+                        static (m, q) => QualityMessageKeys.TryGetValue(q, out var k) ? m.Get("settings", k) : q,
+                        "viewport.upscaling",
+                        static quality => new JsonObject { ["enabled"] = true, ["quality"] = quality })),
             };
 
             if (error is not null)
             {
-                list.Add(new UiNode
+                page.Add(new UiNode
                 {
                     Key = "error",
                     Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[2], AlignItems = AlignItems.Start },
@@ -1094,25 +1034,18 @@ public sealed class SettingsModal
                 });
             }
 
-            list.Add(Choice(
-                "quality",
-                msg.Get(I18nKeys.SettingsQuality),
-                UpscaleQualities,
-                requested.Quality,
-                static (m, q) => QualityMessageKeys.TryGetValue(q, out var k) ? m.Get("settings", k) : q,
-                "viewport.upscaling",
-                static quality => new JsonObject { ["enabled"] = true, ["quality"] = quality }));
-
-            list.Add(ValueRow(
-                "running",
-                msg.Get(I18nKeys.SettingsUpscalingRunning),
-                running is not null
-                    ? msg.Format(I18nKeys.ShellUpscaling, ("name", UpscalerName(msg, running.Backend)), ("ratio", running.RenderScale))
-                    : msg.Get(I18nKeys.SettingsUpscalingOff)));
-
+            var now = new List<UiNode>(2)
+            {
+                ValueRow(
+                    "running",
+                    msg.Get(I18nKeys.SettingsUpscalingRunning),
+                    running is not null
+                        ? msg.Format(I18nKeys.ShellUpscaling, ("name", UpscalerName(msg, running.Backend)), ("ratio", running.RenderScale))
+                        : msg.Get(I18nKeys.SettingsUpscalingOff)),
+            };
             if (feed.Gpu is { } gpu)
             {
-                list.Add(ValueRow(
+                now.Add(ValueRow(
                     "gpu",
                     msg.Get(I18nKeys.ShellGpuTitle),
                     gpu.Software
@@ -1120,8 +1053,9 @@ public sealed class SettingsModal
                         : msg.Format(I18nKeys.ShellGpu, ("name", gpu.Name), ("tier", gpu.Tier)),
                     gpu.Software ? t.Color.Status.Warning : t.Color.Text.Secondary));
             }
+            page.Add(SettingsFrame.Section(t, "now", title: null, now));
 
-            return list;
+            return page;
         }
 
         IReadOnlyList<UiNode> pageContent = _page switch

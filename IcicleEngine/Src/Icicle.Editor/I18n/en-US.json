@@ -669,6 +669,8 @@
     "viewportHint": "Kept for the next session, except snapping.",
     "cameraSpeed": "Camera Speed",
     "viewMode": "View Mode",
+    "interface": "Interface",
+    "camera": "Camera",
     "snapping": "Snapping",
     "play": "Play",
     "snapStep": "Snap Step",
@@ -752,6 +754,21 @@
     "icicle.rootMotion": "Lets the clips of a figure move its character, so that the feet do not slide.",
     "icicle.ragdoll": "Lets figures fall limp and get up again.",
     "icicle.ui": "Draws the Game's menus and HUD, and hands them the input."
+  },
+  "optionHints": {
+    "icicle.app.seed": "The same seed gives the same random numbers in every run.",
+    "icicle.app.fixedStep": "The time between two runs of Fixed Update, whatever the frame rate. 0 turns Fixed Update off.",
+    "icicle.app.maxFixedSteps": "How often Fixed Update runs in one frame at most. After a longer frame the Game skips time instead of catching up.",
+    "icicle.render.width": "The width of the picture in a run without a window. A window has its own size.",
+    "icicle.render.height": "The height of the picture in a run without a window. A window has its own size.",
+    "icicle.physics.jolt.maxBodies": "How many bodies there can be at once. Bodies beyond it are not simulated.",
+    "icicle.physics.jolt.maxBodyPairs": "How many pairs of bodies close to each other one Step can look at. Pairs beyond it pass through each other.",
+    "icicle.physics.jolt.maxContactConstraints": "How many touching pairs of bodies one Step can keep apart. Pairs beyond it pass through each other.",
+    "icicle.physics.jolt.workerThreads": "How many more threads a Step uses. auto takes as many as the CPU has to spare.",
+    "icicle.physics.jolt.velocityIterations": "How often one Step works out the speeds of touching and joined bodies. More makes stacks and joints firmer, and a Step slower.",
+    "icicle.physics.jolt.substeps": "Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work.",
+    "icicle.physics.jolt.interpolate": "Draws bodies between their last two Steps, so that they move smoothly at every frame rate.",
+    "icicle.particles.budget": "The most GPU memory for all particles, in bytes. Without it only the GPU sets a limit."
   },
   "palette": {
     "entry": "{category}: {title}",

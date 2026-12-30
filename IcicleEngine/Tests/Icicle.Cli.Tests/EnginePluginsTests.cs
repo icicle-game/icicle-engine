@@ -2,6 +2,8 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor;
+using Icicle.Editor.I18n;
+using Icicle.Editor.Inspector;
 using Icicle.Tests;
 
 namespace Icicle.Cli.Tests;
@@ -56,6 +58,16 @@ public sealed class EnginePluginsTests : IDisposable
     /// The tests of each package hold the methods of its namespaces that take a number to one answer for every form of it
     /// (<see cref="ParamForms"/>). A namespace that is missing here needs such a test.
     /// </summary>
+    [Fact]
+    public void EveryOptionOfTheEngineIsExplainedInTheEditorWithTheWordsOfItsSchema()
+    {
+        var engine = CliEnginePlugins.Default;
+        var options = PluginResolver.Resolve([App.CoreAppPlugin, .. engine.AlwaysOn]).Plugins.Select(static p => p.Plugin).Concat(engine.Optional)
+            .SelectMany(static p => p.ConfigSchema is { } schema ? InspectorSchema.FieldsOf(schema).Where(static field => field.Shape is not GroupFieldShape).Select(field => $"{p.Name}.{field.Key}: {field.Description}") : []);
+        var texts = MessageCatalog.EnUs.KeyOrder("optionHints").Select(static key => $"{key}: {MessageCatalog.EnUs.Get("optionHints", key)}");
+        Assert.Equal(options.Order(StringComparer.Ordinal), texts.Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void EveryMethodThatTakesANumberIsInANamespaceWhoseNumbersAreTestedInEveryForm()
     {

@@ -109,7 +109,7 @@ public sealed class App : IAsyncDisposable
                 ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0, ["description"] = "The same seed gives the same random numbers in every run." },
                 ["fixedStep"] = new()
                 {
-                    ["type"] = "number", ["minimum"] = 0, ["maximum"] = float.MaxValue, ["default"] = 1.0 / 60.0, ["x-icicle"] = new JsonObject { ["unit"] = "s" },
+                    ["type"] = "number", ["minimum"] = 0, ["maximum"] = float.MaxValue, ["default"] = 1.0 / 60.0, ["x-icicle"] = new JsonObject { ["unit"] = "s", ["decimals"] = 4 },
                     ["description"] = "The time between two runs of Fixed Update, whatever the frame rate. 0 turns Fixed Update off.",
                 },
                 ["maxFixedSteps"] = new()

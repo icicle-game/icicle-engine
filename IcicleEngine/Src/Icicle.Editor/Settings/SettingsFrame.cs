@@ -20,6 +20,22 @@ internal static class SettingsFrame
     /// <param name="Verbatim">Whether the title and the hint are in no language, such as an id.</param>
     internal sealed record Page(string Id, string Title, IconName Icon, string? Hint = null, string? Group = null, bool Verbatim = false);
 
+    /// <summary>Rows that belong together, under a heading when the page has more than one such group.</summary>
+    public static UiNode Section(DesignTokens t, string key, string? title, params IReadOnlyList<UiNode> rows)
+    {
+        if (title is null) return EditorControls.Card(t, key, rows);
+        return new UiNode
+        {
+            Key = key,
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = t.Space[2], FlexShrink = 0.0 },
+            Children =
+            [
+                new UiNode { Key = "title", Text = new UiText(title, EditorControls.TextStyleOf(t.Type.Heading), MaxLines: 1), Style = new UiStyle { Color = t.Color.Text.Primary, MinWidth = 0.0 } },
+                EditorControls.Card(t, "card", rows),
+            ],
+        };
+    }
+
     /// <param name="status">What goes on, at a fixed place beside the title of the window.</param>
     /// <param name="scrolls">Whether the page as a whole scrolls, not a list of its own.</param>
     public static UiNode Build(
@@ -203,7 +219,7 @@ internal static class SettingsFrame
                                                 FlexBasis = 0.0,
                                                 MinHeight = 0.0,
                                                 FlexDirection = FlexDirection.Column,
-                                                Gap = t.Space[3],
+                                                Gap = t.Space[4],
                                                 Padding = new Edges(0.0, t.Space[6], t.Space[4], t.Space[6]),
                                                 Overflow = scrolls ? OverflowMode.Scroll : OverflowMode.Clip,
                                                 ScrollAxis = scrolls ? ScrollAxis.Y : null,

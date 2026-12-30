@@ -260,7 +260,8 @@ public static class InspectorSchema
             Max: OptDouble(json["maximum"]),
             SoftMin: OptDouble(slider?["min"]),
             SoftMax: OptDouble(slider?["max"]),
-            Step: OptDouble(slider?["step"]));
+            Step: OptDouble(slider?["step"]),
+            Decimals: (int?)OptDouble(hints["decimals"]));
     }
 
     private static JsonNode? ZeroOf(JsonObject json)

@@ -34,8 +34,6 @@ public sealed class ProjectSettingsModal
 {
     private const string PluginsPage = "plugins";
     private const string SetPluginsCommand = "project.set-plugins";
-    private const double OptionsWidth = 440.0;
-    private const double RowHeight = 52.0;
     private const int FilesShown = 5;
 
     private enum PluginGroup { Always, Engine, Game }
@@ -67,7 +65,7 @@ public sealed class ProjectSettingsModal
             Rebuild: options.Rebuild,
             Surface: options.Surface,
             Measure: options.Measure,
-            ResizableLabels: true));
+            Cards: true));
         options.Main.OnReplaced(() =>
         {
             if (_open && !_applying) EditorAsync.Track(ReadAsync(), "project_settings.read");
@@ -269,8 +267,7 @@ public sealed class ProjectSettingsModal
             _page, Select, Cancel, Close,
             _problem is not null ? [EditorControls.EmptyState(ctx, "problem", msg.Get(I18nKeys.ProjectSettingsUnreadable), _problem, detailVerbatim: true)]
                 : _page == PluginsPage ? [PluginList(ctx)]
-                // All pages are built, for the fields to begin at one place on each.
-                : [_fields.Aligned(() => withPage.Select(row => (row.Id, Node: Options(ctx, row))).ToArray().First(built => built.Id == _page).Node)],
+                : [Options(ctx, withPage.First(row => row.Id == _page))],
             status);
     }
 
@@ -295,16 +292,7 @@ public sealed class ProjectSettingsModal
         {
             PluginRow[] rows = [.. _rows.Where(row => row.Group == group)];
             if (rows.Length == 0) continue;
-            groups.Add(Column(key, t.Space[2],
-            [
-                Text("title", t.Type.Heading, msg.Get(title), t.Color.Text.Primary),
-                Column("card", 0.0, [.. rows.Select((row, at) => Row(ctx, row, first: at == 0))], new UiStyle
-                {
-                    Radius = t.Radius.Md,
-                    Border = new UiBorder(t.Stroke.Hairline, t.Color.Border.Subtle),
-                    Overflow = OverflowMode.Clip,
-                }),
-            ], new UiStyle { FlexShrink = 0.0 }));
+            groups.Add(SettingsFrame.Section(t, key, msg.Get(title), [.. rows.Select(row => Row(ctx, row))]));
         }
         // A press beside the rows closes the open note.
         return Column("list", t.Space[4], groups, new UiStyle { FlexShrink = 0.0 }) with
@@ -325,7 +313,7 @@ public sealed class ProjectSettingsModal
     internal static string NamesOf(MessageCatalog msg, IEnumerable<string> ids) => msg.Formatters.List(ids.Select(id => NameOf(msg, id, out _)));
 
     // The whole row is the switch.
-    private UiNode Row(BuildContext ctx, PluginRow row, bool first)
+    private UiNode Row(BuildContext ctx, PluginRow row)
     {
         var (t, msg) = (ctx.Tokens, ctx.Messages);
         var on = IsOn(row);
@@ -352,20 +340,19 @@ public sealed class ProjectSettingsModal
         }
 
         var track = EditorControls.Switch(t, new ToggleSpec("track", name, on, static _ => { }, Disabled: locked is not null));
+        var line = EditorControls.CardRow(t,
+            new CardRowSpec("switch", name, HintOf(msg, row), Icons.PluginIcon(row.Id), on ? t.Color.Text.Primary : t.Color.Text.Tertiary,
+                Strong: true, TitleVerbatim: !localized, HintVerbatim: !localized),
+            track with { Role = null, Name = null, States = null, Variants = null, OnClick = null });
         var children = new List<UiNode>
         {
-            new()
+            line with
             {
-                Key = "switch",
                 Role = UiRole.Switch,
                 Name = name,
                 States = track.States,
                 Tooltip = new UiTooltip(name, row.Needs.Count == 0 ? null : msg.Format(I18nKeys.ProjectSettingsNeeds, ("names", NamesOf(msg, row.Needs))), Data: [row.Id], Reason: locked),
-                Style = new UiStyle
-                {
-                    FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = t.Space[3], Height = RowHeight, FlexShrink = 0.0,
-                    Padding = Edges.Symmetric(0.0, t.Space[4]), Cursor = locked is null ? "pointer" : null,
-                },
+                Style = line.Style! with { Cursor = locked is null ? "pointer" : null },
                 Variants = locked is not null ? new UiVariants() : new UiVariants
                 {
                     Hover = new UiPaintStyle { Background = t.Color.State.Hover },
@@ -374,16 +361,6 @@ public sealed class ProjectSettingsModal
                     FocusVisible = EditorControls.FocusRing(t, -t.Stroke.Focus),
                 },
                 OnClick = locked is null ? _ => Press() : null,
-                Children =
-                [
-                    EditorControls.IconNode("icon", Icons.PluginIcon(row.Id), t.Size.Icon, new UiStyle { Color = on ? t.Color.Text.Primary : t.Color.Text.Tertiary }),
-                    Column("about", 2.0,
-                    [
-                        Text("name", t.Type.BodyStrong, name, t.Color.Text.Primary, verbatim: !localized),
-                        .. HintOf(msg, row) is { } hint ? (UiNode[])[Text("does", t.Type.Caption, hint, t.Color.Text.Secondary, verbatim: !localized)] : [],
-                    ], new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0 }),
-                    track with { Role = null, Name = null, States = null, Variants = null, OnClick = null },
-                ],
             },
         };
         if (_asking == row.Id)
@@ -397,7 +374,7 @@ public sealed class ProjectSettingsModal
                     EditorControls.Button(t, new ButtonSpec("cancel", msg.Get(I18nKeys.CommonCancel), _ => Cancel()))));
             }
         }
-        return Column(row.Id, 0.0, children, new UiStyle { Border = first ? null : new UiBorder(new Sides(t.Stroke.Hairline, 0.0, 0.0, 0.0), t.Color.Border.Subtle) });
+        return Column(row.Id, 0.0, children, new UiStyle { FlexShrink = 0.0 });
     }
 
     // What keeps a Plugin on, and what to do about it.
@@ -451,14 +428,14 @@ public sealed class ProjectSettingsModal
                 msg.Format(I18nKeys.ProjectSettingsOptionsFrom, ("name", from.Length == 0 ? msg.Get(I18nKeys.ProjectSettingsGameCode) : NameOf(msg, from, out _))), t.Color.Text.Primary);
         }
         var locked = _options.Code.Refused()?.Invoke(msg);
-        return Column("options", 0.0, [.. row.Fields.Select(field => Option(ctx, row, field, locked))], new UiStyle { MaxWidth = OptionsWidth });
+        return SettingsFrame.Section(t, "options", title: null, [.. row.Fields.Select(field => Option(ctx, row, field, locked))]);
     }
 
     // One field of a Plugin's options. The file holds an option only while it is not the usual one, which the schema names.
     private UiNode Option(BuildContext ctx, PluginRow row, SchemaField field, string? disabled)
     {
         var label = InspectorSchema.FieldLabel(row.Id, field, ctx.Messages, out var localized);
-        var tooltip = new UiTooltip(label, Description: field.Description, Data: [field.Key]);
+        var tooltip = new UiTooltip(label, Description: ctx.Messages.TryGet("optionHints", $"{row.Id}.{field.Key}", out var hint) ? hint : field.Description, Data: [field.Key]);
         var usual = row.Schema!["properties"]![field.Key]!["default"];
         var value = Shown[row.Id]?[field.Key] ?? usual;
         var option = $"{row.Id}.{field.Key}";
@@ -499,7 +476,7 @@ public sealed class ProjectSettingsModal
                 return _fields.Number(ctx, new NumberFieldSpec(option, label, now,
                     Edit(from, to => number.Spec.Integer ? JsonValue.Create((long)Math.Round(to)) : JsonValue.Create(to)), number.Spec, standard, disabled, tooltip, !localized));
             case BoolFieldShape { Number: false } when JsonNodeHelpers.TryGetBool(usual, out var standard) && JsonNodeHelpers.TryGetBool(value, out var from):
-                return _fields.Checkbox(ctx, new FieldSpec<bool>(option, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
+                return _fields.Toggle(ctx, new FieldSpec<bool>(option, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
             case EnumFieldShape choice when JsonNodeHelpers.TryGetString(usual, out var standard) && JsonNodeHelpers.TryGetString(value, out var from):
                 return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, [.. choice.Options.Select(static o => new DropdownOption(o, o))],
                     Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));

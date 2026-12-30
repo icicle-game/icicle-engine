@@ -21,10 +21,11 @@ public sealed class I18nTests
         ("menus", 10),
         ("commands", 231),
         ("descriptions", 231),
-        ("settings", 55),
+        ("settings", 57),
         ("projectSettings", 19),
         ("plugins", 14),
         ("pluginHints", 14),
+        ("optionHints", 13),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
@@ -85,8 +86,8 @@ public sealed class I18nTests
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(34, en.Sections.Count);
-        Assert.Equal(34, zh.Sections.Count);
+        Assert.Equal(35, en.Sections.Count);
+        Assert.Equal(35, zh.Sections.Count);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), en.TotalCount);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
@@ -336,7 +337,7 @@ public sealed class I18nTests
         var zh = MessageCatalog.ZhCn;
         var xa = MessageCatalog.EnXa;
 
-        foreach (var sec in new[] { "start", "projectSettings", "plugins", "pluginHints", "components", "inspectorFields", "animGraph" })
+        foreach (var sec in new[] { "start", "projectSettings", "plugins", "pluginHints", "optionHints", "components", "inspectorFields", "animGraph" })
         {
             foreach (var key in en.KeyOrder(sec))
             {
