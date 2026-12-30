@@ -28,8 +28,8 @@ public sealed record AssetEntrySummary(string Path, string Kind);
 /// <summary>Visual presentation metadata (icon and accent color) for an Asset Kind.</summary>
 public sealed record AssetKindLook(IconName Icon, UiColor Color, string Label);
 
-/// <summary>Display name and optional disambiguating folder for an asset reference.</summary>
-public sealed record ShownAsset(string Name, Func<MessageCatalog, string>? Folder = null, bool Missing = false);
+/// <summary>Display name and optional disambiguating folder for an asset reference. <paramref name="Nameless"/> says what stands for a name that is not known.</summary>
+public sealed record ShownAsset(string Name, Func<MessageCatalog, string>? Folder = null, bool Missing = false, Func<MessageCatalog, string>? Nameless = null);
 
 public sealed record SceneHeaderSummary(
     string Project,

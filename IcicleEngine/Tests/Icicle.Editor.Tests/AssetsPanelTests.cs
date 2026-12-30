@@ -466,6 +466,10 @@ public sealed class AssetsPanelTests
         var missing = catalogue.ShownDetailed("icicle.material:does-not-exist");
         Assert.True(missing.Missing);
 
+        // Text that refers to files by id reads with their names
+        Assert.Equal("{\"a\":\"wood\",\"b\":[\"wood › Bark\",\"icicle.material:z9zzzzzzzz\",\"icicle.material:a1b2c3d4e5.material\"]}",
+            catalogue.Named("{\"a\":\"icicle.material:a1b2c3d4e5\",\"b\":[\"icicle.mesh:a1b2c3d4e5#mesh/Bark\",\"icicle.material:z9zzzzzzzz\",\"icicle.material:a1b2c3d4e5.material\"]}"));
+
         // Reference menu contains copy/reveal entries when present
         var present = catalogue.ShownDetailed(woodRef);
         Assert.False(present.Missing);

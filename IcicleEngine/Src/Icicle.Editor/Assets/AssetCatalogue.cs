@@ -20,7 +20,10 @@ public sealed record DetailedShownAsset(
     bool Missing = false,
     Func<MessageCatalog, string>? Folder = null)
 {
-    public ShownAsset ToSummary() => new(Name, Folder, Missing);
+    /// <summary>An Asset known by its id alone reads as its Kind, or as an ellipsis while the files are not listed yet.</summary>
+    public ShownAsset ToSummary() => new(Name, Folder, Missing, Path is null && AssetId.IsValid(Id)
+        ? Missing ? m => m.Format(I18nKeys.InspectorMissingAsset, ("type", Look.Label(m))) : static _ => "…"
+        : null);
 }
 
 /// <summary>
@@ -31,6 +34,9 @@ public sealed partial class AssetCatalogue : IAssetFileSource
 {
     [GeneratedRegex(@"-\d+$", RegexOptions.CultureInvariant)]
     private static partial Regex NumericSuffixRegex();
+
+    [GeneratedRegex(@"[a-z]\w*(?:\.\w+)+:([0-9a-z]{10})(?![\w./-])(?:#[^""\s,\]]+)?", RegexOptions.CultureInvariant)]
+    private static partial Regex ReferenceRegex();
 
     private sealed record ClaimInfo(
         string Id,
@@ -170,6 +176,10 @@ public sealed partial class AssetCatalogue : IAssetFileSource
             Missing: missing,
             Folder: twin ? m => FolderName(m, path) : null);
     }
+
+    /// <summary><paramref name="text"/> with the name of each Asset in place of the reference to it.</summary>
+    public string Named(string text) => ReferenceRegex().Replace(text, match =>
+        AssetId.IsValid(match.Groups[1].Value) && PathOf(match.Value) is { } path ? NameOf(path) : match.Value);
 
     public ShownAsset Shown(string reference) => ShownDetailed(reference).ToSummary();
 

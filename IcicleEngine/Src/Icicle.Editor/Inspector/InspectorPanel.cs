@@ -1694,7 +1694,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     key, displayLabel,
                     merged.IsMixed || merged.HasElementMix
                         ? FieldValue<string>.Mixed
-                        : FieldValue<string>.Of(FormatDisplayText(merged.Uniform)),
+                        : FieldValue<string>.Of(_options.Assets.Named(FormatDisplayText(merged.Uniform))),
                     static _ => { },
                     Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable),
                     LabelTooltip: labelTooltip,

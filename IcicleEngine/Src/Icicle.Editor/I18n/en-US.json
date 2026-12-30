@@ -1075,7 +1075,7 @@
     "pickAsset": "Pick Asset",
     "none": "None",
     "missing": "Missing",
-    "missingAsset": "Missing {id}",
+    "missingAsset": "Missing {type}",
     "id": "ID",
     "noSuchAsset": "That isn't a {type} of this project",
     "searchComponents": "Search components",

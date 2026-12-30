@@ -967,7 +967,7 @@ public sealed class EditorFields
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
         var labelText = spec.Value.IsMixed
             ? Dash
-            : spec.Asset?.Name ?? ctx.Messages.Get(I18nKeys.InspectorNone);
+            : spec.Asset?.Nameless?.Invoke(ctx.Messages) ?? spec.Asset?.Name ?? ctx.Messages.Get(I18nKeys.InspectorNone);
         var missing = spec.Asset?.Missing == true;
 
         var kids = new List<UiNode>(4)
@@ -1019,7 +1019,9 @@ public sealed class EditorFields
             Key = "asset",
             Role = UiRole.Button,
             Name = spec.Label,
-            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled)
+                : spec.Asset?.Nameless is not null ? new UiTooltip(labelText, Data: [spec.Value.Value!])
+                : null,
             States = disabled ? new UiStates { Disabled = true } : null,
             Style = InputBoxStyle(t, disabled, error: missing) with
             {

@@ -469,7 +469,7 @@ public sealed partial class InspectorPanel
     private string ConditionText(MessageCatalog m, StateTreeCondition condition)
     {
         var subject = SubjectOf(condition.Component, condition.Field) is { } known ? SubjectText(m, known) : $"{condition.Component}.{condition.Field}";
-        var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m" : condition.Value is null ? string.Empty : $" {FormatDisplayText(condition.Value)}";
+        var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m" : condition.Value is null ? string.Empty : $" {_options.Assets.Named(FormatDisplayText(condition.Value))}";
         return $"{subject} {OpText(m, condition.Op)}{value}";
     }
 

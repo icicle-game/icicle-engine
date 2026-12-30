@@ -1075,7 +1075,7 @@
     "pickAsset": "选择资产",
     "none": "无",
     "missing": "缺失",
-    "missingAsset": "缺失 {id}",
+    "missingAsset": "缺失的{type}",
     "id": "标识",
     "noSuchAsset": "项目中没有这样的资产：{type}",
     "searchComponents": "搜索组件",

@@ -213,6 +213,27 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task AnAssetIsCalledByItsNameWhateverRefersToItsId()
+    {
+        const string lamp = "h111111111", gone = "h222222222";
+        var tree = new StateTree([new("lit", When: [new("icicle.SceneInstance", StateTreeOp.Is, "scene", $"icicle.scene:{lamp}")])]);
+        await using var rig = await Rig.StartAsync(new() { [Lamp] = $"id = \"{lamp}\"\n{LampText}", [Guard] = TomlCodec.Emit(tree.ToJson()) }, StateTreePlugin.Instance);
+        rig.Asset = Guard;
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-lit") is not null);
+        await ShowAsync(rig, "lit");
+        Assert.Contains(rig.App.Tree.PaintList, static n => n.Node.Text?.PlainText.EndsWith("is lamp", StringComparison.Ordinal) == true);
+
+        rig.Asset = null;
+        foreach (var (id, scene) in new[] { ("here", lamp), ("away", gone) })
+            await RealAppRig.SpawnAsync(rig.App.Main, id, new JsonObject { ["icicle.SceneInstance"] = new JsonObject { ["scene"] = $"icicle.scene:{scene}" } });
+        string ShownScene() => rig.InRow("icicle.SceneInstance/scene/control/asset", "name")!.Node.Text!.PlainText;
+        await rig.SelectAsync("here");
+        Assert.Equal("lamp", ShownScene());
+        await rig.SelectAsync("away");
+        Assert.Equal("Missing Scene", ShownScene());
+    }
+
+    [Fact]
     public async Task TransitionsAreAddedOrderedAndSayWhatTheyWaitFor()
     {
         await using var rig = await StartGuardAsync();
