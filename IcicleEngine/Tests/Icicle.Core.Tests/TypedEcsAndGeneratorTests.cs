@@ -345,9 +345,6 @@ public sealed class TypedEcsAndGeneratorTests
         Assert.True(SystemAccess.Of(writeSafe).Pinned);
         Assert.True(SystemAccess.Of(readUnsafe).Pinned);
         Assert.True(AssetStore.Resource.ThreadSafe);
-        Assert.False(SystemAccess.Of(AnimationPlugin.AdvanceSystem).Pinned);
-        Assert.False(SystemAccess.Of(VrmPlugin.ExpressionsSystem).Pinned);
-        Assert.False(SystemAccess.Of(VrmPlugin.LookAtSystem).Pinned);
         await Task.CompletedTask;
     }
 

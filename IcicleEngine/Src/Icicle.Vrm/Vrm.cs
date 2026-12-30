@@ -1,9 +1,11 @@
 using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
+using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core;
+namespace Icicle.Vrm;
 
 public sealed record VrmMorphTargetBind(uint Node, int Index, float Weight);
 public sealed record VrmMaterialColorBind(string Material, string Type, float[] TargetValue);
@@ -144,8 +146,8 @@ public static class VrmPlugin
     private const string SpringBoneName = "VRM Spring Bone";
     private static readonly ColumnField<uint> ModelVrm = VrmComponents.Model.Schema.Column<uint>("vrm");
     private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.UnmaskedOffset("weights");
-    private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.UnmaskedOffset("weights");
-    private static readonly ColumnField<uint> TargetId = AnimationComponents.AnimationTarget.Schema.Column<uint>("id");
+    private static readonly int MorphWeightsOff = RigComponents.MorphWeights.Schema.UnmaskedOffset("weights");
+    private static readonly ColumnField<uint> TargetId = RigComponents.AnimationTarget.Schema.Column<uint>("id");
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
     private static readonly ColumnField<Vector3> LocalTranslation = CoreComponents.Transform.Schema.Column<Vector3>("translation");
     private static readonly ColumnField<uint> LookAtMode = VrmComponents.LookAt.Schema.Column<uint>("mode");
@@ -624,7 +626,7 @@ public static class VrmPlugin
         paramsMap: new()
         {
             ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model)]),
-            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(RigComponents.AnimationTarget)]),
             ["joints"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringJoint)]),
             ["chains"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringChain)]),
             ["colliders"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringCollider)]),
@@ -721,7 +723,7 @@ public static class VrmPlugin
         paramsMap: new()
         {
             ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.LookAt), QueryTerm.Write(VrmComponents.Expressions)]),
-            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(RigComponents.AnimationTarget)]),
             ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["nodes"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
@@ -736,7 +738,6 @@ public static class VrmPlugin
             var nodes = ctx.Query("nodes");
             var parents = ctx.Query("parents");
             var hier = ctx.Hierarchy;
-            var world = hier as World;
             var scratch = t_exprScratch ??= new ExprScratch();
             var pose = new JointPose(nodes, globals, parents, hier);
             var tLoc = new RowLocation();
@@ -765,7 +766,7 @@ public static class VrmPlugin
 
                     var byId = scratch.TargetsById;
                     byId.Clear();
-                    IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
+                    IndexTargetsInto(entities[row], hier, targets, ref tLoc, byId);
                     if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) continue;
                     if (!JointPose.TryGetGlobal(globals, headEntity, headMat)) continue;
                     JointPose.RequireFinite(LookAtName, entities[row], "head GlobalTransform", headMat);
@@ -1218,8 +1219,8 @@ public static class VrmPlugin
         paramsMap: new()
         {
             ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.Expressions)]),
-            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
-            ["morphs"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.MorphWeights)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(RigComponents.AnimationTarget)]),
+            ["morphs"] = SystemParam.Query([QueryTerm.Write(RigComponents.MorphWeights)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["assets"] = SystemParam.Res(AssetStore.Resource),
         },
@@ -1229,7 +1230,6 @@ public static class VrmPlugin
             var targets = ctx.Query("targets");
             var morphs = ctx.Query("morphs");
             var hier = ctx.Hierarchy;
-            var world = hier as World;
             var scratch = t_exprScratch ??= new ExprScratch();
             var mLoc = new RowLocation();
             var tLoc = new RowLocation();
@@ -1257,7 +1257,7 @@ public static class VrmPlugin
 
                     var byId = scratch.TargetsById;
                     byId.Clear();
-                    IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
+                    IndexTargetsInto(entities[row], hier, targets, ref tLoc, byId);
 
                     // Pass 1: zero every bound morph target index so unbound morph weights stay untouched.
                     for (var i = 0; i < exprCount; i++)
@@ -1268,7 +1268,7 @@ public static class VrmPlugin
                             var b = binds[bi];
                             if (!byId.TryGetValue(b.Node, out var te)) continue;
                             if (!morphs.Locate(te, ref mLoc) || mLoc.Chunk is null) continue;
-                            if (!mLoc.Chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol)) continue;
+                            if (!mLoc.Chunk.TryGetColumn(RigComponents.MorphWeights, out var mwCol)) continue;
                             mwCol.Floats[mLoc.Row * mwCol.StrideWords + MorphWeightsOff + b.Index] = 0f;
                         }
                     }
@@ -1284,7 +1284,7 @@ public static class VrmPlugin
                             var b = binds[bi];
                             if (!byId.TryGetValue(b.Node, out var te)) continue;
                             if (!morphs.Locate(te, ref mLoc) || mLoc.Chunk is null) continue;
-                            if (!mLoc.Chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol)) continue;
+                            if (!mLoc.Chunk.TryGetColumn(RigComponents.MorphWeights, out var mwCol)) continue;
                             mwCol.Floats[mLoc.Row * mwCol.StrideWords + MorphWeightsOff + b.Index] += b.Weight * ew;
                         }
                     }
@@ -1374,11 +1374,11 @@ public static class VrmPlugin
                     foreach (var (nodeId, sumMap) in ComputeMorphBinds(data, weights))
                     {
                         if (!byId.TryGetValue(nodeId, out var te)) continue;
-                        var mRec2 = world.Get(te, AnimationComponents.MorphWeights);
+                        var mRec2 = world.Get(te, RigComponents.MorphWeights);
                         if (mRec2 is null) continue;
                         var mw = AnimationCodec.ToFloatArray(mRec2["weights"]!);
                         foreach (var (idx, val) in sumMap) mw[idx] = val;
-                        write(te, AnimationComponents.MorphWeights, new Dictionary<string, object?> { ["weights"] = AnimationCodec.BoxArray(mw) });
+                        write(te, RigComponents.MorphWeights, new Dictionary<string, object?> { ["weights"] = AnimationCodec.BoxArray(mw) });
                     }
                 },
                 world =>
@@ -1406,42 +1406,24 @@ public static class VrmPlugin
     private static void IndexTargetsInto(
         Entity e,
         IHierarchy hierarchy,
-        World? world,
         Query targets,
         ref RowLocation loc,
         Dictionary<uint, Entity> map)
     {
         if (targets.Locate(e, ref loc) && loc.Chunk is not null &&
-            loc.Chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol))
+            loc.Chunk.TryGetColumn(RigComponents.AnimationTarget, out var tCol))
         {
             map.TryAdd(tCol.Get(TargetId, loc.Row), e);
         }
-        if (world is not null && world.Alive(e))
-        {
-            for (var link = world.FirstChildLink(e.Index); link != 0; link = world.NextSiblingLink(link - 1))
-            {
-                var idx = link - 1;
-                if (world.TryGetLocationByIndex(idx, out var gen, out _, out _, out _))
-                    IndexTargetsInto(Entity.FromParts(idx, gen), hierarchy, world, targets, ref loc, map);
-            }
-        }
-        else
-        {
-            foreach (var child in hierarchy.Children(e))
-                IndexTargetsInto(child, hierarchy, world, targets, ref loc, map);
-        }
+        for (var child = hierarchy.FirstChild(e); child is { } c; child = hierarchy.NextSibling(c))
+            IndexTargetsInto(c, hierarchy, targets, ref loc, map);
     }
 
     private static Dictionary<uint, Entity> IndexTargets(Entity root, IHierarchy hierarchy, Query targets)
     {
         var map = new Dictionary<uint, Entity>();
-        void Visit(Entity e)
-        {
-            var tRow = targets.Get(e);
-            if (tRow is not null) map.TryAdd(tRow.GetField<uint>(AnimationComponents.AnimationTarget, "id"), e);
-            foreach (var child in hierarchy.Children(e)) Visit(child);
-        }
-        Visit(root);
+        var loc = default(RowLocation);
+        IndexTargetsInto(root, hierarchy, targets, ref loc, map);
         return map;
     }
 

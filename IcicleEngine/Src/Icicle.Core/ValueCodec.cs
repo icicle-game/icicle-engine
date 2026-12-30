@@ -664,7 +664,8 @@ public static partial class ValueCodec
         return false;
     }
 
-    internal static Entity? TryGetParent(World world, Entity entity)
+    /// <summary>What <paramref name="entity"/> is a child of, or null.</summary>
+    public static Entity? TryGetParent(World world, Entity entity)
     {
         if (!world.Alive(entity)) return null;
         var rec = world.Get(entity, CoreComponents.ChildOf);

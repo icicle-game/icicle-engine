@@ -1,7 +1,8 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Icicle.Core;
 
-namespace Icicle.Core;
+namespace Icicle.Animation;
 
 /// <summary>Strongly-typed POD <c>icicle.TwoBoneIk</c> row value.</summary>
 public readonly record struct TwoBoneIkData(

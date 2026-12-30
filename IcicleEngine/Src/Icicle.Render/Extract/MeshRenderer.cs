@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -9,6 +10,19 @@ namespace Icicle.Render.Extract;
 
 public readonly record struct MaterialOverridePairs(uint[] From, uint[] To)
 {
+    /// <summary>The Materials in the <c>from</c> or <c>to</c> value of a Material Overrides Component.</summary>
+    public static uint[] Materials(object? raw)
+    {
+        if (raw is uint[] ua) return ua;
+        if (raw is object[] oa)
+        {
+            var r = new uint[oa.Length];
+            for (var i = 0; i < oa.Length; i++) r[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
+            return r;
+        }
+        return [];
+    }
+
     /// <summary>
     /// The Material a mesh section shows: the MeshRenderer's, or else the section's own, swapped by the first pair that names it.
     /// A pair whose target <paramref name="usable"/> refuses changes nothing. 0 when the section has no Material.
@@ -122,8 +136,8 @@ public static class MeshRendererPlugin
 
     private static bool IsDeformingArchetype(Archetype arch) =>
         arch.Has(MeshRendererComponents.Deformed) ||
-        arch.Has(AnimationComponents.SkinnedMesh) ||
-        arch.Has(AnimationComponents.MorphWeights);
+        arch.Has(RigComponents.SkinnedMesh) ||
+        arch.Has(RigComponents.MorphWeights);
 
     private static MaterialOverridePairs? ReadOverrides(Chunk chunk, int row, TargetTracker tracker)
     {
@@ -355,7 +369,7 @@ public static class MeshRendererPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.meshRenderer",
-        requires: [VrmPlugin.Instance, RenderAssetsPlugin.Plugin, RenderViewsPlugin.Plugin, VisibilityPlugin.Plugin],
+        requires: [TransformPlugin.Instance, RigPlugin.Instance, RenderAssetsPlugin.Plugin, RenderViewsPlugin.Plugin, VisibilityPlugin.Plugin],
         register:
         [
             MeshRendererComponents.MeshRenderer,

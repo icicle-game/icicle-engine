@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Assets;
@@ -13,6 +14,7 @@ using Icicle.Importers;
 using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.UI;
+using Icicle.Vrm;
 
 namespace Icicle.Editor.Tests;
 

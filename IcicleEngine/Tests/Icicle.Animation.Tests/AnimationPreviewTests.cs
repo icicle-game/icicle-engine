@@ -1,9 +1,10 @@
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using static Icicle.Core.Tests.AssetWriteTests;
+using Icicle.Vrm;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
 /// <summary>Reading Animation Clips and posing a Scene Instance with them and with VRM Expressions, over the Inspection Protocol.</summary>
 public sealed class AnimationPreviewTests
@@ -111,6 +112,9 @@ public sealed class AnimationPreviewTests
         return (app, client, hero, pushed);
     }
 
+    private static async Task<JsonObject> CallAsync(ProtocolClient client, string method, JsonObject args) =>
+        (await client.CallAsync(method, args))!.AsObject();
+
     private static async Task SettleAsync(App app)
     {
         await app.Assets.SettledAsync();
@@ -133,7 +137,7 @@ public sealed class AnimationPreviewTests
         (float[])app.World.Get(app.World.Children(hero)[0], CoreComponents.Transform)!["translation"]!;
 
     private static float[] Morphs(App app, Entity hero) =>
-        AnimationCodec.ToFloatArray(app.World.Get(app.World.Children(hero)[1], AnimationComponents.MorphWeights)!["weights"]!)[..2];
+        AnimationCodec.ToFloatArray(app.World.Get(app.World.Children(hero)[1], RigComponents.MorphWeights)!["weights"]!)[..2];
 
     [Theory]
     [InlineData(AppMode.Play)]

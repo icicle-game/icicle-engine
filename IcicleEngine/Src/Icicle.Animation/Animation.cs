@@ -8,9 +8,10 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core;
+namespace Icicle.Animation;
 
 /// <summary>Strongly-typed 4-slot <c>icicle.AnimationPlayer</c> row value.</summary>
 public readonly record struct AnimationPlayerData(
@@ -250,38 +251,13 @@ public sealed record AnimationClip(
     }
 }
 
-/// <summary>Built-in skeleton, skinning, morph, and animation playback components.</summary>
+/// <summary>Built-in animation playback components.</summary>
 public static class AnimationComponents
 {
-    public const int MaxMorphWeights = 128;
     public const int PlayerSlots = 4;
     public const int MaxOverlayLayers = 3;
     public const int OverlaySlotsPerLayer = 4;
     public const int TotalOverlaySlots = MaxOverlayLayers * OverlaySlotsPerLayer;
-
-    public static ComponentDefinition Skeleton { get; } = ComponentDefinition.DefineTag("icicle.Skeleton");
-
-    public static ComponentDefinition Joint { get; } = ComponentDefinition.Define(
-        "icicle.Joint",
-        ComponentSchema.Create(
-            ("skeleton", FieldSchema.EntityRef),
-            ("index", FieldSchema.U32)),
-        requires: [CoreComponents.Transform]);
-
-    public static ComponentDefinition SkinnedMesh { get; } = ComponentDefinition.Define(
-        "icicle.SkinnedMesh",
-        ComponentSchema.Create(("skeleton", FieldSchema.EntityRef)));
-
-    public static ComponentDefinition MorphWeights { get; } = ComponentDefinition.Define(
-        "icicle.MorphWeights",
-        ComponentSchema.Create(
-            ("weights", FieldSchema.Array(FieldSchema.F32, MaxMorphWeights).Animatable())));
-
-    public static ComponentDefinition AnimationTarget { get; } = ComponentDefinition.Define(
-        "icicle.AnimationTarget",
-        ComponentSchema.Create(
-            ("player", FieldSchema.EntityRef.Default(Entity.None)),
-            ("id", FieldSchema.U32)));
 
     private static readonly ComponentSchema AnimationPlayerSchema = ComponentSchema.Create(
         ("clip", FieldSchema.Array(FieldSchema.AssetRef("icicle.animationClip"), PlayerSlots)),
@@ -1028,7 +1004,7 @@ public static partial class AnimationCodec
         return chosen;
     }
 
-    internal static float[] ToFloatArray(object raw)
+    public static float[] ToFloatArray(object raw)
     {
         if (raw is float[] fa) return (float[])fa.Clone();
         var list = (System.Collections.IList)raw;
@@ -1037,7 +1013,7 @@ public static partial class AnimationCodec
         return res;
     }
 
-    internal static object[] BoxArray<T>(T[] items)
+    public static object[] BoxArray<T>(T[] items)
     {
         var boxed = new object[items.Length];
         for (var i = 0; i < items.Length; i++) boxed[i] = items[i]!;
@@ -1114,17 +1090,17 @@ public static class PosePreview
         Store.TryGetValue(world, out var h) ? h.Current : null;
 
     /// <summary>The active preview while what it posed is still there.</summary>
-    internal static ActivePosePreview? GetLive(World world) =>
+    public static ActivePosePreview? GetLive(World world) =>
         GetCurrent(world) is { } cur && IsLive(world, cur) ? cur : null;
 
-    internal static void RequireEditMode(App app)
+    public static void RequireEditMode(App app)
     {
         if (app.Mode != AppMode.Edit)
             throw new IcicleError(IcicleErrorCodes.BadState, "Pose previews run only in Edit Mode.");
     }
 
     /// <summary>The answer of a state method one can subscribe to: no updates while the state equals the one read with cursor <paramref name="since"/>.</summary>
-    internal static JsonObject StateSince(JsonNode? state, string? since)
+    public static JsonObject StateSince(JsonNode? state, string? since)
     {
         var cursor = Fnv1a.Hash64(JsonUtil.ToCompactJson(state));
         return new JsonObject { ["cursor"] = cursor, ["updates"] = since == cursor ? new JsonArray() : new JsonArray(state) };
@@ -1299,12 +1275,12 @@ public static class PosePreview
         });
     }
 
-    internal static Dictionary<uint, Entity> IndexTargets(World world, Entity root)
+    public static Dictionary<uint, Entity> IndexTargets(World world, Entity root)
     {
         var map = new Dictionary<uint, Entity>();
         void Visit(Entity e)
         {
-            var t = world.Get(e, AnimationComponents.AnimationTarget);
+            var t = world.Get(e, RigComponents.AnimationTarget);
             if (t is not null)
             {
                 var id = (uint)t["id"]!;
@@ -1370,8 +1346,8 @@ public static class AnimationPlugin
     public const string TwoBoneIkSystemId = "icicle.ik.twoBone";
     public const string FabrikIkSystemId = "icicle.ik.fabrik";
 
-    private static readonly ColumnField<Entity> TargetPlayer = AnimationComponents.AnimationTarget.Schema.Column<Entity>("player");
-    private static readonly ColumnField<uint> TargetId = AnimationComponents.AnimationTarget.Schema.Column<uint>("id");
+    private static readonly ColumnField<Entity> TargetPlayer = RigComponents.AnimationTarget.Schema.Column<Entity>("player");
+    private static readonly ColumnField<uint> TargetId = RigComponents.AnimationTarget.Schema.Column<uint>("id");
     private static readonly ColumnField<Entity> ChildOfParent = CoreComponents.ChildOf.Schema.Column<Entity>("parent");
 
     private struct BlendEntry
@@ -1539,9 +1515,7 @@ public static class AnimationPlugin
             scratch.Clear();
             foreach (var kv in _entries)
             {
-                if (!world.TryLocate(kv.Key, out var arch, out _, out _) ||
-                    !arch.Has(AnimationComponents.AnimationTarget) ||
-                    !arch.Has(component))
+                if (!world.Has(kv.Key, RigComponents.AnimationTarget) || !world.Has(kv.Key, component))
                 {
                     scratch.Add(kv.Key);
                 }
@@ -1695,7 +1669,7 @@ public static class AnimationPlugin
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
-            ["targets"] = SystemParam.ParallelQuery([QueryTerm.Write(AnimationComponents.AnimationTarget)]),
+            ["targets"] = SystemParam.ParallelQuery([QueryTerm.Write(RigComponents.AnimationTarget)]),
             ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer)]),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
         },
@@ -1706,7 +1680,7 @@ public static class AnimationPlugin
 
             ctx.Query("targets").ForEachChunk((chunk, from, to) =>
             {
-                if (!chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol)) return;
+                if (!chunk.TryGetColumn(RigComponents.AnimationTarget, out var tCol)) return;
                 var tWords = tCol.Words;
                 var tStride = tCol.StrideWords;
                 var entities = chunk.Entities;
@@ -1766,8 +1740,7 @@ public static class AnimationPlugin
     /// <summary>Players and parents as the World holds them, between Steps.</summary>
     private readonly struct WorldLinks(World world) : IPlayerLinks
     {
-        public bool IsPlayer(Entity entity) =>
-            world.TryLocate(entity, out var arch, out _, out _) && arch.Has(AnimationComponents.AnimationPlayer);
+        public bool IsPlayer(Entity entity) => world.Has(entity, AnimationComponents.AnimationPlayer);
 
         public Entity ParentOf(Entity entity) => ValueCodec.TryGetParent(world, entity) ?? Entity.None;
     }
@@ -1797,8 +1770,8 @@ public static class AnimationPlugin
         },
         run: static ctx =>
         {
-            if (RestPoseCaches.TryGetValue(ctx.InternalWorld, out var restCache))
-                restCache.PruneDead(ctx.InternalWorld);
+            if (RestPoseCaches.TryGetValue(ctx.UndeclaredWorld, out var restCache))
+                restCache.PruneDead(ctx.UndeclaredWorld);
 
             var dt = ctx.Resource<TimeData>("time").Dt;
             var assets = ctx.Resource<AssetStore>("assets");
@@ -2043,6 +2016,7 @@ public static class AnimationPlugin
     public static SystemDefinition EndInvalidPreviewSystem { get; } = SystemDefinition.Define(
         EndInvalidPreviewSystemId,
         on: CoreSchedules.First,
+        @in: [TransformPlugin.EndPreviewSetId],
         after: [SceneCodec.SpawnSceneInstancesSystemId],
         edit: EditPolicy.Run,
         paramsMap: new() { ["world"] = SystemParam.World() },
@@ -2079,7 +2053,7 @@ public static class AnimationPlugin
                 float[]? rented = null;
                 Span<float> sample = stride <= 4
                     ? sampleSmall[..stride]
-                    : stride <= AnimationComponents.MaxMorphWeights
+                    : stride <= RigComponents.MaxMorphWeights
                         ? sampleMed[..stride]
                         : (rented = ArrayPool<float>.Shared.Rent(stride)).AsSpan(0, stride);
                 try
@@ -2576,7 +2550,7 @@ public static class AnimationPlugin
             edit: EditPolicy.Skip,
             paramsMap: new()
             {
-                ["targets"] = SystemParam.ParallelQuery([QueryTerm.Read(AnimationComponents.AnimationTarget), QueryTerm.Write(component)]),
+                ["targets"] = SystemParam.ParallelQuery([QueryTerm.Read(RigComponents.AnimationTarget), QueryTerm.Write(component)]),
                 ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer)]),
                 ["layers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationLayers)]),
                 ["controllers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationController)]),
@@ -2588,11 +2562,11 @@ public static class AnimationPlugin
                 var layersQuery = ctx.Query("layers");
                 var controllersQuery = ctx.Query("controllers");
                 var assets = ctx.Resource<AssetStore>("assets");
-                var compStore = RestPoseCaches.GetOrCreateValue(ctx.InternalWorld).GetStore(component);
+                var compStore = RestPoseCaches.GetOrCreateValue(ctx.UndeclaredWorld).GetStore(component);
 
                 ctx.Query("targets").ForEachChunk((chunk, from, to) =>
                 {
-                    if (!chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol) ||
+                    if (!chunk.TryGetColumn(RigComponents.AnimationTarget, out var tCol) ||
                         !chunk.TryGetColumn(component, out var cCol))
                         return;
 
@@ -2612,7 +2586,7 @@ public static class AnimationPlugin
                     var ctrlLoc = new RowLocation();
 
                     Span<float> sampleSmall = stackalloc float[4];
-                    Span<float> sampleMed = stackalloc float[AnimationComponents.MaxMorphWeights];
+                    Span<float> sampleMed = stackalloc float[RigComponents.MaxMorphWeights];
                     Span<float> tmpBaseSmall = stackalloc float[4];
                     Span<float> tmpLayerSmall = stackalloc float[4];
                     Span<float> tmpRefSmall = stackalloc float[4];
@@ -2755,7 +2729,7 @@ public static class AnimationPlugin
                                     AnimationCodec.SampleChannel(ch, time, dst);
                                     WriteAnimatedField(cWords, cBase, sf, ch.Start, dst);
                                 }
-                                else if (stride <= AnimationComponents.MaxMorphWeights)
+                                else if (stride <= RigComponents.MaxMorphWeights)
                                 {
                                     var dst = sampleMed[..stride];
                                     AnimationCodec.SampleChannel(ch, time, dst);
@@ -3072,7 +3046,7 @@ public static class AnimationPlugin
                 : ValueCodec.SceneIdOf(world, v) is { } sid ? JsonValue.Create(sid) : ValueCodec.EncodeEntityId(v);
 
             var links = new WorldLinks(world);
-            var bound = world.Get(e, AnimationComponents.AnimationTarget)?["player"] is Entity held ? held : Entity.None;
+            var bound = world.Get(e, RigComponents.AnimationTarget)?["player"] is Entity held ? held : Entity.None;
             var player = BindPlayer(ref links, e, bound);
             var slots = new JsonArray();
             if (!player.IsNone)
@@ -3084,7 +3058,7 @@ public static class AnimationPlugin
                 }
             }
             var instance = e;
-            while (!instance.IsNone && !(world.TryLocate(instance, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance)))
+            while (!instance.IsNone && !world.Has(instance, SceneComponents.SceneInstance))
                 instance = links.ParentOf(instance);
             var scene = !instance.IsNone && world.Get(instance, SceneComponents.SceneInstance)!["scene"] is uint handle
                 ? ValueCodec.RefOf(world, handle)
@@ -3100,16 +3074,11 @@ public static class AnimationPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
-        requires: [TransformPlugin.Instance],
+        requires: [TransformPlugin.Instance, RigPlugin.Instance],
         register:
         [
             AnimationCodec.ClipKind,
             AnimationGraphCodec.GraphKind,
-            AnimationComponents.Skeleton,
-            AnimationComponents.Joint,
-            AnimationComponents.SkinnedMesh,
-            AnimationComponents.MorphWeights,
-            AnimationComponents.AnimationTarget,
             AnimationComponents.AnimationPlayer,
             AnimationComponents.AnimationController,
             AnimationComponents.AnimationLayers,

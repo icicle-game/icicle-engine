@@ -3,9 +3,11 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Render;
+using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 
-namespace Icicle.Render.Extract;
+namespace Icicle.Vrm;
 
 /// <summary>
 /// VRM Material color and texture transform binds, the latter moving <c>uvScale</c> and <c>uvOffset</c>:
@@ -74,18 +76,6 @@ public static class VrmMaterialsPlugin
         return null;
     }
 
-    internal static uint[] ReadUIntArray(object? raw)
-    {
-        if (raw is uint[] ua) return ua;
-        if (raw is object[] oa)
-        {
-            var r = new uint[oa.Length];
-            for (var i = 0; i < oa.Length; i++) r[i] = Convert.ToUInt32(oa[i], CultureInfo.InvariantCulture);
-            return r;
-        }
-        return [];
-    }
-
     private static MaterialData Blend(MaterialData baseMat, IReadOnlyList<Bind> binds)
     {
         var nextParams = new Dictionary<string, JsonNode?>(baseMat.Params.Count, StringComparer.Ordinal);
@@ -108,7 +98,7 @@ public static class VrmMaterialsPlugin
                 cur[i] += (bind.Target[i] - from[i]) * bind.Weight;
         }
         foreach (var (k, vec) in accum)
-            nextParams[k] = RenderJson.Floats(vec);
+            nextParams[k] = new JsonArray([.. vec.Select(static v => (JsonNode?)JsonValue.Create(v))]);
         return baseMat with { Params = nextParams };
     }
 
@@ -256,8 +246,8 @@ public static class VrmMaterialsPlugin
                     var same = false;
                     if (row.Has(MeshRendererComponents.MaterialOverrides))
                     {
-                        var curFrom = ReadUIntArray(row.GetField(MeshRendererComponents.MaterialOverrides, "from"));
-                        var curTo = ReadUIntArray(row.GetField(MeshRendererComponents.MaterialOverrides, "to"));
+                        var curFrom = MaterialOverridePairs.Materials(row.GetField(MeshRendererComponents.MaterialOverrides, "from"));
+                        var curTo = MaterialOverridePairs.Materials(row.GetField(MeshRendererComponents.MaterialOverrides, "to"));
                         if (curFrom.Length == MeshRendererComponents.MaxOverrides && curTo.Length == MeshRendererComponents.MaxOverrides)
                         {
                             same = true;
@@ -351,6 +341,6 @@ public static class VrmMaterialsPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.vrm.materials",
-        requires: [MeshRendererPlugin.Plugin],
+        requires: [VrmPlugin.Instance, MeshRendererPlugin.Plugin],
         register: [MaterialsSystem, PreviewSystem]);
 }

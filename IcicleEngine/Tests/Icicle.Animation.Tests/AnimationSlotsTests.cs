@@ -3,10 +3,11 @@ using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
 public sealed class AnimationSlotsTests
 {
@@ -397,11 +398,11 @@ public sealed class AnimationSlotsTests
             CoreComponents.SceneId.Init("part"),
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", first)),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Part"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Part"))));
         app.Step(0.0);
         app.World.Insert(part, CoreComponents.ChildOf.Init(("parent", second)));
         app.Step(0.0);
-        Assert.Equal(first, (Entity)app.World.Get(part, AnimationComponents.AnimationTarget)!["player"]!);
+        Assert.Equal(first, (Entity)app.World.Get(part, RigComponents.AnimationTarget)!["player"]!);
         var client = new ProtocolClient(app.Inspection.CreateHandler());
 
         var found = (JsonObject)(await client.CallAsync("animation.find_player", new JsonObject { ["entity"] = "part" }))!;
@@ -494,7 +495,7 @@ public sealed class AnimationSlotsTests
         for (var i = 0; i < 3; i++) app.Step(0.0);
 
         var tip = app.World.Archetypes.Where(a => a.Has(tipTag)).SelectMany(a => a.Chunks).SelectMany(c => c.Entities.ToArray()).Single();
-        var bound = (Entity)app.World.Get(tip, AnimationComponents.AnimationTarget)!["player"]!;
+        var bound = (Entity)app.World.Get(tip, RigComponents.AnimationTarget)!["player"]!;
         Assert.False(bound.IsNone);
         var client = new ProtocolClient(app.Inspection.CreateHandler());
         async Task<JsonObject> FindAsync(JsonNode entity) =>

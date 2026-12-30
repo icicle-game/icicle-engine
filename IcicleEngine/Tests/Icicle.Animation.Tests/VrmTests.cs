@@ -1,19 +1,53 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Vrm;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
-public sealed class SchemaAndVrmTests
+public sealed class VrmTests
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Vec2Pair
+    private static App CreateApp(AppMode mode = AppMode.Play, MemoryAssetSource? source = null, params PluginDefinition[] extraPlugins)
     {
-        public float X;
-        public float Y;
+        var plugins = new List<PluginRef>
+        {
+            TransformPlugin.Instance,
+            VolumePlugin.Instance,
+            AnimationPlugin.Instance,
+            VrmPlugin.Instance,
+            InspectionPlugin.Instance,
+        };
+        if (source is not null)
+            plugins.Add(new PluginDefinition("test.assets", register: [source]));
+        foreach (var p in extraPlugins) plugins.Add(p);
+        return App.Create(new AppOptions(Plugins: plugins, Mode: mode));
+    }
+
+    private static float[] IdentityMatrix() =>
+    [
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    ];
+
+    private static float[] ReadFloatList(object? value) => value switch
+    {
+        float[] fa => fa,
+        object[] oa => oa.Select(static o => Convert.ToSingle(o)).ToArray(),
+        _ => throw new InvalidOperationException($"Unexpected array type {value?.GetType().Name}."),
+    };
+
+    private static List<Dictionary<string, object?>> DrainMessages(World world, MessageDefinition def, ref long cursor)
+    {
+        var (first, end) = world.Messages.Live(def);
+        var from = Math.Max(cursor, first);
+        var list = world.Messages.Read(def, from, end).ToList();
+        cursor = end;
+        return list;
     }
 
     private static App CreateVrmApp(MemoryAssetSource? source = null)
@@ -30,116 +64,161 @@ public sealed class SchemaAndVrmTests
     }
 
     [Fact]
-    public void JsonSchemaMinimumAndMaximumCompareLargeIntegersWithoutDoubleRounding()
+    public async Task VrmExpressionsLookAtAndSpringBoneWithColliderWorkEndToEnd()
     {
-        const long twoTo53 = 9_007_199_254_740_992L;
-        const long twoTo53Plus1 = 9_007_199_254_740_993L;
-
-        // In-memory JsonValue<long>: 2^53 vs 2^53 + 1 collapse to the same IEEE-754 double.
-        var min2p53Plus1 = new JsonObject { ["type"] = "integer", ["minimum"] = twoTo53Plus1 };
-        var missMin = JsonSchemaValidator.Validate(JsonValue.Create(twoTo53), min2p53Plus1);
-        Assert.NotNull(missMin);
-        Assert.Contains("9007199254740993", missMin.Message, StringComparison.Ordinal);
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(twoTo53Plus1), min2p53Plus1));
-
-        var max2p53 = new JsonObject { ["type"] = "integer", ["maximum"] = twoTo53 };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(twoTo53Plus1), max2p53));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(twoTo53), max2p53));
-
-        // Parsed JsonElement nodes (wire JSON path).
-        var parsedMinSchema = (JsonObject)JsonNode.Parse("""{"type":"integer","minimum":9007199254740993}""")!;
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonNode.Parse("9007199254740992"), parsedMinSchema));
-        Assert.Null(JsonSchemaValidator.Validate(JsonNode.Parse("9007199254740993"), parsedMinSchema));
-
-        // long.MaxValue - 1 vs long.MaxValue (both round to 2^63 in double).
-        var minLongMax = new JsonObject { ["type"] = "integer", ["minimum"] = long.MaxValue };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(long.MaxValue - 1), minLongMax));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(long.MaxValue), minLongMax));
-
-        var maxLongMaxMinus1 = new JsonObject { ["type"] = "integer", ["maximum"] = long.MaxValue - 1 };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(long.MaxValue), maxLongMaxMinus1));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(long.MaxValue - 1), maxLongMaxMinus1));
-
-        // long.MaxValue vs (ulong)long.MaxValue + 1 (2^63).
-        var maxLongMax = new JsonObject { ["type"] = "integer", ["maximum"] = long.MaxValue };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create((ulong)long.MaxValue + 1UL), maxLongMax));
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonNode.Parse("9223372036854775808"), maxLongMax));
-        Assert.Null(JsonSchemaValidator.Validate(JsonNode.Parse("9223372036854775807"), maxLongMax));
-
-        // Negative boundary: long.MinValue vs long.MinValue + 1.
-        var minLongMinPlus1 = new JsonObject { ["type"] = "integer", ["minimum"] = long.MinValue + 1 };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(long.MinValue), minLongMinPlus1));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(long.MinValue + 1), minLongMinPlus1));
-
-        // ulong.MaxValue - 1 vs ulong.MaxValue.
-        var minUlongMax = new JsonObject { ["type"] = "integer", ["minimum"] = ulong.MaxValue };
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(ulong.MaxValue - 1UL), minUlongMax));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(ulong.MaxValue), minUlongMax));
-
-        // Mixed double vs exact integer: 2^63 as double exceeds long.MaxValue; 2^53 + 1 exceeds 2^53.0.
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(9_223_372_036_854_775_808.0), new JsonObject { ["maximum"] = long.MaxValue }));
-        Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create(twoTo53Plus1), new JsonObject { ["maximum"] = (double)twoTo53 }));
-        Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create(twoTo53), new JsonObject { ["maximum"] = (double)twoTo53 }));
-
-        // Decimal underflow number (1e-29) is still strictly greater than 0.
-        var parsedTiny = JsonNode.Parse("1e-29");
-        Assert.Null(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["minimum"] = 0 }));
-        Assert.NotNull(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["maximum"] = 0 }));
-        Assert.Null(JsonSchemaValidator.Validate(parsedTiny, new JsonObject { ["exclusiveMinimum"] = 0 }));
-        Assert.Equal("must be > 0", JsonSchemaValidator.Validate(JsonNode.Parse("0.0"), new JsonObject { ["exclusiveMinimum"] = 0 })?.Message);
-    }
-
-    [Fact]
-    public void ColumnViewGetRefMutatesInPlaceAndRejectsXorMaskedColumns()
-    {
-        var unmasked = ComponentDefinition.Define(
-            "test.UnmaskedPair",
-            ComponentSchema.Create(
-                ("x", FieldSchema.F32),
-                ("y", FieldSchema.F32)));
-        var masked = ComponentDefinition.Define(
-            "test.MaskedPair",
-            ComponentSchema.Create(
-                ("x", FieldSchema.F32.Default(1f)),
-                ("y", FieldSchema.F32.Default(2f))));
-
-        var rb = new RegistryBuilder();
-        rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
-        rb.Add("test", ComponentDefinition.Kind, unmasked);
-        rb.Add("test", ComponentDefinition.Kind, masked);
-        using var world = new World(rb.Build());
-
-        var e0 = world.Spawn(unmasked.Init(("x", 1.5f), ("y", -2.5f)));
-        var e1 = world.Spawn(unmasked.Init(("x", 10f), ("y", 20f)));
-        var eMasked = world.Spawn(masked.Init());
-
-        world.Query(new QuerySpec([QueryTerm.Write(unmasked)])).ForEachChunk((chunk, from, to) =>
+        var vrmJson = new JsonObject
         {
-            Assert.True(chunk.TryGetColumn(unmasked, out var col));
-            for (var r = from; r < to; r++)
+            ["nodes"] = new JsonArray("Head", "Face", "Hair0", "Hair1", "Col"),
+            ["materials"] = new JsonArray("MatFace"),
+            ["VRMC_vrm"] = new JsonObject
             {
-                ref var pair = ref col.GetRef<Vec2Pair>(r);
-                pair.X *= 2f;
-                pair.Y += 5f;
-            }
-            Assert.Throws<IndexOutOfRangeException>(() => col.GetRef<Vec2Pair>(-1));
-            Assert.Throws<IndexOutOfRangeException>(() => col.GetRef<Vec2Pair>(chunk.Capacity));
-        });
+                ["humanoid"] = new JsonObject
+                {
+                    ["humanBones"] = new JsonObject
+                    {
+                        ["head"] = new JsonObject { ["node"] = 0 },
+                    },
+                },
+                ["expressions"] = new JsonObject
+                {
+                    ["preset"] = new JsonObject
+                    {
+                        ["happy"] = new JsonObject
+                        {
+                            ["isBinary"] = true,
+                            ["overrideBlink"] = "block",
+                            ["morphTargetBinds"] = new JsonArray(
+                                new JsonObject { ["node"] = 1, ["index"] = 0, ["weight"] = 1.0 }),
+                        },
+                        ["blink"] = new JsonObject
+                        {
+                            ["overrideBlink"] = "block", // self-category override ignored
+                            ["morphTargetBinds"] = new JsonArray(
+                                new JsonObject { ["node"] = 1, ["index"] = 1, ["weight"] = 1.0 }),
+                        },
+                    },
+                    ["custom"] = new JsonObject
+                    {
+                        ["sparkle"] = new JsonObject
+                        {
+                            ["morphTargetBinds"] = new JsonArray(
+                                new JsonObject { ["node"] = 1, ["index"] = 2, ["weight"] = 0.8 }),
+                        },
+                    },
+                },
+                ["lookAt"] = new JsonObject
+                {
+                    ["type"] = "expression",
+                    ["offsetFromHeadBone"] = new JsonArray(0, 0, 0),
+                    ["rangeMapHorizontalOuter"] = new JsonObject { ["inputMaxValue"] = 90, ["outputScale"] = 1 },
+                    ["rangeMapVerticalUp"] = new JsonObject { ["inputMaxValue"] = 90, ["outputScale"] = 1 },
+                    ["rangeMapVerticalDown"] = new JsonObject { ["inputMaxValue"] = 90, ["outputScale"] = 1 },
+                },
+            },
+            ["VRMC_springBone"] = new JsonObject
+            {
+                ["colliders"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["node"] = 4,
+                        ["shape"] = new JsonObject
+                        {
+                            ["sphere"] = new JsonObject { ["offset"] = new JsonArray(0, 0, 0), ["radius"] = 0.5 },
+                        },
+                    }),
+                ["colliderGroups"] = new JsonArray(
+                    new JsonObject { ["colliders"] = new JsonArray(0) }),
+                ["springs"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["colliderGroups"] = new JsonArray(0),
+                        ["joints"] = new JsonArray(
+                            new JsonObject { ["node"] = 2, ["stiffness"] = 0.2, ["gravityPower"] = 1.0, ["gravityDir"] = new JsonArray(0, -1, 0), ["dragForce"] = 0.1, ["hitRadius"] = 0.1 },
+                            new JsonObject { ["node"] = 3 }),
+                    }),
+            },
+        };
 
-        var r0 = world.Get(e0, unmasked)!;
-        Assert.Equal(3f, (float)r0["x"]!);
-        Assert.Equal(2.5f, (float)r0["y"]!);
-        var r1 = world.Get(e1, unmasked)!;
-        Assert.Equal(20f, (float)r1["x"]!);
-        Assert.Equal(25f, (float)r1["y"]!);
-
-        world.Query(new QuerySpec([QueryTerm.Read(masked)])).ForEachChunk((chunk, _, _) =>
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
         {
-            Assert.True(chunk.TryGetColumn(masked, out var col));
-            Assert.Throws<InvalidOperationException>(() => col.GetRef<Vec2Pair>(0));
+            ["avatars/hero.vrm"] = Encoding.UTF8.GetBytes(vrmJson.ToJsonString()),
         });
 
-        Assert.True(world.Alive(eMasked));
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var vh = app.Assets.Load($"{VrmPlugin.VrmKind.Id}:avatars/hero.vrm");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var data = app.Assets.GetData<VrmModelData>(vh)!;
+        Assert.Equal(VrmComponents.PresetExpressions.Count + 1, data.Expressions.Count);
+
+        // EvaluateExpressions: happy isBinary (0.6 -> 1.0) and blocks blink (0.8 -> 0.0).
+        var raw = new float[VrmComponents.MaxExpressions];
+        raw[0] = 0.6f; // happy
+        raw[10] = 0.8f; // blink (index 10 in PresetExpressions)
+        var evaluated = VrmPlugin.EvaluateExpressions(data, raw);
+        Assert.Equal(1f, evaluated[0], 4);
+        Assert.Equal(0f, evaluated[10], 4);
+
+        // Without happy, blink ignores its own self-category override.
+        raw[0] = 0.0f;
+        evaluated = VrmPlugin.EvaluateExpressions(data, raw);
+        Assert.Equal(0.8f, evaluated[10], 4);
+
+        // Live world: LookAt (expression), ExpressionsSystem -> MorphWeights, and SpringBone + sphere collider.
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            VrmComponents.Model.Init(("vrm", vh)),
+            VrmComponents.Expressions.Init(),
+            VrmComponents.LookAt.Init(("mode", "point"), ("point", new[] { 10f, 0f, 10f })));
+
+        var head = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
+            CoreComponents.Transform.Init(),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
+
+        var face = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", head)),
+            CoreComponents.Transform.Init(),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Face"))),
+            RigComponents.MorphWeights.Init());
+
+        var hair0 = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", head)),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 1f, 0f })),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Hair0"))));
+
+        var hair1 = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", hair0)),
+            CoreComponents.Transform.Init(("translation", new[] { 1f, 0f, 0f })),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Hair1"))));
+
+        _ = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", head)),
+            CoreComponents.Transform.Init(("translation", new[] { 0.8f, 0.3f, 0f })),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Col"))));
+
+        VrmPlugin.SetExpression(app.World, root, "happy", 0.9f);
+        VrmPlugin.SetExpression(app.World, root, "blink", 0.9f);
+
+        for (var i = 0; i < 6; i++) app.Step(1.0 / 60.0);
+
+        // MorphWeights[0] (happy) driven to 1, MorphWeights[1] (blink) blocked to 0.
+        var mw = ReadFloatList(app.World.Get(face, RigComponents.MorphWeights)!["weights"]);
+        Assert.Equal(1f, mw[0], 3);
+        Assert.Equal(0f, mw[1], 3);
+
+        // LookAt expression mode set lookLeft (index 15, yaw > 0 for point (10, 0, 10) => 45 deg => 0.5).
+        var exprW = ReadFloatList(app.World.Get(root, VrmComponents.Expressions)!["weights"]);
+        Assert.Equal(0.5f, exprW[15], 2);
+
+        // SpringBone swung hair1 down under gravity and updated its GlobalTransform; collider prevents penetration.
+        var hair1Global = (float[])app.World.Get(hair1, CoreComponents.GlobalTransform)!["matrix"]!;
+        var tip = new Vector3(hair1Global[3], hair1Global[7], hair1Global[11]);
+        Assert.True(tip.Y < 0.999f, $"Expected hair tip to swing downward under gravity, got Y={tip.Y}");
+        var distToCol = Vector3.Distance(tip, new Vector3(0.8f, 0.3f, 0f));
+        Assert.True(distToCol >= 0.59f, $"Expected collider (r=0.5 + hit=0.1) to keep tip outside, got dist={distToCol}");
     }
 
     [Fact]
@@ -205,19 +284,19 @@ public sealed class SchemaAndVrmTests
         var head = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
         var leftEye = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", head)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("LeftEye"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("LeftEye"))));
         var rightEye = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", head)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("RightEye"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("RightEye"))));
         var leftPupil = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", leftEye)),
             CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 1f })),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("LeftPupil"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("LeftPupil"))));
 
         app.Step(1.0 / 60.0);
 
@@ -295,13 +374,13 @@ public sealed class SchemaAndVrmTests
         var head = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Head"))));
         foreach (var eye in new[] { "LeftEye", "RightEye" })
         {
             app.World.Spawn(
                 CoreComponents.ChildOf.Init(("parent", head)),
                 CoreComponents.Transform.Init(),
-                AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId(eye))));
+                RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId(eye))));
         }
 
         var ex = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60.0));

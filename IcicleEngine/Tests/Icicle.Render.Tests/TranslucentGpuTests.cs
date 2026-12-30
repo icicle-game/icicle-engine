@@ -521,17 +521,17 @@ public sealed class TranslucentGpuTests
         };
         float[] origin = at.Length == 3 ? at : [0f, 0f, 0f];
         var skeleton = app.World.Spawn(
-            AnimationComponents.Skeleton.Init(),
+            RigComponents.Skeleton.Init(),
             CoreComponents.Transform.Init(("translation", origin)));
         app.World.Spawn(
-            AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)),
+            RigComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)),
             CoreComponents.Transform.Init(("translation", new[] { origin[0] + 20f, origin[1], origin[2] })));
         app.World.Spawn(
             CoreComponents.Transform.Init(("translation", origin)),
             MeshRendererComponents.MeshRenderer.Init(
                 ("mesh", app.Assets.Create("icicle.mesh:shifted_skinned_quad", baked)),
                 ("material", app.Assets.Create("icicle.material:shifted_skinned_quad", material))),
-            AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
+            RigComponents.SkinnedMesh.Init(("skeleton", skeleton)));
     }
 
     private static MaterialData ImageMaterial(AlphaMode alphaMode, int image = 1) => MaterialData.Create(

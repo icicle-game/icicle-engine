@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Editor.AnimGraph;
 using Icicle.Editor.Commands;

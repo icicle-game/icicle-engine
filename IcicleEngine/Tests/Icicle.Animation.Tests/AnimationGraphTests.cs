@@ -1,9 +1,10 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
 public sealed class AnimationGraphTests
 {
@@ -411,7 +412,7 @@ public sealed class AnimationGraphTests
         var part = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            RigComponents.AnimationTarget.Init(("id", targetId)),
             levelComp.Init(("value", 0f)));
 
         // Step 1 initializes defaultState = "idle" (value 10).
@@ -592,7 +593,7 @@ public sealed class AnimationGraphTests
         var part = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            RigComponents.AnimationTarget.Init(("id", targetId)),
             levelComp.Init(("value", -99f)));
 
         void SetParams(float speed, float crouch)
@@ -706,7 +707,7 @@ public sealed class AnimationGraphTests
         var part = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            RigComponents.AnimationTarget.Init(("id", targetId)),
             levelComp.Init(("value", 0f)));
 
         void SetXY(float x, float y)
@@ -799,7 +800,7 @@ public sealed class AnimationGraphTests
                 CoreComponents.SceneId.Init("part"),
                 CoreComponents.Transform.Init(),
                 CoreComponents.ChildOf.Init(("parent", root)),
-                AnimationComponents.AnimationTarget.Init(("id", targetId)));
+                RigComponents.AnimationTarget.Init(("id", targetId)));
 
             var client = new ProtocolClient(app.Inspection.CreateHandler());
             var hashes = new List<string>();
@@ -1304,17 +1305,17 @@ public sealed class AnimationGraphTests
         var arm = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", armId)),
-            AnimationComponents.MorphWeights.Init(),
+            RigComponents.AnimationTarget.Init(("id", armId)),
+            RigComponents.MorphWeights.Init(),
             tagComp.Init());
         var leg = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", legId)));
+            RigComponents.AnimationTarget.Init(("id", legId)));
         var spine = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", spineId)),
+            RigComponents.AnimationTarget.Init(("id", spineId)),
             tagComp.Init(("level", 100f)));
 
         // Step 1.0s: EnsureLayers attaches AnimationLayers in First, then Controller+Advance+Apply run in PostUpdate!
@@ -1331,7 +1332,7 @@ public sealed class AnimationGraphTests
         Assert.NotNull(app.World.Get(root, AnimationComponents.AnimationLayers));
         var armPos = (float[])app.World.Get(arm, CoreComponents.Transform)!["translation"]!;
         var armRot = (float[])app.World.Get(arm, CoreComponents.Transform)!["rotation"]!;
-        var armMorph = AnimationCodec.ToFloatArray(app.World.Get(arm, AnimationComponents.MorphWeights)!["weights"]!);
+        var armMorph = AnimationCodec.ToFloatArray(app.World.Get(arm, RigComponents.MorphWeights)!["weights"]!);
         var armStage = (int)app.World.Get(arm, tagComp)!["stage"]!;
         var legPos = (float[])app.World.Get(leg, CoreComponents.Transform)!["translation"]!;
         var spineLevel = (float)app.World.Get(spine, tagComp)!["level"]!;
@@ -1419,7 +1420,7 @@ public sealed class AnimationGraphTests
                 CoreComponents.SceneId.Init("arm"),
                 CoreComponents.Transform.Init(),
                 CoreComponents.ChildOf.Init(("parent", root)),
-                AnimationComponents.AnimationTarget.Init(("id", armId)));
+                RigComponents.AnimationTarget.Init(("id", armId)));
 
             app.Step(0.25);
             var h1 = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
@@ -1545,19 +1546,19 @@ public sealed class AnimationGraphTests
         app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", baseBoneId)));
+            RigComponents.AnimationTarget.Init(("id", baseBoneId)));
         var head = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 2f, 3f, 4f })),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", addBoneId)));
+            RigComponents.AnimationTarget.Init(("id", addBoneId)));
         var arm = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 2f, 2f, 5f })),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", ovrBoneId)));
+            RigComponents.AnimationTarget.Init(("id", ovrBoneId)));
         var torso = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 4f })),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", mixBoneId)));
+            RigComponents.AnimationTarget.Init(("id", mixBoneId)));
 
         // Step 60 frames: neither additive nor partial-weight override may drift or accumulate!
         for (var i = 0; i < 60; i++)
@@ -1677,11 +1678,11 @@ public sealed class AnimationGraphTests
         var arm = app.World.Spawn(
             CoreComponents.Transform.Init(),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", armId)));
+            RigComponents.AnimationTarget.Init(("id", armId)));
         var head = app.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
             CoreComponents.ChildOf.Init(("parent", root)),
-            AnimationComponents.AnimationTarget.Init(("id", headId)));
+            RigComponents.AnimationTarget.Init(("id", headId)));
 
         app.Step(0.1);
         Assert.Equal(10f, ((float[])app.World.Get(arm, CoreComponents.Transform)!["translation"]!)[0], 3);
@@ -1943,7 +1944,7 @@ public sealed class AnimationGraphTests
         app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+            RigComponents.AnimationTarget.Init(("id", targetId)));
         app.Step(0.1);
 
         var ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
@@ -1985,7 +1986,7 @@ public sealed class AnimationGraphTests
         var arm = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+            RigComponents.AnimationTarget.Init(("id", targetId)));
 
         app.Step(0.1);
 

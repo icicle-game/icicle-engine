@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render.Deform;
 using Icicle.Render.Extract;
@@ -37,6 +38,16 @@ public sealed class RenderUnitTests
             Assert.True(tangent.X > 0);
             Assert.True((Vector3.Cross(normal, tangent) * vertex[6]).Z > 0);
         }
+    }
+
+    [Fact]
+    public void RenderPluginsDrawRiggedModelsWithoutAnimationOrVrm()
+    {
+        var plugins = App.Assemble([RenderPlugins.Default]).Resolution.Plugins.Select(static p => p.Plugin.Name).ToArray();
+
+        Assert.Contains("icicle.rig", plugins);
+        Assert.DoesNotContain("icicle.animation", plugins);
+        Assert.DoesNotContain("icicle.vrm", plugins);
     }
 
     [Fact]
@@ -104,7 +115,7 @@ public sealed class RenderUnitTests
         var world = app.World;
         var player = world.Spawn(CoreComponents.Transform.Init(), AnimationComponents.AnimationPlayer.Init());
         var hero = world.Spawn(CoreComponents.Transform.Init(), CoreComponents.ChildOf.Init(("parent", player)),
-            AnimationComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Hero")), ("player", player)),
+            RigComponents.AnimationTarget.Init(("id", AnimationCodec.TargetId("Hero")), ("player", player)),
             SpriteComponents.Sprite.Init(("texture", 1u)));
         Vector4 Rect()
         {

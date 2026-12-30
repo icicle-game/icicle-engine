@@ -1,4 +1,5 @@
 using System.Numerics;
+using Icicle.Animation;
 using Icicle.Core;
 
 namespace Icicle.Physics;
@@ -150,4 +151,10 @@ public static class FootIk
             cur = parent;
         }
     }
+
+    /// <summary>Plants the feet of an App that has both Physics and Animation.</summary>
+    public static PluginDefinition Plugin { get; } = new(
+        "icicle.footIk",
+        requires: [PhysicsPlugin.Instance, AnimationPlugin.Instance],
+        register: [Component, System]);
 }

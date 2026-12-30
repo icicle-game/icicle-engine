@@ -153,9 +153,9 @@ public sealed class VirtualShadowGpuTests
             new(-2f, 1f, -8f), Quaternion.Identity, BuiltInShadingModels.Pbr, new(0.8f), name: "flag");
         void Bend(float weight)
         {
-            var weights = new float[AnimationComponents.MaxMorphWeights];
+            var weights = new float[RigComponents.MaxMorphWeights];
             weights[0] = weight;
-            stage.App.World.Insert(flag, AnimationComponents.MorphWeights.Init(("weights", weights)));
+            stage.App.World.Insert(flag, RigComponents.MorphWeights.Init(("weights", weights)));
         }
         Bend(0f);
         var straight = await stage.ShootAsync();

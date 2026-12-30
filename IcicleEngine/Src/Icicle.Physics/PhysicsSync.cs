@@ -336,7 +336,7 @@ public static class PhysicsStep
     public static SystemDefinition CollectSystem { get; } = SystemDefinition.Define(
         CollectSystemId,
         on: CoreSchedules.First,
-        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId],
+        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, TransformPlugin.EndPreviewSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {

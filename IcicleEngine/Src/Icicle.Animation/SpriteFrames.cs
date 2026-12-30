@@ -1,6 +1,6 @@
 using Icicle.Core;
 
-namespace Icicle.Render.Extract;
+namespace Icicle.Animation;
 
 /// <summary>One frame on the Sprite's texture, held for Duration seconds.</summary>
 public readonly record struct SpriteFrame(int Tile, float Duration, string? Event = null, string Payload = "");

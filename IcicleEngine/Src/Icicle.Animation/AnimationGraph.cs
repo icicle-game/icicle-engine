@@ -2,9 +2,10 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core;
+namespace Icicle.Animation;
 
 public enum AnimationParameterType
 {
@@ -1978,7 +1979,7 @@ public static class AnimationGraphRuntime
 
             if (graph is { OverlayLayers.Count: > 0 })
             {
-                var stored = world.LocateOrThrow(e).Archetype.Has(AnimationComponents.AnimationLayers);
+                var stored = world.Has(e, AnimationComponents.AnimationLayers);
                 var layers = stored ? AnimationSlots.Layers(world, e) : default;
 
                 var layersArr = new JsonArray();

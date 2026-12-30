@@ -2,11 +2,13 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render.Extract;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
+using Icicle.Vrm;
 
 namespace Icicle.Importers.Tests;
 

@@ -1,9 +1,10 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
 public sealed class AnimationEventTests
 {
@@ -429,7 +430,7 @@ public sealed class AnimationEventTests
         var part = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+            RigComponents.AnimationTarget.Init(("id", targetId)));
 
         AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 1f);
 

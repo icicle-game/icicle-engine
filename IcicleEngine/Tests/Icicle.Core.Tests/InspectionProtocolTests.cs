@@ -26,7 +26,6 @@ public sealed class InspectionProtocolTests
             TransformPlugin.Instance,
             HostInputPlugin.Instance,
             VolumePlugin.Instance,
-            AnimationPlugin.Instance,
             InspectionPlugin.Instance,
         };
         if (source is not null)

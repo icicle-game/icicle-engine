@@ -7,22 +7,17 @@ namespace Icicle.Core.Tests;
 /// <summary>What Core's Inspection Methods make of their params.</summary>
 public sealed class InspectionParamsTests
 {
-    private const string Clip = "icicle.animationClip:wave.anim";
     private const string Rig = "icicle.scene:rig.scene";
     private const int Hero = 0, Actor = 1, District = 2;
-    private static readonly uint Face = AnimationCodec.TargetId("Rig/Face");
+    private const uint Face = 7;
 
     private static readonly MessageDefinition Ping = MessageDefinition.Define("test.Ping", ComponentSchema.Create(("count", FieldSchema.U32), ("at", FieldSchema.Vec3f)));
 
-    /// <summary>An App with what every method needs: a VRM Scene Instance, an Entity that moves and is a Volume, and a SubScene.</summary>
+    /// <summary>An App with what every method needs: a Scene Instance, an Entity that is a Volume, and a SubScene.</summary>
     private static async Task<App> NewAppAsync()
     {
         var files = MemoryAssetSource.FromText("test.files", new Dictionary<string, string>
         {
-            ["wave.anim"] = $"duration = 2\n[[channels]]\ntarget = {Face}\npath = \"translation\"\ntimes = [0, 2]\nvalues = [0, 0, 0, 2, 4, 6]\n",
-            ["hero.vrm"] = """
-                {"nodes":["Rig/Face"],"VRMC_vrm":{"humanoid":{"humanBones":{}},"expressions":{"preset":{"happy":{"morphTargetBinds":[{"node":0,"index":0,"weight":1}]}}}}}
-                """,
             ["rig.scene"] = $"""
                 format = "icicle.scene@1"
                 [components]
@@ -36,37 +31,23 @@ public sealed class InspectionParamsTests
                 [entities.components."icicle.MorphWeights"]
                 [entities.components."icicle.Transform"]
                 """,
-            ["hero.animgraph"] = """
-                format = "icicle.animationGraph@1"
-                defaultState = "idle"
-                [[parameters]]
-                name = "speed"
-                type = "float"
-                [[states]]
-                name = "idle"
-                clip = "wave.anim"
-                """,
         });
         var app = App.Create(new AppOptions(Mode: AppMode.Edit, Plugins:
         [
-            TransformPlugin.Instance, InputPlugin.Instance, StoragePlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance,
-            VrmPlugin.Instance, WorldStreamingPlugin.Instance, InspectionPlugin.Instance, new PluginDefinition("test.assets", register: [files, Ping]),
+            TransformPlugin.Instance, InputPlugin.Instance, StoragePlugin.Instance, VolumePlugin.Instance, RigPlugin.Instance,
+            WorldStreamingPlugin.Instance, InspectionPlugin.Instance, new PluginDefinition("test.assets", register: [files, Ping]),
         ]));
         await app.StartAsync();
         Entity[] spawned =
         [
             app.World.Spawn(
                 CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init(),
-                SceneComponents.SceneInstance.Init(("scene", app.Assets.Load(Rig))),
-                VrmComponents.Model.Init(("vrm", app.Assets.Load("icicle.vrm:hero.vrm")))),
+                SceneComponents.SceneInstance.Init(("scene", app.Assets.Load(Rig)))),
             app.World.Spawn(
-                CoreComponents.SceneId.Init("actor"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init(),
-                AnimationComponents.AnimationPlayer.Init(),
-                AnimationComponents.AnimationController.Init(("graph", app.Assets.Load($"{AnimationGraphCodec.KindId}:hero.animgraph")))),
+                CoreComponents.SceneId.Init("actor"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init()),
             app.World.Spawn(CoreComponents.SceneId.Init("district"), WorldStreamingComponents.SubScene.Init()),
         ];
         Assert.Equal([Hero, Actor, District], spawned.Select(static e => (int)e.Raw));
-        app.Assets.Load(Clip);
         await app.Assets.SettledAsync();
         app.Step(0);
         app.Step(0);
@@ -94,7 +75,7 @@ public sealed class InspectionParamsTests
         ["world.spawn_entity"] = new() { ["components"] = Transform(1, 2, 3) },
         ["world.despawn_entity"] = new() { ["entity"] = Actor },
         ["world.insert_components"] = new() { ["entity"] = Actor, ["components"] = Transform(1, 2, 3) },
-        ["world.remove_components"] = new() { ["entity"] = Actor, ["components"] = new JsonArray("icicle.AnimationController") },
+        ["world.remove_components"] = new() { ["entity"] = Actor, ["components"] = new JsonArray("icicle.Volume") },
         ["world.mutate_components"] = new() { ["entity"] = Actor, ["components"] = Transform(1, 2, 3), ["expect"] = Transform(0, 0, 0) },
         ["world.reparent_entity"] = new() { ["entity"] = District, ["parent"] = Actor },
         ["world.duplicate"] = new() { ["entity"] = Actor },
@@ -134,15 +115,6 @@ public sealed class InspectionParamsTests
         ["volume.query_point"] = new() { ["point"] = new JsonArray(0, 1, 0), ["channelMask"] = 1 },
         ["volume.overlaps"] = new() { ["volume"] = Actor, ["target"] = Hero },
         ["volume.evaluate"] = new() { ["entity"] = Actor, ["point"] = new JsonArray(0, 1, 0) },
-        ["animation.preview"] = new() { ["entity"] = Hero, ["clip"] = Clip, ["time"] = 1 },
-        ["animation.preview_state"] = new() { ["entity"] = Hero },
-        ["animation.clip_channels"] = new() { ["clip"] = Clip, ["at"] = 1 },
-        ["animation.assign_clip"] = new() { ["entity"] = Actor, ["clip"] = Clip },
-        ["animation.find_player"] = new() { ["entity"] = Actor },
-        ["animation.controller_set_param"] = new() { ["entity"] = Actor, ["name"] = "speed", ["value"] = 2 },
-        ["animation.controller_state"] = new() { ["entity"] = Actor },
-        ["vrm.preview_expressions"] = new() { ["entity"] = Hero, ["weights"] = new JsonObject { ["happy"] = 1 } },
-        ["vrm.expression_state"] = new() { ["entity"] = Hero },
     };
 
     [Fact]

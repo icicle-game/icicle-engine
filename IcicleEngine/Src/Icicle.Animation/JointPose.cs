@@ -1,6 +1,7 @@
 using System.Numerics;
+using Icicle.Core;
 
-namespace Icicle.Core;
+namespace Icicle.Animation;
 
 /// <summary>
 /// The write path of a Pose Modifier: writes Joint local rotations and re-places the affected subtree under its

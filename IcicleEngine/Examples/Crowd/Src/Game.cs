@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
@@ -617,7 +618,7 @@ public static class Game
         paramsMap: new()
         {
             ["bare"] = SystemParam.Query(
-                [QueryTerm.Read(AnimationComponents.SkinnedMesh)],
+                [QueryTerm.Read(RigComponents.SkinnedMesh)],
                 new QueryFilter(Without: [MeshRendererComponents.MaterialOverrides])),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
             ["agents"] = SystemParam.Query([QueryTerm.Read(Agent)]),

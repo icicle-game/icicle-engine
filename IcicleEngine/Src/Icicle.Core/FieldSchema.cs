@@ -179,7 +179,7 @@ public sealed class FieldSchema
         });
 
     /// <summary>Brings computed numbers for this field, or for its elements, within its <see cref="Bounds"/>.</summary>
-    internal void ClampToBounds(Span<float> values)
+    public void ClampToBounds(Span<float> values)
     {
         var item = Element ?? this;
         if (item.Minimum is null && item.Maximum is null) return;

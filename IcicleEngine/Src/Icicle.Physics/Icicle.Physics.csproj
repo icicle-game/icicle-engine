@@ -4,5 +4,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Icicle.Physics.Tests" />
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Animation/Icicle.Animation.csproj" />
   </ItemGroup>
 </Project>

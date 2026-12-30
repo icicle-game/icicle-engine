@@ -9,16 +9,18 @@ public sealed class PackageGraphTests
     {
         ["Icicle.Core"] = [],
         ["Icicle.Generators"] = [],
+        ["Icicle.Animation"] = ["Icicle.Core"],
         ["Icicle.Audio"] = ["Icicle.Core"],
         ["Icicle.Gpu"] = [],
         ["Icicle.Text"] = ["Icicle.Core"],
         ["Icicle.Text.Fonts"] = ["Icicle.Text"],
         ["Icicle.Render"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
+        ["Icicle.Vrm"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Render"],
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
-        ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Generators", "Icicle.UI"],
-        ["Icicle.Physics"] = ["Icicle.Core"],
+        ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.UI"],
+        ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation"],
         ["Icicle.Physics.Jolt"] = ["Icicle.Core", "Icicle.Physics"],
-        ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Render"],
+        ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Render"],
         ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],
         ["Icicle.IO"] = ["Icicle.Core"],
         ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.Generators", "Icicle.IO", "Icicle.Gpu", "Icicle.Render", "Icicle.WebGpu.Native"],
@@ -27,7 +29,7 @@ public sealed class PackageGraphTests
         ["Icicle.Mcp"] = ["Icicle.Core", "Icicle.Host.Native"],
         ["Icicle.Cli"] =
         [
-            "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Vrm", "Icicle.Audio",
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text",
             "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
             "Icicle.Mcp",
@@ -35,7 +37,7 @@ public sealed class PackageGraphTests
         ["Icicle.WebRunner"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
+            "Icicle.Importers", "Icicle.Animation", "Icicle.Vrm", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
         ],
     };
 
@@ -63,7 +65,7 @@ public sealed class PackageGraphTests
     [
         "Src/Icicle.Core/CoreComponents.cs", // the TransformData row
         "Src/Icicle.Core/Transform.cs", // Transform propagation
-        "Src/Icicle.Core/AnimationSlots.cs", // the slots of Animation Players and Layers
+        "Src/Icicle.Animation/AnimationSlots.cs", // the slots of Animation Players and Layers
     ];
 
     private static readonly HashSet<string> ExcludedToolDirectories = new(StringComparer.Ordinal)
@@ -256,6 +258,8 @@ public sealed class PackageGraphTests
     [Theory]
     [InlineData("Icicle.Core")]
     [InlineData("Icicle.Gpu")]
+    [InlineData("Icicle.Animation")]
+    [InlineData("Icicle.Vrm")]
     [InlineData("Icicle.Audio")]
     [InlineData("Icicle.Text")]
     [InlineData("Icicle.Text.Fonts")]
@@ -373,11 +377,11 @@ public sealed class PackageGraphTests
     }
 
     /// <summary>
-    /// A column holds a field XORed with its default. Only Core, and the row readers the Generators write, may know that:
-    /// everything else names a field once, as a typed column field.
+    /// A column holds a field XORed with its default. Only Core, the row readers the Generators write, and Animation,
+    /// which blends whichever field a clip names, may know that: everything else names a field once, as a typed column field.
     /// </summary>
     [Fact]
-    public void OnlyCoreKnowsWhereAFieldSitsInARowAndHowItIsMasked()
+    public void OnlyCoreAndAnimationKnowWhereAFieldSitsInARowAndHowItIsMasked()
     {
         var root = FindRepoRoot();
         var problems = new List<string>();
@@ -385,7 +389,8 @@ public sealed class PackageGraphTests
         {
             var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
             if (rel.StartsWith("Src/Icicle.Generators/", StringComparison.Ordinal) || MeasuredRowLoops.Contains(rel)) continue;
-            var layout = rel.StartsWith("Src/Icicle.Core/", StringComparison.Ordinal) ? NamedFieldLayoutRegex : FieldLayoutRegex;
+            var anyField = rel.StartsWith("Src/Icicle.Core/", StringComparison.Ordinal) || rel.StartsWith("Src/Icicle.Animation/", StringComparison.Ordinal);
+            var layout = anyField ? NamedFieldLayoutRegex : FieldLayoutRegex;
             var uses = layout.Count(File.ReadAllText(file));
             if (uses > 0) problems.Add($"{rel} works out the place or the mask of a field {uses} times; use ComponentSchema.Column<T>");
         }

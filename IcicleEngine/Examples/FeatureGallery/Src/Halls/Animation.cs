@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Numerics;
+using Icicle.Animation;
 using Icicle.Core;
 
 /// <summary>Moves an IK target orb deterministically along a smooth reachable Lissajous arc.</summary>

@@ -1,7 +1,8 @@
 using System.Numerics;
+using Icicle.Animation;
 using Icicle.Core;
 
-namespace Icicle.Core.Tests;
+namespace Icicle.Animation.Tests;
 
 public sealed class JointPoseTests
 {

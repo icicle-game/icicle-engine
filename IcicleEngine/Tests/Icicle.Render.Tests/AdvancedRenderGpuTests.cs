@@ -1335,19 +1335,19 @@ public sealed class AdvancedRenderGpuTests
                 }));
 
             var skeleton = app.World.Spawn();
-            app.World.Insert(skeleton, AnimationComponents.Skeleton.Init());
+            app.World.Insert(skeleton, RigComponents.Skeleton.Init());
             app.World.Insert(skeleton, CoreComponents.Transform.Init());
 
             var joint = app.World.Spawn();
-            app.World.Insert(joint, AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)));
+            app.World.Insert(joint, RigComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)));
             app.World.Insert(joint, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
 
-            var morphWeights0 = new float[AnimationComponents.MaxMorphWeights];
+            var morphWeights0 = new float[RigComponents.MaxMorphWeights];
             var meshEntity = app.World.Spawn();
             app.World.Insert(meshEntity, CoreComponents.Transform.Init()); // rigid root stays at Identity
             app.World.Insert(meshEntity, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
-            app.World.Insert(meshEntity, AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
-            app.World.Insert(meshEntity, AnimationComponents.MorphWeights.Init(("weights", morphWeights0)));
+            app.World.Insert(meshEntity, RigComponents.SkinnedMesh.Init(("skeleton", skeleton)));
+            app.World.Insert(meshEntity, RigComponents.MorphWeights.Init(("weights", morphWeights0)));
 
             var cam = app.World.Spawn();
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })));
@@ -1365,9 +1365,9 @@ public sealed class AdvancedRenderGpuTests
             const float dx = 0.4f;
             const float dy = 0.25f;
             app.World.Insert(joint, CoreComponents.Transform.Init(("translation", new[] { dx, 0f, 0f })));
-            var morphWeights1 = new float[AnimationComponents.MaxMorphWeights];
+            var morphWeights1 = new float[RigComponents.MaxMorphWeights];
             morphWeights1[0] = dy;
-            app.World.Insert(meshEntity, AnimationComponents.MorphWeights.Init(("weights", morphWeights1)));
+            app.World.Insert(meshEntity, RigComponents.MorphWeights.Init(("weights", morphWeights1)));
             app.Step(1.0 / 60.0);
 
             var session = Renderer.Of(app).Session;
@@ -1528,18 +1528,18 @@ public sealed class AdvancedRenderGpuTests
                 }));
 
             var skeleton = app.World.Spawn();
-            app.World.Insert(skeleton, AnimationComponents.Skeleton.Init());
+            app.World.Insert(skeleton, RigComponents.Skeleton.Init());
             app.World.Insert(skeleton, CoreComponents.Transform.Init());
 
             // Place the deformed quad BEHIND the camera (camera is at z = +4 looking -Z; joint at z = +6 -> prev_clip.w = -2 < 0).
             var joint = app.World.Spawn();
-            app.World.Insert(joint, AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)));
+            app.World.Insert(joint, RigComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)));
             app.World.Insert(joint, CoreComponents.Transform.Init(("translation", new[] { 0.5f, 0f, 6.0f })));
 
             var meshEntity = app.World.Spawn();
             app.World.Insert(meshEntity, CoreComponents.Transform.Init());
             app.World.Insert(meshEntity, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
-            app.World.Insert(meshEntity, AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
+            app.World.Insert(meshEntity, RigComponents.SkinnedMesh.Init(("skeleton", skeleton)));
 
             var cam = app.World.Spawn();
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })));

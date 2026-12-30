@@ -322,7 +322,8 @@ public sealed class Archetype
     public bool HasSceneInstance { get; }
     public IReadOnlyList<Chunk> Chunks => _chunks;
     internal List<Chunk> ChunkList => _chunks;
-    internal int ChildOfSlot { get; }
+    /// <summary>The slot of <see cref="CoreComponents.ChildOf"/>, or -1.</summary>
+    public int ChildOfSlot { get; }
     internal int TransformSlot { get; }
     internal int GlobalTransformSlot { get; }
     internal int SceneIdSlot { get; }
@@ -536,6 +537,9 @@ public sealed unsafe class World : IHierarchy, IDisposable
         ref readonly var loc = ref _locations[idx];
         return loc.ArchetypeIndex >= 0 && loc.Generation == entity.Generation;
     }
+
+    /// <summary>Whether <paramref name="entity"/> is alive and has <paramref name="component"/>.</summary>
+    public bool Has(Entity entity, ComponentDefinition component) => TryLocate(entity, out var archetype, out _, out _) && archetype.Has(component);
 
     internal bool TryLocate(Entity entity, out Archetype archetype, out Chunk chunk, out int row)
     {
@@ -1162,7 +1166,17 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
     }
 
-    internal void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
+    /// <summary>The words of <paramref name="entity"/>'s row of <paramref name="component"/>, empty when it has none. Writing them marks no change.</summary>
+    public Span<uint> GetRawWords(Entity entity, ComponentDefinition component)
+    {
+        var (archetype, chunk, row) = LocateOrThrow(entity);
+        if (component.IsTag || !archetype.TryGetSlot(component, out var slot)) return [];
+        var col = chunk.GetColumn(slot);
+        return col.Words.Slice(row * col.StrideWords, col.StrideWords);
+    }
+
+    /// <summary>Sets <paramref name="entity"/>'s row of <paramref name="component"/> to <paramref name="srcWords"/>, in the layout of its schema; adds the Component when it has none.</summary>
+    public void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var (from, chunk, row) = LocateOrThrow(entity);
@@ -1393,12 +1407,19 @@ public sealed unsafe class World : IHierarchy, IDisposable
         Observe?.Invoke(StructuralChangeKind.Reorder, entity, [CoreComponents.ChildOf]);
     }
 
+    public Entity? FirstChild(Entity parent)
+    {
+        LocateOrThrow(parent);
+        return AtLink(_locations[parent.Index].FirstChild);
+    }
+
     public Entity? NextSibling(Entity entity)
     {
         LocateOrThrow(entity);
-        var next = _locations[entity.Index].NextSibling;
-        return next == 0 ? null : Entity.FromParts(next - 1, _locations[next - 1].Generation);
+        return AtLink(_locations[entity.Index].NextSibling);
     }
+
+    private Entity? AtLink(uint link) => link == 0 ? null : Entity.FromParts(link - 1, _locations[link - 1].Generation);
 
     public IReadOnlyList<Entity> Roots()
     {

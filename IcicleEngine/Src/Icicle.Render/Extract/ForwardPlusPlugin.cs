@@ -121,7 +121,6 @@ public static class ForwardPlusPlugin
         [
             RenderPlugin.Plugin,
             MeshRendererPlugin.Plugin,
-            VrmMaterialsPlugin.Plugin,
             AssetResidencyPlugin.Plugin,
             StudioThumbnailersPlugin.Plugin,
         ],

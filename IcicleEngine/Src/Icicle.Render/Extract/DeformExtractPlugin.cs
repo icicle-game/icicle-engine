@@ -13,7 +13,7 @@ public static class DeformExtractPlugin
 
     private static readonly QuerySpec JointQuerySpec = new(
     [
-        QueryTerm.Read(AnimationComponents.Joint),
+        QueryTerm.Read(RigComponents.Joint),
         QueryTerm.Read(CoreComponents.GlobalTransform),
     ]);
 
@@ -22,10 +22,10 @@ public static class DeformExtractPlugin
         QueryTerm.Read(CoreComponents.GlobalTransform),
     ]);
 
-    private static readonly ColumnField<Entity> JointSkeleton = AnimationComponents.Joint.Schema.Column<Entity>("skeleton");
-    private static readonly ColumnField<uint> JointIndex = AnimationComponents.Joint.Schema.Column<uint>("index");
-    private static readonly ColumnField<Entity> SkinnedSkeleton = AnimationComponents.SkinnedMesh.Schema.Column<Entity>("skeleton");
-    private static readonly int MorphWeightsAt = AnimationComponents.MorphWeights.Schema.UnmaskedOffset("weights");
+    private static readonly ColumnField<Entity> JointSkeleton = RigComponents.Joint.Schema.Column<Entity>("skeleton");
+    private static readonly ColumnField<uint> JointIndex = RigComponents.Joint.Schema.Column<uint>("index");
+    private static readonly ColumnField<Entity> SkinnedSkeleton = RigComponents.SkinnedMesh.Schema.Column<Entity>("skeleton");
+    private static readonly int MorphWeightsAt = RigComponents.MorphWeights.Schema.UnmaskedOffset("weights");
     private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
     private readonly record struct StagedJoint(Entity Skeleton, int Index, int MatOffset);
@@ -72,7 +72,7 @@ public static class DeformExtractPlugin
 
             world.Query(JointQuerySpec).ForEachChunk((chunk, from, to) =>
             {
-                if (!chunk.TryGetColumn(AnimationComponents.Joint, out var jCol) ||
+                if (!chunk.TryGetColumn(RigComponents.Joint, out var jCol) ||
                     !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol))
                 {
                     return;
@@ -146,17 +146,17 @@ public static class DeformExtractPlugin
                 TransformMath.CurrentGlobalMatrix(world, entity, gCol.Floats.Slice(row * gCol.StrideWords + GlobalMatrixAt, 12)).CopyTo(worldMat);
 
                 uint? jointBase = null;
-                if (chunk.TryGetColumn(AnimationComponents.SkinnedMesh, out var sCol) &&
+                if (chunk.TryGetColumn(RigComponents.SkinnedMesh, out var sCol) &&
                     scratch.Bases.TryGetValue(sCol.Get(SkinnedSkeleton, row), out var b))
                 {
                     jointBase = b;
                 }
 
                 uint? weightBase = null;
-                if (chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol))
+                if (chunk.TryGetColumn(RigComponents.MorphWeights, out var mwCol))
                 {
                     weightBase = (uint)scratch.Weights.Count;
-                    var mwSlice = mwCol.Floats.Slice(row * mwCol.StrideWords + MorphWeightsAt, AnimationComponents.MaxMorphWeights);
+                    var mwSlice = mwCol.Floats.Slice(row * mwCol.StrideWords + MorphWeightsAt, RigComponents.MaxMorphWeights);
                     scratch.Weights.AddRange(mwSlice);
                 }
 

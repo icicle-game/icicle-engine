@@ -6,6 +6,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render.Pools;

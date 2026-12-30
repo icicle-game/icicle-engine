@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render;
 using Icicle.Render.Extract;
@@ -498,7 +499,7 @@ public static class UiAnimationLoad
         paramsMap: new()
         {
             ["bare"] = SystemParam.Query(
-                [QueryTerm.Read(AnimationComponents.SkinnedMesh)],
+                [QueryTerm.Read(RigComponents.SkinnedMesh)],
                 new QueryFilter(Without: [MeshRendererComponents.MaterialOverrides])),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
             ["rigs"] = SystemParam.Query([QueryTerm.Read(Rig)]),

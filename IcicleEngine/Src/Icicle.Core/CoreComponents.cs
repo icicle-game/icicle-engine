@@ -9,6 +9,10 @@ public interface IHierarchy
     IReadOnlyList<Entity> Children(Entity parent);
     bool HasChildren(Entity parent);
     void ForEachChild(Entity parent, Action<Entity> visitor);
+
+    /// <summary>The first child of <paramref name="parent"/>; with <see cref="NextSibling"/>, a walk that allocates nothing.</summary>
+    Entity? FirstChild(Entity parent);
+    Entity? NextSibling(Entity entity);
 }
 
 /// <summary>Core built-in Component definitions shared across engine subsystems.</summary>

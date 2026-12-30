@@ -124,9 +124,11 @@ public static partial class Publish
     private static readonly string[] DesktopBaseEngineProjects =
     [
         "Icicle.Core",
+        "Icicle.Animation",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
+        "Icicle.Vrm",
         "Icicle.IO",
         "Icicle.WebGpu.Native",
         "Icicle.Host.Native",
@@ -136,9 +138,11 @@ public static partial class Publish
     private static readonly string[] WebBaseEngineProjects =
     [
         "Icicle.Core",
+        "Icicle.Animation",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
+        "Icicle.Vrm",
         "Icicle.Host.Browser",
     ];
 
@@ -397,6 +401,7 @@ public static partial class Publish
 
     private static readonly HashSet<string> EngineAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
+        "Icicle.Animation.dll",
         "Icicle.Audio.dll",
         "Icicle.Core.dll",
         "Icicle.Editor.dll",
@@ -414,6 +419,7 @@ public static partial class Publish
         "Icicle.Text.Fonts.dll",
         "Icicle.Text.dll",
         "Icicle.UI.dll",
+        "Icicle.Vrm.dll",
         "Icicle.WebGpu.Native.dll",
         "Icicle.WebRunner.dll",
         "icicle-mcp.dll",
@@ -522,7 +528,7 @@ public static partial class Publish
 
     private static string BuildFeatureUsings(PublishFeatures feat)
     {
-        var usings = new StringBuilder();
+        var usings = new StringBuilder("using Icicle.Animation;\nusing Icicle.Vrm;\n");
         if (feat.Audio) usings.Append("using Icicle.Audio;\n");
         if (feat.Importers) usings.Append("using Icicle.Importers;\n");
         if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Jolt;\n");

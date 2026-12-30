@@ -1,4 +1,5 @@
 using System.Text;
+using Icicle.Animation;
 using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Importers;
@@ -6,6 +7,7 @@ using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Render.Extract;
 using Icicle.UI;
+using Icicle.Vrm;
 
 namespace Icicle.Cli;
 
@@ -19,10 +21,13 @@ public static class CliEnginePlugins
     private static readonly EnginePlugin[] All =
     [
         new(RenderPlugins.Default, "RenderPlugins.Default", static _ => true),
+        new(AnimationPlugin.Instance, "AnimationPlugin.Instance", static _ => true),
+        new(VrmMaterialsPlugin.Plugin, "VrmMaterialsPlugin.Plugin", static _ => true),
         new(ImportersPlugin.Instance, "ImportersPlugin.Instance", static features => features.Importers),
         new(AudioPlugin.Instance, "AudioPlugin.Instance", static features => features.Audio),
         new(PhysicsPlugin.Instance, "PhysicsPlugin.Instance", static features => features.Physics),
         new(JoltPhysicsPlugin.Instance, "JoltPhysicsPlugin.Instance", static features => features.Physics),
+        new(FootIk.Plugin, "FootIk.Plugin", static features => features.Physics),
         new(HostInputPlugin.Instance, "HostInputPlugin.Instance", static _ => true),
         new(UiPlugin.Plugin, "UiPlugin.Plugin", static features => features.Ui),
         new(DevConsolePlugin.Instance, "DevConsolePlugin.Instance", static features => features.DevConsole),
@@ -35,6 +40,8 @@ public static class CliEnginePlugins
     public static IReadOnlyList<PluginRef> OfflineAssets { get; } =
     [
         ImportersPlugin.Instance,
+        AnimationPlugin.Instance,
+        VrmPlugin.Instance,
         AudioPlugin.Instance,
     ];
 

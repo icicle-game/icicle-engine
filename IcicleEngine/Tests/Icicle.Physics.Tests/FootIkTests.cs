@@ -1,7 +1,9 @@
 using System.Numerics;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
+using Icicle.Vrm;
 
 namespace Icicle.Physics.Tests;
 
@@ -15,7 +17,7 @@ public sealed class FootIkTests
             ["workerThreads"] = 0,
         };
         var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, (JoltPhysicsPlugin.Instance, cfg)],
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, (JoltPhysicsPlugin.Instance, cfg), FootIk.Plugin],
             Mode: mode,
             ExecutorMode: ExecutorMode.Single,
             Ambiguity: AmbiguityPolicy.Error));
@@ -35,7 +37,7 @@ public sealed class FootIkTests
     public void PhysicsAndPoseScheduleHasZeroAmbiguityAndPlacesFootIkBeforeTwoBoneIk()
     {
         var assembled = App.Assemble(
-            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance],
+            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance, FootIk.Plugin],
             ambiguity: AmbiguityPolicy.Error);
 
         var postUpdate = assembled.ScheduleReport.Schedules.Single(s => s.Id == CoreSchedules.PostUpdate);
@@ -50,6 +52,10 @@ public sealed class FootIkTests
         Assert.True(lookAtIdx > fabrikIdx);
         Assert.All(assembled.ScheduleReport.Schedules, s => Assert.Empty(s.Ambiguities));
     }
+
+    [Fact]
+    public void PhysicsRunsWithoutAnimation() =>
+        Assert.DoesNotContain(App.Assemble([JoltPhysicsPlugin.Instance]).Resolution.Plugins, static p => p.Plugin.Name == "icicle.animation");
 
     [Fact]
     public async Task FootIkPlantsFootOnSteppedFloorAndDropsWeightOnMissOrLayerMismatch()

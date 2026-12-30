@@ -10,6 +10,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Src/Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Animation/Icicle.Animation.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Vrm/Icicle.Vrm.csproj" />
     <ProjectReference Include="../../Src/Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../../Src/Icicle.Importers/Icicle.Importers.csproj" />

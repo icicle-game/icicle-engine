@@ -645,7 +645,7 @@ var<workgroup> hi: array<vec3f, 64>;
             if (pose.Weights is uint first)
             {
                 var own = weights[(int)first..];
-                foreach (var weight in own[..Math.Min(own.Length, AnimationComponents.MaxMorphWeights)])
+                foreach (var weight in own[..Math.Min(own.Length, RigComponents.MaxMorphWeights)])
                     placed.MorphWeight = MathF.Max(placed.MorphWeight, MathF.Abs(weight));
             }
             if ((uint)placed.Mesh.VertexCount > _mostVertices)

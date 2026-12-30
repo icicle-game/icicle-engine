@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using System.Text.Json.Nodes;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;

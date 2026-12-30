@@ -248,7 +248,7 @@ public static class LightmapPlugin
             var meshH = (uint)mr["mesh"]!;
             if (meshH == 0u || assets.GetData(meshH) is not BakedMesh baked) return;
             MaterialOverridePairs? overrides = world.Get(e, MeshRendererComponents.MaterialOverrides) is { } ov
-                ? new MaterialOverridePairs(VrmMaterialsPlugin.ReadUIntArray(ov["from"]), VrmMaterialsPlugin.ReadUIntArray(ov["to"]))
+                ? new MaterialOverridePairs(MaterialOverridePairs.Materials(ov["from"]), MaterialOverridePairs.Materials(ov["to"]))
                 : null;
             if (SectionMaterials(baked, (uint)mr["material"]!, overrides) is not { } materials) return;
             var ls = world.Get(e, LightmapStatic);

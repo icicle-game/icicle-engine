@@ -73,7 +73,8 @@ public sealed partial class WorldOpBatch
     }
 
     /// <summary>Decodes JSON World Ops, each valid by <see cref="OpSchema"/>, into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
-    internal static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
+    /// <summary>Applies <paramref name="ops"/> in order, all or none, and answers what <c>world.apply</c> does.</summary>
+    public static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
 
     private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {

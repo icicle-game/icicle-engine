@@ -685,10 +685,14 @@ public static unsafe class TransformPlugin
 {
     public const string TransformSetId = "icicle.transform";
     public const string PoseSetId = "icicle.pose";
+    public const string EndPreviewSetId = "icicle.endPreview";
     public const string PropagateSystemId = "icicle.transform.propagate";
 
     public static SystemSetDefinition TransformSet { get; } = new(TransformSetId);
     public static SystemSetDefinition PoseSet { get; } = new(PoseSetId);
+
+    /// <summary>Systems of First that take a preview off the World, before others read what it had written.</summary>
+    public static SystemSetDefinition EndPreviewSet { get; } = new(EndPreviewSetId);
 
     private readonly struct VisitFrame(uint link, float* parent, bool dirty)
     {
@@ -735,7 +739,7 @@ public static unsafe class TransformPlugin
         var anyChildDirty = movedChildren.Any() || reparented.Any() || orphaning.Any();
         if (!anyChildDirty && !movedRoots.Any()) return;
 
-        var world = ctx.InternalWorld;
+        var world = ctx.UndeclaredWorld;
         var tick = ctx.Tick;
         var rootsLast = movedRoots.LastRun;
         var movedLast = movedChildren.LastRun;
@@ -874,6 +878,7 @@ public static unsafe class TransformPlugin
             CoreComponents.Transform,
             TransformSet,
             PoseSet,
+            EndPreviewSet,
             PropagateSystem,
         ]);
 }

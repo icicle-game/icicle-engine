@@ -20,7 +20,7 @@ public static class PhysicsPlugin
 
     public static PluginDefinition Instance { get; } = new(
         Name,
-        requires: [PhysicsContracts.BackendContractId, TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance],
+        requires: [PhysicsContracts.BackendContractId, TransformPlugin.Instance, VolumePlugin.Instance],
         register:
         [
             PhysicsComponents.StepPoses,
@@ -45,7 +45,6 @@ public static class PhysicsPlugin
             PhysicsComponents.PhysicsJoint,
             PhysicsComponents.PhysicsVolume,
             PhysicsComponents.BlockingVolume,
-            PhysicsComponents.FootIk,
             PhysicsResources.Gravity,
             .. PhysicsResources.ConsoleGravity.Variables,
             PhysicsResources.PhysicsSettings,
@@ -67,7 +66,6 @@ public static class PhysicsPlugin
             PhysicsStep.WritebackSystem,
             PhysicsStep.RecordSystem,
             PhysicsStep.InterpolateSystem,
-            FootIk.System,
             .. PhysicsMethods.All,
         ],
         startSync: static (ctx, _) =>

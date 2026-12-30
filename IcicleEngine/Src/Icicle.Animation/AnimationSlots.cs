@@ -1,6 +1,7 @@
 using System.Numerics;
+using Icicle.Core;
 
-namespace Icicle.Core;
+namespace Icicle.Animation;
 
 /// <summary>One clip a state machine wants playing this frame, at a weight and speed.</summary>
 internal readonly record struct DesiredSlot(uint ClipHandle, float Weight, float Speed, uint PlayerMode);
@@ -42,11 +43,11 @@ internal static class AnimationSlots
 
     /// <summary>A view over <paramref name="entity"/>'s live Animation Player row; throws when it has none.</summary>
     public static SlotGroup Player(World world, Entity entity) =>
-        Player(LiveRow(world, entity, AnimationComponents.AnimationPlayer, out var rowBase), rowBase);
+        Player(LiveRow(world, entity, AnimationComponents.AnimationPlayer), 0);
 
     /// <summary>A view over <paramref name="entity"/>'s live Animation Layers row; throws when it has none.</summary>
     public static LayerRow Layers(World world, Entity entity) =>
-        Layers(LiveRow(world, entity, AnimationComponents.AnimationLayers, out var rowBase), rowBase);
+        Layers(LiveRow(world, entity, AnimationComponents.AnimationLayers), 0);
 
     /// <summary>The Animation Player row at <paramref name="rowBase"/>.</summary>
     public static AnimationPlayerData ReadPlayer(ReadOnlySpan<uint> words, int rowBase)
@@ -91,21 +92,15 @@ internal static class AnimationSlots
     /// </summary>
     public static void CopyRow(World world, Entity entity, ComponentDefinition component, Span<uint> row)
     {
-        var (archetype, chunk, at) = world.LocateOrThrow(entity);
+        var words = world.GetRawWords(entity, component);
         row.Clear();
-        if (!archetype.TryGetSlot(component, out var slot)) return;
-        var col = chunk.GetColumn(slot);
-        col.Words.Slice(at * col.StrideWords, col.StrideWords).CopyTo(row);
+        words.CopyTo(row);
     }
 
-    private static Span<uint> LiveRow(World world, Entity entity, ComponentDefinition component, out int rowBase)
+    private static Span<uint> LiveRow(World world, Entity entity, ComponentDefinition component)
     {
-        var (archetype, chunk, at) = world.LocateOrThrow(entity);
-        if (!archetype.TryGetSlot(component, out var slot))
-            throw new InvalidOperationException($"Entity {entity} has no {component.Id}.");
-        var col = chunk.GetColumn(slot);
-        rowBase = at * col.StrideWords;
-        return col.Words;
+        var words = world.GetRawWords(entity, component);
+        return words.IsEmpty ? throw new InvalidOperationException($"Entity {entity} has no {component.Id}.") : words;
     }
 
     private static float Bits(uint word) => BitConverter.UInt32BitsToSingle(word);
