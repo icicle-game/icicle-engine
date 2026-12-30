@@ -1,5 +1,7 @@
 # ADR-0078: Jolt Physics v5.7.0 双端薄 C ABI 物理后端
 
+> **Note:** 下文的函数、结构体数量与体积是首版的数字；现行的以 `IcicleJolt.h`（`IJ_ABI_VERSION`）和 `IcicleEngine/Native/Wasm` 为准。
+
 - **状态**: 已采纳（Accepted）
 - **日期**: 2026-12-05
 - **部分替代**: ADR-0076（以纯 C# `BepuPhysics` 作为唯一运行时物理后端及保留唯一运行时第三方 NuGet 的决策）

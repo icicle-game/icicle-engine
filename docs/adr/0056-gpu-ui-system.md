@@ -1,5 +1,7 @@
 # 引擎自绘 GPU UI（`@icicle-engine/ui`）：确定性 Flexbox、2D 原生分辨率 HUD 与 3D 世界空间 UI
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 游戏项目 UI 不依赖浏览器 DOM、Electron 或 CEF 离屏浏览器，而以独立包 `@icicle-engine/ui`（包图依赖边 `["core", "gpu", "render"]`）提供纯 WebGPU 自绘 2D/3D GPU UI，确保浏览器发行与桌面原生发行在视觉、布局与交互上完全一致。
 
 布局层内置纯 TypeScript 确定性 Flexbox 引擎（行/列主轴、`flexGrow`/`flexShrink`/`flexBasis`、`justifyContent`/`alignItems`、`padding`/`margin`/`gap`、`min`/`max` 约束与绝对定位），无原生/WASM 浮点不确定性，直接满足确定性契约。渲染层注册统一 `icicle.ui` Render Path：单个实例化 WebGPU 图元渲染器统一绘制圆角矩形、边框 SDF、九宫格切片、纹理图标与动态字形图集（覆盖 ASCII 与 CJK 字符），配合 GPU Scissor 栈实现嵌套裁剪与透明预乘合成。

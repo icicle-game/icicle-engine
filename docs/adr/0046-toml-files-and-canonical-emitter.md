@@ -1,5 +1,7 @@
 # 序列化：引擎的作者文件是 TOML，由 JSON Schema 驱动的规范发射器写出
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 本 ADR 取代 ADR-0019 的格式部分（JSON、两空格缩进、`null` 写法）；ADR-0019 的覆盖范围、实体顺序、Scene Id、版本表与迁移仍然有效。
 
 引擎定义格式、由人和 agent 编写、进版本库的文件一律是 TOML：Project Manifest 是 Project 根目录下固定名字的 `project.icicle`，Scene 是 `.scene`，Material 是 `.material`，Import Settings 是紧挨源文件的 `<源文件全名>.import`，Run Script 是 `.run`。命名规则见 ADR-0067。数据模型不随格式变化：Inspection Protocol 里的 Scene、Material、Run Script 仍是同样的 JSON 对象，格式版本号（`icicle.scene@1` 等）只描述数据形状，与语法无关。TOML 只出现在文件边界。不是作者文件的照旧：`package.json`、Endpoint File、Import Cache 记录、Asset Manifest、Baked Data、命令输出和测试快照。Editor 自己的偏好与 Layout 文件也是 TOML，但不进版本库，直接用解析库读写，不走规范写法。

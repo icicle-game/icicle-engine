@@ -1,5 +1,7 @@
 # Editor 的交互模型：一套控件状态规则；Editor Command 带 When Clause 与 Keymap，Command Palette 兼作 Quick Pick；浮层、拖放、Tooltip、数值字段与选择各一套统一行为；撤销以手势为界，反馈先就地、再状态栏、最后才 Toast
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 ADR-0058 定了"每个动作都有名字""强调色可数""没有哑按钮"，ADR-0060 给了状态色与动效 Token，ADR-0061 列了外壳的命令与键并把"键位冲突与作用域"留给本文，ADR-0062 定了交互的**机制**（命中、冒泡、捕获、4 px 拖动阈值、拖放负载、焦点与焦点可见、Portal 与浮层栈、滚动、文本编辑模型），ADR-0063 定了文案（Command 标题、Tooltip 三行、Toast 形状）。本文定**用户看得见的行为规则**：每种状态长什么样、按什么键发生什么、浮层怎么开怎么关、拖到哪里会怎样、数值怎么拖、怎么选、怎么撤销、出了事在哪里告诉用户。凡 ADR-0062 已定的机制，本文只引用、不重复；本文需要而 ADR-0062 没有的机制列在文末"机制要求"。
 
 数值是 Default Density 下的逻辑像素。新出现的时长与距离是交互 Token（见"交互 Token"），与 ADR-0060 的 `motion.*`、`delay.*` 同层，不属于 Theme。

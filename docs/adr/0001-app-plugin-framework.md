@@ -1,5 +1,7 @@
 # 引擎形态：可像库一样持有的 App + Plugin 框架
 
+> **Note:** Game 现在是 C#：入口是静态 `CreatePlugin()`、静态 `Default`，或可无参构造的 `IPlugin` 类，见 [ADR-0077](0077-idiomatic-dotnet11-modernization.md)。
+
 icicle-engine 是 Bevy 式的 App + Plugin 框架：引擎子系统和游戏本身都是 Plugin，App 在构建时一次性冻结 Plugin 集合与调度。但 App 又像库一样可以被直接持有：没有隐藏的主循环，也没有模块级全局状态，只能由调用方 Step，同一进程里可以并存多个 App。运行时检查协议是 App 上的一个 Plugin，不是引擎的外壳。选这个形态，是因为多 Worker 调度、引擎掌控时间与随机、整帧结构可被 agent 反射，都要求引擎掌握 System 与资源的注册；而测试、CLI 和 agent 又需要在一个进程里随手构造、推进、丢弃 App。
 
 ## Considered Options

@@ -1,5 +1,7 @@
 # 资产的身份是写在文件里的 Asset Id，Asset Path 只是地址
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 本 ADR 取代 ADR-0041 里"身份是 Asset Path、由 `asset.move` 改写引用"的部分，并给 ADR-0046 的规范写法加一条（`id` 是首行）；两者的其余内容仍然有效。
 
 **Asset Id 是 10 位小写 Crockford base32**（没有 i l o u），首字符是字母，其余至少有一位数字，如 `k7m2qx9rtv`。定长、严格、只有一种写法，所以一眼能认出来，`rg k7m2qx9rtv` 找得到定义和全部引用，与任何含 `.` 的文件名都不会混。新建、复制、导入、提取的文件随机生成并查重。

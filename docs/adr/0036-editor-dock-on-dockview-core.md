@@ -1,6 +1,6 @@
 # Editor 的 Dock 用 dockview-core 加自写的 Solid 适配；Layout 存在 Project 的 `.icicle/editor/layout.json`；canvas 不归 Solid 管
 
-> 持久化（`layout.json`、去掉 `popoutGroups`）与“一个窗口”已被 ADR-0048 取代：Layout 文件是 `.icicle/editor/layout.toml`，`LAYOUT_VERSION = 2`，保留 `popoutGroups`，面板组可以弹出为 OS 窗口。其余部分仍然有效。
+> **Note:** 全文已被 [ADR-0061](0061-editor-shell-layout.md) 取代：Dock 自绘，没有浮动组，也没有弹出窗口。
 
 Editor 中间整块是 Dock：Panel 在标签组里拆分、并入标签、浮动、最大化、关闭再打开，Layout 按 Project 存在本机。顶栏（`data-region="toolbar"`）、提问栏（`prompts`）和状态栏（`status`）是 Dock 外的固定外框。
 

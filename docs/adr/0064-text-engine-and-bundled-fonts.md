@@ -1,5 +1,7 @@
 # 文字由一个 WASM 的 Text Engine（FreeType + HarfBuzz）排版与光栅化，桌面、无头与浏览器共用同一份；Inter、JetBrains Mono 与 Noto Sans SC 子集随引擎入库
 
+> **Note:** 桌面与无头改用同源的原生库 `libicicle_text`（[ADR-0076](0076-dotnet11-dual-target-migration.md)），只有浏览器用 `icicle-text.wasm`，由 `BuildTextWasm.sh` 以 Emscripten 编译。字体子集脚本已不在仓库。
+
 现状有三条路，各出各的字：桌面 Editor 用原生插件里的 FreeType，字体来自写死的 Debian/Ubuntu 系统路径（本机命中的是 Noto Sans 而不是 Inter）；`nodeHost` 没有光栅器，无头截图只有 5×7 位图和"豆腐块"；浏览器走 Canvas2D。三条路都按码点逐字累加取整后的 advance，没有字距，没有 shaping，也没有亚像素定位。重设计要求截图就是真实观感，所以文字只留一份实现。
 
 **一份实现，三个宿主。** 新包 `packages/text`（`@icicle-engine/text`）带一个用 wasi-sdk 编译的 WebAssembly 模块 `icicle-text.wasm`，里面是 FreeType 2.15.0（光栅化）和 HarfBuzz 15.1.0（shaping），外加一层很薄的 C 接口。桌面 Editor、无头 Node 和浏览器（包括 Worker）加载的是同一份二进制和同一批字体字节，所以同一段文字在三处得到逐字节相同的字形位图和相同的度量。原生插件里的 FreeType 和 `font_rasterizer.cpp` 删除；`Host.rasterizeGlyph`、`HostGlyphRasterizer`、`HostRasterizedGlyph`、`HostFontFamily`、`HostFontWeight` 也从 `core` 删除，Host 不再参与光栅化。加载一次的结果叫 Text Engine，每个 JS realm 一个：`loadTextEngine()` 返回一个记忆化的 Promise。桌面进程里 `main`、`play`、`editor` 三个 App 共用它，字体字节只拷进 WASM 内存一次。`UiPlugin.start` 会 `await` 它。

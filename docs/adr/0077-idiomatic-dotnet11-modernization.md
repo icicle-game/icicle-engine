@@ -1,5 +1,7 @@
 # ADR-0077: Idiomatic .NET 11 Modernization & Naming Conventions
 
+> **Note:** 原生库又是四个：[ADR-0078](0078-jolt-physics-dual-target-backend.md) 增加了 `libicicle_jolt`。工程划分后来由 [ADR-0087](0087-modules-a-game-can-leave-out.md) 调整。
+
 - **Status**: Accepted
 - **Date**: 2026-12-05
 - **Supersedes (in part)**: JS/TS-era compatibility workarounds retained during the initial 1:1 port (ADR-0076)

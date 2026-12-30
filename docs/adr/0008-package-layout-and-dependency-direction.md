@@ -1,6 +1,8 @@
 # 包布局：只沿依赖边界拆包，依赖方向由工具强制
 
 > **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+>
+> **Note:** 现行的工程与允许的依赖以 `IcicleEngine/Tests/Icicle.Architecture.Tests/PackageGraphTests.cs` 的 `AllowedEdges` 为准。按依赖边界拆分的规则仍然有效；[ADR-0087](0087-modules-a-game-can-leave-out.md) 补充了可选子系统什么时候单独成工程。
 
 引擎在 pnpm workspace 里拆成 `@icicle-engine/*` 包。是否拆包只看依赖边界，不看子系统的名字。一块代码只有在以下情况才单独成包：它的依赖集合或运行环境约束不同（用到 Host 专属的全局对象、dawn.node 这类原生模块、jolt-physics 这类体积大且可选的第三方库，或者是可执行的 CLI）；或者某条依赖方向必须被强制。其余代码都只是包内的目录。之所以这样定，是因为包边界是唯一一种不靠自觉、由解析器和类型检查直接强制的边界，而包与包之间的重构比包内重构贵得多。ECS 内核（#11）的内部结构还没定，按子系统细拆就等于提前替它做了决定。
 

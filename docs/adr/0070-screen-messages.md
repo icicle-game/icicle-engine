@@ -1,5 +1,7 @@
 # 屏幕消息放在 core、由 Renderer 用 Text Engine 画进 App 自己的 Window，文字引擎在第一条消息时才加载
 
+> **Note:** Editor 的帧率已不是 Screen Message，由 Editor 自己画。Screen Message 本身仍以本文为准。
+
 Editor 视口里的帧率显示原是 Editor 界面的一块面板，游戏代码、独立窗口和浏览器都用不上它。现在把"往画面上打一行字"（类似 Unreal 的 Print String / AddOnScreenDebugMessage）做成通用能力，叫 Screen Message；帧率只是它的一个使用者。
 
 **接口在 `core`。** System 参数 `screen()` 给 `print(text, { key, duration, color, window })` 和 `clear(key)`，与 `logger()` 走同一条缓冲：在 Task Pool Worker 上也能打，Schedule Run 结束时按 System、Slice、先后写出，不改变任何 System 的 Access。别的代码用对象 Resource `ScreenMessages`。agent 用 `screen.print`、`screen.clear`（`control`）和 `screen.read`（`read`，只读连接可用），连没有 GPU 的 App 也答。它是机器状态（`state: false`）：不进 Scene、World Hash，也不进 Graph Snapshot 和 `icicle.render.draws`（画它的 pass 在 Render Graph 之外），因为它何时画得出来取决于字体何时载完。

@@ -1,5 +1,7 @@
 # View Mode：按 View 的渲染侧调试画面，用 View uniform 分支、复用 Draw Bucket 的重心坐标线框，以及 tonemap 之后的全屏 Pass 实现
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 View Mode 是某个 View 改画成的调试画面：`lit`（默认）、`unlit`、`lighting`、`wireframe`、`litWireframe`、`normals`、`depth`、`instances`，顺序由 `viewModes`（`packages/render/src/extract/view-mode.ts`）定义，也是菜单顺序和 uniform 里的编号。它与 ADR-0027 的 View Override、Highlight 同类，是渲染侧状态：不进 World、不进 Scene、不影响 World Hash，会出现在 `render.screenshot` 里，随 App 销毁而消失，App 重建后由客户端重新设置。
 
 - **状态与协议**：`ViewModePlugin` 持有 `Map<Entity | null, ViewMode>`，`null` 是默认目标；设成 `lit` 即删条目。选择器与 View Override 相同：`render.set_view_mode { camera?, mode }` 不给 `camera` 时作用于主画面上 order 最小的 View（含 View Override 在没有 Camera 时补上的 View），给了就作用于那个 Camera 的 View，显式条目优先于默认条目。每帧 Extract 在 View Override 之后把它解析成 `RenderViews.modes`（View id → 非 lit 的模式），handler 当场也解析一次。`render.view_info` 的每个 View 多一个 `mode`，不另加 getter。Graph Snapshot 只反映 Pass 的变化，`SnapshotView` 不报模式，gpu 包不知道 View Mode。

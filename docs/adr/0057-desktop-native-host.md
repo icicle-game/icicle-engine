@@ -1,5 +1,7 @@
 # 桌面原生宿主（`@icicle-engine/host-desktop`）：Node 24 + C++ N-API + GLFW 与多厂商原生超分桥接
 
+> **Note:** 运行时与打包已由 [ADR-0076](0076-dotnet11-dual-target-migration.md) 取代：.NET 11 加 `libicicle_desktop`，用 `icicle publish --target desktop` 发行，不带 Node。手柄输入已支持。
+
 为在桌面端绕开浏览器安全沙箱与 Chromium 多进程隔离、原生调用显卡厂商超分 SDK 并支持无 Electron/CEF 的原生游戏发行，新增严格隔离的桌面宿主包 `@icicle-engine/host-desktop`（包图依赖边 `["core", "host-node", "text"]`，并在 `test/package-graph.test.ts` 中禁止示例与浏览器端直接引用）。
 
 运行时统一沿用仓库既有的 **Node.js 24（V8）**，不引入 Bun/Deno 双 JS 引擎分叉：多线程 Task Pool 直接复用 `node:worker_threads` 与 `SharedArrayBuffer`，避免 Electron V8 memory cage 对原生插件外部内存的限制，全链路（开发、测试、CI、Agent、桌面发行）共享同一 V8/WASM 行为。桌面宿主通过 CMake + Ninja 构建的跨平台 C++ N-API 插件（`icicle-desktop.node`）提供两项原生能力：

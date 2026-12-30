@@ -1,5 +1,7 @@
 # GPU UI 的渲染、树与交互：128 B 统一实例在设备像素里解析着色，`rgba8unorm` 编码空间混合；树每次变脏整棵重建但按 Build Boundary 复用，状态按键控 id 留存；浮层是分层的 Portal
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 ADR-0058 要求每角圆角、设备像素对齐、多层软阴影与只在视口上的背景模糊；ADR-0059 要求界面能画别的 App 的 Window Texture；ADR-0060 给出了高程、动效、Density 与 UI 缩放的 Token。盘点（`docs/research/gpu-editor-inventory.md`）的结论是：渲染器保留实例化骨架、预乘混合、SDF 辅助函数、Render Graph 接线与背景模糊管线，其余重写；`layout.ts` 保留并扩展；`ui-tree.ts`、`interaction.ts`、`widgets.ts` 重写。本 ADR 定下 `packages/ui` 里除字形与图标以外的整条界面栈：图元、着色、对齐、混合、绘制顺序、裁剪、图像、树模型、布局扩展、动效与交互。
 
 **边界。** 字体、shaping、换行断点、字形图集与字形覆盖率校正归「字体与文字渲染」；图标集与图标的光栅化归「图标体系」，图标按字形画。本 ADR 只规定它们接入的位置：文字布局经测量钩子进布局（见"布局"），字形以 glyph 实例进渲染器（见"实例"），字形片元的覆盖率函数与它的参数槽由字体决定。

@@ -1,5 +1,7 @@
 # 作者文件以类型词结尾：`.scene`、`.material`、`.vfx`、`.anim`、`.run`，Project Manifest 是 `project.icicle`，Plugin 的 Asset Kind 用一个词
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 本 ADR 取代 ADR-0041 与 ADR-0046 里"扩展名按 `.i<类型>` 命名"以及从旧文件名迁移的部分；两者的其余内容仍然有效，其中的文件名已改成下表。
 
 | 文件 | 名字 |

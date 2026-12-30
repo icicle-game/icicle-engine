@@ -1,5 +1,7 @@
 # 物理契约与 ECS 同步：后端无关的 `physics` 包；Physics World 是派生数据，步进前写入、步进后写回
 
+> **Note:** Backend 一段已由 [ADR-0078](0078-jolt-physics-dual-target-backend.md) 取代：`Icicle.Physics.Jolt` 经自建的 C ABI 调用 Jolt，提供 `icicle.physics.backend`。契约与同步规则仍以本文为准。
+
 物理分成两层。`@icicle-engine/physics`（只依赖 `core`，没有第三方依赖）定义后端无关的契约：Rigid Body、Collider、速度、外力与冲量的 Component（3D 一套，2D 一套），重力和步进设置的 Resource，碰撞开始与结束的 Message，System Set `icicle.physics`，供 System 调用的 Physics Query 接口，以及 `physics.*` Inspection Method 的 schema。`@icicle-engine/physics-jolt`（依赖 `core`、`physics` 和 `jolt-physics`）是一个 Backend：它 `provides: "icicle.physics"`，在 `start` 里加载 Wasm，实现同步、步进和查询。Game、Scene、agent 和 Editor 只认 `physics` 里的注册名，所以换一个 Backend（例如 2D 专用的引擎）不用改 gameplay、Scene 或协议调用。Jolt 独有的能力（载具、布娃娃、软体、角色控制器的 Jolt 实现）由 `physics-jolt` 在自己的 Namespace 下另加 Component，或者通过一个只在 App Thread 上的对象 Resource 直接拿到 Jolt 对象，不进契约。
 
 Physics World 是派生数据：它由 Rigid Body 与 Collider 组件建出来，不进 World Hash，也不进 Scene。读档时 Backend 按 Scene 的生成顺序重新创建刚体。同一份 Scene 起跑的两次运行仍然逐位一致；但"存档后读档再继续"和"不中断地继续"不保证一致，因为 Jolt 的接触缓存、暖启动冲量和睡眠计时不在 Scene 里。

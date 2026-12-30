@@ -1,6 +1,8 @@
 # agent 接口：类型化库是第一入口，Inspection Protocol 是 Plugin，CLI、Relay 和 MCP 都只是它的客户端或传输
 
 > 浏览器里的 Relay 已移除：Browser Host 只运行发布的 Web 游戏，不对外提供端点。`icicle rpc --url` 连接的是 `icicle serve`、`icicle desktop` 与 Editor 自己监听的 HTTP 端点。其余部分仍然有效。
+>
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
 
 agent 操作引擎有四层入口，层层薄包装、不另起炉灶。第一层是类型化的 TS 库：`@icicle-engine/*` 的公开 API 加上 host-node 的 `runHeadless`，写测试和写游戏的 agent 直接调用它。第二层是 **Inspection Protocol**：JSON-RPC 2.0，是 App 上的一个 Plugin（ADR-0001），方法注册表和分发器放在 `core`。每个 **Inspection Method** 由拥有相应数据的 Plugin 注册（`world.*` 由 core 注册，`render.*` 由 render 注册），名字是 `<Namespace>.<snake_case 动词>`，并声明参数与结果的 JSON Schema 2020-12（由 core 里一个与 Component Schema 同思路的小 schema 构造器生成，同时给出 TS 类型和校验器）和效果类别 `read | write | control`；`read` 方法可以列出带上就使这次调用成为 `write` 的参数（如 `scene.save`、`render.screenshot`、`render.thumbnail` 的 `path`），`rpc.discover` 以 `x-icicle-write-params` 给出。方法不自己解读参数的 JSON：它拿到的是 core 的 `JsonFields`，按 Schema 的类型规则读，写成 `2` 还是 `2.0`、从线上来还是在进程内构造都一样，放不进的数字按参数名拒绝；默认值写在参数的 Schema 里（`default`），读取与 `rpc.discover` 用的是同一个。只写引擎自有目录（`.icicle/out/`、`.icicle/thumbnails/`）的调用仍是 `read`。`rpc.discover` 按名字排序返回 OpenRPC 文档，MCP 适配和 Editor 都由它生成界面，不手写。第三层是 `icicle` CLI：它只解析参数，然后用进程内客户端调同一组方法，所以 CLI 能做的事协议都能做。第四层 MCP 适配（`mcp` 包）放到骨架之后，只暴露少数元工具（发现、调用、截图、Headless run），不做一方法一工具。
 

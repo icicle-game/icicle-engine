@@ -43,7 +43,7 @@ icicle=IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 
 [CliffGate](../IcicleEngine/Examples/CliffGate) 使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
 
-在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。游戏启用 `LogicPlugin.Instance` 并写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
+在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。游戏启用 `LogicPlugin.Instance` 并写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/Logic/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
 
 `Assets/Ridge.terrain` 保存世界坐标的离散高度和植被种子。示例在文件基础上叠加几座程序化山丘。`TerrainStream` 在每次同步时更新观察点附近的 49 个块。细、粗网格共享边缘采样，法线使用块外一圈高度。对相邻版本或撤销，未触及这圈范围的块可以跳过逐点比对。跨多个版本会比较实际样本。同步成功前保留旧资源，瞬时持有量最多为常驻上限的两倍。调用者在 World 线程、查询遍历之外同步与释放，物理端按需要选择 `TerrainColliders`，只为近处细网格生成静态碰撞体。示例本身展示渲染和规则，碰撞验证由独立的 Jolt 测试执行。
 

@@ -1,5 +1,7 @@
 # Editor 的界面文案全部经类型化的 Message Catalog，首发 en-US 与 zh-CN 并可即时切换；协议、日志与 CLI 保持英文；文案遵守一份语气、大小写与术语规则
 
+> **Note:** 目录机制已由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 取代：文案在 `I18n/*.json`，由源生成器生成强类型键。语言、语气与术语仍以本文为准。
+
 现有自绘 GPU Editor 的标签写死英文、Tooltip 写死中文（`editor-workbench.ts` 的 dock 标签 Tooltip），同一个界面混着两种语言。退役的 Solid Editor 用过类型化消息目录（ADR-0035），机制可行，但它绑在 Solid signal 和 JSX 上。本 ADR 取代 ADR-0035，把同一思路改写到 ADR-0059 的 Editor App 与 ADR-0060 的"整树重建"模型上，并补上它没有的语气、大小写与术语规则。
 
 ## 范围：什么走目录，什么不走

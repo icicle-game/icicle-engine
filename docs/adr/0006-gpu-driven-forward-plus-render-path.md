@@ -1,5 +1,7 @@
 # 3D 主 Render Path：clustered forward+ 加 prepass，以 Cluster 为绘制单位
 
+> **Note:** 纹理按尺寸档分组已被 [ADR-0083](0083-texture-page-cache-and-streaming.md) 取代；visibility buffer 已由 [ADR-0052](0052-virtual-geometry-cluster-dag-hzb-and-visibility-buffer.md) 实现为 `icicle.visibilityBuffer`。
+
 默认的 3D Render Path 是 clustered forward+：先做一遍写 depth、法线和实例 ID 的 prepass，再做 `depthCompare: "equal"` 的前向不透明 pass，每个 Shading Model 在片元着色器里自己算光照。三个 Capability Tier 都跑这条 Render Path，区别只在 indirect draw 的发法。visibility buffer 不做默认路径，留作以后的另一条 Render Path。
 
 GPU 上的数据按"与 Render Path 无关"组织，两条路径共用：

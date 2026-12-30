@@ -1,5 +1,7 @@
 # Editor 界面用 Solid 2；逻辑模块的状态写入同步可见；Editor 包是 ADR-0009 的编译器例外
 
+> **Note:** 已被 [ADR-0059](0059-editor-app-and-window-textures.md) 与 [ADR-0062](0062-ui-renderer-tree-and-interaction.md) 取代：Solid Editor 已退役，界面由引擎自绘。
+
 `packages/editor` 的界面改用 Solid 2，原地替换 Preact，包名、`exports` 和 `startEditor` 等对外 API 不变。
 
 - **版本**：`solid-js` 和 `@solidjs/web` 2.0.3，`@solidjs/vite-plugin` 3.0.1，catalog 里精确钉版本。升级时跑一遍完整闸门（`pnpm verify` 和 `pnpm test:electron`）。

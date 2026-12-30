@@ -5,6 +5,8 @@
 > **Note (storage ID):** 修订：项目级设置里的 `settings.storageId` 改为必填，玩家存档只按它定位，不做迁移。
 >
 > **Note (examples):** 修订：随引擎发布的 Project 分成 Project Template 与 Example 两类，都能新建成 Project。
+>
+> **Note:** IDE 支持已由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 取代：每个 Project 带一个 `.csproj`，不再生成 tsconfig。
 
 一个 Project 只由 Project Manifest、资产目录和代码目录组成。Project Manifest 是根目录下的 `project.icicle`，只有五个字段：格式版本、资产目录 `assets`、代码目录 `code`、Game，以及可选的起始 Scene；Game 与起始 Scene 写成 `icicle.script:`、`icicle.scene:` 开头的 Asset Reference，按 id 指名，文件移动之后仍然有效（ADR-0071）。另外还有项目级设置，其中 `settings.storageId` 必填：一个 UUID，是 Project 固定的身份。桌面、移动端、Web，开发运行和发行包的玩家存档都只按它定位，移动端的应用 id 也由它得出；窗口标题、发布名、目录名都不参与。`icicle new` 复制模板时写入新值。缺少这一项的 Project Manifest 打不开，`icicle ids --check` 报告缺失，`icicle ids --fix` 补写。不写项目名（目录名就是项目名），不写引擎版本（Editor 只带一份引擎，文件能否读取由格式版本把关），不写插件列表（以 Game 模块的 Plugin 为准），也不写画面分辨率（由 Game 的渲染插件选项决定）。
 

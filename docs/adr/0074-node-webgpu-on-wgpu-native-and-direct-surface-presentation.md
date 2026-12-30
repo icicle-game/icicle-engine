@@ -1,5 +1,7 @@
 # Node 侧 WebGPU 改用自建 wgpu-native 模块，桌面窗口改走 GPUCanvasContext 直接呈现
 
+> **Note:** N-API 绑定已由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 取代：C# 用 `[LibraryImport]` 直接绑定 `libwgpu_native`。wgpu-native 的锁定、补丁与直接呈现仍以本文为准。
+
 将 Node Host 与 Desktop Host 的 WebGPU 实现从 npm `webgpu`（Dawn）切换为仓库自建的原生 N-API 包 `@icicle-engine/webgpu-node`（`icicle-webgpu.node` + `libwgpu_native.so` / `wgpu_native.dll`），底层绑定至 `wgpu-native`（仅 Vulkan 后端）；同时将 Desktop Host 的窗口呈现从「离屏读回 + `.slice()` + GLFW OpenGL 3.3 上传」改为标准 `GPUCanvasContext` 直接呈现到原生窗口 Surface，彻底删除读回与 OpenGL 路径。Browser Host 继续使用浏览器内置 WebGPU，不受影响。
 
 **为什么换掉 npm `webgpu` 与读回呈现。** npm `webgpu` 不暴露窗口 Surface，Desktop Host 只能每帧把渲染结果从 GPU 读回内存、拷贝进 JS 堆再经 OpenGL 上传到 GLFW 窗口。在 2560×1440 下这一套读回与上传每帧吃掉 10–13 ms 进程 CPU，画面稳定滞后 1–2 帧，编辑器帧率掉到刷新率以下。而自建 Dawn 需要庞大的构建工具链与数十分钟编译；`wgpu-native` 通过 Cargo + CMake 构建，产物小（Linux 约 13 MB、Windows 约 15 MB），原生支持 X11 / Win32 Vulkan Surface 与 `multi-draw-indirect`（Capability Tier T2），且可用 `llvm-mingw` 从 Linux 直接交叉编译 Windows x64。

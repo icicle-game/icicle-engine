@@ -1,5 +1,7 @@
 # Editor 的外观由 Design Token 描述：颜色由 Theme 的五个种子在 OKLCH 里推导并强制对比度底线，尺寸由 Density 决定；Theme 可运行时切换，用户可在配置目录写 TOML 主题并热重载
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 ADR-0058 定了视觉语言的结构，色值只是默认主题。用户追加的要求是"颜色不关键，增加主题切换能力，也可以自定义主题"。所以本 ADR 不调色，只定一台推导机器：一个 Theme 只写五个种子（Theme Seeds），全部颜色 Token 由公式算出，并且算出的结果一定满足对比度底线。尺寸、字号、圆角、动效不属于 Theme：它们是 ADR-0058 结构的一部分，对所有 Theme 相同，只随 Density 和 UI 缩放变化。旧的 `UiTheme`（`packages/ui/src/theme.ts`）整体删除。
 
 本文部分取代 ADR-0048：沿用它的用户配置目录与 `settings.toml`，`theme` 的取值改为 Theme id，外观偏好改为热重载而不是重启生效。ADR-0048 里经 `editorPage()` 读写的 Solid Editor 已不存在，自绘 GPU Editor 的 Editor 进程直接经 `@icicle-engine/node-io` 读写这些文件。

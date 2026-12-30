@@ -1,5 +1,7 @@
 # 可组合 Volume 基底、零额外绑定 Lightmap GI 与默认 TSR 时域超分
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 为引擎补齐三项核心能力，同时严格守住包依赖边界、WebGPU Core 默认绑定上限、World Hash 确定性与 Agent-First 协议一致：
 
 1. **TSR 作为 `auto` 一般默认**：新增跨平台纯 WGSL 计算时域超分后端 `"tsr"`（`packages/render/src/upscale/wgsl-tsr.ts`），仅使用两张 `rgba16float` 历史纹理（`icicle.tsrHistory` 与 `icicle.tsrMetadata`，2/4 storage textures）并复用现有 `createWgslRcas`。当 `upscaling.enabled` 开启且 `backend: "auto"` 时，桌面与纯 WebGPU 宿主优先选择真实外部厂商 SDK（DLSS / XeSS / FSR4 / 外部 FSR3 / DirectSR / MetalFX），**跳过内置 `builtin-vulkan-compute`**，在一般环境下默认解析为 `"tsr"`；显式指定 `--upscaler fsr3` / `wgsl-fsr` / `wgsl-fsr1` 仍原样生效。`upscaling.enabled` 默认保持 `false`，以免改变 1:1 未抖动场景与黄金图。

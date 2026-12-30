@@ -1,5 +1,7 @@
 # Editor 自己是一个 App：与被编辑的 App 同进程、共用一个 GPUDevice，只经协议操作它们，视口画面以 Window Texture 交接
 
+> **Note:** 进程内传输已由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 改为直接传 JSON 对象，不再序列化成字符串；外部 HTTP 与 MCP 不变。
+
 现有 GPU Editor 是装进被编辑 App 的 Plugin，直接持有 `World`、往里生成 HUD 相机实体、直接调 `RenderViews`，约 41 处绕开 ADR-0020。重设计借机回到"Editor 只是 Inspection Protocol 的客户端"，并把它落到 Desktop Host 上：
 
 **Editor 的界面跑在自己的 App 里，叫 Editor App。** 它的 appId 是 `editor`，Plugin 只有界面需要的最小 render 集合、`UiPlugin` 和 Editor 自己的 Plugin，不装 Game、不载入 Scene、不装 forward+、光照与后处理。它的 World 只放界面状态和自己的 HUD 相机，与被编辑的 World 毫无关系，所以"往被编辑的 World 里生成实体"这一类绕行从结构上消失。Editor 的 Plugin 构建时只拿到一个端点 `connect(appId) => Send`，拿不到任何别的 App、World 或 Renderer；它对别的 App 的每次读写都是一条 JSON-RPC 消息。

@@ -1,5 +1,7 @@
 # Executor 的运行原语：引擎持有 System Run，Executor 只决定何时、在哪个线程上运行；换 Executor 只能重建 App
 
+> **Note:** 第三方 Executor 目前不能接入：App 选项与 `host.rebuild_app` 只接受 `auto`、`single`、`parallel`。
+
 第三方 Executor 拿到的不是 `bindParams`、Commands 缓冲、`world.tick` 这些零件，而是引擎事先备好的 **Schedule Run** 和 **System Run**。确定性靠的那几件事都留在引擎里：每个 System Run 的 tick 由它在线性顺序里的位置算出（Schedule Run 开始时的 tick 加上序号），参数绑定和 Query 的 `changed` 基准跟着 System 走，Commands 按（位置，切片序号，记录序号）回放，Exclusive System 前后的 Sync Point 由 System Run 自己做。Executor 只决定 System Run 的先后和线程：在 App Thread 上跑，或者交给 App 的 Task Pool。原语在运行时检查 ADR-0012 的规则，违反时以点名的错误让这次 Step 失败，不会让 hash 悄悄偏离：与本 System Run 冲突的更早 System Run 还没完成就开始、同一 System Run 在 App Thread 上不按顺序跑切片、Schedule Run 结束时还有 System Run 没跑、`run(schedule)` 返回时 Schedule Run 没有开始和结束。Single-Thread Executor 和 Parallel Executor 也改成只用这组原语实现，所以内置 Executor 能做到的，第三方不改引擎源码也能做到。Executor 仍是 App 选项，构建后冻结；要换 Executor 就重建 App（`host.rebuild_app` 带 `executor`），不做运行中热切换。在 App Worker 或 CLI 里，第三方 Executor 用 `{ module, export }` 地址给出，因为函数不能跨线程传递。
 
 ## Considered Options

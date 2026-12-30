@@ -1,5 +1,7 @@
 # 地面网格是按 Window 的渲染侧状态，由 Render Feature `icicle.grid` 在片元着色器里画
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 视口的地面网格（Ground Grid）由 `render.set_grid {window?, grid: {plane, cell?, subdivisions?} | null}` 按 Window 设置，状态不进 World，也不进 Scene，和 View Override、View Mode 一样是渲染侧状态：会出现在 `render.screenshot` 里，随 App 销毁而消失，App 重建后由客户端重新设置，删除 Window 时一并删除。`render.view_info` 的每个 Window 报告它的 `grid`（补全默认值 `cell = 1`、`subdivisions = 10`，没有时为 `null`）。状态存在 `RenderViews.grids`（Window id → 设置）。
 
 Render Feature `icicle.grid`（`packages/render/src/extract/grid.ts`）排在 `icicle.view_mode` 之后、`icicle.highlight` 之前，是一个全屏片元 Pass，以 alpha 混合写目标的显示值（sRGB 目标先解码），不写深度：

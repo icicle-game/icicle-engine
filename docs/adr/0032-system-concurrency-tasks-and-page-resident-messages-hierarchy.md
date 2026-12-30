@@ -1,5 +1,7 @@
 # System 之间并发：Task Pool 按任务派发、内置 Parallel Executor 按冲突前驱放行；Message 与 Hierarchy 搬进 Page，读者窗口在 System Run 开始时定下
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 Task Pool 不再一次只跑一个 System Run：派发单位改成**任务**，即切片 System 的一段连续 Slice，或者整个不切片、非 Pinned 的 System Run。每个 Worker 同一时间只跑一个任务，不同 System Run 的任务可以同时在不同 Worker 上运行，App Thread 同时在跑 Pinned System。ADR-0030 的原语因此多了非阻塞的一半：`taskPool().submit(run, from, to)` 立即返回，`completed(wait)` 交回任务已全部完成、可以 `finish()` 的 System Run。内置 Parallel Executor 只用这组公开原语：按每个 System Run 的 `after` 计数，计数归零就进入 ready 队列；队列按线性位置排序，非 Pinned 的提交给 Task Pool，Pinned 的由 App Thread 依次运行，App Thread 无事可做时才阻塞等待。确定性不靠完成顺序，而靠三条：冲突的 System Run 一定按线性顺序先后执行（`start()` 检查，ADR-0030）；tick 由位置决定；Commands、Message 写入和日志都按（位置，切片序号，记录序号）合并。所以 World Hash 与 Worker 数、任务怎么切、谁先完成都无关。
 
 此前让 System 被迫 Pinned 的两项共享状态搬进 Page。**Message** 每种类型一份分段的追加日志，值按 Component Schema 存成字，段从 Page 里分配，过期的整段归还；读者的游标留在 App Thread 上，跟着 System 走。读者在一次 System Run 里看到的是固定的**窗口**：它上次读过之后写入、还没过期的 Message，在 `start()` 时定下。冲突规则保证此时所有更早的写者都已完成、所有更晚的写者都还没开始，所以窗口与按线性顺序运行时完全相同。这次运行里任何一个 Slice 迭代过它，游标才前移到窗口末尾；不迭代就留着，下次再读，与原来"没看的仍然未读"一致。**Hierarchy** 的 Children 索引改成 Entity 表（原来的位置表）里的侵入式双向链表：每个 Entity index 多四个字，记第一个、最后一个子 Entity 和前后兄弟。它只在回放 Commands 时维护，Schedule Run 期间是只读的，任何线程都能沿链表读。System 用新的 `hierarchy()` 参数读它，Access 记为读 `icicle.Hierarchy`，不再是 Object Resource，也不再 Pinned。

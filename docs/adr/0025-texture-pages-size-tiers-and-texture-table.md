@@ -1,6 +1,8 @@
 # 纹理驻留：按格式和方形尺寸档分组的固定数量 Texture Page Group，导入时重采样到尺寸档；Texture Table 让纹理可以搬动
 
 > Size Tier、按尺寸分组的 Texture Page Group、整层放置和“预算超出时的回退”已被 ADR-0083 取代：平铺纹理按页放进两个共用的缓存。Texture Table、Texture Handle 的间接寻址和图集仍以本文为准。
+>
+> **Note:** KTX2 不做 Basis Universal 转码：只读已经是 RGBA8、BCn 或 ASTC 4×4 的数据，BasisLZ 会报错。
 
 在 T1（以及 T0）上，所有资产纹理住在少数几个 Texture Page Group 里。一个 Texture Page Group 是一个 `texture_2d_array`，同组的 Texture Page（数组的一层）格式相同、边长相同、mip 层数相同。纹理的放置方式有两种，由 Import Settings 的 `usage` 决定：
 

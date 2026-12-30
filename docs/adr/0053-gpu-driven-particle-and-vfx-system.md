@@ -1,5 +1,7 @@
 # GPU 驱动粒子与特效系统：数据驱动固定内核、`.vfx` TOML 资产、确定性 PRNG 与零拷贝软粒子
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 粒子与特效系统采用"纯数据 `.vfx` TOML 资产 + 固定 GPU Compute 超级内核 + 极少量静态渲染管线变体"的架构，兼顾 AI agent 可读写性、零编译热重载、ADR-0003 确定性以及核心 WebGPU（T0/T1/T2 与 Dawn lavapipe）的绑定预算。
 
 特效作者资产使用 `.vfx` 扩展名（Asset Kind `icicle.vfx`，`format = "icicle.vfx@1"`），单文件内以 `[[emitters]]` 声明多个有序 Emitter，每个 Emitter 包含 `spawn`、`shape`、`init`、`update`、`render` 五段纯数据；`sizeOverLife` 与 `colorOverLife` 采用最多 8 停靠点的关键帧元组直接进 GPU storage buffer，改参数无需重建管线或烘焙 LUT 纹理。子发射器仅允许沿同一文件内序号递增的有向无环方向触发（死亡/碰撞写入 GPU 事件缓冲，同帧按拓扑深度消费），绝不回读 CPU。

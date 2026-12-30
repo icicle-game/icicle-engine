@@ -38,11 +38,11 @@ _Avoid_: Re-render, Refresh, Repaint
 _Avoid_: Throttle, Frame limiter
 
 **Host**:
-App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host、Node Host 和 Desktop Host 三种。
+App 所在运行环境的适配层，向 App 提供 GPU 入口、线程、呈现目标、输入与文件 IO。目前有 Browser Host、Native Host、Desktop Host 和移动端（Android、iOS）的 Host。
 _Avoid_: Platform, Environment, Target, Backend
 
 **Browser Host**:
-在支持 WebGPU 的浏览器里运行 App 的 Host，是游戏发行的形态：一个页面在一个 canvas 上运行一个 App，不对外提供 Inspection Protocol 端点。
+在支持 WebGPU 的浏览器里运行 App 的 Host，是 Web 发行的形态：一个页面在一个 canvas 上运行一个 App，不对外提供 Inspection Protocol 端点。
 _Avoid_: Web build, Client
 
 **Native Host**:
@@ -102,16 +102,12 @@ _Avoid_: Step gate, World lock, Critical section
 _Avoid_: Scheduler, Runner, Dispatcher, Job system
 
 **Task Pool**:
-App 为它的 Executor 预先启动的一组 Worker，只在 Page 里的数据上运行任务（切片 System 的一段 Slice，或整个不切片的 System Run），从不改变 World 的结构；不同 System Run 的任务可以同时在不同 Worker 上运行。
+App 为它的 Executor 预先启动的一组 Worker，只在 Chunk 里的数据上运行任务（切片 System 的一段 Slice，或整个不切片的 System Run），从不改变 World 的结构；不同 System Run 的任务可以同时在不同 Worker 上运行。
 _Avoid_: Worker pool, Thread pool, Job system
 
 **Pinned System**:
 只能在 App Thread 上运行的 System，因为它要访问不能跨线程共享的状态。
 _Avoid_: Main-thread system, Local system, Exclusive system（独占是另一回事：指运行时不与其他 System 并发）
-
-**Page**:
-存放组件数据的固定大小内存块，在 World 的那块共享 WebAssembly 内存里；Task Pool 的线程看到同一份。
-_Avoid_: Arena, Heap, Block, Chunk（chunk 是 ECS 存储里的概念）
 
 **Extract**:
 Step 末尾在 App Thread 上的阶段：渲染侧只在这里读取 World，把本帧需要的数据上传到 GPU 或复制成自己的对象。
@@ -152,7 +148,7 @@ _Avoid_: Dependency, Bundle
 _Avoid_: Table, Signature, Type
 
 **Chunk**:
-Archetype 存储中行数固定的一段，每个 Component 占一列，位于某个 Page 里。
+Archetype 存储中行数固定的一段，每个 Component 占一列，自己占一块对齐的原生内存；Task Pool 的线程看到同一份。
 _Avoid_: Block, Page, Batch
 
 **Resource**:
@@ -230,7 +226,7 @@ _Avoid_: Checksum, State hash, Snapshot hash
 ### 游戏内容
 
 **Game**:
-默认导出一个 Plugin 的模块，游戏的全部内容都经它注册；与具体 Host 无关，所以能在任一 Host 上原样加载。
+给出一个 Plugin 的 C# 代码（静态方法 `CreatePlugin()`、静态 `Default`，或可无参构造的 `IPlugin` 类），游戏的全部内容都经它注册；与具体 Host 无关，所以能在任一 Host 上原样加载。
 _Avoid_: Project, App, Main, Entry
 
 **Scene**:
@@ -279,7 +275,7 @@ _Avoid_: Tool, Endpoint, Handler, Command（Commands 是 ECS 概念）
 _Avoid_: Event stream, Watch, Diff, Notifications
 
 **Endpoint File**:
-Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor、`icicle desktop`、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
+Project 根目录下的 `.icicle/endpoint.json`：正在运行该 Project 的服务（Editor、`icicle desktop --http`、`icicle serve --http`）在其中写明自己的 Inspection Protocol 端点和它接着的 appId，退出时删除。客户端凭它找到端点，不必知道端口。
 _Avoid_: Port file, Lock file, Discovery file
 
 **Host Method**:
@@ -287,7 +283,7 @@ _Avoid_: Port file, Lock file, Discovery file
 _Avoid_: Admin API, Shell command, App manager
 
 **Instance Id**:
-App 构建时随机生成的标识，每构建一个 App（创建或重建）都换一个新的；`app.info`、`host.apps` 和 `GET /__icicle/apps` 都给出它。客户端凭它分辨同一 appId 下是不是已经换了一个 App。generation 只数一个 appId 下成功重建的次数，丢弃后重新创建又从 0 开始，不能代替它。
+App 构建时随机生成的标识，每构建一个 App（创建或重建）都换一个新的；`app.info`、`host.apps` 和 `GET /__icicle/apps` 都给出它。客户端凭它分辨同一 appId 下是不是已经换了一个 App。generation 只数一个 appId 下成功重建的次数，丢弃后重新创建又从 1 开始，不能代替它。
 _Avoid_: Build id, Session id, App generation
 
 **Run Script**:
@@ -432,16 +428,12 @@ _Avoid_: Base colors, Theme parameters
 _Avoid_: Compact mode, Size preset, Zoom
 
 **Layout**:
-Panel 在 Dock 和 Popout 中的排列；当前的按 Project 存在本机，命名的存在用户级。
+Panel 在 Dock 中的排列；当前的按 Project 存在本机，命名的存在用户级。
 _Avoid_: Workspace, Perspective
 
 **Named Layout**:
 以名字保存、在任何 Project 里都能应用的 Layout；内置的叫预设，随 Editor 版本提供，用户的存在用户配置目录。
 _Avoid_: Saved workspace, Layout preset（预设只指内置的那些）
-
-**Popout**:
-从 Dock 弹出、放在独立 OS 窗口里的 Panel 组；关闭窗口就回到 Dock。
-_Avoid_: Window（Window 是 App 的呈现目标）, Detached panel, Floating window（浮动是 Dock 内的状态）
 
 **Keymap**:
 Editor Command 到组合键的绑定：命令自带默认值，用户可以按命令整条替换。
@@ -480,7 +472,7 @@ _Avoid_: Content Browser, Project panel, Asset panel
 _Avoid_: Welcome page, Launcher, Project Manager, Hub
 
 **Profiler**:
-Editor 中查看一个 App 录下的帧的 Panel：每帧 CPU 与 GPU 时间的历史；所选帧的 Threads 标签页按线程画出 Step Profile 的 System Run 和 GPU Frame Profile 的 Pass，另两个标签页按 System 和 GPU Pass 汇总耗时，范围可以是所选帧或全部录下的帧。取决于机器，不进 World Hash。
+Editor 中查看一个 App 录下的帧的 Panel：最近一段帧的 CPU 与 GPU 时间柱状图，以及所选那一帧按 Schedule 的 CPU 耗时和按 Pass 的 GPU 耗时。取决于机器，不进 World Hash。
 _Avoid_: Timeline（那是动画 Panel）, Trace（Trace 指空间查询）, Performance monitor
 
 **Editor Command**:
@@ -564,7 +556,7 @@ Window Frame 之外、为读回而画的一次渲染，例如截图、拾取、�
 _Avoid_: Offscreen render, Readback frame, Snapshot（留给 Graph Snapshot）
 
 **Pass**:
-Render Graph 里的一个 GPU 工作单元，类型为 raster、compute 或 copy 之一，并声明它读写的 Graph Resource。
+Render Graph 里的一个 GPU 工作单元，类型为 raster、compute、copy 或 external（交给宿主的原生代码，例如原生超分）之一，并声明它读写的 Graph Resource。
 _Avoid_: Node, Render pass（留给 WebGPU 的同名对象）, Subpass
 
 **Graph Resource**:
@@ -614,7 +606,7 @@ _Avoid_: Frame Stats（那是 1 秒窗口的统计）, GPU trace（Trace 指空�
 ### GPU-driven 渲染
 
 **Shading Model**:
-材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema、一组签名固定的着色函数和可选的 Instance Schema 构成，以带命名空间的注册名加版本号标识。
+材质把表面属性和各项光照分量变成颜色的光照模型，例如 PBR、Toon、Unlit；同一帧、同一 Render Path 里可以混用。由一份 Material Schema 和一组签名固定的着色函数构成，以带命名空间的注册名加版本号标识。
 _Avoid_: Lighting model, Shader type, Material type
 
 **Scene Lighting**:
@@ -626,7 +618,7 @@ _Avoid_: Light Component, Environment, Sky
 _Avoid_: Shader, Material instance, Effect
 
 **Material Schema**:
-Shading Model 对 Material 参数的声明：每个参数的名字、类型、默认值和取值范围；是参数的 GPU 布局、TS 类型和 JSON Schema 的唯一来源。
+Shading Model 对 Material 参数的声明：每个参数的名字、类型、默认值和取值范围；是参数的 GPU 布局、着色器里的参数结构和 JSON Schema 的唯一来源。
 _Avoid_: Material layout, Property block, Uniform layout, Parameter struct
 
 **Shading Model Part**:
@@ -648,10 +640,6 @@ _Avoid_: Transparency（alpha 是覆盖多少，不是透过多少）, Opacity, 
 **Render State**:
 Material 里会改变 GPU 固定功能状态的那几项，例如 alpha 模式和是否双面；它和 Shading Model 一起决定 Material 落入哪个 Draw Bucket。
 _Avoid_: Pipeline state, Material flags, Blend mode（泛指时）
-
-**Instance Schema**:
-Shading Model 对逐实例额外数据的声明，数据取自实例所属 Entity 上的一个 Component；不带这个 Component 的实例没有这份数据。
-_Avoid_: Per-instance material, Material property block, Instance params
 
 **Material Table**:
 GPU 上存放所有 Material 记录的共享存储；一个 Material 在生命周期里占同一个槽位。
@@ -754,17 +742,17 @@ _Avoid_: Outline pass, Back-face outline, Silhouette（泛指轮廓）
 _Avoid_: Smooth normal, Baked normal, Outline vector
 
 **Screen-space Line**:
-在深度、法线或实例 ID 不连续的地方由后处理画出的线，用于场景线和内线；线宽以像素计，与网格无关。
+在深度或法线不连续的地方由后处理画出的线，用于场景线和内线；线宽以像素计，与网格无关。
 _Avoid_: Edge detection, Post outline, Sobel line
 
 **Face Shadow Map**:
-脸部 Material 上的阈值图：每个纹素记录光从哪个水平角度起照亮这里，运行时按头部朝向与光向的夹角决定明暗。
+脸部 Material 上的阈值图：每个纹素记录光从哪个水平角度起照亮这里。目前只存储和校验，还不参与着色。
 _Avoid_: SDF face shadow, Face ramp, Face lightmap
 
 ### 着色器
 
 **Shader Library**:
-一组可被 import 的着色器模块，以 TS 模块的形式随包发布；引擎、Shading Model 和第三方 Render Feature 的着色器代码都组织成 Shader Library。
+一组可被 import 的着色器模块，以 C# 的 `ShaderLibrary` 写在程序集里；引擎、Shading Model 和第三方 Render Feature 的着色器代码都组织成 Shader Library。
 _Avoid_: Shader chunk, Shader include, Shader package
 
 **Shader Variant**:
@@ -912,7 +900,7 @@ GPU 上每个要画的 Sprite 一条记录的共享存储；一个 Entity 在生
 _Avoid_: Sprite batch, Sprite buffer, Instance Pool（那是 3D 网格实例的）
 
 **Sort Key**:
-决定 2D Render Path 里绘制先后的 64 位值，由 Sorting Layer、层内次序、Sort Axis 上的投影和 Sort Group 内次序组成；与相机无关，也不是深度。
+决定 2D Render Path 里绘制先后的 64 位值，由 Sorting Layer、层内次序和 Sort Axis 上的投影组成；与相机无关，也不是深度。
 _Avoid_: Z-order, Z-index, Depth, Render queue
 
 **Sorting Layer**:
@@ -922,14 +910,6 @@ _Avoid_: Canvas layer, Z layer, Render layer（Render layer 指相机可见性�
 **Sort Axis**:
 一个 Sorting Layer 内用来比较前后的世界方向：位置在它上面的投影决定同次序物体的先后，例如按 z、按 y（俯视）或等距斜轴。
 _Avoid_: Y-sort（只是 Sort Axis 的一种取值）, Custom axis, Depth axis
-
-**Sort Group**:
-其所有后代以它的 Sort Key 作为整体参与外层排序的 Entity，后代之间只在组内比较次序。
-_Avoid_: Sorting group, Y-sort parent, Canvas group
-
-**Sorted Draw**:
-2D Render Path 中不经 Sprite Pool 绘制、必须在自己的 Sort Key 位置单独发起绘制的一项内容，例如 2D 网格、Spine 骨架、Live2D 模型。
-_Avoid_: Batch breaker, Custom draw, Render item
 
 **Tile Set 与 Tile Map**
 `.tileset` 把正整数编号映射到图集矩形和碰撞标记。`.tilemap` 以 16×16 格为一块，分层保存正交地图。零表示空白。Sprite 和物理各自决定可见或参与模拟的范围。
@@ -1103,7 +1083,7 @@ _Avoid_: Image（图像只是像素）, Sprite（Sprite 是 Entity 上的绘制�
 
 **Texture Page**:
 平铺的 Texture 的一级 mip 上 128×128 纹素的一块，是它加载和让位的最小单位。最粗的几级合成一页（尾页），一直都在。
-_Avoid_: Page（Page 是 ECS 的内存块）, Tile（那是一次读取的一组页）, Layer
+_Avoid_: Page, Tile（那是一次读取的一组页）, Layer
 
 **Texture Streaming**:
 只让画面采样到的 Texture Page 占用显存的加载方式：放得下 Residency Budget 时全部加载，放不下时按各 View 记下的采样来决定。缺的页由更粗的一级代替。超大贴图也靠它，没有另外一套“虚拟纹理”。
@@ -1160,7 +1140,7 @@ _Avoid_: Streaming anchor, Loader target, World origin
 ### 超分、自绘 UI 与桌面宿主
 
 **Desktop Host**:
-在 Node 进程里带原生窗口、输入与可选原生超分能力运行 App 的 Host，用于原生桌面游戏发行与真机图形预览。
+在原生进程里带原生窗口、输入与可选原生超分能力运行 App 的 Host，用于原生桌面游戏发行与真机图形预览。
 _Avoid_: Native host, Electron host, SDL host
 
 **Upscaler**:
@@ -1200,11 +1180,11 @@ _Avoid_: 按键事件，持续按住状态
 _Avoid_: Web UI, DOM overlay, Canvas UI
 
 **Text Engine**:
-每个 JS realm 里唯一的一份文字排版与光栅化实例（同一个 WASM 模块），桌面、无头与浏览器宿主用的是同一份，所以同一段文字在哪里都得到相同的字形与度量。
+每个进程（浏览器里是每个 JS realm）唯一的一份文字排版与光栅化实例：桌面与无头宿主用原生库 `libicicle_text`，浏览器用同一份 C 源码编成的 `icicle-text.wasm`，所以同一段文字在哪里都得到相同的字形与度量。
 _Avoid_: Font rasterizer, Glyph rasterizer, Font system
 
 **Bundled Font**:
-随引擎源码入库、每个宿主都无条件加载的字体文件（Inter、JetBrains Mono、Noto Sans SC 子集）；系统字体只作为 Desktop Host 上的缺字回退。
+随引擎源码入库、由 `Icicle.Text.Fonts` 提供的字体文件（Inter、JetBrains Mono、Noto Sans SC 子集和图标字体）；发布的游戏用到界面或文字时才带上。系统字体只作为 Desktop Host 上的缺字回退。
 _Avoid_: System font, Embedded font, Default font
 
 **UI Layer**:
@@ -1257,7 +1237,7 @@ _Avoid_: VSM（也指方差阴影）, Ray-traced shadow, Cached shadow map
 
 **Shadow Page**:
 Virtual Shadow 里 128×128 纹素的一块，是分配和重画的最小单位；放不下时由更粗的一页代替。
-_Avoid_: Shadow tile, Shadow cascade, Page（Page 是 ECS 的内存块）
+_Avoid_: Shadow tile, Shadow cascade, Page
 
 **Soft Shadow**:
 边缘宽度由光源大小和遮挡物距离决定的影子。太阳的大小是 `sourceAngle`，点光和聚光的是 `sourceRadius`；0 就是硬边。

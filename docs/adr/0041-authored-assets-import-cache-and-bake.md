@@ -1,6 +1,8 @@
 # 资产：作者资产是按类型命名的 TOML 文件，源文件经确定性 Importer 导入到项目内的 Import Cache；icicle bake 产出发行用的 Baked Data
 
 > 资产的身份已由 ADR-0068 改为 Asset Id；下文已删去"身份是 Asset Path、`asset.move` 改写引用"的规定。Asset Path 已由 ADR-0071 改为从 Project 根目录算起，代码也是 Asset。
+>
+> **Note:** 发行格式已改：`icicle bake` 与 `icicle publish` 把 Baked Data 写成 `content/*.icpak` 内容包，不再有 `vite build` 与 `baked/manifest.json`。
 
 本 ADR 取代 ADR-0024，重申它的骨架，并补上它当时留空的格式、缓存、重新导入、移动与发行。
 

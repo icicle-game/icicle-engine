@@ -1,5 +1,7 @@
 # GPU 测试默认跑在 lavapipe 上，黄金图像只在 Node Host 上生成和比对
 
+> **Note:** 测试已迁到 xUnit（[ADR-0076](0076-dotnet11-dual-target-migration.md)）：用 `dotnet test` 运行，GPU 测试走 lavapipe；没有 `ICICLE_GPU`，命令行用 `--adapter` 选择。容差与 `ICICLE_UPDATE_GOLDEN` 仍以本文为准。
+
 测试分三层：
 
 - **unit**：文件后缀 `*.test.ts`，在 Node 里跑，没有 GPU。

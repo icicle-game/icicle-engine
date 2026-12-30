@@ -1,5 +1,7 @@
 # 零转译声明式编写与注册：用自描述 Registry Entry 与 Plugin.register 替代装饰器与命令式样板
 
+> **Note:** 已由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 取代：引擎与 Game 用 C# 编写，Component 用 `[IcicleComponent]` 加源生成器声明。
+
 所有 Registry Entry 和 Plugin 都用可擦除的纯 TypeScript 函数工厂声明，不引入 `@decorator` 语法、编译期代码生成或额外运行时依赖，保持与源码直出（ADR-0009）完全一致：任何引擎包与 Game 模块仍可被裸 Node 24、Task Pool 的 Worker、Vite 与 Vitest 原样加载。
 
 声明式编写建立在统一的 `Registrable` / `DefinedEntry<T, V>` 协议之上。每个 `Kind<T, V>` 都在类型上携带它允许的动词子集 `V`（`add` / `replace` / `disable` / `order`），并提供通用的 `Kind.define(value, anchors?)` 方法。`Kind.define` 与全部 `define*` 工厂在对象上附加不可枚举的 `Symbol.for("icicle.register")` 与 `Symbol.for("icicle.kind")` 元数据：它们不污染 `Object.keys`、`JSON.stringify` 或对象展开，同时在跨引擎副本混用时继续触发既有双份引擎诊断。任意第三方 Plugin 定义的自定义 `Kind` 无需另写工厂，即可直接通过 `MyKind.define(...)` 融入同一套声明式注册。

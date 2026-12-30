@@ -1,5 +1,7 @@
 # 扩展模型：一张由 Plugin 填写、构建时冻结的 Registry；Override 按依赖关系定优先级，平级冲突报错
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 引擎所有可扩展的东西都进同一张 Registry：Component、Resource、Message、System、System Set、Schedule、Render Feature、Render Path、Published Resource、Shading Model、资产加载器、协议方法等等。每一项是一个 Registry Entry，由种类和 id 标识。种类本身也由 Plugin 通过公开 API 定义：`core` 定义 ECS 和协议方法的种类，`render` 定义 Render Feature、Shading Model 等种类，第三方 Plugin 也可以定义自己的种类（比如行为树节点），用的是同一个 API。所以引擎子系统没有特权入口，ADR-0008 的包方向（`core` 不认识 `render`）也自然成立。不管哪个种类，Plugin 能做的只有四件事：**新增**、**替换**、**停用**、**排序**（加 `before` / `after` 约束）。每个种类声明自己允许其中哪几件，以及替换时必须保持的契约，例如替换 Render Feature 必须发布同一组 Published Resource，替换 Shading Model 必须兼容原来的 Material Schema；Component、Resource、Message 这类数据契约不能替换或停用，只能由它的主人升版本并提供迁移。
 
 id 的形式是 `<namespace>.<段>…`，例如 `icicle.Transform`、`icicle.transform.propagate`、`acme.outline`。第一段就是 Namespace，也是 Plugin 名字的第一段。Plugin 只能在自己的 Namespace 下新增，但可以对任何 Namespace 里的 Registry Entry 做 Override。Override 不改 id，所以别人对它的锚点和引用继续有效。`icicle`，以及检查协议里引擎自有的方法组名（`rpc`、`app`、`world`、`registry`、`render` 等，具体清单归 agent 接口的决策），都是引擎保留的 Namespace。

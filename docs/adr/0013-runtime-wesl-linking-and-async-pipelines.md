@@ -1,5 +1,7 @@
 # 着色器：WESL 源码放在 TS 模块里、运行时链接；GPU pipeline 一律异步创建，未就绪的 Draw Bucket 本帧不画
 
+> **Note (.NET 11):** Amended/superseded for the .NET 11 dual-target migration by [ADR-0076](0076-dotnet11-dual-target-migration.md).
+
 着色器源码用 WESL 写（WGSL 加 `import` 和 `@if/@elif/@else` 条件编译），以字符串形式放在 `.ts` 模块里，每个包导出一个 `WeslBundle` 对象（`{ name, edition, modules }`），这就是 Shader Library。`render` 在运行时用 `wesl` 链接器（精确锁版本，0.7.31，没有运行时依赖）把它们链接成 WGSL。之所以必须在运行时链接，有两个原因：一是 ADR-0009 禁止 `?static` 这类只有打包器才认识的 import；二是 Shading Model 可以由第三方 Plugin 或 agent 注册，Material 也是运行时的数据，所以需要的 Shader Variant 在构建期无法枚举。所有链接都经过 `render` 里唯一 import `wesl` 的那个文件，它对外只提供"Shader Library 集合 + 根模块 + 条件 → WGSL 与源码映射"这一个接口。引擎只用 WESL 的一个子集：`import`、`@if/@elif/@else`、`constants::` 和由宿主生成的虚拟模块（用来放由 Material Schema 生成的参数结构体）。这个子集足够小，真到需要的时候可以自己写一个链接器来替换，而不用改动任何着色器。
 
 链接条件只有五个来源：Capability Tier、Optional Feature、Material Pass、Render State，以及 Shading Model 声明的有限开关。条件名都带命名空间前缀，引擎自己的用 `icicle_`。只改数值、不改代码结构的东西（工作组大小、级联数）用 WGSL `override`，同一个 shader module 可以生成多个 pipeline。各个 Shader Variant 共用同一份已解析的模块注册表（`linkRegistry`），每个模块只解析一次。

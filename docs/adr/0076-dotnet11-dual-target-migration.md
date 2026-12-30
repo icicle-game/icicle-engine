@@ -1,5 +1,7 @@
 # 引擎全面迁移至 .NET 11（Native + WebAssembly 双端架构）与最小 Native 边界
 
+> **Note:** 下文有几处已改。依赖图：`Icicle.Types` 由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 删除，`Icicle.Physics.Bepu` 与 BepuPhysics 由 [ADR-0078](0078-jolt-physics-dual-target-backend.md) 换成自己编译的 Jolt，`Icicle.IO` 与 `Icicle.Mcp` 由 [ADR-0087](0087-modules-a-game-can-leave-out.md) 并入 `Icicle.Host.Native` 与 `Icicle.Cli`；现行的边以 `PackageGraphTests.cs` 的 `AllowedEdges` 为准。原生库：`libicicle_webgpu` 由 [ADR-0077](0077-idiomatic-dotnet11-modernization.md) 删除，C# 直接绑定 `libwgpu_native`；[ADR-0078](0078-jolt-physics-dual-target-backend.md) 增加了 `libicicle_jolt` 与 `icicle-jolt.wasm`。Project 自带 `.csproj`，Transform 用 `float` SIMD 计算（[ADR-0077](0077-idiomatic-dotnet11-modernization.md)）。把 NuGetAudit 警告当作错误的设置后来移除了。
+
 将 `icicle-engine` 的核心实现语言与运行时从 TypeScript / Bun 全面迁移至 **.NET 11**（`net11.0` / C# 15），保留既有全部核心架构概念（`App`/`Plugin`/`Registry`、SoA `Page`/`Archetype`/`Chunk` ECS、`Commands`/`Sync Point`、`Schedule`/`Executor`、规范化 `World Hash`、`Render Graph`、GPU-driven `Forward+` / `Visibility Buffer` / `Virtual Geometry`、GPU 粒子/VFX、`Global SDF` + `DDGI` 实时 GI、`Lightmap GI`、可组合 `Volume`、默认 `TSR` 超分、2D `Render Path`、自绘 `GPU UI` 与 `Build Boundary`、独立纯协议 `Editor App`、`Inspection Protocol` JSON-RPC 2.0、10 位 `Asset Id` 与 TOML Authoring 资产格式、`Bake`、`CLI` 与 `MCP`），并同时保持 **Native 端**（无头 Host + 桌面 `Desktop Host`，支持 `PublishAot` 独立原生可执行发行）与 **Web 端**（`Browser Host`，基于 `.NET 11` `browser-wasm` + 浏览器 `navigator.gpu`）的完整运行与发布能力。
 
 ## 核心原则：非必要不使用 Native + 严格第三方供应链审计

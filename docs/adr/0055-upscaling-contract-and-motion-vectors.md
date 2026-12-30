@@ -1,5 +1,7 @@
 # 跨厂商时域/空间超分契约、统一运动矢量与 WGSL/原生双路径
 
+> **Note:** `auto` 没有原生后端时改用 TSR，见 [ADR-0075](0075-volumes-lightmap-gi-and-tsr.md)。
+
 引擎在 `packages/core` 与 `packages/render` 中定义一套跨厂商标准超分契约（覆盖 DLSS-SR、FSR 1/2/3/4、XeSS-SR、DirectSR 与 MetalFX Temporal），并通过单 Pass MRT 光栅运动矢量、纯 WGSL 基线超分与可选零拷贝 `Host.upscaler` 接缝实现全端一致的渲染缩放。
 
 标准契约将所有厂商差异收口在规范定义与后端适配层中：质量档位采用 6 档枚举（`nativeAA`、`ultraQuality`、`quality`、`balanced`、`performance`、`ultraPerformance`）并经 `queryOptimalResolution` 动态求取 `renderSize` 与 `recommendedMipBias`（FSR/DLSS 采用 $-\log_2(s) - 1$，XeSS 采用 $-\log_2(s)$）；亚像素相机抖动采用 1-based Halton(2,3) 居中序列（长度 $\lceil 8 s^2 \rceil$），规范化定义为渲染像素空间左上原点的几何偏移 `(jx, jy)`，在列主序右手 Reversed-Z 投影矩阵中固定施加 `P[8] -= 2*jx/rw` 与 `P[9] += 2*jy/rh`，各后端按符号表自动转换（FSR/XeSS/MetalFX 传 `+j`，DLSS/DirectSR 传 `-j`）；运动矢量固定为渲染分辨率未膨胀、无抖动 `rg16float`，存储渲染像素空间 `prevPx - currPx`（Streamline 适配层乘以 `1/renderSize`，其余厂商缩放 `(1, 1)`）；深度沿用 Reversed-Z（near=1, far=0），颜色为线性 HDR（配合可选 `preExposure`），透明粒子与动态离屏纹理通过可选 `reactiveMask`（`r8unorm`）抑制时域重影，首帧、瞬移与分辨率突变时置位 `resetHistory`。

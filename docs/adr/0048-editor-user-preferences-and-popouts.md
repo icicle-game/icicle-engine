@@ -1,5 +1,7 @@
 # Editor 的用户级偏好（主题、键位、命名布局）存在用户配置目录的 TOML 文件，由 `editorPage()` 读写；面板组可以弹出为 OS 窗口，持有 canvas 的除外
 
+> **Note:** 弹出窗口已由 [ADR-0061](0061-editor-shell-layout.md) 取消；`theme` 改为 Theme id，偏好热重载，见 [ADR-0060](0060-design-tokens-and-themes.md)。文件位置仍以本文为准。
+
 本 ADR 部分取代 ADR-0036：它的“持久化”“一个窗口”两条，以及 Considered Options 里“现在就支持弹出窗口”一条，以本文为准。
 
 主题、键位、命名布局跟人走，不跟 Project 走，存在 OS 用户配置目录的 `icicle/editor/` 下：`settings.toml`（`theme = "system" | "dark" | "light"`，默认 dark；以及语言等其他设置；视口默认值在 `[viewport]` 表，见 ADR-0060）、`keymap.toml`（`[bindings]` 里按 Editor Command id 整条替换默认组合键，空数组即解绑）、`layouts.toml`（`[[layouts]]`，每项是一个带 `name` 的 Layout 文件内容）。目录是 `ICICLE_CONFIG_DIR`，否则 Linux 取 `${XDG_CONFIG_HOME:-~/.config}/icicle`，Windows 取 `%APPDATA%\icicle`，macOS 取 `~/Library/Application Support/icicle`。当前 Layout 仍按 Project 存在本机，文件改为 `.icicle/editor/layout.toml`，`LAYOUT_VERSION = 2`，保留 `popoutGroups`。

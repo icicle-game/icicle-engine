@@ -1,5 +1,7 @@
 # Editor 外壳：48 px 单行头部、视口居中的三列岛式 Dock、24 px 状态栏、视口内浮动工具组、整窗起始界面
 
+> **Note:** `play.pause` 是 F7、`play.step` 是 F8，见 [ADR-0066](0066-editor-interaction-model.md)。视口统计由 Editor 自己画，不是 Screen Message。
+
 本 ADR 定下自绘 GPU Editor 的外壳布局与信息架构，是 ADR-0058（岛、一个强调色、视口是主角、Play 状态全局可见、Ctrl+K）的具体落地，界面跑在 ADR-0059 的 Editor App 里，尺寸与颜色取 ADR-0060 的 Token。文中尺寸是 Default Density 下的逻辑像素；Compact 时头部、标签条、状态栏、工具条按 `size.*` 换值，布局规则不变。线框图另见 [assets/0061-editor-shell-wireframe.svg](assets/0061-editor-shell-wireframe.svg)。
 
 ## 窗口骨架

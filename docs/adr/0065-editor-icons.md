@@ -1,5 +1,7 @@
 # Editor 图标是 Text Engine 里 `icon` 字族的字形，按名字引用：源自 Lucide 1.73.0 的 SVG 加少量自绘，构建时按尺寸档展开成固定像素粗细的描边，与文字共用图集与 gamma 校正
 
+> **Note:** `icons.toml`、SVG 与 `build-icon-font.py` 已不在仓库，现有的只是产物 `icicle-icons.ttf` 与 `IconNames.cs`；要改图标，得先恢复这套脚本。
+
 现有 `packages/ui/src/icons.ts` 是 38 个手写在 14×14 网格上的折线，按一段段 SDF 胶囊绘制：曲线靠多边形近似，相邻线段在拐角处各自合成，图标颜色半透明时拐角被叠两次、发暗，线宽约 1.1 px 又没有细线补偿，1× 下发灰。整个机制删除，换成下面这套。
 
 **图标就是字形。** 图标集取 Lucide（线性、24 网格、圆头圆角，与 ADR-0058 "安静、精确" 的气质一致）。所有图标在构建时合成一个 TrueType 字体 `icicle-icons.ttf`，作为 ADR-0064 Text Engine 的 `icon` 字族随引擎附带：桌面、无头 Node 与浏览器用同一份 WASM FreeType 光栅化，覆盖率进与文字共用的 Glyph Atlas，以 `glyph` 实例绘制（ADR-0062），套用与文字相同的对比度与 gamma 校正。代码只按语义名字（Icon Name）引用图标，从不写码点，也不写 Lucide 的名字。

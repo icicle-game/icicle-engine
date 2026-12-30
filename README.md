@@ -4,7 +4,7 @@
 
 **A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `223` commands, `1,779` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `223` commands, `1,763` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.png)
 
@@ -31,9 +31,9 @@ All other CPU algorithms live in memory-safe, pure managed `.NET 11` C# with **z
 | **WebGPU** | `libwgpu_native` (direct `wgpu-native` C ABI via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
 | **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 with its bundled stb_vorbis 1.22 Ogg Vorbis decoder + Vulkan upscaler probe) | DOM / Web Audio API / WGSL TSR & FSR |
 | **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, `itx_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-text.wasm` (`14` `itx_*` exports) |
-| **Rigid-Body & Character Physics** | On-demand `libicicle_jolt` (`JoltPhysics v5.7.0`, MIT, `CROSS_PLATFORM_DETERMINISTIC`, `32` `ij_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-jolt.wasm` (SIMD128, `~133 KiB` `.br`, bit-exact with Native) |
+| **Rigid-Body & Character Physics** | On-demand `libicicle_jolt` (`JoltPhysics v5.7.0`, MIT, `CROSS_PLATFORM_DETERMINISTIC`, `35` `ij_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-jolt.wasm` (SIMD128, `~135 KiB` `.br`, bit-exact with Native) |
 
-Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR, 2.5D NavMesh + SSFA, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM importers, GPU UI, Editor, IO, CLI, and MCP — is **100% pure C#**.
+Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR, 2.5D NavMesh + SSFA, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM importers, GPU UI, Editor, CLI, and MCP — is **100% pure C#**.
 
 ---
 
@@ -139,7 +139,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- preview my-game/release/my-g
 # Launch a project directly under MCP (stdio, attached service on the single `icicle` executable)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp my-game
 
-# Or attach to a running Editor / Desktop App
+# Or attach to a running Editor, or a Desktop App started with --http
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ```
 
@@ -149,25 +149,26 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 
 | Project | Role |
 | --- | --- |
-| `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, Gameplay modules (`SceneTransition`, `SaveStore`, `LogicGraph`, `StateTree`, `TileMap`, `Terrain`, `RollbackSession`, `GameLocale`), WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
+| `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, PNG codec, Assets, Scenes, Skeletons, Volumes, Gameplay modules (`SceneTransition`, `SaveStore`, `LogicGraph`, `StateTree`, `TileMap`, `Terrain`, `RollbackSession`, `GameLocale`), WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
 | `Icicle.Generators` | AOT-safe Roslyn incremental source generators (`[IcicleComponent]`, strongly-typed Editor i18n) |
 | `Icicle.Gpu` | Platform-neutral WebGPU abstractions, `PipelineCache`, `RenderGraph` |
 | `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` direct P/Invoke backend for `libwgpu_native` (`wgpu-native`) |
 | `Icicle.Text` | `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
 | `Icicle.Text.Fonts` | Optional embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`) |
+| `Icicle.Animation` | Animation Players, Animation Graphs, IK, sprite frame animation; the skeleton itself is in `Icicle.Core` |
 | `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, spatial attenuation, `AudioVolume`, `audio.*` RPCs |
 | `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
-| `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
-| `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
+| `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
+| `Icicle.Particles` | GPU particles, `.vfx` assets, `particles.*` RPCs |
+| `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, first person, `.vrma` clips and MToon materials |
+| `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `223` commands, `1,779` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
-| `Icicle.IO` | Root-confined `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
-| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `223` commands, `1,763` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Host.Native` | Root-confined `RootFs`, atomic file writes, preference store, template copier, headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
-| `Icicle.Cli` | Single `WinExe` desktop executable `icicle` (bare launch opens Editor; subcommands: `run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`, `mcp`) |
-| `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio service library backing `icicle mcp` |
+| `Icicle.Cli` | Single `WinExe` desktop executable `icicle` (bare launch opens Editor; subcommands: `run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`, and `mcp`, a zero-dependency Model Context Protocol stdio server) |
 | `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
 ---
@@ -178,4 +179,4 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 - [docs/gameplay.md](docs/gameplay.md) — Playable examples, gameplay contracts, and desktop/web/mobile verification
 - [docs/conventions.md](docs/conventions.md) — Coding conventions and architecture boundaries
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) & [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — Stress benchmark baselines & optimization comparisons
-- Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md)
+- Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md), [0087 — Modules a Game Can Leave Out](docs/adr/0087-modules-a-game-can-leave-out.md)

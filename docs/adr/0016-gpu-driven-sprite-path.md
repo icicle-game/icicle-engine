@@ -1,5 +1,7 @@
 # 精灵绘制：Sprite Pool 加 CPU 排序、GPU 保序剔除，绘制流只在 Draw Bucket 变化和 Sorted Draw 处切段
 
+> **Note:** Sort Group 与 Sorted Draw 没有实现：Sort Key 里留给组内次序的 8 位恒为 0，2D 路径只画 Sprite Pool。
+
 所有 Sprite（包括由瓦片地图和文字展开出来的瓦片与字形）在 GPU 上放进一个 Sprite Pool，每个要画的矩形一条记录：世界变换、Texture Handle、UV 矩形、颜色、尺寸与锚点、Material 槽位和标志位。一个 Entity 在生命周期内占同一段槽位，槽位由 Extract 里的 Pinned System 根据 Lifecycle Message 分配和回收，记录按 ECS 的脏 Chunk 增量上传，机制与 Instance Pool 相同，但两者是不同的存储，记录形状也不同。纹理通过 Texture Handle 引用，与 3D 共用纹理页和 texture table（ADR-0014）；一层里可以打包多张图，所以 texture table 的表项除了页组、层、sampler 种类，还带一个 UV 矩形。逐精灵的 tint 和 UV 矩形放在 Sprite Pool 记录里，不进 Material；Sprite 默认引用引擎自带的 `icicle.unlit` Material。
 
 排序在 CPU 上做，剔除在 GPU 上做。Extract 维护一份按 Sort Key 排好的槽位序列：只有 Sort Key 变了的条目才重新插入，变动量大时整体做一次基数排序；序列变了才上传。每个 2D View 的剔除是一个 compute Render Feature：按排好的顺序逐条做视锥和可见性掩码测试，再用前缀和做保序压缩，得到这个 View 的可见序列和 indirect 参数。压缩不改变相对顺序，所以一次排序可以供所有 View 共用，剔除也不会破坏画家顺序。

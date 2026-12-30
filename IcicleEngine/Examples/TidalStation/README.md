@@ -83,5 +83,5 @@ The exporter writes the model files, their import settings and the scene. Keep t
 With the .NET 11 SDK installed, select **Publish → Desktop → Self-contained app (Split)** in the editor. Distribute the entire output directory with its executable, DLLs and content pack. Native AOT is also available on a Windows machine with the MSVC toolchain. From a Windows command prompt in the unpacked editor bundle, use the following command for the example.
 
 ```bat
-icicle.exe publish Examples\TidalStation --target desktop --profile split --name TidalStation
+icicle.exe publish IcicleEngine\Examples\TidalStation --target desktop --profile split --name TidalStation
 ```
