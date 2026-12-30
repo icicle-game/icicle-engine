@@ -128,6 +128,7 @@ public static partial class Publish
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
+        "Icicle.Particles",
         "Icicle.Vrm",
         "Icicle.IO",
         "Icicle.WebGpu.Native",
@@ -142,6 +143,7 @@ public static partial class Publish
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
+        "Icicle.Particles",
         "Icicle.Vrm",
         "Icicle.Host.Browser",
     ];
@@ -413,6 +415,7 @@ public static partial class Publish
         "Icicle.IO.dll",
         "Icicle.Importers.dll",
         "Icicle.Mcp.dll",
+        "Icicle.Particles.dll",
         "Icicle.Physics.Jolt.dll",
         "Icicle.Physics.dll",
         "Icicle.Render.dll",
@@ -528,7 +531,7 @@ public static partial class Publish
 
     private static string BuildFeatureUsings(PublishFeatures feat)
     {
-        var usings = new StringBuilder("using Icicle.Animation;\nusing Icicle.Vrm;\n");
+        var usings = new StringBuilder("using Icicle.Animation;\nusing Icicle.Particles;\nusing Icicle.Vrm;\n");
         if (feat.Audio) usings.Append("using Icicle.Audio;\n");
         if (feat.Importers) usings.Append("using Icicle.Importers;\n");
         if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Jolt;\n");

@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
 using Icicle.Core;
+using Icicle.Particles;
 using Icicle.Render.Extract;
-using Icicle.Render.Particles;
 
 /// <summary>Declarative VFX asset handles baked with the scene for all tiers.</summary>
 [IcicleComponent("stress.particles.Assets")]

@@ -3,11 +3,11 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
+using Icicle.Particles;
 using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
-using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 using Icicle.Render.Upscale;
@@ -594,7 +594,7 @@ public sealed class AdvancedRenderGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -737,7 +737,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task PlayingParticlePreviewInEditModeAsksForTheNextFrameOnEveryFrame()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
         await app.StartAsync();
         try
         {
@@ -782,7 +782,7 @@ public sealed class AdvancedRenderGpuTests
     public async Task ParticleEffectSwitchFromRibbonToBillboardOfSameCapacityRestartsEmitterCounters()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         try
         {

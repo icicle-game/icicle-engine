@@ -19,7 +19,8 @@ public readonly struct PassBinding
     public static PassBinding Of(IGpuSampler sampler) => new(sampler);
 
     /// <summary>What a bind group holds in <paramref name="slot"/> for this.</summary>
-    internal GpuBindGroupEntry Entry(IPassResources r, uint slot)
+    /// <summary>This binding as slot <paramref name="slot"/> of a bind group the pass makes itself.</summary>
+    public GpuBindGroupEntry Entry(IPassResources r, uint slot)
     {
         if (Sampler is { } sampler) return GpuBindGroupEntry.FromSampler(slot, sampler);
         var resource = Access!.Value.Resource;

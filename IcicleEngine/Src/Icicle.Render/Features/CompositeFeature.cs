@@ -379,7 +379,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
     }));
 
     /// <summary>The session's one linear, clamp-to-edge sampler.</summary>
-    internal static IGpuSampler LinearSampler(GpuSession session) => session.Shared(LinearSamplerKey);
+    public static IGpuSampler LinearSampler(GpuSession session) => session.Shared(LinearSamplerKey);
 
     private static float TonemapIndex(TonemapOperator op) => op switch
     {

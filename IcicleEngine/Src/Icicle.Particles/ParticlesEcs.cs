@@ -1,7 +1,8 @@
 using System.Numerics;
 using Icicle.Core;
+using Icicle.Render.Extract;
 
-namespace Icicle.Render.Extract;
+namespace Icicle.Particles;
 
 /// <summary>Strongly-typed <c>icicle.ParticleForceField</c> component row value.</summary>
 public struct ParticleForceFieldData
@@ -179,7 +180,7 @@ public static class ParticleEcsPlugin
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particleEcs",
         requires: [TransformPlugin.Instance, VisibilityPlugin.Plugin],
-        register: [ParticleSystem, ParticleForceField, ParticleStepState, StepSystem],
+        register: [VfxAsset.Kind, ParticleSystem, ParticleForceField, ParticleStepState, StepSystem],
         start: static (ctx, _, _) =>
         {
             ctx.World.InsertObjectResource(ParticleStepState, new ParticleStepBuffer());

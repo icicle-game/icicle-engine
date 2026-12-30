@@ -1,8 +1,8 @@
 using System;
 using System.Numerics;
 using Icicle.Core;
+using Icicle.Particles;
 using Icicle.Render.Extract;
-using Icicle.Render.Particles;
 
 /// <summary>Turns the wind of its Particle Force Field to and fro.</summary>
 [IcicleComponent("gallery.WindSway")]

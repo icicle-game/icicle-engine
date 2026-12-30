@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render;
+using Icicle.Render.Features;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 
-namespace Icicle.Render.Particles;
+namespace Icicle.Particles;
 
 /// <summary>Handle identifying one allocated GPU emitter slot in the particle arena.</summary>
 public readonly record struct ParticleEmitterHandle(int EmitterSlot, int ParticleBase, int Capacity);

@@ -12,8 +12,8 @@ using Icicle.Editor.Themes;
 using Icicle.Gpu;
 using Icicle.Host.Native;
 using Icicle.IO;
+using Icicle.Particles;
 using Icicle.Render.Extract;
-using Icicle.Render.Particles;
 using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Cli;

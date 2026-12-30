@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.OpaqueGeometry;
 
 namespace Icicle.Render.Extract;

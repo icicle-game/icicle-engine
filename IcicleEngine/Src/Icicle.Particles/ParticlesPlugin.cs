@@ -3,10 +3,12 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
-using Icicle.Render.Particles;
+using Icicle.Render;
+using Icicle.Render.Extract;
+using Icicle.Render.ForwardPlus;
 using Icicle.Render.VisibilityBuffer;
 
-namespace Icicle.Render.Extract;
+namespace Icicle.Particles;
 
 internal sealed class TrackedParticleSystem(
     uint effectHandle,
@@ -209,7 +211,7 @@ public static class ParticlePlugin
     private static CameraView? SelectPrimary3dView(IReadOnlyList<CameraView> views)
     {
         static bool Is3d(CameraView v) =>
-            v.Path.Id is ForwardPlus.ForwardPlusRenderer.PathId or VisibilityBufferRenderer.PathId;
+            v.Path.Id is ForwardPlusRenderer.PathId or VisibilityBufferRenderer.PathId;
         CameraView? fallback = null;
         foreach (var v in views)
         {
@@ -664,7 +666,7 @@ public static class ParticlePlugin
         new JsonObject
         {
             ["type"] = "object",
-            ["required"] = RenderJson.Strings("entity", "count"),
+            ["required"] = JsonUtil.StringArray(["entity", "count"]),
             ["properties"] = new JsonObject
             {
                 ["entity"] = ValueCodec.EntityRefSchema,
@@ -727,7 +729,7 @@ public static class ParticlePlugin
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is null) return;
 
-            Renderer.EnableFeatureOnPaths(renderer, [ForwardPlus.ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], "icicle.particles.render");
+            Renderer.EnableFeatureOnPaths(renderer, [ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], "icicle.particles.render");
             Renderer.EnableFeatureOnPaths(renderer, ["icicle.2d"], "icicle.particles.render2d");
 
             // The VFX preview outlives the GPU Session, so each session's runtime carries the last one's on.

@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Vfx;
-using Icicle.Render.Particles;
+using Icicle.Particles;
 
 namespace Icicle.Editor.Tests;
 

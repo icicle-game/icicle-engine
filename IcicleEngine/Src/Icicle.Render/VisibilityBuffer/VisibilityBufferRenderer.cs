@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Cull;
 using Icicle.Render.Extract;
+using Icicle.Render.Features;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Shaders;

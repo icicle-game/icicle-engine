@@ -8,6 +8,7 @@
     <Project Path="Src/Icicle.Text/Icicle.Text.csproj" />
     <Project Path="Src/Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
     <Project Path="Src/Icicle.Render/Icicle.Render.csproj" />
+    <Project Path="Src/Icicle.Particles/Icicle.Particles.csproj" />
     <Project Path="Src/Icicle.Vrm/Icicle.Vrm.csproj" />
     <Project Path="Src/Icicle.UI/Icicle.UI.csproj" />
     <Project Path="Src/Icicle.Editor/Icicle.Editor.csproj" />

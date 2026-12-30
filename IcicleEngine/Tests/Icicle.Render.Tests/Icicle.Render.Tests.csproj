@@ -14,6 +14,7 @@
     <ProjectReference Include="../../Src/Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../../Src/Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Particles/Icicle.Particles.csproj" />
     <ProjectReference Include="../../Src/Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
   </ItemGroup>
   <ItemGroup>

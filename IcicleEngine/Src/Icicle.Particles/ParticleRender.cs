@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render;
 using Icicle.Render.Extract;
 using Icicle.Render.Features;
 using Icicle.Render.Fog;
@@ -11,7 +12,7 @@ using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
 
-namespace Icicle.Render.Particles;
+namespace Icicle.Particles;
 
 public readonly record struct ParticleMeshBinding(
     int VertexBase,

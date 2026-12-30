@@ -1,9 +1,10 @@
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render;
 using Icicle.Render.Features;
 using Icicle.Render.Shaders;
 
-namespace Icicle.Render.Particles;
+namespace Icicle.Particles;
 
 public readonly record struct SortEmitterRef(int EmitterSlot, int Capacity);
 

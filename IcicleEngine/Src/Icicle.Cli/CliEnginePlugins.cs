@@ -3,6 +3,7 @@ using Icicle.Animation;
 using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Importers;
+using Icicle.Particles;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Render.Extract;
@@ -22,6 +23,7 @@ public static class CliEnginePlugins
     [
         new(RenderPlugins.Default, "RenderPlugins.Default", static _ => true),
         new(AnimationPlugin.Instance, "AnimationPlugin.Instance", static _ => true),
+        new(ParticlePlugin.Plugin, "ParticlePlugin.Plugin", static _ => true),
         new(VrmMaterialsPlugin.Plugin, "VrmMaterialsPlugin.Plugin", static _ => true),
         new(ImportersPlugin.Instance, "ImportersPlugin.Instance", static features => features.Importers),
         new(AudioPlugin.Instance, "AudioPlugin.Instance", static features => features.Audio),
@@ -42,6 +44,7 @@ public static class CliEnginePlugins
         ImportersPlugin.Instance,
         AnimationPlugin.Instance,
         VrmPlugin.Instance,
+        ParticleEcsPlugin.Plugin,
         AudioPlugin.Instance,
     ];
 

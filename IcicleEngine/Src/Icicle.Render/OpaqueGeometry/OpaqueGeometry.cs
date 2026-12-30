@@ -1569,31 +1569,3 @@ public sealed class OpaqueGeometry : IDisposable
         _glassLayout.Dispose();
     }
 }
-
-internal sealed class DelegateViewFeature(
-    string id,
-    Action<IGraphBuilder, ViewContext> setup,
-    IReadOnlyList<string>? before = null,
-    IReadOnlyList<string>? after = null,
-    IReadOnlyList<string>? publishes = null) : IViewFeature
-{
-    public string Id { get; } = id;
-    public IReadOnlyList<string>? Before { get; } = before;
-    public IReadOnlyList<string>? After { get; } = after;
-    public IReadOnlyList<string>? Publishes { get; } = publishes;
-    public void Setup(IGraphBuilder graph, ViewContext view) => setup(graph, view);
-}
-
-internal sealed class DelegateFrameFeature(
-    string id,
-    Action<IGraphBuilder> setup,
-    IReadOnlyList<string>? before = null,
-    IReadOnlyList<string>? after = null,
-    IReadOnlyList<string>? publishes = null) : IFrameFeature
-{
-    public string Id { get; } = id;
-    public IReadOnlyList<string>? Before { get; } = before;
-    public IReadOnlyList<string>? After { get; } = after;
-    public IReadOnlyList<string>? Publishes { get; } = publishes;
-    public void Setup(IGraphBuilder graph) => setup(graph);
-}

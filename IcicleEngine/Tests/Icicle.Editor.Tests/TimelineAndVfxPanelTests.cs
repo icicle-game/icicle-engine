@@ -10,7 +10,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Timeline;
 using Icicle.Editor.Vfx;
-using Icicle.Render.Particles;
+using Icicle.Particles;
 using Icicle.UI;
 using Xunit;
 

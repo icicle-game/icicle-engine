@@ -1,8 +1,9 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 
-namespace Icicle.Render.Particles;
+namespace Icicle.Particles;
 
 /// <summary>One validation issue discovered when reading a <c>.vfx</c> asset document.</summary>
 public readonly record struct VfxIssue(string Path, string Message);
@@ -140,6 +141,26 @@ public readonly record struct IntervalSpawnResult(int Count, int SpawnSeqBase);
 /// <summary>Schema, TOML/JSON codecs, curve packing, and closed-form deterministic spawn math for <c>icicle.vfx@1</c>.</summary>
 public static class VfxAsset
 {
+    public static AssetKindDefinition Kind { get; } = AssetKindDefinition.DefineSync<VfxEffect>(
+        "icicle.vfx",
+        decode: static (bytes, ctx) =>
+        {
+            var effect = ParseToml(Encoding.UTF8.GetString(bytes));
+            foreach (var em in effect.Emitters)
+            {
+                if (em.Render.Texture is { } t && t.StartsWith("icicle.texture:", StringComparison.Ordinal))
+                    ctx.Load(t);
+                if (em.Render.Mesh is { } m && m.StartsWith("icicle.mesh:", StringComparison.Ordinal))
+                    ctx.Load(m);
+            }
+            return effect;
+        },
+        extensions: [Suffix],
+        look: new AssetLook("VFX Effect", "vfx", "vfx"),
+        inline: static (effect, _) => Write(effect),
+        describe: static effect => Write(effect),
+        author: static (json, _) => Encoding.UTF8.GetBytes(EmitToml(Read(json))));
+
     public const string FormatV1 = "icicle.vfx@1";
     public const string Suffix = ".vfx";
     public const int MaxEmitters = 16;
@@ -909,13 +930,13 @@ public static class VfxAsset
     private static JsonObject EnumSchema(string[] values) => new()
     {
         ["type"] = "string",
-        ["enum"] = RenderJson.Strings(values),
+        ["enum"] = JsonUtil.StringArray(values),
     };
 
     private static JsonObject BuildSchema() => new()
     {
         ["type"] = "object",
-        ["required"] = RenderJson.Strings("format", "emitters"),
+        ["required"] = JsonUtil.StringArray(["format", "emitters"]),
         ["properties"] = new JsonObject
         {
             ["format"] = new JsonObject { ["type"] = "string", ["const"] = FormatV1 },
