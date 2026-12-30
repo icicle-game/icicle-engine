@@ -1290,7 +1290,13 @@
     "icicle.gltf": "模型",
     "icicle.vrm": "VRM",
     "icicle.script": "脚本",
-    "icicle.shader": "着色器"
+    "icicle.shader": "着色器",
+    "icicle.audio": "音频",
+    "icicle.tileMap": "瓦片地图",
+    "icicle.tileSet": "瓦片集",
+    "icicle.terrain": "地形",
+    "icicle.logicGraph": "逻辑图",
+    "icicle.locale": "游戏文本"
   },
   "vfx": {
     "open": "打开 VFX 资产…",

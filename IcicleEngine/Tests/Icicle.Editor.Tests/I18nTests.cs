@@ -40,7 +40,7 @@ public sealed class I18nTests
         ("inspector", 94),
         ("timeline", 16),
         ("assets", 61),
-        ("assetTypes", 15),
+        ("assetTypes", 21),
         ("vfx", 33),
         ("vfxNodes", 5),
         ("vfxPins", 5),

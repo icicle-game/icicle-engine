@@ -69,6 +69,14 @@ public sealed class EnginePluginsTests : IDisposable
     }
 
     [Fact]
+    public void EveryAssetKindOfTheEngineHasANameInTheLanguagesOfTheEditor()
+    {
+        var kinds = App.Assemble([.. CliEnginePlugins.Default.AlwaysOn, .. CliEnginePlugins.Default.Optional.Select(static p => PluginRef.From(p))]).Registry
+            .GetEntries(AssetKindDefinition.Kind).Select(static kind => kind.Id);
+        Assert.Empty(kinds.Except(MessageCatalog.EnUs.KeyOrder("assetTypes")));
+    }
+
+    [Fact]
     public void EveryMethodThatTakesANumberIsInANamespaceWhoseNumbersAreTestedInEveryForm()
     {
         var editor = EditorPlugin.Create(new EditorPluginOptions(Connect: static _ => static (_, _) => Task.FromResult<string?>(null)));

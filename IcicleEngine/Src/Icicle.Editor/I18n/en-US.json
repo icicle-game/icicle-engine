@@ -1290,7 +1290,13 @@
     "icicle.gltf": "Model",
     "icicle.vrm": "VRM",
     "icicle.script": "Script",
-    "icicle.shader": "Shader"
+    "icicle.shader": "Shader",
+    "icicle.audio": "Audio",
+    "icicle.tileMap": "Tile Map",
+    "icicle.tileSet": "Tile Set",
+    "icicle.terrain": "Terrain",
+    "icicle.logicGraph": "Logic Graph",
+    "icicle.locale": "Game Text"
   },
   "vfx": {
     "open": "Open VFX Asset…",
