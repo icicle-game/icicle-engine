@@ -308,10 +308,14 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
     /// <summary>Says once when the UI of a window has had no camera to draw it for a second: nothing else would tell why it is missing.</summary>
     internal void WarnOfUndrawn(SystemLogger log)
     {
-        if (Renderer is null || Time is not { } now || TryGetObjectResource<RenderViews>(_world, RenderViews.Resource)?.Views is not { } views) return;
+        if (Renderer is null || Time is not { } now || TryGetObjectResource<RenderViews>(_world, RenderViews.Resource) is not { } views) return;
         foreach (var window in _windowSurfaces.Keys)
         {
-            if (views.Any(view => view.Window == window && view.Path.Id == UiRenderer.PathId)) _undrawn.Remove(window);
+            // One that shows nothing at all now, such as a hidden Panel of the Editor, lacks no camera.
+            if (!views.Targets.Windows.ContainsKey(window)) continue;
+            var isDrawn = false;
+            for (var i = 0; i < views.Views.Count && !isDrawn; i++) isDrawn = views.Views[i].Window == window && views.Views[i].Path.Id == UiRenderer.PathId;
+            if (isDrawn) _undrawn.Remove(window);
             else if (!_undrawn.TryGetValue(window, out var since)) _undrawn[window] = now;
             else if (now - since >= 1.0)
             {

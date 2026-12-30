@@ -54,9 +54,11 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
         foreach (var always in AlwaysOn) walk.Visit(always, "", null);
         walk.Visit(PluginRef.From(plugin), plugin.Name, null);
         walk.FindProviders();
-        var registry = App.Assemble([.. AlwaysOn, PluginRef.From(plugin), .. offered.Where(p => walk.Required.ContainsKey(p.Name)).Select(static p => PluginRef.From(p))]).Registry;
-        return ((IRegistryKind[])[ComponentDefinition.Kind, ResourceDefinition.Kind, MessageDefinition.Kind, AssetKindDefinition.Kind])
-            .SelectMany(registry.GetUntypedEntries).Where(entry => walk.Reached.TryGetValue(entry.Plugin, out var met) && met.Root == plugin.Name).Select(static entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+        // Not a whole App: a Plugin that the Game offers may use what only the Game registers.
+        var all = App.Collect([.. AlwaysOn, PluginRef.From(plugin), .. offered.Where(p => walk.Required.ContainsKey(p.Name)).Select(static p => PluginRef.From(p))]).Registry.Added;
+        IRegistryKind[] kinds = [ComponentDefinition.Kind, ResourceDefinition.Kind, MessageDefinition.Kind, AssetKindDefinition.Kind];
+        return all.Where(entry => kinds.Contains(entry.Kind) && walk.Reached.TryGetValue(entry.Plugin, out var met) && met.Root == plugin.Name)
+            .Select(static entry => entry.Id).ToHashSet(StringComparer.Ordinal);
     }
 
     private List<BuildIssue> Problems(IPlugin game, JsonObject tables, IReadOnlyList<IPlugin> offered, IPlugin[] on, IReadOnlyList<PluginRef> host)

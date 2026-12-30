@@ -72,5 +72,11 @@ public sealed class UiSessionTeardownGpuTests
         await CallRpcAsync(app, "render.ready");
         app.Step(0.5);
         Assert.True(host.CurrentDevice!.ActiveLabeled("icicle.ui.layout") > 0, "The UI drew nothing.");
+        Assert.Single(Warnings());
+
+        // A window that shows nothing, as a hidden Panel of the Editor, lacks no camera.
+        await CallRpcAsync(app, "render.set_enabled", new JsonObject { ["window"] = "main", ["enabled"] = false });
+        for (var i = 0; i < 5; i++) app.Step(0.5);
+        Assert.Single(Warnings());
     }
 }

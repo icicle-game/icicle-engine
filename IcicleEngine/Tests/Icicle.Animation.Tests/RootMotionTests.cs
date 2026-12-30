@@ -323,4 +323,25 @@ public sealed class RootMotionTests
         Assert.Contains("icicle.rootMotion", error.ToString());
         Assert.Contains(player.ToString(), error.ToString());
     }
+
+    [Theory]
+    [InlineData(1f, 1f, 1f)]
+    [InlineData(-1f, 1f, 1f)]
+    [InlineData(1f, 1f, -1f)]
+    [InlineData(-2f, 2f, -2f)]
+    public async Task AMirroredFigureTurnsTheWayItLooks(float x, float y, float z)
+    {
+        await using var app = await Start(("curve.anim", Travel(0.5f, 2f, 0.6f)));
+        var curve = await Clip(app, "curve.anim");
+        var start = new Transform(new Vector3(1f, 0f, 2f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.4f), new Vector3(x, y, z));
+        var player = app.World.Spawn(new RootMotion(), start);
+        AnimationCodec.Play(app.World, player, curve, mode: "once");
+        Run(app, 60);
+
+        // Where a point in front of the figure would be if the clip still moved the hips.
+        static Matrix4x4 MatrixOf(Transform t) => Matrix4x4.CreateScale(t.Scale) * Matrix4x4.CreateFromQuaternion(t.Rotation) * Matrix4x4.CreateTranslation(t.Translation);
+        var front = new Vector3(0.3f, 1f, 1f);
+        var expected = Vector3.Transform(front, Matrix4x4.CreateRotationY(0.6f) * Matrix4x4.CreateTranslation(0f, 0f, 2f) * MatrixOf(start));
+        Assert.InRange(Vector3.Distance(expected, Vector3.Transform(front, MatrixOf(app.World.Get<Transform>(player)))), 0f, 2e-3f);
+    }
 }

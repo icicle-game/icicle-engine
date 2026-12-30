@@ -954,6 +954,10 @@ public sealed class NativeHostTests : IDisposable
     [InlineData("public float Speed; public int Level { get; init; }", "ICICLE006", "Level")]
     [InlineData("public Gait Gait; public enum Gait { Walk = 1, Run = 2 }", "ICICLE007", "Gait")]
     [InlineData("public string Name;", "ICICLE002", "Name")]
+    [InlineData("public readonly float Speed;", "ICICLE008", "Speed")]
+    [InlineData("public required float Speed;", "ICICLE008", "Speed")]
+    [InlineData("public Entity Target; public float Far; public Unit(float far) => Far = far;", "ICICLE008", "Target")]
+    [InlineData("public Entity Target; public float Far; public Unit() => Far = 2f;", "ICICLE008", "Target")]
     public void RoslynGameLoader_ReportsWhatAComponentStructCannotDeclare(string member, string id, string name)
     {
         var dir = MakeDir("component-diagnostics");
@@ -975,6 +979,62 @@ public sealed class NativeHostTests : IDisposable
 
         Assert.Contains(id, error.Message);
         Assert.Contains($"'{name}'", error.Message);
+    }
+
+    [Theory]
+    [InlineData("[IcicleComponent(\"game.Unit\")] public partial struct Unit(float speed) { public float Speed = speed; }")]
+    [InlineData("[IcicleMessage(\"game.Unit\")] public partial record struct Unit(float Speed);")]
+    [InlineData("[IcicleComponent(\"game.Unit\")] public partial struct Unit<T> { public float Speed; }")]
+    [InlineData("public static partial class Of<T> { [IcicleComponent(\"game.Unit\")] public partial struct Unit { public float Speed; } }")]
+    [InlineData("[IcicleResource(\"game.Unit\")] file partial struct Unit { public float Speed; }")]
+    public void RoslynGameLoader_NamesTheStructThatCannotBeExtended(string unit)
+    {
+        var file = Path.Combine(MakeDir("component-shapes"), "Game.cs");
+        File.WriteAllText(file, $$"""
+            using Icicle.Core;
+
+            {{unit}}
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit");
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.Contains("Game.cs(3,", error.Message);
+        Assert.Contains("error ICICLE008: 'Unit' ", Assert.Single(error.Message.Split('\n')[1..]));
+    }
+
+    [Fact]
+    public async Task RoslynGameLoader_TakesNamesThatAreKeywords()
+    {
+        var file = Path.Combine(MakeDir("component-keywords"), "Game.cs");
+        File.WriteAllText(file, """
+            using Icicle.Core;
+
+            namespace @event
+            {
+                [IcicleComponent("game.Unit")]
+                public partial struct @class
+                {
+                    public Entity @base;
+                    public bool @lock = true;
+                }
+            }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.unit", register: [@event.@class.Definition]);
+            }
+            """);
+
+        using var loaded = RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1);
+        await using var app = App.Create(new AppOptions([PluginRef.From(loaded.Plugin)]));
+
+        var fields = app.Registry.GetEntries(ComponentDefinition.Kind).Single(static e => e.Id == "game.Unit").Value.Schema.Fields;
+        Assert.Equal(["base", "lock"], fields.Select(static f => f.Name));
     }
 
     [Fact]

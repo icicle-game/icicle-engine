@@ -424,7 +424,7 @@ public sealed class ProjectSettingsModal
     private static UiNode Note(DesignTokens t, string plugin, IconName icon, UiColor color, IReadOnlyList<UiNode> lines, params IReadOnlyList<UiNode> buttons) => new()
     {
         Key = NoteOf(plugin),
-        Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexShrink = 0.0, Padding = new Edges(0.0, t.Space[4], t.Space[3], t.Space[4]) },
+        Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexShrink = 0.0, Padding = new Edges(t.Space[1], t.Space[4], t.Space[3], t.Space[4]) },
         Children =
         [
             Line("box", t.Space[2],

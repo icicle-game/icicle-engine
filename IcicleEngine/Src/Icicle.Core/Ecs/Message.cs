@@ -313,6 +313,7 @@ public sealed unsafe class MessageStore : IDisposable
         var span = EnsureSlot(log, out var at, clearSlot: false);
         span.Slice(at, log.StrideWords).Clear();
         m.Codec.Write(span, at, in value);
+        m.Schema.RefuseTemporary(span.Slice(at, log.StrideWords), m.Id);
         log.End++;
     }
 
@@ -541,6 +542,7 @@ public sealed class MessageWriter(Action<MessageDefinition, uint[]> sink, Messag
         var words = new uint[message.Schema.StrideWords];
         message.Schema.ClearRecord(words);
         message.Schema.WriteRecord(words, 0, value);
+        message.Schema.RefuseTemporary(words, message.Id);
         sink(message, words);
     }
 
@@ -555,6 +557,7 @@ public sealed class MessageWriter(Action<MessageDefinition, uint[]> sink, Messag
     {
         var words = new uint[typed.Schema.StrideWords];
         typed.Codec.Write(words, 0, in value);
+        typed.Schema.RefuseTemporary(words, typed.Id);
         sink(typed, words);
     }
 }

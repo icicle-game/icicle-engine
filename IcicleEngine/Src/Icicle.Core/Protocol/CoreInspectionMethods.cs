@@ -966,7 +966,7 @@ public static class CoreInspectionMethods
             var path = p.StringOrNull("path");
             if (path is not null && !AssetId.EndsIn(path, AssetSuffixes.Scene))
                 throw p.Invalid("path", $"must end in {AssetSuffixes.Scene}");
-            var saved = SceneCodec.SaveScene(ctx.App.World);
+            var saved = SceneCodec.SaveScene(ctx.App);
             var sceneJson = saved.Scene.ToJson();
             var result = new JsonObject
             {
@@ -1010,7 +1010,7 @@ public static class CoreInspectionMethods
             IReadOnlyList<Entity> spawned;
             try
             {
-                spawned = ctx.BetweenSteps(() => SceneCodec.LoadScene(ctx.App.World, raw, mode));
+                spawned = ctx.BetweenSteps(() => SceneCodec.LoadScene(ctx.App, raw, mode));
             }
             catch (SceneError ex)
             {

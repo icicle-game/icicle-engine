@@ -394,20 +394,6 @@ public static class AnimationComponents
 
     public static ComponentDefinition<AnimationController> AnimationController => global::Icicle.Animation.AnimationController.Definition;
 
-    private static readonly ComponentSchema AnimationLayersSchema = ComponentSchema.Create(
-        ("stateIndex", FieldSchema.Array(FieldSchema.I32, MaxOverlayLayers).Default(new object[] { -1, -1, -1 })),
-        ("nextStateIndex", FieldSchema.Array(FieldSchema.I32, MaxOverlayLayers).Default(new object[] { -1, -1, -1 })),
-        ("stateTime", FieldSchema.Array(FieldSchema.F32, MaxOverlayLayers)),
-        ("transitionTime", FieldSchema.Array(FieldSchema.F32, MaxOverlayLayers)),
-        ("transitionDuration", FieldSchema.Array(FieldSchema.F32, MaxOverlayLayers)),
-        ("layerWeight", FieldSchema.Array(FieldSchema.F32, MaxOverlayLayers).Default(new object[] { 1f, 1f, 1f })),
-        ("blendMode", FieldSchema.Array(FieldSchema.EnumOf("override", "additive"), MaxOverlayLayers)),
-        ("clip", FieldSchema.Array(FieldSchema.AssetRef("icicle.animationClip"), TotalOverlaySlots)),
-        ("time", FieldSchema.Array(FieldSchema.F32, TotalOverlaySlots)),
-        ("speed", FieldSchema.Array(FieldSchema.F32, TotalOverlaySlots).Default(new object[] { 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f })),
-        ("weight", FieldSchema.Array(FieldSchema.F32, TotalOverlaySlots)),
-        ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), TotalOverlaySlots)));
-
     public static ComponentDefinition<AnimationLayers> AnimationLayers => global::Icicle.Animation.AnimationLayers.Definition;
 
     public static ComponentDefinition<TwoBoneIk> TwoBoneIk => global::Icicle.Animation.TwoBoneIk.Definition;
@@ -2008,7 +1994,9 @@ public static class AnimationPlugin
                 {
                     var place = places.Get<Transform>(at.Row);
                     place.Translation += Vector3.Transform(step.Move * place.Scale, place.Rotation);
-                    place.Rotation = Quaternion.Normalize(place.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, step.Turn));
+                    // In a mirror a turn to the left is one to the right.
+                    var turn = place.Scale.X * place.Scale.Z < 0f ? -step.Turn : step.Turn;
+                    place.Rotation = Quaternion.Normalize(place.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
                     places.Set(at.Row, in place);
                 }
             }

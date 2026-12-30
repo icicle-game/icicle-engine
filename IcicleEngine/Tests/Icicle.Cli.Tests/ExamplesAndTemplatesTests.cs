@@ -68,6 +68,39 @@ public sealed class ExamplesAndTemplatesTests
         }
     }
 
+    [Theory]
+    [InlineData("lift")]
+    [InlineData("speed")]
+    [InlineData("definition")]
+    [InlineData("read-row")]
+    [InlineData("write-row")]
+    [InlineData("system")]
+    [InlineData("icicle")]
+    [InlineData("time")]
+    public async Task ANewScriptCompilesWhateverItsNameIs(string name)
+    {
+        var folder = Directory.CreateTempSubdirectory("icicle-new-script").FullName;
+        try
+        {
+            var text = Icicle.Editor.Assets.ScriptTemplate.Generate(name);
+            var type = System.Text.RegularExpressions.Regex.Match(text, @"partial struct (\w+)").Groups[1].Value;
+            await File.WriteAllTextAsync(Path.Combine(folder, "Script.cs"), text);
+            await File.WriteAllTextAsync(Path.Combine(folder, "Game.cs"), $$"""
+                using Icicle.Core;
+
+                public static class Game
+                {
+                    public static IPlugin CreatePlugin() => new PluginDefinition("game", requires: [TransformPlugin.Instance], register: [{{type}}.Definition, {{type}}.Lift]);
+                }
+                """);
+            using var loaded = RoslynGameLoader.Load(new GameSource(folder, Path.Combine(folder, "Game.cs")), revision: 1);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task LanternTrailHashLocatesFirstDivergentInputAcrossExecutors()
     {

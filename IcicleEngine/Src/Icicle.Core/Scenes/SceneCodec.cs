@@ -631,17 +631,22 @@ public static class SceneCodec
 
     public static SceneDocument ParseScene(string text) => SceneDocument.FromJson(ParseRaw(text));
 
-    /// <summary>Saves the World of an App that may be running, from any thread, as one turn on it.</summary>
+    /// <summary>
+    /// Saves the World of an App that may be running, from any thread, as one turn on it. For an Edit App that is without the
+    /// Resources it still has as it started with them, so that the game goes by its own options, code and saves.
+    /// </summary>
     public static SavedScene SaveScene(App app)
     {
         ArgumentNullException.ThrowIfNull(app);
         SavedScene? saved = null;
-        app.BetweenSteps(() => saved = SaveScene(app.World));
+        app.BetweenSteps(() => saved = SaveScene(app.World, app.IsAsStarted));
         return saved!;
     }
 
     /// <summary>Saves all covered Entities and state Resources into an <c>icicle.scene@1</c> document.</summary>
-    public static SavedScene SaveScene(World world)
+    public static SavedScene SaveScene(World world) => SaveScene(world, static _ => false);
+
+    private static SavedScene SaveScene(World world, Func<ResourceDefinition, bool> leaveOut)
     {
         ArgumentNullException.ThrowIfNull(world);
         var cov = WorldHasher.GetCoverage(world.Registry);
@@ -703,7 +708,7 @@ public static class SceneCodec
         }
 
         var presentRes = cov.Resources
-            .Where(r => !r.IsObject || world.GetRawResource(r) is not null)
+            .Where(r => (!r.IsObject || world.GetRawResource(r) is not null) && !leaveOut(r))
             .ToList();
         Dictionary<string, int>? resVersions = null;
         JsonObject? resValues = null;
@@ -1179,7 +1184,14 @@ public static class SceneCodec
         World world,
         JsonObject scene,
         SceneLoadMode mode = SceneLoadMode.Additive,
-        Entity? under = null)
+        Entity? under = null) =>
+        LoadScene(world, scene, mode, under, cleared: null);
+
+    /// <summary>Loads a Scene into <paramref name="app"/>. In place of the one that an Edit App has, it also takes that one's Resources away.</summary>
+    internal static IReadOnlyList<Entity> LoadScene(App app, JsonObject scene, SceneLoadMode mode) =>
+        LoadScene(app.World, scene, mode, under: null, app.RestoreResources);
+
+    private static IReadOnlyList<Entity> LoadScene(World world, JsonObject scene, SceneLoadMode mode, Entity? under, Action? cleared)
     {
         var plan = PrepareScenePlan(world, scene, mode, under);
         if (mode == SceneLoadMode.Replace)
@@ -1197,6 +1209,7 @@ public static class SceneCodec
             {
                 if (world.Alive(e)) world.Despawn(e);
             }
+            cleared?.Invoke();
         }
         return SceneSpawn.Materialize(world, plan);
     }

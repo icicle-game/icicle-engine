@@ -290,6 +290,9 @@ public sealed class Archetype
     internal readonly int ChunkRows;
     internal Chunk? Spare;
 
+    /// <summary>Goes up whenever an Entity comes or leaves, which may give a row to another Entity.</summary>
+    internal int Moves;
+
     internal Archetype(int id, ComponentDefinition[] components, int[] denseIds, int chunkRows)
     {
         Id = id;
@@ -740,6 +743,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
             chunks.Add(tail);
         }
         Structure++;
+        archetype.Moves++;
         var row = tail.Length++;
         tail.AllEntities[row] = entity;
         return (tail, chunkIdx, row);
@@ -857,6 +861,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         }
         lastChunk.Length--;
         Structure++;
+        archetype.Moves++;
         if (lastChunk.Length == 0) ReleaseTailChunk(archetype);
     }
 
@@ -886,6 +891,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
                     ?? throw new ArgumentException($"Component \"{c.Id}\" expects field dictionary value.");
                 c.Schema.WriteRecord(col.Words, row * col.StrideWords, map);
             }
+            c.Schema.RefuseTemporary(col.RowWords(row), c.Id);
         }
         chunk.Ticks[slot] = Tick;
         BumpStampByDense(archetype.DenseIds[slot]);
@@ -1139,7 +1145,8 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
             {
                 var slot = archetype.GetSlot(component);
                 var col = chunk.GetColumn(slot);
-                component.WriteRow(col.Words, row * col.StrideWords, in value);
+                component.WriteRow(col.RowWords(row), 0, in value);
+                component.Schema.RefuseTemporary(col.RowWords(row), component.Id);
             }
         }
         catch
@@ -1191,7 +1198,8 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         if (!component.IsTag)
         {
             var col = dstChunk.GetColumn(slot);
-            component.WriteRow(col.Words, dstRow * col.StrideWords, in value);
+            component.WriteRow(col.RowWords(dstRow), 0, in value);
+            component.Schema.RefuseTemporary(col.RowWords(dstRow), component.Id);
         }
         dstChunk.Ticks[slot] = Tick;
         BumpStampByDense(to.DenseIds[slot]);
@@ -1635,6 +1643,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         var words = GetResourceWords(resource);
         words.Clear();
         codec.Write(words, 0, in value);
+        resource.Schema.RefuseTemporary(words, resource.Id);
         Revision++;
     }
 

@@ -1330,7 +1330,6 @@ Runtime context delivered to `IPlugin.StartAsync` and `IPlugin.DisposeAsync`.
 
 Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
-- `PluginContext(IRegistry registry, World world, IHost host, Action<Action> onStep)`
 - `IRegistry Registry`
 - `World World`: The World of the game: the place to insert Resources and to spawn the first Entities.
 - `IHost Host`: What the device offers: clock, input, storage and files.
@@ -1643,7 +1642,7 @@ Used in: Benchmark, FeatureGallery.
 - `SceneInstanceState? GetSceneInstanceState(World world, Entity root)`
 - `JsonObject ParseRaw(string text)`: Parses a Scene from either TOML (with optional leading `id = "..."`) or JSON text.
 - `SceneDocument ParseScene(string text)`
-- `SavedScene SaveScene(App app)`: Saves the World of an App that may be running, from any thread, as one turn on it.
+- `SavedScene SaveScene(App app)`: Saves the World of an App that may be running, from any thread, as one turn on it. For an Edit App that is without the Resources it still has as it started with them, so that the game goes by its own options, code and saves.
 - `SavedScene SaveScene(World world)`: Saves all covered Entities and state Resources into an `icicle.scene@1` document.
 - `int MaxVariantDepth = 32`: Maximum inheritance depth allowed for Scene Variant `base` chains.
 - `ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)`: Deterministically resolves a Scene or Scene Variant (`base` + `overrides` + extra `entities`/`resources`) with cycle detection and depth bounding. Returns `SceneResolveStatus.NotReady` when any ancestor `base` is still loading, or a nested Scene its `overrides` fold into is.

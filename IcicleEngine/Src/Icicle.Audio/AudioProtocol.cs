@@ -230,7 +230,7 @@ public static class AudioInspectionMethods
                 clip!.Value,
                 bus ?? AudioBus.Sfx,
                 gain ?? 1f,
-                MathF.Max(0.01f, pitch ?? 1f),
+                pitch ?? 1f,
                 loop ?? false,
                 offset);
             var played = runtime.PlayTransient(in playOpts);

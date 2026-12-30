@@ -27,6 +27,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor NotAField = Error("ICICLE006", "Data outside a field", "'{0}' of '{1}' keeps data outside a declared field, so it would be lost: declare a field");
     private static readonly DiagnosticDescriptor WrongEnum = Error("ICICLE007", "Enum is not numbered from 0", "Field '{0}' of '{1}' has the enum '{2}', whose members have to be numbered 0, 1, 2 and on, or be marked [Flags]");
 
+    private static readonly DiagnosticDescriptor WrongShape = Error("ICICLE008", "Not a plain struct", "'{0}' {1}");
+
     private static DiagnosticDescriptor Error(string id, string title, string message) =>
         new(id, title, message, "Icicle.Generators", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
@@ -125,7 +127,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
 
     private static void Register(IncrementalGeneratorInitializationContext context, string attribute, Entry entry) =>
         context.RegisterSourceOutput(
-            context.SyntaxProvider.ForAttributeWithMetadataName(attribute, static (node, _) => node is TypeDeclarationSyntax, (found, _) => Transform(found, entry)),
+            context.SyntaxProvider.ForAttributeWithMetadataName(attribute, static (node, _) => node is StructDeclarationSyntax || node.IsKind(SyntaxKind.RecordStructDeclaration), (found, _) => Transform(found, entry)),
             static (output, result) =>
             {
                 foreach (var (rule, path, span, lines, args) in result.Problems)
@@ -143,9 +145,17 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             problems.Add((rule, location.SourceTree?.FilePath ?? "", location.SourceSpan, location.GetLineSpan().Span, string.Join("\n", args)));
         }
 
+        var hint = $"{symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace("@", "").Replace('<', '_').Replace('>', '_')}.Icicle{entry}.g.cs";
         if (!((TypeDeclarationSyntax)found.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword)) Report(MustBePartial, symbol, symbol.Name);
+        if (ProblemOf(symbol) is { } shapeless)
+        {
+            Report(WrongShape, symbol, symbol.Name, shapeless);
+            return new Output(hint, "", problems.ToImmutable());
+        }
 
         List<Field> fields = [];
+        var own = symbol.InstanceConstructors.Where(static c => !c.IsImplicitlyDeclared).Select(static c => c.DeclaringSyntaxReferences[0].GetSyntax()).OfType<ConstructorDeclarationSyntax>().ToArray();
+        var ownDefaults = own.Any(static c => c.ParameterList.Parameters.Count == 0);
         var (end, structEnd, align, structAlign) = (0, 0, 4, 1);
         // The offsets below assume the default sequential layout of the CLR.
         var direct = !symbol.GetAttributes().Any(static a =>
@@ -162,13 +172,17 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
                 continue;
             }
 
-            var (type, length) = (declared.Type, 0);
-            if (InlineArrayLength(type) is { } count)
+            if (declared.IsReadOnly || declared.IsRequired)
             {
-                (type, length) = (type.GetMembers().OfType<IFieldSymbol>().First(static f => !f.IsStatic).Type, count);
-                if (type.SpecialType == SpecialType.System_Byte && count % 4 != 0) type = declared.Type;
+                Report(WrongShape, declared, declared.Name, declared.IsReadOnly ? $"of '{symbol.Name}' is readonly, so it could not be read back" : $"of '{symbol.Name}' is required, so there could be no default: leave 'required' out");
+                continue;
             }
-            if (ShapeOf(type) is not { } shape || (length > 0 && type.SpecialType == SpecialType.System_Byte && length % 4 != 0))
+
+            var (type, length) = (declared.Type, 0);
+            // Only these are texts: other bytes would end at the first 0.
+            var text = type.ContainingNamespace?.ToDisplayString() == "Icicle.Core" && type.Name.StartsWith("FixedString", StringComparison.Ordinal);
+            if (InlineArrayLength(type) is { } count) (type, length) = (type.GetMembers().OfType<IFieldSymbol>().First(static f => !f.IsStatic).Type, count);
+            if (ShapeOf(type) is not { } shape)
             {
                 Report(UnsupportedFieldType, declared, declared.Name, symbol.Name, declared.Type.ToDisplayString());
                 continue;
@@ -184,18 +198,18 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
                     continue;
                 }
             }
-            if (length > 0) shape = type.SpecialType == SpecialType.System_Byte ? new(Kind.Text, 4, length, 1, blittable: false) : new(shape.Kind, shape.Align, shape.Size, shape.StructAlign, blittable: false);
+            if (length > 0) shape = text ? new(Kind.Text, 4, length, 1, blittable: false) : new(shape.Kind, shape.Align, shape.Size, shape.StructAlign, blittable: false);
 
             var field = new Field
             {
-                Member = declared.Name,
+                Member = Escaped(declared.Name),
                 Type = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Kind = shape.Kind,
                 Index = fields.Count,
                 Words = shape.Size / 4,
                 Length = shape.Kind == Kind.Text ? 0 : length,
                 Step = RoundUp(shape.Align, shape.Size) / 4,
-                HasDefault = declared.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is VariableDeclaratorSyntax { Initializer: not null }),
+                HasDefault = ownDefaults || declared.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is VariableDeclaratorSyntax { Initializer: not null }),
                 Names = names,
             };
             var size = field.Length > 0 ? field.Length * field.Step * 4 : shape.Size;
@@ -205,14 +219,37 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             field.Offset = at / 4;
             Describe(field, declared, shape.Size);
             fields.Add(field);
+            // A zeroed Entity is the first one of a World. The constructor written here sets None, those of the author do not.
+            if (field.Kind == Kind.Entity && declared.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is VariableDeclaratorSyntax { Initializer: null }) &&
+                own.FirstOrDefault(c => !c.Initializer.IsKind(SyntaxKind.ThisConstructorInitializer) && !c.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name => name.Identifier.ValueText == declared.Name)) is { } leaves)
+            {
+                Report(WrongShape, declared, declared.Name, leaves.ParameterList.Parameters.Count == 0
+                    ? $"of '{symbol.Name}' is left at 0 by the constructor, which is the first Entity of the World: set it to Entity.None there"
+                    : $"of '{symbol.Name}' is left at 0 by a constructor, which is the first Entity of the World: write ': this()' after its parameters");
+            }
             (end, align) = (at + size, Math.Max(align, shape.Align));
             (structEnd, structAlign) = (structAt + shape.Size, Math.Max(structAlign, shape.StructAlign));
         }
         direct &= fields.Count > 0 && RoundUp(align, end) == RoundUp(structAlign, structEnd);
 
-        var hint = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace('<', '_').Replace('>', '_');
-        return new Output($"{hint}.Icicle{entry}.g.cs", Emit(symbol, found.Attributes[0], entry, fields, direct), problems.ToImmutable());
+        return new Output(hint, Emit(symbol, found.Attributes[0], entry, fields, direct), problems.ToImmutable());
     }
+
+    /// <summary>Why no part of <paramref name="symbol"/> can be written in another file, or no value of it made; null when both can.</summary>
+    private static string? ProblemOf(INamedTypeSymbol symbol)
+    {
+        for (var type = symbol; type is not null; type = type.ContainingType)
+        {
+            if (type.IsGenericType) return "is generic or stands in a generic type, and each Component, Resource and Message is one type";
+            if (type.IsFileLocal) return "is a file type, to which nothing can be added from outside its file";
+            if (type.TypeKind == TypeKind.Interface) return "stands in an interface: put it in a class, or on its own";
+        }
+        return symbol.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is TypeDeclarationSyntax { ParameterList: not null })
+            ? "has parameters after its name: declare each field, and a constructor inside when you want one"
+            : null;
+    }
+
+    private static string Escaped(string name) => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None ? name : "@" + name;
 
     private static int? InlineArrayLength(ITypeSymbol type) =>
         type.GetAttributes().FirstOrDefault(static a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InlineArrayAttribute") is { } attribute
@@ -355,7 +392,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
     private static string Emit(INamedTypeSymbol symbol, AttributeData attribute, Entry entry, List<Field> fields, bool direct)
     {
         var description = Description(symbol.DeclaringSyntaxReferences.Select(static r => r.GetSyntax()));
-        var type = symbol.Name;
+        var type = Escaped(symbol.Name);
         var id = attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Value is string { Length: > 0 } given ? given : symbol.ToDisplayString();
         var options = new StringBuilder();
         foreach (var option in attribute.NamedArguments)
@@ -372,7 +409,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         if (symbol.ContainingNamespace is { IsGlobalNamespace: false } space) text.Append($"namespace {space.ToDisplayString()};\n\n");
         var outer = new Stack<INamedTypeSymbol>();
         for (var parent = symbol.ContainingType; parent is not null; parent = parent.ContainingType) outer.Push(parent);
-        foreach (var parent in outer) text.Append($"partial {(parent.IsRecord ? "record " : "")}{(parent.IsValueType ? "struct" : "class")} {parent.Name}\n{{\n");
+        foreach (var parent in outer) text.Append($"partial {(parent.IsRecord ? "record " : "")}{(parent.IsValueType ? "struct" : "class")} {Escaped(parent.Name)}\n{{\n");
 
         text.Append($"partial {(symbol.IsRecord ? "record " : "")}struct {type} : {Core}I{entry}<{type}>\n{{\n");
         var defaults = fields.Any(static f => f.HasDefault);

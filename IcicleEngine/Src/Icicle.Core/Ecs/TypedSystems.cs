@@ -35,6 +35,16 @@ public sealed partial class SystemDefinition
             map[ParamNames[i]] = param;
         }
         if (parallel) throw new ArgumentException($"System \"{id}\" is parallel, but takes no Query to split.", nameof(parallel));
+        if (map.Values.FirstOrDefault(static param => param.QuerySpec is { IsParallel: true })?.QuerySpec is { } split)
+        {
+            var written = split.Terms.Where(static term => term.Access == QueryAccess.Write).Select(static term => term.Component).ToArray();
+            foreach (var other in map.Values)
+            {
+                if (other.QuerySpec is not { IsParallel: false } spec) continue;
+                if (spec.Terms.Select(static term => term.Component).Concat(spec.Filter?.Changed ?? []).FirstOrDefault(written.Contains) is { } torn)
+                    throw new ArgumentException($"System \"{id}\" is parallel and writes \"{torn.Id}\" in the rows it splits, so another Query of it cannot use that Component: a worker may be writing the row.", nameof(parallel));
+            }
+        }
         return Define(id, run, map, null, pinned, edit, on, @in, before, after);
     }
 
@@ -52,7 +62,9 @@ public sealed partial class SystemDefinition
     /// <param name="after">Systems and Sets that run before it.</param>
     /// <param name="edit">Whether it runs in an App in Edit Mode.</param>
     /// <param name="pinned">Whether it only runs on the App's thread.</param>
-    /// <param name="parallel">Whether several workers run the body at once, each with a part of the rows of its first Query.</param>
+    /// <param name="parallel">Whether several workers run the body at once, each with a part of the rows of its first Query. What that
+    /// Query writes no other Query of the System can use, and one that writes something else writes single rows with <c>TryGet</c>,
+    /// each of which only one worker may reach.</param>
     /// <param name="slicePartitions">Into how many parts a parallel System splits a Chunk.</param>
     public static SystemDefinition Define<T1>(string id, Action<T1> run, string? on = null, IReadOnlyList<string>? @in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null, EditPolicy? edit = null, bool pinned = false, bool parallel = false, int? slicePartitions = null)
         where T1 : ISystemParam<T1> =>

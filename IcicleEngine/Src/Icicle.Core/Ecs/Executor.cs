@@ -362,6 +362,8 @@ public sealed class ScheduleRuns
                 {
                     case SystemParamKind.Query:
                         _queries[name] = owner.World.Query(p.QuerySpec!);
+                        if (Sliced && name != system.ParallelParam && p.QuerySpec!.Terms.Any(static term => term.Access == QueryAccess.Write))
+                            _queries[name].WrittenBesideSlices = Id;
                         break;
                     case SystemParamKind.Resource:
                         _resources[name] = p.Resource!;

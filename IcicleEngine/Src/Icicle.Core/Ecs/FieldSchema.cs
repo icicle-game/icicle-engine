@@ -831,7 +831,7 @@ public sealed class ComponentSchema
         var hasEntities = false;
         foreach (var f in fields)
         {
-            _byName[f.Name] = f;
+            if (!_byName.TryAdd(f.Name, f)) throw new ArgumentException($"Two fields have the name \"{f.Name}\".", nameof(fields));
             if (f.Field.Mask is { } m)
             {
                 for (var i = 0; i < m.Length; i++)
@@ -1006,6 +1006,23 @@ public sealed class ComponentSchema
             if (!leaf.IsEntity || leaf.Mask0 != 0u || leaf.Mask1 != 0u) continue;
             record[leaf.WordOffset] = (uint)(Entity.None.Raw & 0xFFFF_FFFFUL);
             record[leaf.WordOffset + 1] = (uint)(Entity.None.Raw >> 32);
+        }
+    }
+
+    /// <summary>Throws when a record that is to stay names an Entity that <see cref="Commands"/> has yet to spawn: nothing would ever turn it into the real one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void RefuseTemporary(Span<uint> record, string id)
+    {
+        if (HasEntityLeaves) RefuseTemporaryLeaves(record, id);
+    }
+
+    private void RefuseTemporaryLeaves(Span<uint> record, string id)
+    {
+        foreach (var leaf in HandleLeaves)
+        {
+            if (!leaf.IsEntity || !leaf.ReadEntity(record).IsTemporary) continue;
+            ClearRecord(record);
+            throw new InvalidOperationException($"\"{id}\" cannot hold an Entity that Commands has yet to spawn: give it to a Component with the same Commands, which put the real one in its place.");
         }
     }
 

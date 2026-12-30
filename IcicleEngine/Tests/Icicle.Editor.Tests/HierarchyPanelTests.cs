@@ -7,6 +7,7 @@ using Icicle.Editor.Hierarchy;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
+using Icicle.UI;
 using Xunit;
 
 namespace Icicle.Editor.Tests;
@@ -59,7 +60,7 @@ public sealed class HierarchyPanelTests
     private const string Hut = "Assets/Hut.scene";
 
     /// <summary>The Hierarchy of an App whose Project has a Scene of one Entity, <c>roof</c>.</summary>
-    private static async Task<(RealAppRig Rig, HierarchyPanel Panel)> ShowAsync(Action<World>? spawn = null)
+    private static async Task<(RealAppRig Rig, HierarchyPanel Panel)> ShowAsync(Action<World>? spawn = null, params IReadOnlyList<PluginRef> plugins)
     {
         var rig = new RealAppRig(new Dictionary<string, string>
         {
@@ -73,7 +74,7 @@ public sealed class HierarchyPanelTests
                 id = "roof"
                 [entities.components."icicle.Transform"]
                 """,
-        });
+        }, plugins);
         var panel = new HierarchyPanel(new HierarchyPanelOptions(
             rig.Selection, rig.Main, rig.Game, () => rig.Main, () => rig.Surface, rig.Menus,
             static () => Task.FromResult(new EntityAddPoint((100, 100), (1, 2, 3))), static () => { }, static () => { }, rig.Services.Toast,
@@ -292,7 +293,7 @@ public sealed class HierarchyPanelTests
     [InlineData("ui-camera", "icicle.Camera", "icicle.Projection")]
     public async Task TheCreateMenuMakesAnEntityWithTheComponentsOfItsKind(string kind, string component, string? also)
     {
-        var (rig, _) = await ShowAsync();
+        var (rig, _) = await ShowAsync(plugins: kind == "ui-camera" ? [new PluginDefinition(UiPlugin.PluginId, register: [UiRuntime.Resource])] : []);
         await using var __ = rig;
         await rig.RunAsync("entity.add-menu");
         var entry = Assert.Single(Commands(rig.Menus.LastMenu!.Entries), c => c.Key == kind);
@@ -317,6 +318,17 @@ public sealed class HierarchyPanelTests
         Assert.Equal(1.0, probe["intensity"]!.GetValue<double>());
         Assert.Equal(0, probe["priority"]!.GetValue<int>());
         Assert.Equal([0.0, 0.0, 0.0], probe["captureOffset"]!.AsArray().Select(static n => n!.GetValue<double>()));
+    }
+
+    [Fact]
+    public async Task AProjectWithoutTheUiPluginIsNotOfferedACameraThatDrawsUi()
+    {
+        var (rig, _) = await ShowAsync();
+        await using var __ = rig;
+        await rig.RunAsync("entity.add-menu");
+        var kinds = Commands(rig.Menus.LastMenu!.Entries).Select(static c => c.Key).ToList();
+        Assert.Contains("camera", kinds);
+        Assert.DoesNotContain("ui-camera", kinds);
     }
 
     private static IEnumerable<MenuCommand> Commands(IEnumerable<MenuEntry> entries) => entries.SelectMany(static e => e switch

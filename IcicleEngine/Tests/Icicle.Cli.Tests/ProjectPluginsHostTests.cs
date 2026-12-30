@@ -139,6 +139,14 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ANewOptionReachesTheResourceItSets()
+    {
+        await _host.OpenProjectAsync(_root);
+        await SetAsync("""{ "icicle.nav": {}, "icicle.app": { "fixedStep": 0.125 } }""");
+        Assert.Equal(0.125f, _host.TryGetApp("main")!.World.Resource<FixedTimeData>().Step);
+    }
+
+    [Fact]
     public async Task ANewListIsWrittenOnceTheAppRunsWithItAndThePreviousOneBringsTheFileBack()
     {
         await _host.OpenProjectAsync(_root);

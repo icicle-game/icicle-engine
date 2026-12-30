@@ -475,6 +475,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
                         drv.Add(name);
                     }
                 }
+                if (result["resources"] is JsonObject resources) reg.UnionWith(resources.Select(static r => r.Key));
                 _entityCommands.Registered = reg;
                 _derivedComponents = drv;
             }

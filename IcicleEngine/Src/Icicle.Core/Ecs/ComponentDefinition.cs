@@ -73,7 +73,8 @@ public class ComponentDefinition : IDefinedEntry
         IsDerived = isDerived;
         IsSceneInstance = isSceneInstance;
         Track = track;
-        Requires = requires;
+        // The Definition of a type is null while it is being made, which it is when what it requires asks for it.
+        Requires = requires.Contains(null!) ? throw new ArgumentException($"\"{id}\" requires a Component that requires it, or itself.", nameof(requires)) : requires;
         Serializer = serializer;
     }
 

@@ -60,6 +60,28 @@ public partial struct Hat
 [IcicleComponent("typed.Marked")]
 public partial struct Marked;
 
+[IcicleComponent("typed.Follow")]
+public partial struct Follow
+{
+    public Entity Target;
+    public float Distance;
+    public Follow(float distance) : this() => Distance = distance;
+}
+
+/// <summary>What its own constructor sets is the default, as an initial value is.</summary>
+[IcicleComponent("typed.Bag")]
+public partial struct Bag
+{
+    public float Weight;
+    public InlineArray4<byte> Slots;
+
+    public Bag()
+    {
+        Weight = 5f;
+        Slots[1] = 7;
+    }
+}
+
 [IcicleResource("typed.Score")]
 public partial struct Score
 {
@@ -112,7 +134,7 @@ public sealed class TypedSystemTests
         [
             new PluginDefinition(
                 "typed",
-                register: [Speed.Definition, Place.Definition, Marked.Definition, Hat.Definition, Score.Definition, Hit.Definition, Journal.Definition, .. systems],
+                register: [Speed.Definition, Place.Definition, Marked.Definition, Hat.Definition, Follow.Definition, Bag.Definition, Score.Definition, Hit.Definition, Journal.Definition, .. systems],
                 startSync: static (ctx, _) => ctx.World.InsertObjectResource(Journal.Definition, new Journal())),
         ]));
         await app.StartAsync();
@@ -415,5 +437,144 @@ public sealed class TypedSystemTests
     {
         var refused = Assert.ThrowsAny<Exception>(static () => SystemDefinition.Define("typed.move", run: static (Query<Mut<ChildOf>> rows) => { }));
         Assert.Equal("A Query cannot write \"icicle.ChildOf\": set the parent with Commands or World.", refused.GetBaseException().Message);
+    }
+
+    [Fact]
+    public async Task WhatAKeptQueryWritesCountsAsChangedEveryTime()
+    {
+        List<int> seen = [];
+        var watch = SystemDefinition.Define("typed.watch", on: CoreSchedules.Update, run: (Query<Changed<Place>> places) => seen.Add(places.Count()));
+        await using var app = await StartAsync(watch);
+        app.World.Spawn(new Place());
+        var kept = Query<Mut<Place>>.In(app.World);
+        for (var i = 0; i < 3; i++)
+        {
+            foreach (Mut<Place> place in kept) place.Value = new Place { At = new(i, 0) };
+            app.Step(0.1);
+        }
+        app.Step(0.1);
+
+        Assert.Equal([1, 1, 1, 0], seen);
+    }
+
+    [Fact]
+    public async Task ALoopWhoseRowsMoveStopsInsteadOfMissingOne()
+    {
+        async Task<App> RunAsync(Action<World, Entity, Mut<Hat>> visit)
+        {
+            var app = await StartAsync(SystemDefinition.Define("typed.reap", on: CoreSchedules.Update, run: (World world, Query<Mut<Hat>> hats) =>
+            {
+                foreach (var (entity, hat) in hats) visit(world, entity, hat);
+            }));
+            for (var i = 0; i < 4; i++) app.World.Spawn(new Hat { Height = i });
+            return app;
+        }
+
+        // The last row takes the place of the one that goes, so the loop would write where nobody lives.
+        foreach (var move in (Action<World, Entity>[])[static (world, entity) => world.Despawn(entity), static (world, entity) => world.Set(entity, new Marked()), static (world, _) => world.Spawn(new Hat())])
+        {
+            await using var app = await RunAsync((world, entity, hat) =>
+            {
+                if (hat.Value.Height == 0f) move(world, entity);
+            });
+            Assert.StartsWith("The rows of this Query moved", Assert.Throws<InvalidOperationException>(() => app.Step(0.1)).Message, StringComparison.Ordinal);
+        }
+
+        // Entities of another kind may come and go.
+        await using var other = await RunAsync(static (world, _, hat) =>
+        {
+            world.Spawn(new Marked());
+            hat.Value = new Hat { Height = 9f };
+        });
+        other.Step(0.1);
+        Assert.Equal(4, Query<Marked>.In(other.World).Count());
+    }
+
+    [Fact]
+    public async Task OnlyCommandsStoreAnEntityTheyHaveYetToSpawn()
+    {
+        const string refusal = "cannot hold an Entity that Commands has yet to spawn";
+        async Task RefusesAsync(string id, SystemDefinition system)
+        {
+            await using var app = await StartAsync(system);
+            app.World.Spawn(new Follow(1f));
+            Assert.StartsWith($"\"{id}\" {refusal}", Assert.Throws<InvalidOperationException>(() => app.Step(0.1)).Message, StringComparison.Ordinal);
+            Assert.True(Query<Follow>.In(app.World).TryFirst(out var follow) && follow.Target.IsNone);
+        }
+
+        await RefusesAsync("typed.Follow", SystemDefinition.Define("typed.link", on: CoreSchedules.Update, run: static (Commands commands, Query<Mut<Follow>> follows) =>
+        {
+            foreach (Mut<Follow> follow in follows) follow.Value = follow.Value with { Target = commands.Spawn(new Hat()) };
+        }));
+        await RefusesAsync("typed.Hit", SystemDefinition.Define("typed.tell", on: CoreSchedules.Update,
+            run: static (Commands commands, MessageWriter<Hit> hits) => hits.Write(new Hit { Target = commands.Spawn(new Hat()) })));
+
+        await using var app = await StartAsync(SystemDefinition.Define("typed.link", on: CoreSchedules.Startup, run: static (Commands commands, Query<Follow> follows) =>
+        {
+            foreach (var (entity, follow) in follows) commands.Set(entity, follow with { Target = commands.Spawn(new Hat { Height = 3f }) });
+        }));
+        var follower = app.World.Spawn(new Follow(1f));
+        app.Step(0.1);
+        Assert.Equal(3f, app.World.Get<Hat>(app.World.Get<Follow>(follower).Target).Height);
+    }
+
+    [Fact]
+    public async Task AParallelSystemDoesNotRaceWithItself()
+    {
+        Assert.Equal(
+            "System \"typed.flock\" is parallel and writes \"typed.Place\" in the rows it splits, so another Query of it cannot use that Component: a worker may be writing the row. (Parameter 'parallel')",
+            Assert.Throws<ArgumentException>(static () => SystemDefinition.Define("typed.flock", parallel: true, run: static (Query<Mut<Place>> mine, Query<Place> all) => { })).Message);
+
+        // Each worker reaches single rows of a second Query, but none may walk it.
+        foreach (var mode in (ExecutorMode[])[ExecutorMode.Single, ExecutorMode.Parallel])
+        {
+            foreach (var walks in (bool[])[false, true])
+            {
+                var push = SystemDefinition.Define("typed.push", on: CoreSchedules.Update, parallel: true, run: (Query<Follow> follows, Query<Mut<Hat>> hats) =>
+                {
+                    foreach (Follow follow in follows)
+                    {
+                        if (hats.TryGet(follow.Target, out var hat)) hat.Value = new Hat { Height = 1f };
+                    }
+                    if (!walks) return;
+                    foreach (Mut<Hat> hat in hats) hat.Value = new Hat { Height = hat.Value.Height + 1f };
+                });
+                await using var app = App.Create(new AppOptions(
+                    Plugins: [new PluginDefinition("typed", register: [Follow.Definition, Hat.Definition, push])],
+                    Host: new MultithreadedHost("test", coreBudget: 4),
+                    ExecutorMode: mode));
+                await app.StartAsync();
+                var hat = app.World.Spawn(new Hat());
+                app.World.Spawn(new Follow { Target = hat });
+                if (walks)
+                {
+                    Assert.StartsWith("System \"typed.push\" is parallel, and every worker would write all rows", Assert.Throws<InvalidOperationException>(() => app.Step(0.1)).Message, StringComparison.Ordinal);
+                    continue;
+                }
+                app.Step(0.1);
+                Assert.Equal(1f, app.World.Get<Hat>(hat).Height);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WhatTheConstructorsOfTheAuthorSetIsWhatAnEntityGets()
+    {
+        await using var app = await StartAsync();
+        var world = app.World;
+        Assert.True(new Follow(2f).Target.IsNone);
+
+        var bag = world.Spawn(Bag.Definition.Init());
+        Assert.Equal((5f, 7, 0), (world.Get<Bag>(bag).Weight, world.Get<Bag>(bag).Slots[1], world.Get<Bag>(bag).Slots[2]));
+
+        // Bytes after a 0 are kept, for they are no text.
+        var filled = new Bag();
+        filled.Slots[3] = 200;
+        world.Set(bag, filled);
+        Assert.Equal([0u, 7u, 0u, 200u], (object[])world.Get(bag, Bag.Definition)!["slots"]!);
+        var saved = SceneCodec.SaveScene(world).Scene;
+        SceneCodec.LoadScene(world, saved, SceneLoadMode.Replace);
+        Assert.True(Query<Bag>.In(world).TryFirst(out var loaded));
+        Assert.Equal((7, 200), (loaded.Slots[1], loaded.Slots[3]));
     }
 }

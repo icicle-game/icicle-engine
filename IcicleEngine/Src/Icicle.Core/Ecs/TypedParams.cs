@@ -85,7 +85,10 @@ public readonly struct Mut<T> : IQueryTerm<Mut<T>> where T : unmanaged, ICompone
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         set
         {
-            if (_column.IsValid) T.WriteRow(_column.RowWords(_row), 0, in value);
+            if (!_column.IsValid) return;
+            var words = _column.RowWords(_row);
+            T.WriteRow(words, 0, in value);
+            _column.Component.Schema.RefuseTemporary(words, _column.Component.Id);
         }
     }
 

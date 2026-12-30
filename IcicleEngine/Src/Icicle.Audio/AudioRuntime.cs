@@ -92,6 +92,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
     private readonly List<int> _transientIdsScratch = [];
     private int _nextVoiceId = 1;
     private bool _hadListener;
+    private AudioBusMultipliers? _volumesAroundListener;
 
     private static readonly ColumnField<uint> SrcClip = AudioComponents.AudioSource.Schema.Column<uint>("clip");
     private static readonly ColumnField<uint> SrcBus = AudioComponents.AudioSource.Schema.Column<uint>("bus");
@@ -331,10 +332,11 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 : Vector3.Zero;
             busMult = AudioVolumes.EvaluateMultipliers(audioVolumes, listenerPos);
         }
+        _volumesAroundListener = busMult;
 
         var mixerCopy = mixer;
         string? silentBus = null;
-        foreach (var checkedBus in Enum.GetValues<AudioBus>())
+        for (var checkedBus = AudioBus.Master; checkedBus <= AudioBus.Ui; checkedBus++)
         {
             if (float.IsFinite(ComputeEffectiveBusGain(in mixerCopy, in busMult, checkedBus))) continue;
             mixerCopy.Muted |= AudioBuses.MaskOf(checkedBus);
@@ -570,8 +572,13 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
     /// <summary>Starts a transient one-shot audition voice on the Host backend.</summary>
     public TransientPlayResult PlayTransient(in TransientPlayOptions options)
     {
+        // Backends disagree on such a number, and Web Audio throws in the middle of a call.
+        var notFinite = !float.IsFinite(options.Gain) ? "gain" : !float.IsFinite(options.Pitch) ? "pitch" : null;
+        if (notFinite is not null)
+            throw new IcicleError(IcicleErrorCodes.BadState, $"The sound \"{options.Store.GetInfo(options.ClipHandle)?.Ref}\" was not played: its {notFinite} is not a finite number.");
         var store = options.Store;
         var mixer = options.Mixer;
+        var pitch = MathF.Max(0.01f, options.Pitch);
         var voiceId = _nextVoiceId++;
         var clipInfo = store.GetInfo(options.ClipHandle);
         var clipRef = clipInfo?.Ref ?? string.Empty;
@@ -582,12 +589,12 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         {
             startNow = true;
             // The next Step reports a bus whose gain is not finite.
-            var busGain = AudioMath.BusGainOf(in mixer, options.Bus);
+            var busGain = ComputeEffectiveBusGain(in mixer, in _volumesAroundListener, options.Bus);
             UploadClip(options.ClipHandle, clipData, clipInfo?.Generation ?? 1);
             var voiceParams = new AudioVoiceParams(
                 unchecked((int)options.ClipHandle.Value),
                 float.IsFinite(busGain) ? options.Gain * busGain : 0f,
-                options.Pitch,
+                pitch,
                 options.Loop,
                 options.Offset,
                 Spatial: false);
@@ -600,7 +607,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
             clipRef,
             options.Bus,
             options.Gain,
-            options.Pitch,
+            pitch,
             options.Loop,
             options.Offset,
             startNow);

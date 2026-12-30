@@ -212,12 +212,16 @@ public sealed class Query
         _tick = tick;
         _lastRun = lastRun;
         Only = only;
+        WrittenBesideSlices = parent.WrittenBesideSlices;
     }
 
     internal World World => _world;
     public QuerySpec Spec => _spec;
     public uint? LastRun => _lastRun;
     internal QuerySlice? Only { get; set; }
+
+    /// <summary>The parallel System that has this Query, when it writes with it and splits another; null for any other Query.</summary>
+    internal string? WrittenBesideSlices { get; set; }
 
     /// <summary>Creates a lightweight thread-local view sharing the parent's matched archetype tables without rescanning.</summary>
     internal Query Fork(uint tick, uint? lastRun, QuerySlice? only = null) =>
@@ -247,6 +251,12 @@ public sealed class Query
             _lastRun = _tick;
             _tick = current;
         }
+    }
+
+    /// <summary>A Query that no System runs has no last run, and what it writes counts as written now, however long it is kept.</summary>
+    private void Touch()
+    {
+        if (!_hasRun) _tick = _world.Tick;
     }
 
     public void Resume(uint? previousLastRun, uint? tickOverride = null)
@@ -353,7 +363,9 @@ public sealed class Query
     /// <summary>The Chunks this Query reaches, one at a time. Reaching one marks what the Query writes as changed.</summary>
     internal ChunkWalk Walk()
     {
-        if (!_hasRun) Begin();
+        if (WrittenBesideSlices is { } system)
+            throw new InvalidOperationException($"System \"{system}\" is parallel, and every worker would write all rows of this Query, which is not the one it splits: write single rows with TryGet, or do it in a System of its own.");
+        Touch();
         if (Only is null) SyncMatches();
         return new ChunkWalk(this);
     }
@@ -364,6 +376,8 @@ public sealed class Query
         private List<ArchetypeMatch>.Enumerator _matches;
         private List<Chunk>.Enumerator _chunks;
         private ArchetypeMatch? _match;
+        private Archetype? _archetype;
+        private int _moves;
         private bool _done;
 
         internal ChunkWalk(Query query)
@@ -375,6 +389,17 @@ public sealed class Query
         public Chunk Chunk { get; private set; } = null!;
         public int From { get; private set; }
         public int To { get; private set; }
+
+        /// <summary>True, unless an Entity came to or left the Archetype that is walked since the walk came to it: then a row may hold another Entity than it did.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly bool Unmoved()
+        {
+            if (_archetype is not null && _archetype.Moves != _moves) ThrowMoved();
+            return true;
+        }
+
+        private static void ThrowMoved() => throw new InvalidOperationException(
+            "The rows of this Query moved while a loop went over them, because an Entity was spawned or despawned or gained or lost a Component: leave that to Commands, or collect the Entities first.");
 
         public bool MoveNext()
         {
@@ -395,7 +420,8 @@ public sealed class Query
                 }
                 if (!_matches.MoveNext()) return false;
                 _match = _matches.Current;
-                _chunks = _match.Archetype.ChunkList.GetEnumerator();
+                (_archetype, _moves) = (_match.Archetype, _match.Archetype.Moves);
+                _chunks = _archetype.ChunkList.GetEnumerator();
             }
         }
     }
@@ -416,7 +442,7 @@ public sealed class Query
 
     public bool Has(Entity entity)
     {
-        if (!_hasRun) Begin();
+        Touch();
         if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return false;
         if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
             return false;
@@ -426,7 +452,7 @@ public sealed class Query
 
     public RowCursor? Get(Entity entity)
     {
-        if (!_hasRun) Begin();
+        Touch();
         if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return null;
         if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
             return null;
@@ -437,7 +463,7 @@ public sealed class Query
 
     public bool Locate(Entity entity, ref RowLocation location)
     {
-        if (!_hasRun) Begin();
+        Touch();
         if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return false;
         if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
             return false;
@@ -450,7 +476,7 @@ public sealed class Query
 
     public bool Any()
     {
-        if (!_hasRun) Begin();
+        Touch();
         var stampSum = 0;
         foreach (var c in _changed) stampSum = unchecked(stampSum + _world.GetStampCount(c));
         var rev = _world.Revision;
@@ -493,7 +519,7 @@ public sealed class Query
     /// <summary>How many rows there are now. Counting marks nothing as changed.</summary>
     public int Count()
     {
-        if (!_hasRun) Begin();
+        Touch();
         if (Only is { } only) return MatchOf(only.Archetype) is { } part && PassesChanged(only.Chunk, part) ? Math.Max(0, only.To - only.From) : 0;
         SyncMatches();
         var rows = 0;

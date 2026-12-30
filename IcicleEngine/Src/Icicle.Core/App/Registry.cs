@@ -385,6 +385,9 @@ public sealed class RegistryBuilder
     public void Add<T>(string plugin, RegistryKind<T> kind, T value) where T : class, IIdentified =>
         _ops.Add(new Op(Verb.Add, plugin, kind, value.Id, value));
 
+    /// <summary>Everything added so far, with the Plugin that did.</summary>
+    internal IEnumerable<(string Plugin, IRegistryKind Kind, string Id)> Added => _ops.Where(static op => op.Verb == Verb.Add).Select(static op => (op.Plugin, op.Kind, op.Id));
+
     public void Replace<T>(string plugin, RegistryKind<T> kind, string id, T value) where T : class, IIdentified =>
         _ops.Add(new Op(Verb.Replace, plugin, kind, id, value));
 

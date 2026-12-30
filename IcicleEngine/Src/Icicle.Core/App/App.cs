@@ -132,6 +132,7 @@ public sealed class App : IAsyncDisposable
     private readonly bool _collectProfile;
     private readonly List<Action> _stepListeners = [];
     private readonly List<ResolvedPlugin> _started = [];
+    private readonly Dictionary<ResourceDefinition, uint[]> _startedWith = [];
     private readonly PluginContext _pluginContext;
 
     private LifecycleState _state = LifecycleState.Created;
@@ -183,7 +184,7 @@ public sealed class App : IAsyncDisposable
         _stepNumber = stepNumber;
         world.InsertObjectResource(CoreResources.Clock, Clock);
         _collectProfile = collectProfile;
-        _pluginContext = new PluginContext(registry, world, host, OnStep);
+        _pluginContext = new PluginContext(registry, world, host, log, OnStep);
     }
 
     public GameClock Clock { get; } = new();
@@ -256,6 +257,19 @@ public sealed class App : IAsyncDisposable
         AmbiguityPolicy ambiguity = AmbiguityPolicy.Warn,
         Func<string, IReadOnlyList<string>>? offPluginsOf = null)
     {
+        var (resolution, builder, placements) = Collect(plugins, without, configure, offPluginsOf);
+        var registry = builder.Build();
+        var built = ScheduleBuilder.Build(registry, placements, ambiguity);
+        return new AssembledApp(resolution, registry, built.Schedules, built.Report);
+    }
+
+    /// <summary>What <paramref name="plugins"/> add, before anyone checks that it makes a whole App.</summary>
+    internal static (PluginResolution Resolution, RegistryBuilder Registry, Dictionary<string, SystemPlacement> Placements) Collect(
+        IReadOnlyList<PluginRef> plugins,
+        IReadOnlyList<string>? without = null,
+        IReadOnlyDictionary<string, JsonObject>? configure = null,
+        Func<string, IReadOnlyList<string>>? offPluginsOf = null)
+    {
         var roots = new List<PluginRef>(plugins.Count + 1) { CoreAppPlugin };
         roots.AddRange(plugins);
 
@@ -284,9 +298,7 @@ public sealed class App : IAsyncDisposable
             rp.Plugin.Finish(builders[i], rp.Config);
         }
 
-        var registry = regBuilder.Build();
-        var built = ScheduleBuilder.Build(registry, placements, ambiguity);
-        return new AssembledApp(resolution, registry, built.Schedules, built.Report);
+        return (resolution, regBuilder, placements);
     }
 
     public static App Create(AppOptions options)
@@ -463,7 +475,25 @@ public sealed class App : IAsyncDisposable
             _started.Add(rp);
         }
         AssertStarting();
+        if (Mode == AppMode.Edit)
+        {
+            foreach (var resource in WorldHasher.GetCoverage(Registry).Resources)
+                if (!resource.IsObject) _startedWith[resource] = World.GetResourceWords(resource).ToArray();
+        }
         _state = LifecycleState.Started;
+    }
+
+    /// <summary>
+    /// Whether an Edit App still has <paramref name="resource"/> as it started with it. Then it comes from an option or from code
+    /// and not from the author of the Scene.
+    /// </summary>
+    internal bool IsAsStarted(ResourceDefinition resource) =>
+        _startedWith.TryGetValue(resource, out var words) && World.GetResourceWords(resource).SequenceEqual(words);
+
+    /// <summary>Gives an Edit App the state Resources it started with.</summary>
+    internal void RestoreResources()
+    {
+        foreach (var (resource, words) in _startedWith) World.InsertResource(resource, resource.Schema.ReadRecord(words, 0));
     }
 
     public void Step(double dt)

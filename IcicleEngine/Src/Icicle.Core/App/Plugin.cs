@@ -110,14 +110,16 @@ public sealed class PluginContext
 {
     private readonly Action<Action> _onStep;
 
-    public PluginContext(IRegistry registry, World world, IHost host, Action<Action> onStep)
+    internal PluginContext(IRegistry registry, World world, IHost host, EngineLog log, Action<Action> onStep)
     {
+        Log = log;
         Registry = registry;
         World = world;
         Host = host;
         _onStep = onStep;
     }
 
+    internal EngineLog Log { get; }
     public IRegistry Registry { get; }
     /// <summary>The World of the game: the place to insert Resources and to spawn the first Entities.</summary>
     public World World { get; }

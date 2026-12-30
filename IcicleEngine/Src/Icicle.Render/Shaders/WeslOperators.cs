@@ -61,7 +61,7 @@ internal static class WeslOperators
             if (kind is null)
             {
                 // A separator or an assignment: a new expression begins.
-                if (text is not "!") now = new Expression { Attribute = now.Attribute };
+                if (text is not ("!" or "~")) now = new Expression { Attribute = now.Attribute };
                 afterOperand = false;
                 continue;
             }

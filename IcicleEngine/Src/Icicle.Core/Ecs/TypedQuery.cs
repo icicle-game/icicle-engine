@@ -118,7 +118,7 @@ public readonly struct Query<T1> : ISystemParam<Query<T1>>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {
@@ -220,7 +220,7 @@ public readonly struct Query<T1, T2> : ISystemParam<Query<T1, T2>>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {
@@ -326,7 +326,7 @@ public readonly struct Query<T1, T2, T3> : ISystemParam<Query<T1, T2, T3>>
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {
@@ -436,7 +436,7 @@ public readonly struct Query<T1, T2, T3, T4> : ISystemParam<Query<T1, T2, T3, T4
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {
@@ -550,7 +550,7 @@ public readonly struct Query<T1, T2, T3, T4, T5> : ISystemParam<Query<T1, T2, T3
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {
@@ -668,7 +668,7 @@ public readonly struct Query<T1, T2, T3, T4, T5, T6> : ISystemParam<Query<T1, T2
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext() => ++_row < _to || NextChunk();
+        public bool MoveNext() => _chunks.Unmoved() && (++_row < _to || NextChunk());
 
         private bool NextChunk()
         {

@@ -331,4 +331,18 @@ public sealed class RootMotionTests
             Assert.Contains("another figure drives already", Assert.ThrowsAny<Exception>(() => rig.Steps(1)).ToString());
         }
     }
+
+    [Fact]
+    public async Task ACharacterWithAMirroredFigureTurnsTheWayTheFigureLooks()
+    {
+        await using var rig = await Start(true, ("turn.anim", Travel(1f, static _ => Vector3.Zero, MathF.PI / 2f)), ("walk.anim", Travel(1f, Forward(1.5f))));
+        rig.World.Set(rig.Figure, new Transform(new Vector3(0f, -0.92f, 0f)) { Scale = new Vector3(-1f, 1f, 1f) });
+        var (turn, walk) = (rig.Load("turn.anim"), rig.Load("walk.anim"));
+        AnimationCodec.Play(rig.World, rig.Figure, turn);
+        rig.Steps(60);
+        AnimationCodec.Play(rig.World, rig.Figure, walk);
+        rig.Steps(60);
+        // The turn to the left is one to the right in the mirror.
+        Assert.Equal(-1.5f, rig.At.X, 0.01f);
+    }
 }

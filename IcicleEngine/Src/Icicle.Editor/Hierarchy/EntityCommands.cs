@@ -33,14 +33,16 @@ public sealed class EntityCommands
         string MessageKey,
         string Stem,
         Func<JsonObject> InitialValue,
-        Func<JsonObject>? ExtraComponents = null);
+        Func<JsonObject>? ExtraComponents = null,
+        string? Needs = null);
 
     private static readonly ImmutableArray<EntityKindSpec> AllKinds =
     [
         new("icicle.Camera", "camera", "camera", static () => new JsonObject { ["path"] = "icicle.forwardPlus" }),
         // What draws the UI of a Game, over the picture of the other cameras.
         new("icicle.Camera", "uiCamera", "ui-camera", static () => new JsonObject { ["path"] = UiRenderer.PathId, ["order"] = 100, ["clear"] = "none" },
-            ExtraComponents: static () => new JsonObject { ["icicle.Projection"] = new JsonObject { ["kind"] = "orthographic", ["near"] = -1.0, ["far"] = 1.0 } }),
+            ExtraComponents: static () => new JsonObject { ["icicle.Projection"] = new JsonObject { ["kind"] = "orthographic", ["near"] = -1.0, ["far"] = 1.0 } },
+            Needs: UiRuntime.Resource.Id),
         new("icicle.MeshRenderer", "mesh", "mesh", static () => new JsonObject()),
         new("icicle.Sprite", "sprite", "sprite", static () => new JsonObject()),
         new("icicle.DirectionalLight", "directionalLight", "directional-light", static () => new JsonObject()),
@@ -80,7 +82,7 @@ public sealed class EntityCommands
     private readonly EntityCommandOptions _options;
     private ImmutableArray<string> _copied = [];
 
-    /// <summary>Component ids registered by the currently shown App.</summary>
+    /// <summary>Ids of the Components and Resources registered by the currently shown App.</summary>
     public IReadOnlySet<string> Registered { get; set; } = new HashSet<string>(StringComparer.Ordinal);
 
     public EntityCommands(EntityCommandOptions options)
@@ -461,7 +463,7 @@ public sealed class EntityCommands
     }
 
     private IEnumerable<EntityKindSpec> AvailableKinds() =>
-        AllKinds.Where(k => Registered.Contains(k.Component));
+        AllKinds.Where(k => Registered.Contains(k.Component) && (k.Needs is null || Registered.Contains(k.Needs)));
 
     private async Task<JsonNode?> SpawnAsync(
         CommandContext ctx,

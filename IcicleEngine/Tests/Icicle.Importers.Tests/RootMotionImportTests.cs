@@ -216,4 +216,35 @@ public sealed class RootMotionImportTests
         // The armature looks back, so the hips go back too.
         Assert.Equal(-1.5f, At(root, 1f).Move.Z, 1e-4f);
     }
+
+    [Fact]
+    public async Task WithoutAListAClipThatHoldsTheNodeStillKeepsItsPose()
+    {
+        // Tools that bake every bone write keys for hips that never move.
+        Channel[] idle = [new(1, "translation", [0f, 0.5f, 1f], [0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f]), new(1, "rotation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f])];
+        Channel[] bob = [new(1, "translation", [0f, 0.5f, 1f], [0f, 1f, 0f, 0f, 1.05f, 0f, 0f, 1f, 0f])];
+        Channel[] walk = [new(1, "translation", [0f, 1f], [0f, 1f, 0f, 0f, 1f, 1.5f])];
+        var glb = Model("", ("Idle", idle), ("Bob", bob), ("Walk", walk));
+        var clips = await Import(glb, $"[rootMotion]\nnode = \"{Hips}\"\n");
+        Assert.NotNull(clips["Walk"].Root);
+        Assert.Null(clips["Idle"].Root);
+        Assert.Null(clips["Bob"].Root);
+    }
+
+    [Fact]
+    public async Task ARollForwardWithALittleLeanDoesNotSpinTheFigure()
+    {
+        List<float> times = [], places = [], turns = [];
+        for (var i = 0; i <= 60; i++)
+        {
+            var t = i / 60f;
+            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 2f * MathF.PI * t) * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 0.1f * MathF.Sin(MathF.PI * t));
+            times.Add(t);
+            places.AddRange([0f, 1f, 3f * t]);
+            turns.AddRange([turn.X, turn.Y, turn.Z, turn.W]);
+        }
+        var glb = Model("", ("Roll", [new(1, "translation", [.. times], [.. places]), new(1, "rotation", [.. times], [.. turns])]));
+        var root = (await Import(glb, $"[rootMotion]\nnode = \"{Hips}\"\n"))["Roll"].Root!;
+        Assert.True(root.Turn.Max(MathF.Abs) < 0.3f, $"it turns by up to {root.Turn.Max(MathF.Abs)}: {string.Join(' ', root.Turn.Select(static t => t.ToString("F2")))}");
+    }
 }

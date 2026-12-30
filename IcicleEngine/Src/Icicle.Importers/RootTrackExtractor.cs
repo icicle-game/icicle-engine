@@ -12,6 +12,9 @@ internal sealed class RootTrackExtractor
     // Between two keys a turn or a spline is no straight line, so the way is kept at least this often.
     private const float KeysPerSecond = 60f;
 
+    // What a clip of a still figure may move by: meters, radians and parts of a scale.
+    private const float Tolerance = 1e-4f;
+
     private readonly GltfDocument _doc;
     private readonly int _node;
     private readonly string _nodeId;
@@ -86,30 +89,59 @@ internal sealed class RootTrackExtractor
         var times = KeyTimes([.. move < 0 ? [] : channels[move].Times, .. spin < 0 ? [] : channels[spin].Times]);
         var (moves, turns) = (new float[times.Length * 3], new float[times.Length]);
         var (stays, faces) = (new float[times.Length * 3], new float[times.Length * 4]);
-        var (firstPlace, firstTurn, turnedSoFar) = (Vector3.Zero, Quaternion.Identity, 0f);
+        var nodeTurns = new Quaternion[times.Length];
+        for (var i = 0; i < times.Length; i++)
+        {
+            var turn = spin < 0 ? rest.Rotation : new Vector4(Sample(channels[spin], times[i], 4)).AsQuaternion();
+            nodeTurns[i] = Quaternion.Normalize(aboveTurn * turn);
+        }
+        var headings = _turn ? Headings(nodeTurns) : turns;
+        var (firstPlace, isStill) = (Vector3.Zero, true);
         for (var i = 0; i < times.Length; i++)
         {
             var place = Vector3.Transform(move < 0 ? rest.Translation : new Vector3(Sample(channels[move], times[i], 3)), above);
-            var turn = aboveTurn * (spin < 0 ? rest.Rotation : new Quaternion(new Vector3(Sample(channels[spin], times[i], 4)), Sample(channels[spin], times[i], 4)[3]));
-            if (i == 0) (firstPlace, firstTurn) = (place, turn);
-            if (_turn)
-            {
-                // The part of the turn since the first key that is about the vertical; it goes on past half a turn.
-                var since = turn * Quaternion.Inverse(firstTurn);
-                turnedSoFar += MathF.IEEERemainder(2f * MathF.Atan2(since.Y, since.W) - turnedSoFar, 2f * MathF.PI);
-            }
+            var (turn, turnedSoFar) = (nodeTurns[i], headings[i]);
+            if (i == 0) firstPlace = place;
             var back = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -turnedSoFar);
             // The node keeps its first place in the pose, seen from an Animation Player that goes and turns with it.
             var way = place - Vector3.Transform(firstPlace, Quaternion.Inverse(back));
             if (!_height) way.Y = 0f;
+            isStill &= way.Length() <= Tolerance && MathF.Abs(turnedSoFar) <= Tolerance;
             way.CopyTo(moves, i * 3);
             turns[i] = turnedSoFar;
             Vector3.Transform(Vector3.Transform(place - way, back), below).CopyTo(stays, i * 3);
             Quaternion.Normalize(belowTurn * back * turn).AsVector4().CopyTo(faces, i * 4);
         }
+        if (isStill && _clips is null) return null;
         if (move >= 0) channels[move] = channels[move] with { Times = times, Values = stays, Interpolation = AnimationInterpolation.Linear };
         if (spin >= 0 && _turn) channels[spin] = channels[spin] with { Times = times, Values = faces, Interpolation = AnimationInterpolation.Linear };
         return new AnimationRootTrack(targets[_node], times, moves, turns, _height);
+    }
+
+    /// <summary>
+    /// How far each turn has gone about the vertical since the first, past half a turn too. It is read from the direction
+    /// across the node that stays nearest to level, because a direction that points up or down has no heading: a roll forward
+    /// is read from the side of the node, a cartwheel from its front.
+    /// </summary>
+    private static float[] Headings(Quaternion[] turns)
+    {
+        var toFirst = Quaternion.Inverse(turns[0]);
+        var (best, bestLevel) = (new float[turns.Length], -1f);
+        for (var degrees = 0; degrees < 180; degrees++)
+        {
+            var angle = float.DegreesToRadians(degrees);
+            var across = new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle));
+            var (headings, level, heading) = (new float[turns.Length], 1f, 0f);
+            for (var i = 0; i < turns.Length; i++)
+            {
+                var now = Vector3.Transform(across, turns[i] * toFirst);
+                level = MathF.Min(level, new Vector2(now.X, now.Z).Length());
+                heading += MathF.IEEERemainder(MathF.Atan2(now.X, now.Z) - angle - heading, 2f * MathF.PI);
+                headings[i] = heading;
+            }
+            if (level > bestLevel + Tolerance) (best, bestLevel) = (headings, level);
+        }
+        return best;
     }
 
     private static int Find(List<AnimationChannelData> channels, uint target, string path) => channels.FindIndex(c => c.Target == target && c.Path == path);
@@ -125,7 +157,7 @@ internal sealed class RootTrackExtractor
             var now = Sample(channels[at], time, rest.Length);
             for (var i = 0; i < now.Length; i++)
             {
-                if (MathF.Abs(now[i] - first[i]) > 1e-4f * MathF.Max(1f, MathF.Abs(first[i])))
+                if (MathF.Abs(now[i] - first[i]) > Tolerance * MathF.Max(1f, MathF.Abs(first[i])))
                     throw new InvalidDataException($"The clip \"{clip}\" also moves a node above \"{_nodeId}\"; name that node in rootMotion.node, or keep it still.");
             }
         }

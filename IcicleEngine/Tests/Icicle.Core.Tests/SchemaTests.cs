@@ -17,6 +17,15 @@ public sealed class SchemaTests
     }
 
     [Fact]
+    public void TwoFieldsOfOneNameAreRefused() =>
+        Assert.StartsWith("Two fields have the name \"speed\".", Assert.Throws<ArgumentException>(static () => ComponentSchema.Create(("speed", FieldSchema.F32), ("speed", FieldSchema.U32))).Message, StringComparison.Ordinal);
+
+    [Fact]
+    public void AComponentThatRequiresOneStillBeingMadeIsRefused() =>
+        Assert.StartsWith("\"test.Lock\" requires a Component that requires it, or itself.",
+            Assert.Throws<ArgumentException>(static () => ComponentDefinition.DefineTag("test.Lock", requires: [null!])).Message, StringComparison.Ordinal);
+
+    [Fact]
     public void JsonSchemaMinimumAndMaximumCompareLargeIntegersWithoutDoubleRounding()
     {
         const long twoTo53 = 9_007_199_254_740_992L;

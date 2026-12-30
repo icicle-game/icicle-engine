@@ -115,6 +115,24 @@ public sealed class ProjectPluginsTests
     }
 
     [Fact]
+    public void APluginTheGameOffersMayUseWhatTheGameRegisters()
+    {
+        var player = ComponentDefinition.DefineTag("game.Player");
+        var wind = ComponentDefinition.DefineTag("acme.Wind");
+        var walk = SystemDefinition.Define("game.walk", _ => { }, on: CoreSchedules.Update);
+        var storms = new PluginDefinition("acme.storms", register:
+        [
+            wind,
+            SystemDefinition.Define("acme.blow", _ => { }, new() { ["players"] = SystemParam.Query([QueryTerm.Read(player), QueryTerm.Read(wind)]) }, on: CoreSchedules.Update, before: ["game.walk"]),
+        ]);
+        var game = new PluginDefinition("game", register: [player, walk], optional: [storms]);
+
+        App.Assemble(Engine.Choose(game, ProjectManifestCodec.FromToml(TestProject.Manifest() + "[plugins.\"acme.storms\"]")).Plugins);
+        Assert.Equal(["acme.Wind"], Engine.Contents(storms, game));
+        Assert.Equal(["acme.storms"], Engine.Choose(game, ProjectManifestCodec.FromToml(TestProject.Manifest())).OffPluginsOf!("acme.Wind"));
+    }
+
+    [Fact]
     public void OptionsInTheManifestAndInTheCodeAreRefused() =>
         Assert.Equal("\"icicle.physics.jolt\" has options in project.icicle and in \"game\". Keep one.",
             Refusal("[plugins.\"icicle.physics.jolt\"]\nbodies = 3", Game((Jolt, new JsonObject { ["bodies"] = 9 }))));

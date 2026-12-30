@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -44,12 +45,10 @@ public abstract class HostStorage : IResource<HostStorage>
         lock (_writing) return _written;
     }
 
-    internal void Report(SystemLogger log)
+    /// <summary>What could not be written and nobody was told yet, one at a time.</summary>
+    internal bool TryTakeFailure([NotNullWhen(true)] out string? failure)
     {
-        lock (_writing)
-        {
-            while (_failures.TryDequeue(out var failure)) log.Error(failure);
-        }
+        lock (_writing) return _failures.TryDequeue(out failure);
     }
 
     /// <summary>Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.</summary>
@@ -278,7 +277,10 @@ public static class StoragePlugin
         ResourceDefinition.DefineObject<HostStorage>("icicle.Storage", state: false);
 
     private static readonly SystemDefinition ReportSystem = SystemDefinition.Define(
-        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, run: static (HostStorage storage, SystemLogger log) => storage.Report(log));
+        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, run: static (HostStorage storage, SystemLogger log) =>
+        {
+            while (storage.TryTakeFailure(out var failure)) log.Error(failure);
+        });
 
     /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>
     public static PluginDefinition Instance { get; } = Create(static storage => storage);
@@ -292,6 +294,8 @@ public static class StoragePlugin
         startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, scope(ctx.Host.Storage ?? new MemoryStorage())),
         dispose: static async (ctx, _) =>
         {
-            if (ctx.World.GetObjectResource(Resource) is { } storage) await storage.WrittenAsync().ConfigureAwait(false);
+            if (ctx.World.GetObjectResource(Resource) is not { } storage) return;
+            await storage.WrittenAsync().ConfigureAwait(false);
+            while (storage.TryTakeFailure(out var failure)) ctx.Log.Write(LogLevel.Error, ReportSystem.Id, failure);
         });
 }

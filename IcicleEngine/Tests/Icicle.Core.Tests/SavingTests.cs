@@ -26,9 +26,9 @@ public sealed class SavingTests
         public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => ValueTask.FromResult<IReadOnlyList<string>>([]);
     }
 
-    private static async Task<App> StartAsync(HostStorage storage, PluginDefinition game)
+    private static async Task<App> StartAsync(HostStorage storage, PluginDefinition game, Action<LogRecord>? echo = null)
     {
-        var app = App.Create(new AppOptions(Plugins: [StoragePlugin.Instance, game], Host: new MultithreadedHost("test", coreBudget: 1, storage: storage)));
+        var app = App.Create(new AppOptions(Plugins: [StoragePlugin.Instance, game], Host: new MultithreadedHost("test", coreBudget: 1, storage: storage), Echo: echo));
         await app.StartAsync();
         return app;
     }
@@ -68,6 +68,19 @@ public sealed class SavingTests
 
         Assert.Equal(["best=2"], storage.Written);
         Assert.Equal("\"locked\" was not saved: the disk is full", Assert.Single(app.Log.Read().Records, static r => r.Level == LogLevel.Error).Message);
+    }
+
+    [Fact]
+    public async Task ASaveThatFailsWhileTheGameClosesIsToldToo()
+    {
+        List<string> told = [];
+        var storage = new SlowStorage();
+        var app = await StartAsync(storage, new PluginDefinition("game"), record => told.Add($"{record.Level} {record.Source}: {record.Message}"));
+        app.World.Resource<HostStorage>().Write("locked", "1");
+        storage.Open();
+        await app.DisposeAsync();
+
+        Assert.Equal(["Error icicle.storage.report: \"locked\" was not saved: the disk is full"], told);
     }
 
     [Fact]
