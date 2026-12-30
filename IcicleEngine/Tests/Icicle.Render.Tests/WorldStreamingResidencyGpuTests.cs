@@ -87,7 +87,7 @@ public sealed class WorldStreamingResidencyGpuTests
 
         const string matAJson = """
             {
-              "shadingModel": "icicle.pbr@1",
+              "shadingModel": "icicle.pbr@2",
               "params": {
                 "baseColorTexture": "icicle.texture:Assets/TexUniqueA.tex",
                 "emissiveTexture": "icicle.texture:Assets/TexShared.tex"
@@ -97,7 +97,7 @@ public sealed class WorldStreamingResidencyGpuTests
 
         const string matBJson = """
             {
-              "shadingModel": "icicle.pbr@1",
+              "shadingModel": "icicle.pbr@2",
               "params": {
                 "baseColorTexture": "icicle.texture:Assets/TexShared.tex"
               }

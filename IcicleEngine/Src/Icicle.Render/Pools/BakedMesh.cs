@@ -15,13 +15,11 @@ public readonly record struct MeshSection(int FirstCluster, int ClusterCount, in
 /// <summary>A section range inside a <see cref="BakedMesh"/> with its default material reference.</summary>
 public sealed record BakedMeshSection(string Material, int FirstCluster, int ClusterCount, int? LeafClusterCount = null);
 
-/// <summary>A morph target's name, default weight, and optional legacy dense deltas.</summary>
+/// <summary>A morph target's name and default weight.</summary>
 public sealed record BakedMorphTarget
 {
     public required string Name { get; init; }
     public float Weight { get; init; }
-    public float[]? Positions { get; init; }
-    public float[]? Normals { get; init; }
 }
 
 /// <summary>Sparse morph target deltas grouped by mesh vertex in ascending target order (CSR).</summary>
@@ -300,8 +298,6 @@ public static class BakedMeshCodec
                     w.WriteStartObject();
                     w.WriteString("name", mt.Name);
                     w.WriteNumber("weight", mt.Weight);
-                    if (mt.Positions is not null) WriteStreamF32(w, "positions", mt.Positions, streams);
-                    if (mt.Normals is not null) WriteStreamF32(w, "normals", mt.Normals, streams);
                     w.WriteEndObject();
                 }
                 w.WriteEndArray();
@@ -851,17 +847,13 @@ public static class BakedMeshCodec
         {
             var name = "";
             var weight = 0f;
-            float[]? positions = null;
-            float[]? normals = null;
             while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
             {
                 if (jr.ValueTextEquals("name"u8)) { ReadNext(ref jr); name = jr.GetString() ?? ""; }
                 else if (jr.ValueTextEquals("weight"u8)) { ReadNext(ref jr); weight = jr.GetSingle(); }
-                else if (jr.ValueTextEquals("positions"u8)) { ReadNext(ref jr); positions = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr); }
-                else if (jr.ValueTextEquals("normals"u8)) { ReadNext(ref jr); normals = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr); }
                 else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
             }
-            list.Add(new BakedMorphTarget { Name = name, Weight = weight, Positions = positions, Normals = normals });
+            list.Add(new BakedMorphTarget { Name = name, Weight = weight });
         }
         return list.ToArray();
     }

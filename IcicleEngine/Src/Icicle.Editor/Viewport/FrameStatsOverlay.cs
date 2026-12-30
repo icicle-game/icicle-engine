@@ -10,7 +10,7 @@ namespace Icicle.Editor.Viewport;
 
 /// <summary>
 /// The stats over one App's view. While shown it polls at most four times a second (<c>render.frame_stats</c>,
-/// <c>app.info</c>, and per shown group <c>perf.counters</c>, <c>perf.memory</c>), reads Step and GPU Frame Profiles
+/// <c>app.info</c>, and per shown group <c>perf.read</c>, <c>perf.memory</c>), reads Step and GPU Frame Profiles
 /// through the App's <see cref="ProfileFeed"/>, and builds the <c>unit</c> readout for the view's corner and the
 /// shown tables for its middle.
 /// </summary>
@@ -144,7 +144,7 @@ public sealed class FrameStatsOverlay
         EditorAsync.Track(_app.HoldPassTimingAsync(_owner, _groups.Has(StatGroups.Gpu)), "frame_stats.pass_timing");
         var statsTask = TryCallAsync("render.frame_stats", null);
         var infoTask = TryCallAsync("app.info", null);
-        var countersTask = _groups.Has(StatGroups.Counters) ? TryCallAsync("perf.counters", null) : Task.FromResult<JsonNode?>(null);
+        var countersTask = _groups.Has(StatGroups.Counters) ? TryCallAsync("perf.read", null) : Task.FromResult<JsonNode?>(null);
         var memoryTask = _groups.Has(StatGroups.Memory) ? TryCallAsync("perf.memory", null) : Task.FromResult<JsonNode?>(null);
         await Task.WhenAll(statsTask, infoTask, countersTask, memoryTask);
         return new Stats(

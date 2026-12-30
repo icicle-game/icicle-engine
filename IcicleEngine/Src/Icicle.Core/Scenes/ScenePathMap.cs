@@ -336,7 +336,7 @@ internal sealed class ScenePathMap
     {
         private readonly Dictionary<string, Level> _nested = new(StringComparer.Ordinal);
         private Dictionary<string, JsonObject>? _entities;
-        private Dictionary<string, (ComponentDefinition Component, int Version)>? _versions;
+        private Dictionary<string, ComponentDefinition>? _versions;
         private IReadOnlySet<string>? _variantOwn;
         private ILookup<string, string>? _children;
 
@@ -422,14 +422,12 @@ internal sealed class ScenePathMap
             var source = owners.Count > 0 ? ScenePathSource.NestedInstance
                 : _variantOwn?.Contains(relPath) == true ? ScenePathSource.Variant
                 : ScenePathSource.Base;
-            var migrated = new JsonObject();
+            var known = new JsonObject();
             foreach (var (cid, raw) in comps)
             {
-                if (_versions is null || !_versions.TryGetValue(cid, out var info)) continue;
-                var (c, version) = info;
-                migrated[cid] = ValueCodec.Migrate(version, c.Version, c.Migrations, raw);
+                if (_versions?.ContainsKey(cid) == true) known[cid] = raw?.DeepClone();
             }
-            return new ScenePath(prefix + relPath, source, owners) { Components = migrated };
+            return new ScenePath(prefix + relPath, source, owners) { Components = known };
         }
 
         // What the overrides make of an instance wins over what this document says it is.
@@ -452,7 +450,7 @@ internal sealed class ScenePathMap
         {
             var compById = SceneOverrides.BuildComponentMap(world.Registry);
             var comps = Entry(id, Entities()[id]).Components;
-            overrides.Entities[id].Migrated(compById, overrides.Versions).ApplyTo(comps, compById, world, $"overrides.entities.{id}");
+            overrides.Entities[id].ApplyTo(comps, compById, world, $"overrides.entities.{id}");
             return comps;
         }
 

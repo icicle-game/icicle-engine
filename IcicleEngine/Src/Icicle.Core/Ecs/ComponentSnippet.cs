@@ -110,7 +110,7 @@ public static class ComponentSnippet
     }
 
     /// <summary>
-    /// Validates, migrates, and atomically pastes a Component Snippet onto all <paramref name="targets"/>.
+    /// Validates and atomically pastes a Component Snippet onto all <paramref name="targets"/>.
     /// Each pasted Component replaces the whole value (omitted fields reset to default).
     /// </summary>
     public static PastedSnippet Paste(
@@ -175,13 +175,12 @@ public static class ComponentSnippet
 
             foreach (var cid in ids)
             {
-                var (c, ver) = found[cid];
+                var c = found[cid];
                 var path = $"text.components.{cid}";
-                var migrated = ValueCodec.Migrate(ver, c.Version, c.Migrations, given[cid]);
                 if (c.IsObject)
                 {
                     var arr = new object?[targets.Count];
-                    for (var t = 0; t < targets.Count; t++) arr[t] = ValueCodec.DecodeObject(c.Serializer!, migrated, path);
+                    for (var t = 0; t < targets.Count; t++) arr[t] = ValueCodec.DecodeObject(c.Serializer!, given[cid], path);
                     prepared.Add((c, arr));
                 }
                 else
@@ -189,7 +188,7 @@ public static class ComponentSnippet
                     var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                     var decoded = ValueCodec.DecodeFields(
                         c.Schema,
-                        migrated,
+                        given[cid],
                         path,
                         (raw, at) =>
                         {

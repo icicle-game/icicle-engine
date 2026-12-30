@@ -41,4 +41,4 @@ Written by a program from the engine itself, so it matches the version you have.
 
 [How the parts fit together](concepts/ecs.md), [optional Plugins](concepts/plugins.md), [what the engine promises at run time](concepts/runtime.md).
 
-To work on the engine itself: [conventions](conventions.md), the [glossary](../GLOSSARY.md), and the [decisions](adr) with their reasons.
+To work on the engine itself: [conventions](conventions.md), [no code for older versions](no-older-versions.md), the [glossary](../GLOSSARY.md), and the [decisions](adr) with their reasons.

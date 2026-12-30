@@ -376,7 +376,7 @@ public sealed class WorldTurnTests
         resume.SetResult();
         Assert.Null(await CodeAsync(reading));
         Assert.Equal(IcicleErrorCodes.BadState, await CodeAsync(writing));
-        Assert.Null(await CodeAsync(client.CallAsync("world.entities")));
+        Assert.Null(await CodeAsync(client.CallAsync("world.hierarchy")));
         var refused = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() }));
         Assert.Equal(IcicleErrorCodes.BadState, refused.Code);
         Assert.Contains("being rebuilt", refused.Message);

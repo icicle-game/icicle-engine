@@ -35,19 +35,15 @@ public static class CoreInspectionMethods
         ScheduleReportMethod,
         // perf.*
         PerfRead,
-        PerfCounters,
         PerfMemory,
         PerfProfile,
         PerfProfiles,
-        PerfStepProfile,
         // log.* & screen.*
         LogRead,
         ScreenPrint,
         ScreenClear,
         ScreenRead,
         // world.*
-        WorldEntities,
-        WorldEntity,
         WorldHierarchy,
         WorldGetComponents,
         WorldQuery,
@@ -61,7 +57,6 @@ public static class CoreInspectionMethods
         WorldDuplicate,
         WorldHash,
         WorldDetailMethod,
-        WorldResources,
         WorldGetResources,
         WorldInsertResources,
         WorldChangesMethod,
@@ -286,14 +281,6 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) => ReadPerfObject(ctx.App, p.StringsOrNull("names")));
 
-    private static InspectionMethodDefinition PerfCounters => InspectionMethodDefinition.DefineSync(
-        "perf.counters",
-        "Reads the perf counters, all or by name (alias of perf.read).",
-        InspectionEffect.Read,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["names"] = JsonSchemaValidator.ArraySchema(Str) }),
-        Open,
-        static (p, ctx) => ReadPerfObject(ctx.App, p.StringsOrNull("names")));
-
     private static InspectionMethodDefinition PerfMemory => InspectionMethodDefinition.DefineSync(
         "perf.memory",
         "Reads managed heap, GC and process memory of the hosting process (not deterministic).",
@@ -317,14 +304,6 @@ public static class CoreInspectionMethods
     private static InspectionMethodDefinition PerfProfile => InspectionMethodDefinition.DefineSync(
         "perf.profile",
         "Returns the latest StepProfile with Schedule summaries and System spans.",
-        InspectionEffect.Read,
-        Empty,
-        Open,
-        static (_, ctx) => SerializeStepProfile(ctx.App.Profile));
-
-    private static InspectionMethodDefinition PerfStepProfile => InspectionMethodDefinition.DefineSync(
-        "perf.step_profile",
-        "Returns the latest StepProfile (alias of perf.profile).",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -542,36 +521,9 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) => ReadHierarchyPayload(ctx.App.World));
 
-    private static InspectionMethodDefinition WorldEntities => InspectionMethodDefinition.DefineSync(
-        "world.entities",
-        "Lists all live Entities in Hierarchy pre-order (alias of world.hierarchy).",
-        InspectionEffect.Read,
-        Empty,
-        Open,
-        static (_, ctx) => ReadHierarchyPayload(ctx.App.World));
-
     private static InspectionMethodDefinition WorldGetComponents => InspectionMethodDefinition.DefineSync(
         "world.get_components",
         "Reads an Entity's Component values as JSON.",
-        InspectionEffect.Read,
-        JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject>
-            {
-                ["entity"] = ValueCodec.EntityRefSchema,
-                ["components"] = JsonSchemaValidator.ArraySchema(Str),
-                ["names"] = Off,
-            },
-            required: ["entity"]),
-        Open,
-        static (p, ctx) =>
-        {
-            var e = p.Entity(ctx.App.World, "entity");
-            return ReadEntityComponentsPayload(ctx.App.World, e, p.StringsOrNull("components"), p.Bool("names"));
-        });
-
-    private static InspectionMethodDefinition WorldEntity => InspectionMethodDefinition.DefineSync(
-        "world.entity",
-        "Reads a single Entity's Component values and SceneId (alias of world.get_components).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -710,18 +662,6 @@ public static class CoreInspectionMethods
     private static InspectionMethodDefinition WorldGetResources => InspectionMethodDefinition.DefineSync(
         "world.get_resources",
         "Reads registered Resources as JSON.",
-        InspectionEffect.Read,
-        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-        {
-            ["resources"] = JsonSchemaValidator.ArraySchema(Str),
-            ["names"] = Off,
-        }),
-        Open,
-        static (p, ctx) => ReadResourcesPayload(ctx.App.World, p));
-
-    private static InspectionMethodDefinition WorldResources => InspectionMethodDefinition.DefineSync(
-        "world.resources",
-        "Reads registered Resources as JSON (alias of world.get_resources).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1045,13 +985,13 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition SceneLoad => InspectionMethodDefinition.DefineAsync(
         "scene.load",
-        "Validates, migrates, and loads a Scene (inline scene object or mounted path) in replace or additive/merge mode.",
+        "Validates and loads a Scene (inline scene object or mounted path) in replace or additive mode.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
             ["scene"] = Open,
             ["path"] = Str,
-            ["mode"] = JsonSchemaValidator.EnumSchema("replace", "additive", "merge").WithDefault("additive"),
+            ["mode"] = JsonSchemaValidator.EnumSchema("replace", "additive").WithDefault("additive"),
         }),
         Open,
         static async (p, ctx) =>

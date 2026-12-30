@@ -18,8 +18,7 @@ public class ResourceDefinition : IDefinedEntry
         bool isObject,
         bool isState,
         bool threadSafe,
-        IValueSerializer? serializer,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations)
+        IValueSerializer? serializer)
     {
         Id = id;
         Version = version;
@@ -28,7 +27,6 @@ public class ResourceDefinition : IDefinedEntry
         IsState = isState;
         ThreadSafe = threadSafe;
         Serializer = serializer;
-        Migrations = migrations ?? new Dictionary<int, Func<JsonNode?, JsonNode?>>();
     }
 
     public string Id { get; }
@@ -38,7 +36,6 @@ public class ResourceDefinition : IDefinedEntry
     public bool IsState { get; }
     public bool ThreadSafe { get; }
     public IValueSerializer? Serializer { get; }
-    public IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> Migrations { get; }
 
     IRegistryKind IDefinedEntry.Kind => Kind;
 
@@ -48,9 +45,8 @@ public class ResourceDefinition : IDefinedEntry
         string id,
         ComponentSchema schema,
         int version = 1,
-        bool state = true,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null) =>
-        new(id, version, schema, isObject: false, isState: state, threadSafe: false, serializer: null, migrations);
+        bool state = true) =>
+        new(id, version, schema, isObject: false, isState: state, threadSafe: false, serializer: null);
 
     /// <summary>A Resource read as a <typeparamref name="T"/>. Without <paramref name="readRow"/> and <paramref name="writeRow"/> its fields have to lie as the schema's do.</summary>
     public static ResourceDefinition<T> Define<T>(
@@ -58,7 +54,6 @@ public class ResourceDefinition : IDefinedEntry
         ComponentSchema schema,
         int version = 1,
         bool state = true,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null,
         ReadRow<T>? readRow = null,
         WriteRow<T>? writeRow = null)
         where T : unmanaged
@@ -66,7 +61,7 @@ public class ResourceDefinition : IDefinedEntry
         if (readRow is null && (Unsafe.SizeOf<T>() != schema.Size || schema.Fields.Sum(static f => f.Field.Size) != schema.Size))
             throw new ArgumentException($"Resource \"{id}\" cannot be read as a {typeof(T).Name} of {Unsafe.SizeOf<T>()} bytes: its schema takes {schema.Size}, and its fields must lie in the type as they do there.", nameof(schema));
         var codec = new RowCodec<T>(schema, readRow, writeRow);
-        return new(id, version, schema, isObject: false, state, threadSafe: false, serializer: null, migrations,
+        return new(id, version, schema, isObject: false, state, threadSafe: false, serializer: null,
             (world, resource) => world.ReadResource(resource, codec),
             (world, resource, value) => world.WriteResource(resource, codec, in value));
     }
@@ -81,10 +76,9 @@ public class ResourceDefinition : IDefinedEntry
         int version = 1,
         bool state = true,
         IValueSerializer? serializer = null,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null,
         bool threadSafe = false)
         where T : class =>
-        new(id, version, ComponentSchema.Empty, isObject: true, state, threadSafe, serializer, migrations,
+        new(id, version, ComponentSchema.Empty, isObject: true, state, threadSafe, serializer,
             static (world, resource) => world.GetObjectResource<T>((ResourceDefinition)resource),
             static (world, resource, value) => world.InsertObjectResource((ResourceDefinition)resource, value));
 
@@ -105,10 +99,9 @@ public sealed class ResourceDefinition<T> : ResourceDefinition
         bool isState,
         bool threadSafe,
         IValueSerializer? serializer,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations,
         Func<World, ResourceDefinition<T>, T?> of,
         Action<World, ResourceDefinition<T>, T> put)
-        : base(id, version, schema, isObject, isState, threadSafe, serializer, migrations)
+        : base(id, version, schema, isObject, isState, threadSafe, serializer)
     {
         _of = of;
         _put = put;

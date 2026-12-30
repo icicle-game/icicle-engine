@@ -39,4 +39,4 @@
 
 [各部分怎样配合](concepts/ecs.md)、[可选插件](concepts/plugins.md)、[运行约定](concepts/runtime.md)。
 
-参与引擎本身的开发：[约定](conventions.md)、[术语表](../GLOSSARY.md)，以及写明原因的[决策记录](adr)。
+参与引擎本身的开发：[约定](conventions.md)、[不为旧版本留代码](no-older-versions.md)、[术语表](../GLOSSARY.md)，以及写明原因的[决策记录](adr)。

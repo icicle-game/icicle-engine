@@ -354,7 +354,7 @@ struct Out {
 
         var modelList = _byId.Values.ToArray();
         Materials = new MaterialTable(modelList, [Transparent2dPass], _textures);
-        Materials.Add(MaterialCodec.Read(new JsonObject { ["shadingModel"] = "icicle.unlit@1" }, [BuiltInShadingModels.Unlit]));
+        Materials.Add(MaterialCodec.Read(new JsonObject { ["shadingModel"] = "icicle.unlit@2" }, [BuiltInShadingModels.Unlit]));
 
         _pool.DrawBucket = mat => Materials.DrawBucketOf((int)mat, 0) ?? -1;
         _pool.TextureSize = tex => _textures.SizeOf(_pool.TextureHandle(tex));

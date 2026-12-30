@@ -67,7 +67,6 @@ public sealed class InspectionParamsTests
         ["log.read"] = new() { ["since"] = 0, ["limit"] = 1 },
         ["screen.print"] = new() { ["text"] = "hi", ["duration"] = 2, ["color"] = new JsonArray(1, 0, 1) },
         ["world.get_components"] = new() { ["entity"] = Actor },
-        ["world.entity"] = new() { ["entity"] = Actor },
         ["world.query"] = new() { ["cursor"] = 1, ["limit"] = 2 },
         ["world.read_messages"] = new() { ["message"] = Ping.Id, ["since"] = 0, ["limit"] = 1 },
         ["world.write_messages"] = new() { ["message"] = Ping.Id, ["values"] = new JsonArray(new JsonObject { ["count"] = 3, ["at"] = new JsonArray(1, 2, 3) }) },

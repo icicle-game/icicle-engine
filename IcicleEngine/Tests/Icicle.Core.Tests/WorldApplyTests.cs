@@ -209,7 +209,7 @@ public sealed class WorldApplyTests
 
         void Scene(string body, string place)
         {
-            var error = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, JsonNode.Parse($$$"""{"format":"icicle.scene@1",{{{body}}}}""")!.AsObject(), SceneLoadMode.Merge));
+            var error = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, JsonNode.Parse($$$"""{"format":"icicle.scene@1",{{{body}}}}""")!.AsObject(), SceneLoadMode.Additive));
             Assert.Equal((place, "must have 2 numbers"), (error.Path, error.Reason));
         }
         Scene($$$"""
@@ -262,7 +262,7 @@ public sealed class WorldApplyTests
             (op.Code, op.Message));
 
         var load = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, JsonNode.Parse(
-            """{"format":"icicle.scene@1","components":{"game.Note":1},"entities":[{"id":"a","components":{"game.Note":"unreadable"}}]}""")!.AsObject(), SceneLoadMode.Merge));
+            """{"format":"icicle.scene@1","components":{"game.Note":1},"entities":[{"id":"a","components":{"game.Note":"unreadable"}}]}""")!.AsObject(), SceneLoadMode.Additive));
         Assert.Equal("entities[0].components.game.Note could not be read: no glasses", load.Message);
         Assert.IsType<FormatException>(load.InnerException);
 
@@ -275,7 +275,7 @@ public sealed class WorldApplyTests
         app.World.Insert(target, note, "unsavable");
         SaveFails("entities[0].components.game.Note could not be saved: no pen", () => SceneCodec.SaveScene(app.World));
         SaveFails($"game.Note of {target} could not be saved: no pen", () => WorldHasher.Compute(app.World));
-        var get = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.entity", new() { ["entity"] = "target" }));
+        var get = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.get_components", new() { ["entity"] = "target" }));
         Assert.Contains($"game.Note of {target} could not be saved: no pen", get.Message);
         app.World.Remove(target, note);
         app.World.InsertObjectResource(board, "unsavable");

@@ -119,27 +119,7 @@ public sealed class BrowserTextBackendTests
         Assert.Throws<TextBackendTrapException>(() => backend.AnalyzeCodePoints(cps, insts, scripts, coverage));
     }
 
-    [Fact]
-    public async Task DefaultBridgeMethodsFallBackToLegacyTextMethods()
-    {
-        var bridge = new LegacyOnlyTextBridge();
-        ITextRasterBackend backend = await BrowserTextBackend.LoadAsync(bridge);
-
-        backend.UnloadFace(0); // default no-op
-
-        var dst = new ShapedGlyph[1];
-        var total = backend.ShapeInto(4, "xy", "kern", 0, "en", dst);
-        Assert.Equal(2, total);
-        Assert.Equal(new ShapedGlyph(4, 11, 0, 500, 0, 0), dst[0]);
-
-        var scripts = new uint[2];
-        var coverage = new byte[2];
-        backend.AnalyzeCodePoints([0x41u, 0x0u], [4], scripts, coverage);
-        Assert.Equal([0x4C61746Eu, 0x4C61746Eu], scripts);
-        Assert.Equal([1, 0], coverage);
-    }
-
-    private sealed class RecordingTextBridge : BaseStubBridge, IBrowserBridge
+    private sealed class RecordingTextBridge : BaseStubBridge
     {
         public List<int> UnloadedFaces { get; } = [];
         public int[] ShapeRaw { get; set; } = [];
@@ -154,7 +134,7 @@ public sealed class BrowserTextBackendTests
         public int AnalyzeReturnCode { get; set; }
         public bool ThrowTrap { get; set; }
 
-        public void TextUnloadFace(int face)
+        public override void TextUnloadFace(int face)
         {
             MaybeTrap();
             UnloadedFaces.Add(face);
@@ -167,7 +147,7 @@ public sealed class BrowserTextBackendTests
             return ShapeRaw;
         }
 
-        public int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination)
+        public override int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination)
         {
             ShapeIntoCalls++;
             LastFeatures = features;
@@ -182,7 +162,7 @@ public sealed class BrowserTextBackendTests
             return total;
         }
 
-        public int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
+        public override int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
         {
             AnalyzeCalls++;
             LastAnalyzeScriptsLength = scripts.Length;
@@ -211,15 +191,6 @@ public sealed class BrowserTextBackendTests
         }
     }
 
-    private sealed class LegacyOnlyTextBridge : BaseStubBridge
-    {
-        public override int TextGetInstance(int face, float wght, float opsz) => 4;
-        public override int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang) =>
-            [11, 0, 500, 0, 0, 12, 1, 520, 0, 0];
-        public override int TextGlyphFor(int inst, int codePoint) => codePoint == 0 ? 0 : 11;
-        public override int TextScriptFor(int codePoint) => 0x4C61746E;
-    }
-
     private abstract class BaseStubBridge : IBrowserBridge
     {
         public Task<BrowserTextInitResult> TextInitAsync(string wasmUrl) =>
@@ -228,6 +199,9 @@ public sealed class BrowserTextBackendTests
         public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) => 0;
         public virtual int TextGetInstance(int face, float wght, float opsz) => 0;
         public abstract int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang);
+        public abstract void TextUnloadFace(int face);
+        public abstract int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination);
+        public abstract int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage);
         public virtual int TextGlyphFor(int inst, int codePoint) => 0;
         public virtual int TextScriptFor(int codePoint) => 0;
         public int[] TextMetrics(int inst) => [2048, 1984, -494, 0, 1118, 1490];

@@ -1160,11 +1160,6 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 if (comps.TryGetValue(SceneOverridesComponent, out var ovNode) && ovNode is JsonObject ovObj)
                     return ParseOverrideObject(rootId, ovObj);
-                if (comps.TryGetValue(SceneInstanceComponent, out var siNode) && siNode is JsonObject siObj &&
-                    siObj["overrides"] is JsonObject legacy && legacy.Count > 0)
-                {
-                    return new InstanceOverrideInfo(rootId, HasOverrides: true, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal), []);
-                }
             }
             return new InstanceOverrideInfo(rootId, HasOverrides: false, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal), []);
         }));

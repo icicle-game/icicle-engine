@@ -266,39 +266,6 @@ public sealed class WgpuAbiLayoutTests
     }
 
     [Fact]
-    public void ResolveFromLegacyEnvPathFallsBackToSiblingWgpuNative()
-    {
-        var realLib = Environment.GetEnvironmentVariable("ICICLE_WEBGPU_LIB")
-            ?? Environment.GetEnvironmentVariable("ICICLE_WGPU_NATIVE_LIB");
-        if (string.IsNullOrEmpty(realLib) || !File.Exists(realLib))
-            return;
-
-        var dir = Path.GetDirectoryName(realLib)!;
-        var missingWrapperPath = Path.Combine(dir, "nonexistent_legacy_wrapper.so");
-        var resolved = NativeBindings.TryResolveFromEnvValue(missingWrapperPath);
-        Assert.NotNull(resolved);
-        Assert.Equal(Path.GetFileName(realLib), Path.GetFileName(resolved));
-    }
-
-    [Fact]
-    public void EnvOverrideNamingMissingWgpuNativeThrowsInsteadOfFallingBack()
-    {
-        const string envVar = "ICICLE_TEST_MISSING_WGPU_NATIVE_LIB";
-        var missing = Path.Combine(Path.GetTempPath(), "icicle-missing-native", "libwgpu_native.so");
-        Environment.SetEnvironmentVariable(envVar, missing);
-        try
-        {
-            var ex = Assert.Throws<DllNotFoundException>(() => NativeBindings.TryLoadFromEnv(envVar));
-            Assert.Contains(envVar, ex.Message, StringComparison.Ordinal);
-            Assert.Contains(missing, ex.Message, StringComparison.Ordinal);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(envVar, null);
-        }
-    }
-
-    [Fact]
     public void ParseNagaMessagesMapsLineAndColumnToUtf16Offset()
     {
         var code = "fn ok() {}\nlet x = broken;";

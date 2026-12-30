@@ -6,7 +6,7 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
-/// <summary>Thrown when a Scene, Component, or Resource JSON payload cannot be encoded, validated, or migrated.</summary>
+/// <summary>Thrown when a Scene, Component, or Resource JSON payload cannot be encoded or validated.</summary>
 public sealed class SceneError : Exception
 {
     public string Path { get; }
@@ -104,7 +104,7 @@ public sealed class SceneError : Exception
 /// <summary>
 /// Bidirectional Component/Resource &lt;-&gt; JSON codec handling <see cref="Entity"/> &lt;-&gt; <c>SceneId</c>,
 /// <see cref="AssetHandle"/> &lt;-&gt; <see cref="AssetReference"/> or inline JSON objects, field bounds
-/// validation, shortest round-trip <c>f32</c> formatting, and chained <c>v -&gt; v+1</c> migrations.
+/// validation, and shortest round-trip <c>f32</c> formatting.
 /// </summary>
 public static partial class ValueCodec
 {
@@ -615,64 +615,34 @@ public static partial class ValueCodec
         return fv;
     }
 
-    /// <summary>Validates a version map against the state Components of <paramref name="registry"/>, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>
-    public static Dictionary<string, (ComponentDefinition Component, int Version)> ValidateComponentVersions(
-        JsonNode? table,
-        string path,
-        IRegistry registry)
+    /// <summary>The state Components a version table names; one of another version than the Component has here is refused.</summary>
+    public static Dictionary<string, ComponentDefinition> ValidateComponentVersions(JsonNode? table, string path, IRegistry registry) =>
+        ValidateVersions(table, path, registry, WorldHasher.GetCoverage(registry).Components.Where(static c => !ReferenceEquals(c, CoreComponents.SceneId)),
+            static c => c.Id, static c => c.Version);
+
+    /// <summary>The state Resources a version table names; one of another version than the Resource has here is refused.</summary>
+    public static Dictionary<string, ResourceDefinition> ValidateResourceVersions(JsonNode? table, string path, IRegistry registry) =>
+        ValidateVersions(table, path, registry, WorldHasher.GetCoverage(registry).Resources, static r => r.Id, static r => r.Version);
+
+    private static Dictionary<string, T> ValidateVersions<T>(
+        JsonNode? table, string path, IRegistry registry, IEnumerable<T> state, Func<T, string> idOf, Func<T, int> versionOf)
     {
-        var found = new Dictionary<string, (ComponentDefinition, int)>(StringComparer.Ordinal);
+        var found = new Dictionary<string, T>(StringComparer.Ordinal);
         if (table is not JsonObject obj) return found;
-        var byId = WorldHasher.GetCoverage(registry).Components.Where(static c => !ReferenceEquals(c, CoreComponents.SceneId))
-            .ToDictionary(static c => c.Id, StringComparer.Ordinal);
-        foreach (var (id, verNode) in obj)
+        var byId = state.ToDictionary(idOf, StringComparer.Ordinal);
+        foreach (var (id, version) in obj)
         {
-            if (!byId.TryGetValue(id, out var c))
+            if (!byId.TryGetValue(id, out var definition))
                 throw SceneError.NotRegistered(path, [.. obj.Select(static entry => entry.Key).Where(key => !byId.ContainsKey(key))], registry, byId.Keys);
-            if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > c.Version)
-                throw new SceneError($"{path}.{id}", $"must be a version from 1 to {c.Version}");
-            for (var v = (int)ver; v < c.Version; v++)
-            {
-                if (!c.Migrations.ContainsKey(v))
-                    throw new SceneError($"{path}.{id}", $"has no migration from version {v}");
-            }
-            found[id] = (c, (int)ver);
+            CheckVersion(version, versionOf(definition), $"{path}.{id}");
+            found[id] = definition;
         }
         return found;
     }
 
-    public static Dictionary<string, (ResourceDefinition Resource, int Version)> ValidateResourceVersions(
-        JsonNode? table,
-        string path,
-        IRegistry registry)
+    internal static void CheckVersion(JsonNode? version, int current, string path)
     {
-        var found = new Dictionary<string, (ResourceDefinition, int)>(StringComparer.Ordinal);
-        if (table is not JsonObject obj) return found;
-        var byId = WorldHasher.GetCoverage(registry).Resources.ToDictionary(static r => r.Id, StringComparer.Ordinal);
-        foreach (var (id, verNode) in obj)
-        {
-            if (!byId.TryGetValue(id, out var r))
-                throw SceneError.NotRegistered(path, [.. obj.Select(static entry => entry.Key).Where(key => !byId.ContainsKey(key))], registry, byId.Keys);
-            if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > r.Version)
-                throw new SceneError($"{path}.{id}", $"must be a version from 1 to {r.Version}");
-            for (var v = (int)ver; v < r.Version; v++)
-            {
-                if (!r.Migrations.ContainsKey(v))
-                    throw new SceneError($"{path}.{id}", $"has no migration from version {v}");
-            }
-            found[id] = (r, (int)ver);
-        }
-        return found;
-    }
-
-    public static JsonNode? Migrate(int fromVersion, int toVersion, IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations, JsonNode? json)
-    {
-        var cur = json?.DeepClone();
-        for (var v = fromVersion; v < toVersion; v++)
-        {
-            cur = migrations[v](cur);
-        }
-        return cur;
+        if (!JsonSchemaValidator.TryGetInt64(version, out var v) || v != current) throw new SceneError(path, $"must be {current}, its version here");
     }
 
     public static HashSet<ComponentDefinition> RequiredBy(ComponentDefinition component)

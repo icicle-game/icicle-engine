@@ -936,7 +936,7 @@ public sealed class ViewportAndGamePanelTests
                         ["passes"] = new JsonArray(new JsonObject { ["id"] = "opaque", ["view"] = "main", ["ms"] = 3.0 }),
                     }),
                 },
-                "perf.counters" => new JsonObject { ["counters"] = new JsonObject { ["icicle.render.draws"] = 42.0 } },
+                "perf.read" => new JsonObject { ["counters"] = new JsonObject { ["icicle.render.draws"] = 42.0 } },
                 "perf.memory" => new JsonObject { ["gcHeapBytes"] = 1536, ["gcCounts"] = new JsonArray(4, 2, 1), ["gcPauseMs"] = 1.5 },
                 _ => new JsonObject(),
             }),

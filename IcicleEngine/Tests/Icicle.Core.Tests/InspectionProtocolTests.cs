@@ -630,8 +630,8 @@ public sealed class InspectionProtocolTests
         Assert.NotNull(await client.CallAsync("app.step", new JsonObject { ["frames"] = 2, ["dt"] = 1.0 / 60.0 }));
         Assert.NotNull(await client.CallAsync("registry.report"));
         Assert.NotNull(await client.CallAsync("schedule.report"));
-        Assert.NotNull(await client.CallAsync("perf.counters"));
-        Assert.NotNull(await client.CallAsync("perf.step_profile"));
+        Assert.NotNull(await client.CallAsync("perf.read"));
+        Assert.NotNull(await client.CallAsync("perf.profile"));
         var memory = (JsonObject)(await client.CallAsync("perf.memory"))!;
         Assert.True(memory["gcHeapBytes"]!.GetValue<long>() > 0);
         Assert.True(memory["allocatedBytes"]!.GetValue<long>() > 0);
@@ -640,10 +640,10 @@ public sealed class InspectionProtocolTests
         Assert.True(memory["workingSetBytes"]!.GetValue<long>() > 0);
         Assert.NotNull(await client.CallAsync("screen.print", new JsonObject { ["text"] = "ok", ["key"] = "k" }));
         Assert.NotNull(await client.CallAsync("screen.clear", new JsonObject { ["key"] = "k" }));
-        Assert.NotNull(await client.CallAsync("world.entities"));
+        Assert.NotNull(await client.CallAsync("world.hierarchy"));
         Assert.NotNull(await client.CallAsync("world.query", new JsonObject { ["with"] = new JsonArray("icicle.Transform") }));
         Assert.NotNull(await client.CallAsync("world.detail"));
-        Assert.NotNull(await client.CallAsync("world.resources"));
+        Assert.NotNull(await client.CallAsync("world.get_resources"));
         var assetList = (JsonObject)(await client.CallAsync("asset.list"))!;
         var listedFiles = Assert.IsType<JsonArray>(assetList["files"]);
         Assert.Contains(listedFiles, static f => string.Equals(f?["path"]?.GetValue<string>(), "scripts/hello.cs", StringComparison.Ordinal));

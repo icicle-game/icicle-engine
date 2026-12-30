@@ -192,5 +192,6 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 - [GLOSSARY.md](GLOSSARY.md) — Canonical engine terminology
 - [docs/README.md](docs/README.md) — The tutorial, guides, reference and concepts. Start with [your first game](docs/tutorial/star-catch.md)
 - [docs/conventions.md](docs/conventions.md) — Coding conventions and architecture boundaries
+- [docs/no-older-versions.md](docs/no-older-versions.md) — Nothing is kept for older versions of the engine
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) & [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — Stress benchmark baselines & optimization comparisons
 - Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md), [0087 — Modules a Game Can Leave Out](docs/adr/0087-modules-a-game-can-leave-out.md)

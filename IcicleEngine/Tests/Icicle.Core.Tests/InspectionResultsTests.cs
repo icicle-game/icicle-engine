@@ -83,18 +83,16 @@ public sealed class InspectionResultsTests
         await RefusedAsync(client, "input.bind", """{"action":"move","axis2d":{"x":"left","y":"up"}}""", "axis2d.x");
     }
 
-    [Theory]
-    [InlineData("perf.read")]
-    [InlineData("perf.counters")]
-    public async Task PerfCountersAreReadByNameAndAnUnknownNameIsRefused(string method)
+    [Fact]
+    public async Task PerfCountersAreReadByNameAndAnUnknownNameIsRefused()
     {
         var (app, client, _) = await StartAsync(new PerfCounter("game.seven", static _ => 7), new PerfCounter("game.eight", static _ => 8));
         await using var __ = app;
         await CallAsync(client, "app.step", """{"frames":3}""");
-        var read = await CallAsync(client, method, """{"names":["game.seven"]}""");
+        var read = await CallAsync(client, "perf.read", """{"names":["game.seven"]}""");
         AssertJson("""{"game.seven":7}""", read["counters"]);
         AssertJson("3", read["frame"]);
-        await RefusedAsync(client, method, """{"names":["game.seven","game.nine"]}""", "names[1]", IcicleErrorCodes.UnknownName);
+        await RefusedAsync(client, "perf.read", """{"names":["game.seven","game.nine"]}""", "names[1]", IcicleErrorCodes.UnknownName);
     }
 
     [Fact]

@@ -1,5 +1,5 @@
 id = "bsascx8eye"
-shadingModel = "icicle.pbr@1"
+shadingModel = "icicle.pbr@2"
 
 [params]
 baseColorFactor = [0.93, 0.58, 0.14, 1.0]

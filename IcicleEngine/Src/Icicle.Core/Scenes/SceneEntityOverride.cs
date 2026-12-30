@@ -132,21 +132,8 @@ public sealed class SceneEntityOverride
         return new SceneEntityOverride(set, add, remove);
     }
 
-    /// <summary>This entry with its values at the current version of each Component, from <paramref name="versions"/>.</summary>
-    internal SceneEntityOverride Migrated(
-        IReadOnlyDictionary<string, ComponentDefinition> compById, IReadOnlyDictionary<string, int> versions)
-    {
-        Dictionary<string, JsonNode?> Current(IReadOnlyDictionary<string, JsonNode?> values) => values.ToDictionary(
-            static kv => kv.Key,
-            kv => compById.TryGetValue(kv.Key, out var c)
-                ? ValueCodec.Migrate(versions.GetValueOrDefault(c.Id, c.Version), c.Version, c.Migrations, kv.Value)
-                : kv.Value,
-            StringComparer.Ordinal);
-        return new SceneEntityOverride(Current(Set), Current(Add), Remove);
-    }
-
     /// <summary>
-    /// Applies this migrated entry to <paramref name="components"/>, the Components an Entity lists. A Component it writes
+    /// Applies this entry to <paramref name="components"/>, the Components an Entity lists. A Component it writes
     /// gets every field, or with a null <paramref name="world"/> only those that were given a value.
     /// </summary>
     /// <exception cref="SceneError">The Entity cannot take the entry; <paramref name="path"/> names the entry.</exception>
@@ -176,7 +163,7 @@ public sealed class SceneEntityOverride
     }
 
     /// <summary>
-    /// One entry that does what this one and then <paramref name="outer"/> do, both migrated. <paramref name="listed"/> tells
+    /// One entry that does what this one and then <paramref name="outer"/> do. <paramref name="listed"/> tells
     /// whether the Entity they are for lists a Component itself, rather than having it because another one requires it.
     /// </summary>
     /// <exception cref="SceneError">No Entity can take <paramref name="outer"/> after this one; <paramref name="path"/> names it.</exception>

@@ -18,7 +18,7 @@ internal static unsafe partial class NativeBindings
     {
         var existing = Volatile.Read(ref s_loadedHandle);
         if (existing != 0) return existing;
-        var loaded = LoadWgpuNative();
+        var loaded = NativeLibSearch.Load(LibraryName, "ICICLE_WGPU_NATIVE_LIB");
         var prior = Interlocked.CompareExchange(ref s_loadedHandle, loaded, 0);
         if (prior != 0)
         {
@@ -31,44 +31,6 @@ internal static unsafe partial class NativeBindings
 
     private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath) =>
         string.Equals(libraryName, LibraryName, StringComparison.Ordinal) ? EnsureLoaded() : 0;
-
-    internal static string? TryResolveFromEnvValue(string? fromEnv)
-    {
-        if (string.IsNullOrEmpty(fromEnv))
-            return null;
-        var expectedName = NativeLibSearch.PlatformFileName(LibraryName);
-        if (string.Equals(Path.GetFileName(fromEnv), expectedName, StringComparison.OrdinalIgnoreCase))
-            return File.Exists(fromEnv) ? fromEnv : null;
-        var dir = Path.GetDirectoryName(fromEnv);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            var sibling = Path.Combine(dir, expectedName);
-            if (File.Exists(sibling))
-                return sibling;
-        }
-        return File.Exists(fromEnv) ? fromEnv : null;
-    }
-
-    private static nint LoadWgpuNative() =>
-        TryLoadFromEnv("ICICLE_WGPU_NATIVE_LIB") is var h1 && h1 != 0 ? h1
-        : TryLoadFromEnv("ICICLE_WEBGPU_LIB") is var h2 && h2 != 0 ? h2
-        : NativeLibSearch.Load(LibraryName, "ICICLE_WGPU_NATIVE_LIB");
-
-    /// <summary>Loads the library <paramref name="envVar"/> names, or returns 0 when it is unset. A set variable never falls back to another copy.</summary>
-    internal static nint TryLoadFromEnv(string envVar)
-    {
-        var fromEnv = Environment.GetEnvironmentVariable(envVar);
-        if (string.IsNullOrEmpty(fromEnv))
-            return 0;
-        var candidate = TryResolveFromEnvValue(fromEnv)
-            ?? throw new DllNotFoundException(
-                $"{envVar} is set to '{fromEnv}', but neither it nor a sibling '{NativeLibSearch.PlatformFileName(LibraryName)}' exists.");
-        var handle = NativeLibrary.Load(candidate);
-        if (NativeLibrary.TryGetExport(handle, "wgpuCreateInstance", out _))
-            return handle;
-        NativeLibrary.Free(handle);
-        throw new DllNotFoundException($"{envVar} resolves to '{candidate}', which does not export wgpuCreateInstance.");
-    }
 
     [LibraryImport("kernel32.dll")]
     internal static partial nint GetModuleHandleW(nint moduleName);

@@ -579,13 +579,7 @@ public static partial class SceneOverrides
                 throw new SceneError(at, $"Component \"{cid}\" cannot be overridden");
             if (requireVersion && overrides.Versions.TryGetValue(cid, out var ver))
             {
-                if (ver < 1 || ver > c.Version)
-                    throw new SceneError($"{path}.versions.{cid}", $"must be a version from 1 to {c.Version}");
-                for (var v = ver; v < c.Version; v++)
-                {
-                    if (!c.Migrations.ContainsKey(v))
-                        throw new SceneError($"{path}.versions.{cid}", $"has no migration from version {v}");
-                }
+                ValueCodec.CheckVersion(ver, c.Version, $"{path}.versions.{cid}");
             }
         }
 
@@ -656,19 +650,19 @@ public static partial class SceneOverrides
         var compById = BuildComponentMap(registry);
         var versions = new Dictionary<string, int>(StringComparer.Ordinal);
 
-        SceneEntityOverride Current(SceneEntityOverride entry, SceneOverrideSet of)
+        SceneEntityOverride Current(SceneEntityOverride entry)
         {
             foreach (var id in entry.Set.Keys.Concat(entry.Add.Keys))
             {
                 if (compById.TryGetValue(id, out var c)) versions[id] = c.Version;
             }
-            return entry.Migrated(compById, of.Versions);
+            return entry;
         }
 
-        JsonObject ComponentsOf(SceneAddedEntity added, SceneOverrideSet of)
+        JsonObject ComponentsOf(SceneAddedEntity added)
         {
             var comps = new JsonObject();
-            foreach (var (id, value) in Current(added.AsEntry(), of).Add) comps[id] = value?.DeepClone();
+            foreach (var (id, value) in Current(added.AsEntry()).Add) comps[id] = value?.DeepClone();
             return comps;
         }
 
@@ -747,28 +741,28 @@ public static partial class SceneOverrides
         {
             var ia = inner.AddedEntities[i];
             if (removedInnerAdded.Contains(ia.Id) || outerAddedIds.Contains(ia.Id)) continue;
-            var comps = ComponentsOf(ia, inner);
+            var comps = ComponentsOf(ia);
             if (outer.Entities.TryGetValue(innerAddedPaths[i], out var outerOnAdded))
             {
                 consumedOuterEntities.Add(innerAddedPaths[i]);
-                Current(outerOnAdded, outer).ApplyTo(comps, compById, world: null, outerEntities + innerAddedPaths[i]);
+                Current(outerOnAdded).ApplyTo(comps, compById, world: null, outerEntities + innerAddedPaths[i]);
             }
             addedList.Add(new SceneAddedEntity(ia.Id, ia.Parent, comps));
         }
 
         foreach (var oa in outer.AddedEntities)
-            addedList.Add(new SceneAddedEntity(oa.Id, oa.Parent, ComponentsOf(oa, outer)));
+            addedList.Add(new SceneAddedEntity(oa.Id, oa.Parent, ComponentsOf(oa)));
 
         // Merge per-entity overrides.
         var entities = new Dictionary<string, SceneEntityOverride>(StringComparer.Ordinal);
         foreach (var (p, entry) in inner.Entities)
         {
-            if (!IsRemovedByOuter(p)) entities[p] = Current(entry, inner);
+            if (!IsRemovedByOuter(p)) entities[p] = Current(entry);
         }
         foreach (var (p, entry) in outer.Entities)
         {
             if (consumedOuterEntities.Contains(p)) continue;
-            var over = Current(entry, outer);
+            var over = Current(entry);
             entities[p] = entities.TryGetValue(p, out var under)
                 ? under.Then(over, compById, id => innerPaths.Find(p)?.Components.ContainsKey(id) != false, outerEntities + p)
                 : over;
@@ -817,7 +811,7 @@ public static partial class SceneOverrides
         var baseComps = new List<JsonObject>(eArr.Count);
         var baseIndexById = new Dictionary<string, int>(eArr.Count, StringComparer.Ordinal);
 
-        // Step 1: Migrate all base entities to current component schema versions so override merging is uniform.
+        // Step 1: Take the Components of all base entities.
         var outVersions = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < eArr.Count; i++)
         {
@@ -825,18 +819,16 @@ public static partial class SceneOverrides
                 throw new SceneError($"entities[{i}]", "must be an object");
             var id = JsonSchemaValidator.TryGetString(eo["id"], out var sid) ? sid : string.Empty;
             var rawComps = eo["components"] as JsonObject ?? new JsonObject();
-            var migratedComps = new JsonObject();
+            var comps = new JsonObject();
             foreach (var (cid, rawVal) in rawComps)
             {
-                if (!baseCompVersions.TryGetValue(cid, out var info))
+                if (!baseCompVersions.TryGetValue(cid, out var c))
                     throw new SceneError($"entities[{i}].components.{cid}", "is not in the components table");
-                var (c, ver) = info;
-                var mig = ValueCodec.Migrate(ver, c.Version, c.Migrations, rawVal);
-                migratedComps[cid] = mig;
+                comps[cid] = rawVal?.DeepClone();
                 outVersions[cid] = c.Version;
             }
             baseIds.Add(id);
-            baseComps.Add(migratedComps);
+            baseComps.Add(comps);
             baseIndexById[id] = i;
         }
 
@@ -865,7 +857,7 @@ public static partial class SceneOverrides
         {
             if (removedSet.Contains(targetPath)) continue;
             if (baseIndexById.TryGetValue(targetPath, out var idx))
-                ov.Migrated(compById, overrides.Versions).ApplyTo(baseComps[idx], compById, world, $"{path}.entities.{targetPath}");
+                ov.ApplyTo(baseComps[idx], compById, world, $"{path}.entities.{targetPath}");
             else if (paths.OuterOwner(targetPath) is not { } inside)
                 staleTargets?.Add(targetPath);
             else if (!removedSet.Contains(inside.Owner))
@@ -926,7 +918,7 @@ public static partial class SceneOverrides
         foreach (var (added, _) in localAdded)
         {
             var comps = new JsonObject();
-            added.AsEntry().Migrated(compById, overrides.Versions).ApplyTo(comps, compById, world, path);
+            added.AsEntry().ApplyTo(comps, compById, world, path);
             if (!string.IsNullOrEmpty(added.Parent)) comps[CoreComponents.ChildOf.Id] = new JsonObject { ["parent"] = added.Parent };
             addedComps[added.Id] = comps;
         }

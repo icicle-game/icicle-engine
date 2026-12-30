@@ -1,5 +1,5 @@
 id = "bm82y2wzef"
-shadingModel = "icicle.unlit@1"
+shadingModel = "icicle.unlit@2"
 
 [params]
 baseColorFactor = [1.0, 0.95, 0.6, 1.0]

@@ -234,17 +234,6 @@ public sealed class SaveStore<T>
         }
     }
 
-    /// <summary>Copy a verified legacy slot only if the destination is still empty. The source remains intact.</summary>
-    public async ValueTask<bool> ImportAsync(HostStorage source, string slot, CancellationToken cancellationToken = default)
-    {
-        var key = _prefix + slot;
-        if (await _storage.GetAsync(key, cancellationToken).ConfigureAwait(false) is not null) return false;
-        var raw = await source.GetAsync(key, cancellationToken).ConfigureAwait(false);
-        if (raw is null) return false;
-        Decode(slot, raw);
-        return await _storage.TryReplaceAsync(key, null, raw, cancellationToken: cancellationToken).ConfigureAwait(false);
-    }
-
     // No colon, so this can never be a namespace:slot primary key.
     private static string BackupKey(string key) => "icicle-previous/" + Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes(key));
 

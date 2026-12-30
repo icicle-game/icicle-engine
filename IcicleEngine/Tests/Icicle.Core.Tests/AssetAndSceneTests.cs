@@ -612,7 +612,7 @@ public sealed class AssetAndSceneTests
     }
 
     [Fact]
-    public async Task SceneRoundTripVersionMigrationSceneInstanceAndComponentSnippetWork()
+    public async Task ASceneRoundTripsRefusesAnotherVersionSpawnsInstancesAndPastesSnippets()
     {
         var matKind = MakeMaterialKind();
         var reqBase = ComponentDefinition.Define("game.Base", ComponentSchema.Create(("flag", FieldSchema.U32)));
@@ -622,17 +622,7 @@ public sealed class AssetAndSceneTests
                 ("hp", FieldSchema.F32.Default(100f).Bounds(0, 1000)),
                 ("maxHp", FieldSchema.F32.Default(100f).Bounds(1, 1000))),
             version: 3,
-            requires: [reqBase],
-            migrations: new Dictionary<int, Func<JsonNode?, JsonNode?>>
-            {
-                [1] = static old => new JsonObject { ["hp"] = ((JsonObject)old!)["value"]!.GetValue<double>() * 2.0 },
-                [2] = static old =>
-                {
-                    var o = (JsonObject)old!.DeepClone();
-                    o["maxHp"] = 200.0;
-                    return o;
-                },
-            });
+            requires: [reqBase]);
         var render = ComponentDefinition.Define("game.Render", ComponentSchema.Create(("mat", FieldSchema.AssetRef("game.material"))));
         var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
 
@@ -712,24 +702,19 @@ public sealed class AssetAndSceneTests
             app.Assets.ApplyPending();
             Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
 
-            // Chained v1 -> v2 -> v3 component migration on LoadScene.
-            var oldScene = new JsonObject
+            // Values written for another version of a Component are not read.
+            JsonObject SceneOf(int version, JsonObject values) => new()
             {
                 ["format"] = "icicle.scene@1",
-                ["components"] = new JsonObject { ["game.Health"] = 1 },
-                ["entities"] = new JsonArray(new JsonObject
-                {
-                    ["id"] = "migrated",
-                    ["components"] = new JsonObject
-                    {
-                        ["game.Health"] = new JsonObject { ["value"] = 30.0 },
-                    },
-                }),
+                ["components"] = new JsonObject { ["game.Health"] = version },
+                ["entities"] = new JsonArray(new JsonObject { ["id"] = "loaded", ["components"] = new JsonObject { ["game.Health"] = values } }),
             };
-            var spawned = SceneCodec.LoadScene(app.World, oldScene, SceneLoadMode.Merge);
-            var hRec = app.World.Get(spawned[0], health)!;
-            Assert.Equal(60f, (float)hRec["hp"]!);
-            Assert.Equal(200f, (float)hRec["maxHp"]!);
+            foreach (var version in new[] { 1, 4 })
+            {
+                var refused = Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, SceneOf(version, new JsonObject { ["hp"] = 60.0 }), SceneLoadMode.Additive));
+                Assert.Equal("components.game.Health must be 3, its version here", refused.Message);
+            }
+            var spawned = SceneCodec.LoadScene(app.World, SceneOf(3, new JsonObject { ["hp"] = 60.0, ["maxHp"] = 200.0 }), SceneLoadMode.Additive);
 
             // Bounds violation throws SceneError without mutating World.
             var aliveBefore = app.World.AliveEntityCount;
@@ -743,7 +728,7 @@ public sealed class AssetAndSceneTests
                     ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 5000.0 } },
                 }),
             };
-            Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, badScene, SceneLoadMode.Merge));
+            Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, badScene, SceneLoadMode.Additive));
             Assert.Equal(aliveBefore, app.World.AliveEntityCount);
 
             // ComponentSnippet copy/paste round-trip.

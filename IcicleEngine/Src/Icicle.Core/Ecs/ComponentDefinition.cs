@@ -63,7 +63,6 @@ public class ComponentDefinition : IDefinedEntry
         bool isSceneInstance,
         bool track,
         IReadOnlyList<ComponentDefinition> requires,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations,
         IValueSerializer? serializer)
     {
         Id = id;
@@ -75,7 +74,6 @@ public class ComponentDefinition : IDefinedEntry
         IsSceneInstance = isSceneInstance;
         Track = track;
         Requires = requires;
-        Migrations = migrations;
         Serializer = serializer;
     }
 
@@ -88,7 +86,6 @@ public class ComponentDefinition : IDefinedEntry
     public bool IsSceneInstance { get; }
     public bool Track { get; }
     public IReadOnlyList<ComponentDefinition> Requires { get; }
-    public IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> Migrations { get; }
     public IValueSerializer? Serializer { get; }
 
     IRegistryKind IDefinedEntry.Kind => Kind;
@@ -102,8 +99,7 @@ public class ComponentDefinition : IDefinedEntry
         bool derived = false,
         bool sceneInstance = false,
         bool track = false,
-        IReadOnlyList<ComponentDefinition>? requires = null,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null) =>
+        IReadOnlyList<ComponentDefinition>? requires = null) =>
         new(
             id,
             version,
@@ -113,7 +109,6 @@ public class ComponentDefinition : IDefinedEntry
             isSceneInstance: sceneInstance,
             track: track,
             requires: requires is null ? [] : [.. requires],
-            migrations: migrations ?? new Dictionary<int, Func<JsonNode?, JsonNode?>>(),
             serializer: null);
 
     public static ComponentDefinition<T> Define<T>(
@@ -126,8 +121,7 @@ public class ComponentDefinition : IDefinedEntry
         bool derived = false,
         bool sceneInstance = false,
         bool track = false,
-        IReadOnlyList<ComponentDefinition>? requires = null,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null)
+        IReadOnlyList<ComponentDefinition>? requires = null)
         where T : unmanaged =>
         new(
             id,
@@ -137,7 +131,6 @@ public class ComponentDefinition : IDefinedEntry
             isSceneInstance: sceneInstance,
             track: track,
             requires: requires is null ? [] : [.. requires],
-            migrations: migrations ?? new Dictionary<int, Func<JsonNode?, JsonNode?>>(),
             readRow: readRow,
             writeRow: writeRow,
             isDirectBlittable: readRow is null && writeRow is null
@@ -160,7 +153,6 @@ public class ComponentDefinition : IDefinedEntry
         bool sceneInstance = false,
         bool track = false,
         IReadOnlyList<ComponentDefinition>? requires = null,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null,
         IValueSerializer? serializer = null)
         where T : class =>
         new(
@@ -170,7 +162,6 @@ public class ComponentDefinition : IDefinedEntry
             isSceneInstance: sceneInstance,
             track: track,
             requires: requires is null ? [] : [.. requires],
-            migrations: migrations ?? new Dictionary<int, Func<JsonNode?, JsonNode?>>(),
             serializer: serializer);
 
     public ComponentInit Init() => new(this, null);
@@ -229,11 +220,10 @@ public sealed class ComponentDefinition<T> : ComponentDefinition where T : unman
         bool isSceneInstance,
         bool track,
         IReadOnlyList<ComponentDefinition> requires,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations,
         ReadRow<T>? readRow,
         WriteRow<T>? writeRow,
         bool isDirectBlittable)
-        : base(id, version, schema, isObject: false, isDerived, isSceneInstance, track, requires, migrations, serializer: null)
+        : base(id, version, schema, isObject: false, isDerived, isSceneInstance, track, requires, serializer: null)
     {
         _codec = new(schema, readRow, writeRow);
         IsDirectBlittable = isDirectBlittable;
@@ -261,9 +251,8 @@ public sealed class ObjectComponentDefinition<T> : ComponentDefinition where T :
         bool isSceneInstance,
         bool track,
         IReadOnlyList<ComponentDefinition> requires,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations,
         IValueSerializer? serializer)
-        : base(id, version, ComponentSchema.Empty, isObject: true, isDerived, isSceneInstance, track, requires, migrations, serializer)
+        : base(id, version, ComponentSchema.Empty, isObject: true, isDerived, isSceneInstance, track, requires, serializer)
     {
     }
 

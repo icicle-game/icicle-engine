@@ -191,5 +191,6 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 - [GLOSSARY.md](GLOSSARY.md) — 引擎规范术语表
 - [docs/README.zh-CN.md](docs/README.zh-CN.md) — 教程、指南、手册和概念。从[第一个游戏](docs/tutorial/star-catch.zh-CN.md)开始
 - [docs/conventions.md](docs/conventions.md) — 编码规范与架构边界
+- [docs/no-older-versions.md](docs/no-older-versions.md) — 不为引擎的旧版本保留代码
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) 与 [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — 极压基准测试基线与优化对比
 - 核心架构决策记录：[0076 — .NET 11 双目标迁移](docs/adr/0076-dotnet11-dual-target-migration.md)、[0077 — 现代化 .NET 11 架构演进](docs/adr/0077-idiomatic-dotnet11-modernization.md)、[0078 — Jolt 物理双目标后端](docs/adr/0078-jolt-physics-dual-target-backend.md)、[0087 — 游戏可以不带的模块](docs/adr/0087-modules-a-game-can-leave-out.md)

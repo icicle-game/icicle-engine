@@ -124,8 +124,9 @@ public static class Patch
         }
 
         // A patch brings code and assets. What the engine consists of and the options of its Plugins stay as they were published.
-        if (baseManifest?.Plugins is { } published)
+        if (baseManifest is not null)
         {
+            var published = baseManifest.Plugins ?? new JsonObject();
             var listed = opened.Manifest.Plugins ?? new JsonObject();
             var changed = listed.Concat(published).Select(static table => table.Key).Distinct(StringComparer.Ordinal)
                 .Where(id => !JsonNode.DeepEquals(listed[id], published[id])).Order(StringComparer.Ordinal).ToArray();

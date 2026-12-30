@@ -570,25 +570,27 @@ public sealed class RenderUnitTests
             Switches = ["a", "b", "c", "d"],
         }));
 
-        // JSON Schema 2020-12 & v1 -> v2 migration for PBR.
+        // JSON Schema 2020-12, and only the version of now is read.
         var schema = MaterialCodec.JsonSchemaOf(BuiltInShadingModels.Pbr);
         Assert.Equal("https://json-schema.org/draft/2020-12/schema", schema["$schema"]?.GetValue<string>());
-        var migrated = MaterialCodec.Read(
+        var older = Assert.Throws<MaterialException>(() => MaterialCodec.Read(new JsonObject { ["shadingModel"] = "icicle.pbr@" + 1 }, BuiltInShadingModels.All));
+        Assert.Contains("icicle.pbr is at version 2, not 1", older.Message, StringComparison.Ordinal);
+        var material = MaterialCodec.Read(
             new JsonObject
             {
-                ["shadingModel"] = "icicle.pbr@1",
+                ["shadingModel"] = "icicle.pbr@2",
                 ["params"] = new JsonObject
                 {
                     ["baseColorFactor"] = new JsonArray { (JsonNode?)JsonValue.Create(0.2), (JsonNode?)JsonValue.Create(0.4), (JsonNode?)JsonValue.Create(0.6), (JsonNode?)JsonValue.Create(1.0) },
                 },
             },
             BuiltInShadingModels.All);
-        Assert.Equal("icicle.pbr", migrated.ShadingModel);
+        Assert.Equal("icicle.pbr", material.ShadingModel);
 
         // DrawBucket key format & positionOnly folding.
-        var prepassBucket = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.PrepassPass, BuiltInShadingModels.Pbr, migrated)!;
+        var prepassBucket = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.PrepassPass, BuiltInShadingModels.Pbr, material)!;
         Assert.Equal("icicle.prepass/icicle.positionOnly/opaque", prepassBucket.Key);
-        var maskMat = migrated with { RenderState = new RenderState { AlphaMode = AlphaMode.Mask, DoubleSided = true } };
+        var maskMat = material with { RenderState = new RenderState { AlphaMode = AlphaMode.Mask, DoubleSided = true } };
         var opaqueBucket = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.OpaquePass, BuiltInShadingModels.Pbr, maskMat)!;
         Assert.Equal("icicle.opaque/icicle.pbr/mask,doubleSided", opaqueBucket.Key);
 
@@ -598,7 +600,7 @@ public sealed class RenderUnitTests
         var whiteEntry = new TextureTableEntry(0, 0, SamplerKind.LinearRepeat, new UvRect(0, 0, 1, 1), (1, 1));
         using var texTable = new TextureTable(whiteEntry);
         var table = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, texTable);
-        var slot = table.Add(migrated);
+        var slot = table.Add(material);
         var packed = table.Pack();
         var row0 = packed.AsSpan(slot * 8, 4);
         Assert.True(row0[0] > 0u || packed.Length >= 8);
@@ -832,7 +834,7 @@ public sealed class RenderUnitTests
             "icicle.SortingLayers" = 1
             [resources]
             "icicle.SortingLayers" = {layers}
-            """), SceneLoadMode.Merge);
+            """), SceneLoadMode.Additive);
         Load("""[{ name = "ground", axis = [0, 1, 0] }]""");
         var layer = Assert.Single(app.World.GetObjectResource<IReadOnlyList<SortingLayer>>(SpriteComponents.SortingLayers)!);
         Assert.Equal("ground", layer.Name);
@@ -945,7 +947,7 @@ public sealed class RenderUnitTests
             },
             MorphTargets =
             [
-                new BakedMorphTarget { Name = "smile", Weight = 0.5f, Positions = [0.1f, 0.2f, 0.3f], Normals = [0f, 1f, 0f] },
+                new BakedMorphTarget { Name = "smile", Weight = 0.5f },
             ],
             MorphDeltas = new BakedMorphDeltas
             {
@@ -977,7 +979,7 @@ public sealed class RenderUnitTests
         Assert.Equal(full.Skin.SkeletonIndices, decoded.Skin.SkeletonIndices);
         Assert.Equal(full.Skin.InverseBindMatrices, decoded.Skin.InverseBindMatrices);
         Assert.Equal("smile", decoded.MorphTargets![0].Name);
-        Assert.Equal(full.MorphTargets[0].Positions, decoded.MorphTargets[0].Positions);
+        Assert.Equal(0.5f, decoded.MorphTargets[0].Weight);
         Assert.Equal(full.MorphDeltas.Targets, decoded.MorphDeltas!.Targets);
         Assert.Equal(full.MorphDeltas.Positions, decoded.MorphDeltas.Positions);
 

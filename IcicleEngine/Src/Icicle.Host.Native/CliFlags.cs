@@ -14,8 +14,7 @@ public sealed record FlagSpec(
     string Help,
     string? Value = null,
     bool IsBoolean = false,
-    bool Multiple = false,
-    string? AliasOf = null);
+    bool Multiple = false);
 
 /// <summary>Result of parsing command-line tokens against a list of <see cref="FlagSpec"/> declarations.</summary>
 public sealed record ParsedFlagBag(
@@ -61,10 +60,9 @@ public static partial class CliFlagParser
 
     public static string FormatUsage(IReadOnlyList<FlagSpec> flags)
     {
-        var visible = flags.Where(static f => f.AliasOf is null).ToArray();
-        if (visible.Length == 0) return string.Empty;
+        if (flags.Count == 0) return string.Empty;
 
-        var rows = visible.Select(static f => (
+        var rows = flags.Select(static f => (
             Label: $"--{f.Name}{(f.Value is null ? string.Empty : $" {f.Value}")}{(f.Multiple ? " ..." : string.Empty)}",
             f.Help)).ToArray();
         var width = rows.Max(static r => r.Label.Length) + 2;
@@ -115,7 +113,7 @@ public static partial class CliFlagParser
             if (!byName.TryGetValue(rawName, out var spec))
                 throw UsageError($"Unknown option '--{rawName}'.");
 
-            var key = spec.AliasOf ?? spec.Name;
+            var key = spec.Name;
             if (spec.IsBoolean)
             {
                 if (inline is not null)
@@ -318,7 +316,6 @@ public static class LaunchFlags
         new("mode", "Runs Simulation Systems in play only", "edit|play"),
         new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
         new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
-        new("configure", "Alias for --config", "<plugin>=<JSON object>", Multiple: true, AliasOf: "config"),
     ];
 
     /// <summary>Everything a command that starts an App takes; <see cref="ParseStart"/> reads them.</summary>

@@ -1681,7 +1681,24 @@ public sealed class BrowserHostTests
             if (ThrowTextTrap) throw new InvalidOperationException("ICICLE_WASM_TRAP:unreachable");
             return [11, 0, 600, 1, -2, 12, 1, 620, 0, 0];
         }
+        public int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination)
+        {
+            var glyphs = TextShape(inst, text, features, script, lang);
+            glyphs.AsSpan(0, Math.Min(glyphs.Length, destination.Length)).CopyTo(destination);
+            return glyphs.Length / 5;
+        }
+        public void TextUnloadFace(int face) { }
         public int TextGlyphFor(int inst, int codePoint) => codePoint == 0 ? 0 : 11;
+        public int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
+        {
+            for (var c = 0; c < codePoints.Length; c++)
+            {
+                if (!scripts.IsEmpty) scripts[c] = unchecked((uint)TextScriptFor((int)codePoints[c]));
+                for (var i = 0; i < instances.Length && !coverage.IsEmpty; i++)
+                    coverage[c * instances.Length + i] = (byte)(TextGlyphFor(instances[i], (int)codePoints[c]) != 0 ? 1 : 0);
+            }
+            return 0;
+        }
         public int TextScriptFor(int codePoint) => 0x4C61746E;
         public int[] TextMetrics(int inst) => [2048, 1984, -494, 0, 1118, 1490];
         public byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin)

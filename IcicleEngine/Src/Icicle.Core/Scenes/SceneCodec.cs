@@ -12,8 +12,6 @@ public enum SceneLoadMode
     Replace,
     /// <summary>They stay; loading fails when the Scene has an id that one of them has.</summary>
     Additive,
-    /// <summary>Alias for <see cref="Additive"/> (merges scene entities alongside existing ones).</summary>
-    Merge = Additive,
 }
 
 public sealed record SceneEntity(string Id, JsonObject Components);
@@ -199,7 +197,7 @@ public sealed record PreparedResourcePlan(
     Dictionary<string, object?>? Decoded,
     object? ObjectValue);
 
-/// <summary>Validated, migrated, and topologically ordered spawn plan shared by <see cref="SceneCodec.LoadScene"/> and World Streaming.</summary>
+/// <summary>Validated and topologically ordered spawn plan shared by <see cref="SceneCodec.LoadScene"/> and World Streaming.</summary>
 public sealed class PreparedScenePlan(
     IReadOnlyList<PreparedEntityPlan> entities,
     IReadOnlyList<int> topologicalOrder,
@@ -249,22 +247,7 @@ public static class SceneComponents
             ("scene", FieldSchema.U32),
             ("spawn", FieldSchema.U32),
             ("overrideHash", FieldSchema.U32)),
-        version: 3,
-        derived: true,
-        migrations: new Dictionary<int, Func<JsonNode?, JsonNode?>>
-        {
-            [1] = static old => new JsonObject
-            {
-                ["scene"] = (old as JsonObject)?["scene"]?.DeepClone() ?? 0,
-                ["spawn"] = 0,
-            },
-            [2] = static old => new JsonObject
-            {
-                ["scene"] = (old as JsonObject)?["scene"]?.DeepClone() ?? 0,
-                ["spawn"] = (old as JsonObject)?["spawn"]?.DeepClone() ?? 0,
-                ["overrideHash"] = 0,
-            },
-        });
+        derived: true);
 
     /// <summary>Asset Kind <c>icicle.scene</c> (<c>.scene</c>) supporting TOML and JSON payloads and dependency preloading.</summary>
     public static AssetKindDefinition SceneAssetKind { get; } = AssetKindDefinition.DefineSync(
@@ -880,19 +863,18 @@ public static class SceneCodec
                     throw new SceneError($"entities[{i}].id", $"repeats \"{id}\" from base Scene");
 
                 var rawComps = eo["components"] as JsonObject ?? new JsonObject();
-                var migComps = new JsonObject();
+                var ownComps = new JsonObject();
                 foreach (var (cid, rawVal) in rawComps)
                 {
-                    if (!varCompVersions.TryGetValue(cid, out var info))
+                    if (!varCompVersions.TryGetValue(cid, out var c))
                         throw new SceneError($"entities[{i}].components.{cid}", "is not in the components table");
-                    var (c, ver) = info;
-                    migComps[cid] = ValueCodec.Migrate(ver, c.Version, c.Migrations, rawVal);
+                    ownComps[cid] = rawVal?.DeepClone();
                     outComps[cid] = c.Version;
                 }
                 outEnts.Add((JsonNode?)new JsonObject
                 {
                     ["id"] = id,
-                    ["components"] = migComps,
+                    ["components"] = ownComps,
                 });
             }
 
@@ -912,24 +894,21 @@ public static class SceneCodec
             {
                 foreach (var (rid, rVal) in baseRes)
                 {
-                    if (!baseResVersions.TryGetValue(rid, out var info))
+                    if (!baseResVersions.TryGetValue(rid, out var r))
                         throw new SceneError($"resources.{rid}", "is not in the resourceVersions table");
-                    var (r, ver) = info;
-                    outRes[rid] = ValueCodec.Migrate(ver, r.Version, r.Migrations, rVal);
+                    outRes[rid] = rVal?.DeepClone();
                     outResVers[rid] = r.Version;
                 }
             }
 
             foreach (var (rid, rVal) in varRes)
             {
-                if (!varResVersions.TryGetValue(rid, out var info))
+                if (!varResVersions.TryGetValue(rid, out var r))
                     throw new SceneError($"resources.{rid}", "is not in the resourceVersions table");
-                var (r, ver) = info;
-                var migrated = ValueCodec.Migrate(ver, r.Version, r.Migrations, rVal);
                 if (!r.IsObject && outRes.TryGetPropertyValue(rid, out var existingRes) && existingRes is JsonObject)
-                    outRes[rid] = SceneOverrides.MergePatchWithIndexedArrays(existingRes, migrated);
+                    outRes[rid] = SceneOverrides.MergePatchWithIndexedArrays(existingRes, rVal);
                 else
-                    outRes[rid] = migrated;
+                    outRes[rid] = rVal?.DeepClone();
                 outResVers[rid] = r.Version;
             }
 
@@ -951,7 +930,7 @@ public static class SceneCodec
 
     /// <summary>
     /// Phase 1 of Scene loading: resolves Scene Variants, validates schemas/versions/references/cycles,
-    /// migrates all components &amp; resources, and computes a parent-before-child topological spawn order without mutating <paramref name="world"/>.
+    /// and computes a parent-before-child topological spawn order without mutating <paramref name="world"/>.
     /// </summary>
     public static PreparedScenePlan PrepareScenePlan(
         World world,
@@ -1057,16 +1036,14 @@ public static class SceneCodec
             foreach (var (cid, rawVal) in own)
             {
                 var path = $"entities[{i}].components.{cid}";
-                if (!compVersions.TryGetValue(cid, out var info))
+                if (!compVersions.TryGetValue(cid, out var c))
                     throw new SceneError(path, "is not in the components table");
-                var (c, ver) = info;
-                var migrated = ValueCodec.Migrate(ver, c.Version, c.Migrations, rawVal);
                 if (c.IsSceneInstance || ValueCodec.RequiredBy(c).Any(static r => r.IsSceneInstance))
                     isInstanceEntity[i] = true;
 
                 if (c.IsObject)
                 {
-                    var objVal = ValueCodec.DecodeObject(c.Serializer!, migrated, path);
+                    var objVal = ValueCodec.DecodeObject(c.Serializer!, rawVal, path);
                     if (ReferenceEquals(c, SceneComponents.SceneOverrides) && objVal is SceneOverrideSet ov)
                     {
                         ov = SceneOverrides.Canonicalize(world, ov, path);
@@ -1079,7 +1056,7 @@ public static class SceneCodec
                 {
                     var decoded = ValueCodec.DecodeFields(
                         c.Schema,
-                        migrated,
+                        rawVal,
                         path,
                         ResolveEntityIndex,
                         (aNode, at, kind) =>
@@ -1126,19 +1103,17 @@ public static class SceneCodec
             foreach (var (rid, rawVal) in resObj)
             {
                 var path = $"resources.{rid}";
-                if (!resVersions.TryGetValue(rid, out var info))
+                if (!resVersions.TryGetValue(rid, out var r))
                     throw new SceneError(path, "is not in the resourceVersions table");
-                var (r, ver) = info;
-                var migrated = ValueCodec.Migrate(ver, r.Version, r.Migrations, rawVal);
                 if (r.IsObject)
                 {
-                    resPlans.Add(new PreparedResourcePlan(r, null, ValueCodec.DecodeObject(r.Serializer!, migrated, path)));
+                    resPlans.Add(new PreparedResourcePlan(r, null, ValueCodec.DecodeObject(r.Serializer!, rawVal, path)));
                 }
                 else
                 {
                     var decoded = ValueCodec.DecodeFields(
                         r.Schema,
-                        migrated,
+                        rawVal,
                         path,
                         ResolveEntityIndex,
                         (aNode, at, kind) =>
@@ -1196,9 +1171,9 @@ public static class SceneCodec
         LoadScene(world, scene.ToJson(), mode, under);
 
     /// <summary>
-    /// Validates and migrates the entire Scene before mutating <paramref name="world"/>.
+    /// Validates the entire Scene before mutating <paramref name="world"/>.
     /// <see cref="SceneLoadMode.Replace"/> despawns existing entities first; <see cref="SceneLoadMode.Additive"/>
-    /// (alias <see cref="SceneLoadMode.Merge"/>) merges and rejects colliding SceneIds.
+    /// keeps them and rejects colliding SceneIds.
     /// </summary>
     public static IReadOnlyList<Entity> LoadScene(
         World world,
@@ -1245,8 +1220,8 @@ public static class SceneCodec
             };
         }
 
-        var compVers = TableOf(saved.Select(c => (c.Id, new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = c.Version })));
-        var resVers = TableOf(cov.Resources.Select(r => (r.Id, new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = r.Version })));
+        var compVers = TableOf(saved.Select(c => (c.Id, new JsonObject { ["const"] = c.Version })));
+        var resVers = TableOf(cov.Resources.Select(r => (r.Id, new JsonObject { ["const"] = r.Version })));
         var baseCompVals = TableOf(saved.Select(c => (c.Id, ValueCodec.SceneValueSchema(c.Schema, c.IsObject, inline))));
         var overridesSchema = SceneOverrides.JsonSchema(compVers, baseCompVals);
         var compVals = TableOf(saved.Select(c => (

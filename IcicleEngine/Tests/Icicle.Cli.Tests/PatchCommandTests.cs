@@ -185,18 +185,19 @@ public sealed class PatchCommandTests : IDisposable
         var manifest = Path.Combine(projDir, "project.icicle");
         var bare = await File.ReadAllTextAsync(manifest);
         Task ListAsync(string tables) => File.WriteAllTextAsync(manifest, $"{bare}\n{tables}\n");
-        await ListAsync("[plugins.\"icicle.nav\"]\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000");
-        var published = await Publish.PublishProjectAsync(new PublishProjectOptions
+        Task<PublishProjectResult> PublishAsync(string name) => Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = projDir,
             Target = PublishTarget.Desktop,
             Profile = profile,
-            OutDir = Path.Combine(_tempRoot, $"rel-{profile}"),
+            OutDir = Path.Combine(_tempRoot, $"{name}-{profile}"),
             Name = "Demo",
             BuildTimestamp = 1_000L,
             NativeBuildDir = CreateFakeNativeDir(),
             RunProcess = runner,
         });
+        await ListAsync("[plugins.\"icicle.nav\"]\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000");
+        var published = await PublishAsync("rel");
         Task<BuildPatchResult> PatchAsync(string name) => Patch.BuildPatchAsync(new BuildPatchOptions
         {
             ProjectDir = projDir,
@@ -213,6 +214,12 @@ public sealed class PatchCommandTests : IDisposable
         // Neither the order of the tables nor that of what else the file says matters.
         await ListAsync("[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000\n[plugins.\"icicle.nav\"]");
         await PatchAsync("same");
+
+        await ListAsync("");
+        published = await PublishAsync("without-plugins");
+        await ListAsync("[plugins.\"icicle.nav\"]");
+        error = await Assert.ThrowsAsync<IcicleError>(() => PatchAsync("first-plugin"));
+        Assert.Equal("project.icicle has other [plugins] than the published Game: icicle.nav.", error.Message);
     }
 
     [Fact]

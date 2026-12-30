@@ -818,7 +818,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                     ctx,
                     "new-material",
                     AssetSuffixes.Material,
-                    new JsonObject { ["shadingModel"] = "icicle.pbr@1", ["params"] = new JsonObject() },
+                    new JsonObject { ["shadingModel"] = "icicle.pbr@2", ["params"] = new JsonObject() },
                     name,
                     folder);
                 return new JsonObject { ["path"] = path };

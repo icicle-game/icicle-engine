@@ -102,7 +102,7 @@ public sealed class MaterialException : Exception
     }
 }
 
-/// <summary>JSON Schema 2020-12 generator, validator, migrator, and reader/writer for <see cref="MaterialData"/>.</summary>
+/// <summary>JSON Schema 2020-12 generator, validator, and reader/writer for <see cref="MaterialData"/>.</summary>
 public static partial class MaterialCodec
 {
     private static readonly ConditionalWeakTable<ShadingModelDefinition, JsonObject> SchemaCache = new();
@@ -136,8 +136,6 @@ public static partial class MaterialCodec
             ? new JsonArray("opaque", "mask", "blend")
             : new JsonArray("opaque");
         var id = $"{model.Id}@{model.Version}";
-        var migrates = new JsonArray();
-        foreach (var v in model.Migrate.Keys.Order()) migrates.Add((JsonNode?)JsonValue.Create(v));
 
         return new JsonObject
         {
@@ -163,7 +161,6 @@ public static partial class MaterialCodec
             ["x-icicle"] = new JsonObject
             {
                 ["version"] = model.Version,
-                ["migratesFrom"] = migrates,
             },
         };
     }
@@ -184,7 +181,7 @@ public static partial class MaterialCodec
         }
     }
 
-    /// <summary>Validates material JSON against <paramref name="models"/>, runs version migrations, and fills defaults.</summary>
+    /// <summary>Validates material JSON against <paramref name="models"/> and fills defaults.</summary>
     public static MaterialData Read(JsonNode? json, IEnumerable<ShadingModelDefinition> models)
     {
         static MaterialException Reject(string path, string msg) => new([new MaterialIssue(path, msg)]);
@@ -201,22 +198,10 @@ public static partial class MaterialCodec
         var version = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
         var model = models.FirstOrDefault(m => m.Id == id)
             ?? throw Reject("shadingModel", $"no Shading Model \"{id}\" is registered");
-        if (version > model.Version)
+        if (version != model.Version)
             throw Reject("shadingModel", $"{id} is at version {model.Version}, not {version}");
 
-        JsonNode? paramsNode = obj.TryGetPropertyValue("params", out var rawParams) ? rawParams?.DeepClone() : null;
-        for (var v = version; v < model.Version; v++)
-        {
-            if (!model.Migrate.TryGetValue(v, out var migration))
-                throw Reject("shadingModel", $"{id} has no params migration from version {v}");
-            var inputObj = paramsNode as JsonObject ?? new JsonObject();
-            paramsNode = migration(inputObj);
-        }
-
         var current = (JsonObject)obj.DeepClone();
-        current["shadingModel"] = $"{id}@{model.Version}";
-        if (paramsNode is not null) current["params"] = paramsNode;
-
         var schema = CachedSchema(model);
         var issues = new List<MaterialIssue>();
         Validate(current, schema, "", issues);

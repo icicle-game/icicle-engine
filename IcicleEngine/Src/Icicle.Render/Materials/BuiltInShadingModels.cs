@@ -606,9 +606,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
 """,
         });
 
-    private static readonly IReadOnlyDictionary<int, MaterialParamsMigration> MigrateFrom1 =
-        new Dictionary<int, MaterialParamsMigration> { [1] = p => p };
-
     private static KeyValuePair<string, MaterialField> Kv(string k, MaterialField v) => new(k, v);
 
     private static MaterialField TexCoord(string title, bool evaluated = true) =>
@@ -683,7 +680,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
     {
         Id = "icicle.pbr",
         Version = 2,
-        Migrate = MigrateFrom1,
         Shader = new ShadingModelShader(IcicleLibrary, "icicle::pbr"),
         Schema =
         [
@@ -760,7 +756,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
     {
         Id = "icicle.unlit",
         Version = 2,
-        Migrate = MigrateFrom1,
         Shader = new ShadingModelShader(IcicleLibrary, "icicle::unlit"),
         Schema = [.. BaseColorFields(), .. UvTransformFields()],
         Functions = ["coverage", "decal"],
@@ -770,7 +765,6 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
     {
         Id = "icicle.toon",
         Version = 2,
-        Migrate = MigrateFrom1,
         Shader = new ShadingModelShader(IcicleLibrary, "icicle::toon"),
         Schema =
         [

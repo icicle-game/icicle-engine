@@ -27,24 +27,6 @@ public sealed class SaveStoreTests
     }
 
     [Fact]
-    public async Task LegacyMigrationCanRetryWithoutMutatingEitherAnExistingTargetOrTheSource()
-    {
-        var old = new MemoryStorage();
-        var fresh = new MemoryStorage();
-        await Store(old).SaveAsync("first", 12);
-        var player = Store(new PlayerStorage(fresh).Saves);
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await player.ImportAsync(old, "first", new CancellationToken(true)));
-        Assert.Null(await player.LoadAsync("first"));
-        Assert.True(await player.ImportAsync(old, "first"));
-        Assert.Equal(12, (await player.LoadAsync("first"))!.Data);
-        await player.SaveAsync("first", 25);
-        Assert.False(await player.ImportAsync(old, "first"));
-        Assert.Equal(25, (await player.LoadAsync("first"))!.Data);
-        Assert.Equal(12, (await Store(old).LoadAsync("first"))!.Data);
-    }
-
-    [Fact]
     public async Task ProjectsAndProfilesIsolateSavesSettingsAndRecoveryOnOneOrigin()
     {
         var shared = new MemoryStorage();

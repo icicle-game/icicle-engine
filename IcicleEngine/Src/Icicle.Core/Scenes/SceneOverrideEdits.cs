@@ -97,7 +97,7 @@ public static partial class SceneOverrides
             var left = Resolving(() =>
             {
                 var listed = (JsonObject)(paths.Find(relPath)?.Components.DeepClone() ?? new JsonObject());
-                remaining.Entities.GetValueOrDefault(relPath)?.Migrated(compById, remaining.Versions)
+                remaining.Entities.GetValueOrDefault(relPath)?
                     .ApplyTo(listed, compById, world, $"overrides.entities.{relPath}");
                 return listed;
             });

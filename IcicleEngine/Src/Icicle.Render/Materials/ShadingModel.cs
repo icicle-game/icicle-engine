@@ -12,9 +12,6 @@ public readonly record struct OutlineReach(float World, float Screen);
 /// <summary>Reference to the WESL module implementing a Shading Model.</summary>
 public readonly record struct ShadingModelShader(ShaderLibrary Library, string Module);
 
-/// <summary>Migrates material params JSON from version <c>v</c> to <c>v + 1</c>.</summary>
-public delegate JsonObject MaterialParamsMigration(JsonObject oldParams);
-
 /// <summary>
 /// A part of a Shading Model that costs nothing where it is not used: it is compiled, as <c>@if(&lt;model&gt;_&lt;name&gt;)</c>, only for materials
 /// that give one of <paramref name="UsedBy"/> another value than its default.
@@ -30,7 +27,6 @@ public sealed record ShadingModelOptions
 {
     public required string Id { get; init; }
     public int Version { get; init; } = 1;
-    public IReadOnlyDictionary<int, MaterialParamsMigration>? Migrate { get; init; }
     public required ShadingModelShader Shader { get; init; }
     public required IReadOnlyList<KeyValuePair<string, MaterialField>> Schema { get; init; }
     public IReadOnlyList<string>? Switches { get; init; }
@@ -57,7 +53,6 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
 
     public string Id { get; }
     public int Version { get; }
-    public IReadOnlyDictionary<int, MaterialParamsMigration> Migrate { get; }
     public ShadingModelShader Shader { get; }
     public IReadOnlyList<KeyValuePair<string, MaterialField>> Schema { get; }
     public IReadOnlyDictionary<string, MaterialField> SchemaByName { get; }
@@ -76,7 +71,6 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     {
         Id = options.Id;
         Version = options.Version;
-        Migrate = options.Migrate ?? new Dictionary<int, MaterialParamsMigration>();
         Shader = options.Shader;
         Schema = [.. options.Schema];
         var byName = new Dictionary<string, MaterialField>(Schema.Count, StringComparer.Ordinal);
@@ -201,11 +195,6 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         {
             if (!next.HasFunction(fn))
                 problems.Add($"it lacks shading function \"{fn}\"");
-        }
-        foreach (var from in old.Migrate.Keys)
-        {
-            if (!next.Migrate.ContainsKey(from))
-                problems.Add($"it lacks the params migration from version {from}");
         }
         return problems.Count > 0 ? string.Join("; ", problems) : null;
     }

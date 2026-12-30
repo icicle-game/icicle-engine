@@ -50,6 +50,8 @@ All coding tasks follow TDD.
 
 @docs/conventions.md
 
+@docs/no-older-versions.md
+
 ## Agent skills
 
 ### Issue tracker

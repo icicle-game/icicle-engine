@@ -1535,11 +1535,10 @@ Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, 
 - `bool IsState`
 - `bool ThreadSafe`
 - `IValueSerializer? Serializer`
-- `IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> Migrations`
 - `void Apply(IAppBuilder app)`
-- `static ResourceDefinition Define(string id, ComponentSchema schema, int version = 1, bool state = true, IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null)`
-- `static ResourceDefinition<T> Define<T>(string id, ComponentSchema schema, int version = 1, bool state = true, IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null)`: A Resource read as a `T`. Without `readRow` and `writeRow` its fields have to lie as the schema's do.
-- `static ResourceDefinition<T> DefineObject<T>(string id, int version = 1, bool state = true, IValueSerializer? serializer = null, IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null, bool threadSafe = false)`: A Resource that holds an object of the game, and nothing until someone inserts it.
+- `static ResourceDefinition Define(string id, ComponentSchema schema, int version = 1, bool state = true)`
+- `static ResourceDefinition<T> Define<T>(string id, ComponentSchema schema, int version = 1, bool state = true, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null)`: A Resource read as a `T`. Without `readRow` and `writeRow` its fields have to lie as the schema's do.
+- `static ResourceDefinition<T> DefineObject<T>(string id, int version = 1, bool state = true, IValueSerializer? serializer = null, bool threadSafe = false)`: A Resource that holds an object of the game, and nothing until someone inserts it.
 
 ## ResourceDefinition\<T>
 
@@ -1625,7 +1624,6 @@ Used in: LanternTrail, TidalStation.
 - `ValueTask<SaveSlot<T>> SaveAsync(string slot, T data, CancellationToken cancellationToken = default(CancellationToken))`: Writes the slot and keeps what was there for `SaveStore.RestorePreviousAsync`; throws a `SaveSlotException` rather than overwrite a slot that cannot be read, comes from a newer release, or changed during the save.
 - `ValueTask<SaveSlot<T>> ResetAsync(string slot, T data, CancellationToken cancellationToken = default(CancellationToken))`: Explicitly replace a slot, even if unreadable or created by a newer client.
 - `ValueTask<SaveSlot<T>?> LoadAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`: What is in the slot, or null when nothing is; throws a `SaveSlotException` when it cannot be read, comes from a newer release, or is older and there is no migration.
-- `ValueTask<bool> ImportAsync(HostStorage source, string slot, CancellationToken cancellationToken = default(CancellationToken))`: Copy a verified legacy slot only if the destination is still empty. The source remains intact.
 - `ValueTask<SaveSlot<T>?> RestorePreviousAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`: Restore the last readable version, if present. An upgrade still requires a compatible reader.
 - `ValueTask RemoveAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`
 - `ValueTask<IReadOnlyList<string>> ListSlotsAsync(CancellationToken cancellationToken = default(CancellationToken))`
@@ -1648,9 +1646,9 @@ Used in: Benchmark, FeatureGallery.
 - `SavedScene SaveScene(World world)`: Saves all covered Entities and state Resources into an `icicle.scene@1` document.
 - `int MaxVariantDepth = 32`: Maximum inheritance depth allowed for Scene Variant `base` chains.
 - `ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)`: Deterministically resolves a Scene or Scene Variant (`base` + `overrides` + extra `entities`/`resources`) with cycle detection and depth bounding. Returns `SceneResolveStatus.NotReady` when any ancestor `base` is still loading, or a nested Scene its `overrides` fold into is.
-- `PreparedScenePlan PrepareScenePlan(World world, JsonObject scene, SceneLoadMode mode = Additive, Entity? under = null)`: Phase 1 of Scene loading: resolves Scene Variants, validates schemas/versions/references/cycles, migrates all components & resources, and computes a parent-before-child topological spawn order without mutating `world`.
+- `PreparedScenePlan PrepareScenePlan(World world, JsonObject scene, SceneLoadMode mode = Additive, Entity? under = null)`: Phase 1 of Scene loading: resolves Scene Variants, validates schemas/versions/references/cycles, and computes a parent-before-child topological spawn order without mutating `world`.
 - `IReadOnlyList<Entity> LoadScene(World world, SceneDocument scene, SceneLoadMode mode = Additive, Entity? under = null)`
-- `IReadOnlyList<Entity> LoadScene(World world, JsonObject scene, SceneLoadMode mode = Additive, Entity? under = null)`: Validates and migrates the entire Scene before mutating `world`. `SceneLoadMode.Replace` despawns existing entities first; `SceneLoadMode.Additive` (alias `SceneLoadMode.Merge`) merges and rejects colliding SceneIds.
+- `IReadOnlyList<Entity> LoadScene(World world, JsonObject scene, SceneLoadMode mode = Additive, Entity? under = null)`: Validates the entire Scene before mutating `world`. `SceneLoadMode.Replace` despawns existing entities first; `SceneLoadMode.Additive` keeps them and rejects colliding SceneIds.
 - `JsonObject SceneJsonSchema(IRegistry registry)`: Produces the JSON Schema 2020-12 for `icicle.scene@1` under `registry`.
 - `string SceneText(SceneDocument scene, IRegistry registry)`: Formats a Scene as canonical TOML 1.0 text guided by the Registry's Scene schema.
 - `string SceneText(JsonObject scene, IRegistry registry)`
@@ -1677,7 +1675,6 @@ Used in: Benchmark, FeatureGallery.
 
 - `Replace`: They are all removed first.
 - `Additive`: They stay; loading fails when the Scene has an id that one of them has.
-- `Merge`: Alias for `SceneLoadMode.Additive` (merges scene entities alongside existing ones).
 
 ## SceneTransition
 
