@@ -236,7 +236,7 @@ public sealed class DndDockAndShellTests
         Task<CommandOutcome> AtAsync(params double[] at)
         {
             var args = new JsonObject { ["at"] = new JsonArray([.. at.Select(static v => (JsonNode)v)]) };
-            if (command == "entity.create") args["component"] = "icicle.PointLight";
+            if (command == "entity.create") args["kind"] = "point-light";
             if (command == "assets.place") args["path"] = "assets/hero.gltf";
             return rig.TryAsync(command, args);
         }

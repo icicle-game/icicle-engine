@@ -55,7 +55,7 @@ ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 
 ### 示例
 
-示例是做好的完整项目，用来展示引擎能做什么。用 `new <目录> --example <名字>` 复制一份就能改。[玩法与发布验证指南](docs/gameplay.md) 介绍了可玩示例、存档恢复、确定性输入录制与回放、新资产格式以及原生移动工程导出。每个示例都附带确定性验证脚本 `checks.run`。
+示例是做好的完整项目，用来展示引擎能做什么。用 `new <目录> --example <名字>` 复制一份就能改。每个示例讲什么，见[示例](docs/examples.md)。每个示例都附带确定性验证脚本 `checks.run`。
 
 ```bash
 # Tidal Station：第一人称海岸水电站，含烘焙 GI 与时间抗锯齿（按 T 启动 96 秒导览）
@@ -175,7 +175,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ## 文档导航
 
 - [GLOSSARY.md](GLOSSARY.md) — 引擎规范术语表
-- [docs/gameplay.md](docs/gameplay.md) — 可玩示例、运行约定与桌面 / Web / 移动端验证指南
+- [docs/README.zh-CN.md](docs/README.zh-CN.md) — 教程、指南、手册和概念。从[第一个游戏](docs/tutorial/star-catch.zh-CN.md)开始
 - [docs/conventions.md](docs/conventions.md) — 编码规范与架构边界
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) 与 [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — 极压基准测试基线与优化对比
 - 核心架构决策记录：[0076 — .NET 11 双目标迁移](docs/adr/0076-dotnet11-dual-target-migration.md)、[0077 — 现代化 .NET 11 架构演进](docs/adr/0077-idiomatic-dotnet11-modernization.md)、[0078 — Jolt 物理双目标后端](docs/adr/0078-jolt-physics-dual-target-backend.md)、[0087 — 游戏可以不带的模块](docs/adr/0087-modules-a-game-can-leave-out.md)

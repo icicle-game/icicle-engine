@@ -38,7 +38,11 @@ public sealed class EntityCommands
     private static readonly ImmutableArray<EntityKindSpec> AllKinds =
     [
         new("icicle.Camera", "camera", "camera", static () => new JsonObject { ["path"] = "icicle.forwardPlus" }),
+        // What draws the UI of a Game, over the picture of the other cameras.
+        new("icicle.Camera", "uiCamera", "ui-camera", static () => new JsonObject { ["path"] = UiRenderer.PathId, ["order"] = 100, ["clear"] = "none" },
+            ExtraComponents: static () => new JsonObject { ["icicle.Projection"] = new JsonObject { ["kind"] = "orthographic", ["near"] = -1.0, ["far"] = 1.0 } }),
         new("icicle.MeshRenderer", "mesh", "mesh", static () => new JsonObject()),
+        new("icicle.Sprite", "sprite", "sprite", static () => new JsonObject()),
         new("icicle.DirectionalLight", "directionalLight", "directional-light", static () => new JsonObject()),
         new("icicle.PointLight", "pointLight", "point-light", static () => new JsonObject()),
         new("icicle.SpotLight", "spotLight", "spot-light", static () => new JsonObject()),
@@ -70,8 +74,8 @@ public sealed class EntityCommands
         }),
     ];
 
-    private static readonly Dictionary<string, EntityKindSpec> KindByComponent =
-        AllKinds.ToDictionary(static k => k.Component, StringComparer.Ordinal);
+    private static readonly Dictionary<string, EntityKindSpec> KindByName =
+        AllKinds.ToDictionary(static k => k.Stem, StringComparer.Ordinal);
 
     private readonly EntityCommandOptions _options;
     private ImmutableArray<string> _copied = [];
@@ -109,10 +113,10 @@ public sealed class EntityCommands
 
     public IReadOnlyList<MenuEntry> CreateMenu((double X, double Y, double Z)? at = null)
     {
-        JsonObject MakeArgs(string? component = null)
+        JsonObject MakeArgs(string? kind = null)
         {
             var obj = new JsonObject();
-            if (component is not null) obj["component"] = component;
+            if (kind is not null) obj["kind"] = kind;
             if (at is { } p) obj["at"] = new JsonArray(p.X, p.Y, p.Z);
             return obj;
         }
@@ -128,8 +132,8 @@ public sealed class EntityCommands
             var spec = k;
             entries.Add(new MenuCommand(
                 Command: "entity.create",
-                Args: MakeArgs(spec.Component),
-                Key: spec.Component,
+                Args: MakeArgs(spec.Stem),
+                Key: spec.Stem,
                 Label: m => m.Get("hierarchy", spec.MessageKey),
                 Icon: Icons.ComponentIcon(spec.Component)));
         }
@@ -147,10 +151,10 @@ public sealed class EntityCommands
         var kindArgs = JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
             {
-                ["component"] = new JsonObject { ["enum"] = JsonUtil.StringArray(AllKinds.Select(static k => k.Component)) },
+                ["kind"] = new JsonObject { ["enum"] = JsonUtil.StringArray(AllKinds.Select(static k => k.Stem)) },
                 ["at"] = CommandArgs.PointSchema(),
             },
-            required: ["component"]);
+            required: ["kind"]);
 
         Func<MessageCatalog, string>? NeedsSelection(CommandContext ctx) =>
             ctx.Selection.Current.IsEmpty ? static m => m.Get(I18nKeys.CommandsRequiresSelection) : null;
@@ -189,9 +193,8 @@ public sealed class EntityCommands
             Run: (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
-                var comp = obj["component"]!.GetValue<string>();
-                var spec = KindByComponent[comp];
-                var comps = new JsonObject { [comp] = spec.InitialValue() };
+                var spec = KindByName[obj["kind"]!.GetValue<string>()];
+                var comps = new JsonObject { [spec.Component] = spec.InitialValue() };
                 if (spec.ExtraComponents is not null)
                 {
                     foreach (var (k, v) in spec.ExtraComponents())
@@ -206,8 +209,8 @@ public sealed class EntityCommands
             {
                 var items = AvailableKinds()
                     .Select(k => new QuickPickItem<JsonObject>(
-                        Id: k.Component,
-                        Value: new JsonObject { ["component"] = k.Component },
+                        Id: k.Stem,
+                        Value: new JsonObject { ["kind"] = k.Stem },
                         Label: m => m.Get("hierarchy", k.MessageKey),
                         Icon: Icons.ComponentIcon(k.Component)))
                     .ToList();

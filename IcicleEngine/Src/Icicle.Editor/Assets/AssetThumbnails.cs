@@ -7,18 +7,12 @@ using Icicle.UI;
 
 namespace Icicle.Editor.Assets;
 
-/// <summary>Thumbnail image backed by either a shared GPU texture or decoded RGBA pixels and a cache key.</summary>
-public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey, IGpuTexture? Texture = null)
+/// <summary>Thumbnail image backed by either a texture of the App <paramref name="Owner"/> or decoded RGBA pixels, and a cache key.</summary>
+public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey, IGpuTexture? Texture = null, string? Owner = null)
 {
-    public static ThumbnailImage FromTexture(IGpuTexture texture, string cacheKey)
-    {
-        ArgumentNullException.ThrowIfNull(texture);
-        ArgumentException.ThrowIfNullOrEmpty(cacheKey);
-        return new ThumbnailImage(new RgbaImage((int)texture.Width, (int)texture.Height, []), cacheKey, texture);
-    }
-
-    public UiImageSource ToImageSource() => Texture is not null
-        ? UiImageSource.FromTexture(Texture)
+    /// <summary>What a node shows. A texture is looked up again in every frame, because its App may have been rebuilt since the node was.</summary>
+    public UiImageSource ToImageSource() => Owner is not null
+        ? UiImageSource.FromWindowTexture(Owner, CacheKey)
         : UiImageSource.FromPixels(Pixels, CacheKey);
 }
 
@@ -92,7 +86,7 @@ public sealed class AssetThumbnails
         {
             if (_sharedTexture?.Invoke(reference) is { } shared)
             {
-                var wrapped = ThumbnailImage.FromTexture(shared, $"thumbnail:{reference}");
+                var wrapped = OfTexture(shared, reference);
                 _images[reference] = wrapped;
                 return wrapped;
             }
@@ -106,7 +100,7 @@ public sealed class AssetThumbnails
                 return image;
             if (current is not null)
             {
-                var refreshed = ThumbnailImage.FromTexture(current, $"thumbnail:{reference}");
+                var refreshed = OfTexture(current, reference);
                 _images[reference] = refreshed;
                 return refreshed;
             }
@@ -116,6 +110,9 @@ public sealed class AssetThumbnails
         }
         return image;
     }
+
+    private ThumbnailImage OfTexture(IGpuTexture texture, string reference) =>
+        new(new RgbaImage((int)texture.Width, (int)texture.Height, []), $"thumbnail:{reference}", texture, _app.Id);
 
     private void Enqueue(string reference)
     {
@@ -154,7 +151,7 @@ public sealed class AssetThumbnails
         for (var tries = 1; ; tries++)
         {
             if (_sharedTexture?.Invoke(reference) is { } shared)
-                return ThumbnailImage.FromTexture(shared, $"thumbnail:{reference}");
+                return OfTexture(shared, reference);
             try
             {
                 var req = new JsonObject
@@ -172,8 +169,7 @@ public sealed class AssetThumbnails
                 {
                     if (_sharedTexture(reference) is { } produced)
                     {
-                        var gen = answer is not null && JsonNodeHelpers.TryGetInt64(answer["generation"], out var g) ? g : 0L;
-                        return ThumbnailImage.FromTexture(produced, $"thumbnail:{reference}:{gen}");
+                        return OfTexture(produced, reference);
                     }
                     if (answer?["preview"] is not JsonObject)
                     {

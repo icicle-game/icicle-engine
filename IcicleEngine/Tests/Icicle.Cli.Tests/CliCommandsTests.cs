@@ -488,6 +488,13 @@ public sealed class CliCommandsTests : IDisposable
         Assert.True(File.Exists(Path.Combine(pile, "my-pile.csproj")));
         Assert.True(File.Exists(Path.Combine(pile, ".gitignore")));
         Assert.False(File.Exists(Path.Combine(pile, "PhysicsPile.csproj")));
+        // A code editor knows every module from the start, also those the Game does not use yet, and an agent is told where to look.
+        var modules = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(Path.Combine(pile, "my-pile.csproj")), @"Src/(Icicle\.[\w.]+)/\1\.csproj").Select(static m => m.Groups[1].Value).ToHashSet();
+        Assert.Contains("Icicle.Audio", modules);
+        Assert.All(modules, module => Assert.True(File.Exists(Path.Combine(Publish.FindRepoRoot(AppContext.BaseDirectory)!, "Src", module, $"{module}.csproj"))));
+        var agents = File.ReadAllText(Path.Combine(pile, "AGENTS.md"));
+        Assert.Contains("docs/README.md", agents, StringComparison.Ordinal);
+        Assert.Empty(await Docs.WrittenPages.UnknownCommandsAsync(agents));
         Assert.False(Directory.Exists(Path.Combine(pile, "Golden")));
 
         Assert.Equal(2, (await ExecAsync(["new", dir3d])).Code);

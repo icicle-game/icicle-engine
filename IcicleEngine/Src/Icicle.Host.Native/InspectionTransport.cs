@@ -224,10 +224,8 @@ public static class InspectionTransport
     /// on a <see cref="HeadlessAppThread"/>, which also runs the host's frames unless the options name a
     /// <see cref="NativeAppHostOptions.RequestFrame"/>.
     /// </summary>
-    /// <param name="beforeFrames">Runs once the Apps have started and before the App Thread runs its first frame.</param>
     public static async Task<InProcessServing> ServeInProcessAsync(
         NativeAppHostOptions options,
-        Func<NativeAppHost, Task>? beforeFrames = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -246,16 +244,6 @@ public static class InspectionTransport
             },
             cancellationToken).ConfigureAwait(false);
         serving = new InProcessServing(host, appThread, options.ReadOnly);
-        try
-        {
-            if (beforeFrames is not null)
-                await beforeFrames(host).ConfigureAwait(false);
-        }
-        catch
-        {
-            await serving.CloseAsync().ConfigureAwait(false);
-            throw;
-        }
         appThread.Start();
         return serving;
     }

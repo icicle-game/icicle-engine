@@ -917,6 +917,11 @@ public sealed class NativeAppHost : IAsyncDisposable
             }, ct).ConfigureAwait(false);
 
             var startPaused = request.Paused ?? false;
+            // While paused an App only draws again what it has, so an Edit App takes its first Step here. That Step has dt 0.
+            if (startPaused && app.Mode == AppMode.Edit)
+            {
+                lock (_tickGate) app.Step(0);
+            }
             var code = new LoadedCode(revision > 0 ? revision : null);
             Entry? entry = null;
             Action<double>? deferredFrame = null;

@@ -1,0 +1,108 @@
+# Systems
+
+The Systems of the engine in the order they run, with every Plugin on. Written by a test from the engine itself, do not edit.
+
+A System of a Game names them, or the Set in brackets, in `before:` and `after:`. Those without a mark also run in the Editor while nothing plays; *play* marks the others.
+
+## icicle.first
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.applyAssetLoads` | the World | the World |  |
+| `icicle.spawnSceneInstances` | the World | the World |  |
+| `icicle.views.stepStart` | the World | the World |  |
+| `icicle.input.drain` | `icicle.InputFrame` |  |  |
+| `icicle.console.input` [`icicle.input.consume_first`] | the World | the World |  |
+| `icicle.animation.endInvalidPreview` [`icicle.endPreview`] | the World | the World | `icicle.animation` |
+| `icicle.animation.ensureLayers` *play* | `icicle.AnimationController`, `icicle.Assets` |  | `icicle.animation` |
+| `icicle.vrm.springBone.spawn` *play* | `icicle.AnimationTarget`, `icicle.Assets`, `icicle.Hierarchy`, `icicle.vrm.Model`, `icicle.vrm.SpringChain`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringJoint` |  | `icicle.vrm.materials` |
+| `icicle.audio.syncClock` *play* | `icicle.AudioRuntime`, `icicle.GameClock` |  | `icicle.audio` |
+| `icicle.physics.collect` *play* | `added(icicle.CharacterController)`, `added(icicle.CharacterController2D)`, `added(icicle.Collider)`, `added(icicle.Collider2D)`, `added(icicle.ConvexHull)`, `added(icicle.PhysicsJoint)`, `added(icicle.RigidBody)`, `added(icicle.RigidBody2D)`, `icicle.physics.SyncState`, `removed(icicle.CharacterController)`, `removed(icicle.CharacterController2D)`, `removed(icicle.Collider)`, `removed(icicle.Collider2D)`, `removed(icicle.ConvexHull)`, `removed(icicle.PhysicsJoint)`, `removed(icicle.RigidBody)`, `removed(icicle.RigidBody2D)` |  | `icicle.physics.jolt` |
+| `icicle.ui.input` [`icicle.input.consume`] | the World | the World | `icicle.ui` |
+| `icicle.input.step` *play* | `icicle.InputActions`, `icicle.InputFrame`, `icicle.InputState` |  |  |
+
+## icicle.fixedUpdate
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.nav.step` *play* | `icicle.FixedTime`, `icicle.NavAgent`, `icicle.NavMesh` | `icicle.CharacterMove`, `icicle.NavAgentState`, `icicle.Transform` | `icicle.nav` |
+| `icicle.physics.volumes` [`icicle.physics.volume`] *play* | `icicle.CharacterController`, `icicle.CharacterController2D`, `icicle.Collider`, `icicle.Collider2D`, `icicle.ConsoleValues`, `icicle.Gravity`, `icicle.Hierarchy`, `icicle.PhysicsVolume`, `icicle.RigidBody`, `icicle.RigidBody2D`, `icicle.Transform`, `icicle.Volume`, `icicle.physics.SyncState` |  | `icicle.physics.jolt` |
+| `icicle.physics.blocking_volumes` [`icicle.physics`] *play* | `icicle.Volume` | `icicle.Collider`, `icicle.RigidBody` | `icicle.physics.jolt` |
+| `icicle.physics.prepare` [`icicle.physics`] *play* | `icicle.BlockingVolume`, `icicle.CharacterController`, `icicle.CharacterController2D`, `icicle.CharacterMove`, `icicle.CharacterMove2D`, `icicle.ChildOf`, `icicle.Collider`, `icicle.Collider2D`, `icicle.ConsoleValues`, `icicle.ConvexHull`, `icicle.ExternalForce`, `icicle.ExternalForce2D`, `icicle.FixedTime`, `icicle.Gravity`, `icicle.PhysicsJoint`, `icicle.RigidBody`, `icicle.RigidBody2D`, `icicle.Transform`, `icicle.Velocity`, `icicle.Velocity2D`, `icicle.Volume` | `icicle.ExternalImpulse`, `icicle.ExternalImpulse2D`, `icicle.PhysicsHandle`, `icicle.PhysicsQueries`, `icicle.PhysicsWorld`, `icicle.physics.SyncState` | `icicle.physics.jolt` |
+| `icicle.physics.step` [`icicle.physics`] *play* | `icicle.FixedTime`, `icicle.PhysicsSettings`, `icicle.physics.SyncState` | `icicle.PhysicsQueries`, `icicle.PhysicsWorld` | `icicle.physics.jolt` |
+| `icicle.physics.writeback` [`icicle.physics`] *play* | `icicle.CharacterController`, `icicle.CharacterController2D`, `icicle.RigidBody`, `icicle.RigidBody2D` | `icicle.CharacterMove`, `icicle.CharacterMove2D`, `icicle.CharacterState`, `icicle.CharacterState2D`, `icicle.CollisionEnded`, `icicle.CollisionStarted`, `icicle.PhysicsQueries`, `icicle.PhysicsWorld`, `icicle.SensorEntered`, `icicle.SensorExited`, `icicle.Transform`, `icicle.Velocity`, `icicle.Velocity2D`, `icicle.physics.SyncState` | `icicle.physics.jolt` |
+| `icicle.physics.record` [`icicle.physics`] *play* | `icicle.CharacterController`, `icicle.CharacterController2D`, `icicle.RigidBody`, `icicle.RigidBody2D`, `icicle.Transform` | `icicle.StepPoses`, `icicle.physics.SyncState` | `icicle.physics.jolt` |
+
+## icicle.update
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.particles.step` *play* | the World | the World | `icicle.particles` |
+| `icicle.logic.evaluate` *play* | `icicle.Assets`, `icicle.Logic` |  | `icicle.logic` |
+| `icicle.stateTree.step` *play* | the World | the World | `icicle.stateTree` |
+
+## icicle.postUpdate
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.animation.bind` [`icicle.animation`] *play* | `icicle.AnimationPlayer`, `icicle.ChildOf` | `icicle.AnimationTarget` | `icicle.animation` |
+| `icicle.animation.controller` [`icicle.animation`] *play* | `icicle.Assets`, `icicle.Time` | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer` | `icicle.animation` |
+| `icicle.animation.advance` [`icicle.animation`] *play* | `icicle.Assets`, `icicle.Time` | `icicle.AnimationEvent`, `icicle.AnimationFinished`, `icicle.AnimationLayers`, `icicle.AnimationPlayer` | `icicle.animation` |
+| `icicle.animation.apply.icicle.Transform` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.Transform` | `icicle.animation` |
+| `icicle.animation.apply.icicle.MorphWeights` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.MorphWeights` | `icicle.animation` |
+| `icicle.animation.apply.icicle.DirectionalLight` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.DirectionalLight` | `icicle.animation` |
+| `icicle.animation.apply.icicle.PointLight` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.PointLight` | `icicle.animation` |
+| `icicle.animation.apply.icicle.SpotLight` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.SpotLight` | `icicle.animation` |
+| `icicle.animation.apply.icicle.SkyEnvironment` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.SkyEnvironment` | `icicle.animation` |
+| `icicle.animation.apply.icicle.PostProcess` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.PostProcess` | `icicle.animation` |
+| `icicle.animation.apply.icicle.ReflectionProbe` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.ReflectionProbe` | `icicle.animation` |
+| `icicle.animation.apply.icicle.FogVolume` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.FogVolume` | `icicle.animation` |
+| `icicle.animation.apply.icicle.Decal` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.Decal` | `icicle.animation` |
+| `icicle.animation.apply.icicle.Sprite` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.Sprite` | `icicle.animation` |
+| `icicle.animation.apply.icicle.ToonLight` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.ToonLight` | `icicle.animation` |
+| `icicle.animation.apply.icicle.vrm.Expressions` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.vrm.Expressions` | `icicle.animation` |
+| `icicle.animation.apply.icicle.AudioSource` [`icicle.animation`] *play* | `icicle.AnimationController`, `icicle.AnimationLayers`, `icicle.AnimationPlayer`, `icicle.AnimationTarget`, `icicle.Assets` | `icicle.AudioSource` | `icicle.animation` |
+| `icicle.transform.propagate` [`icicle.transform`] | `icicle.ChildOf`, `icicle.Hierarchy`, `icicle.Transform` | `icicle.GlobalTransform` |  |
+| `icicle.physics.footIk` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.FootIk`, `icicle.GlobalTransform`, `icicle.PhysicsQueries` | `icicle.TwoBoneIk` | `icicle.footIk` |
+| `icicle.ik.twoBone` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.Hierarchy`, `icicle.TwoBoneIk` | `icicle.GlobalTransform`, `icicle.Transform` | `icicle.animation` |
+| `icicle.ik.fabrik` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.FabrikIk`, `icicle.Hierarchy` | `icicle.GlobalTransform`, `icicle.Transform` | `icicle.animation` |
+| `icicle.vrm.lookAt` [`icicle.pose`] *play* | `icicle.AnimationTarget`, `icicle.Assets`, `icicle.ChildOf`, `icicle.Hierarchy`, `icicle.vrm.LookAt`, `icicle.vrm.Model` | `icicle.GlobalTransform`, `icicle.Transform`, `icicle.vrm.Expressions` | `icicle.vrm.materials` |
+| `icicle.vrm.springBone.prepare` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.GlobalTransform`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringJoint` | `icicle.vrm.SpringChain`, `icicle.vrm.SpringColliderWorld` | `icicle.vrm.materials` |
+| `icicle.vrm.springBone` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.Hierarchy`, `icicle.Time`, `icicle.vrm.SpringChain`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringColliderWorld` | `icicle.GlobalTransform`, `icicle.Transform`, `icicle.vrm.SpringJoint` | `icicle.vrm.materials` |
+| `icicle.vrm.expressions` *play* | `icicle.AnimationTarget`, `icicle.Assets`, `icicle.Hierarchy`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.MorphWeights` | `icicle.vrm.materials` |
+| `icicle.vrm.materials` *play* | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
+| `icicle.vrm.materials.preview` | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.ExpressionPreview`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
+| `icicle.physics.interpolate` [`icicle.transform`] *play* | `icicle.FixedTime`, `icicle.Hierarchy`, `icicle.StepPoses`, `icicle.Transform` | `icicle.GlobalTransform` | `icicle.physics.jolt` |
+| `icicle.volume.update` [`icicle.volume`] *play* | `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.KillVolume`, `icicle.Time`, `icicle.Transform`, `icicle.TriggerVolume`, `icicle.Volume`, `icicle.VolumeOverlapState`, `icicle.VolumeTarget` | `icicle.VolumeEntered`, `icicle.VolumeExited`, `icicle.VolumeHazard`, `icicle.VolumeStayed` |  |
+| `icicle.streaming.update` | the World | the World |  |
+| `icicle.visibility.propagate` | `icicle.ChildOf`, `icicle.Visibility`, `removed(icicle.ChildOf)`, `removed(icicle.Visibility)` | `icicle.InheritedVisibility` |  |
+| `icicle.sort2d.keys` | `icicle.GlobalTransform`, `icicle.Sorting`, `icicle.SortingLayers` | `icicle.SortKey` |  |
+| `icicle.audio.step` [`icicle.audio`] *play* | `added(icicle.AudioSource)`, `icicle.AssetEvent`, `icicle.Assets`, `icicle.AudioListener`, `icicle.AudioMixer`, `icicle.AudioRuntime`, `icicle.AudioVolume`, `icicle.ConsoleValues`, `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.PlaySound`, `icicle.Time`, `icicle.Transform`, `icicle.Volume`, `removed(icicle.AudioSource)` | `icicle.AudioFinished`, `icicle.AudioSource` | `icicle.audio` |
+
+## icicle.last
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.storage.report` | `icicle.Storage` |  |  |
+
+## icicle.extract
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.render.targets` | the World | the World |  |
+| `icicle.views.extract` | the World | the World |  |
+| `icicle.residency.sync` | the World | the World |  |
+| `icicle.meshRenderer.extract` | the World | the World |  |
+| `icicle.deform.extract` | the World | the World |  |
+| `icicle.lighting.extract` | the World | the World |  |
+| `icicle.decals.extract` | the World | the World |  |
+| `icicle.gi.extract` | the World | the World |  |
+| `icicle.lightmap.extract` | the World | the World |  |
+| `icicle.sprite.extract` | the World | the World |  |
+| `icicle.particles.extract` | the World | the World | `icicle.particles` |
+
+## icicle.render
+
+| System | Reads | Writes | Switch |
+| --- | --- | --- | --- |
+| `icicle.render.frame` | the World | the World |  |

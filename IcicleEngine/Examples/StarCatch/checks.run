@@ -59,14 +59,14 @@ components."icicle.Transform" = { translation = [-6.0, -5.95, 0.0] }
 frame = 50
 call = "world.mutate_components"
 [steps.params]
-entity = "star-2"
+entity = "star-1"
 components."icicle.Transform" = { translation = [-6.0, -5.95, 0.0] }
 
 [[steps]]
 frame = 50
 call = "world.mutate_components"
 [steps.params]
-entity = "star-3"
+entity = "star-2"
 components."icicle.Transform" = { translation = [-6.0, -5.95, 0.0] }
 
 [[steps]]

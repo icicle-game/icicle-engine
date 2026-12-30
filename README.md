@@ -56,7 +56,7 @@ ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 
 ### Examples
 
-Examples are finished projects that show what the engine does. Copy one with `new <dir> --example <name>` and change it. The [gameplay guide](docs/gameplay.md) covers the playable ones, save recovery, deterministic recording/replay, new asset formats, and native mobile project exports. Every example ships with a deterministic `checks.run`.
+Examples are finished projects that show what the engine does. Copy one with `new <dir> --example <name>` and change it. [Examples](docs/examples.md) says what each of them shows. Every example ships with a deterministic `checks.run`.
 
 ```bash
 # Tidal Station: first-person coastal hydroelectric plant with baked GI & temporal AA (press T for the 96-second tour)
@@ -176,7 +176,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ## Documentation
 
 - [GLOSSARY.md](GLOSSARY.md) — Canonical engine terminology
-- [docs/gameplay.md](docs/gameplay.md) — Playable examples, gameplay contracts, and desktop/web/mobile verification
+- [docs/README.md](docs/README.md) — The tutorial, guides, reference and concepts. Start with [your first game](docs/tutorial/star-catch.md)
 - [docs/conventions.md](docs/conventions.md) — Coding conventions and architecture boundaries
 - [docs/benchmarks/baseline-2026-12-05.md](docs/benchmarks/baseline-2026-12-05.md) & [docs/benchmarks/optimization-2026-12-05.md](docs/benchmarks/optimization-2026-12-05.md) — Stress benchmark baselines & optimization comparisons
 - Architecture decisions: [0076 — .NET 11 Dual-Target Migration](docs/adr/0076-dotnet11-dual-target-migration.md), [0077 — Idiomatic .NET 11 Modernization](docs/adr/0077-idiomatic-dotnet11-modernization.md), [0078 — Jolt Physics Dual-Target Backend](docs/adr/0078-jolt-physics-dual-target-backend.md), [0087 — Modules a Game Can Leave Out](docs/adr/0087-modules-a-game-can-leave-out.md)

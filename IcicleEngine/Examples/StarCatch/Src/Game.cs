@@ -151,7 +151,7 @@ public static class Game
             ui.SetWindowUi("main", new UiNode
             {
                 Key = "hud",
-                Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = Edges.All(20), Color = new UiColor(0.1, 0.12, 0.2, 1) },
+                Style = new UiStyle { AlignItems = AlignItems.Center, FlexDirection = FlexDirection.Column, Padding = Edges.All(20), Color = new UiColor(0.1, 0.12, 0.2, 1) },
                 Children = [new UiNode { Key = "score", Text = new UiText(text, new TextStyle("ui", 26, 34, Weight: 600)) }],
             });
         });

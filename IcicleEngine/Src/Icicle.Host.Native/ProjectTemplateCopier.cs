@@ -118,6 +118,35 @@ public static class ProjectTemplateCopier
         "  }\n" +
         "}\n";
 
+    /// <summary>The modules a Game writes against.</summary>
+    private static readonly string[] GameModules =
+    [
+        "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Audio", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Text",
+        "Icicle.UI", "Icicle.Vrm",
+    ];
+
+    private static string AgentsContent(string name, string? documents) => $$"""
+        # {{name}}
+
+        A game made with Icicle Engine: C# on .NET 11, entities with components, systems that run in every step.
+
+        - `project.icicle`: the start scene and the optional plugins. A table such as `[plugins."icicle.audio"]` turns one on, and its keys are the options.
+        - `Src/Game.cs`: components, systems, and `CreatePlugin`, whose `register` list names all of them.
+        - `Assets/`: scenes, pictures, models and sounds. Files refer to each other by a 10-character id that stands in the file itself or in the `.import` or `.uid` file beside it. Move both together.
+
+        Check a change with:
+
+        ```bash
+        icicle run . --frames 60 --shot 60:look   # no window; prints errors and the world hash, and puts a picture into .icicle/out
+        icicle run . --script checks.run          # sends input and checks what happens, when the project has such a script
+        icicle ids . --check                      # finds missing and doubled ids
+        icicle schema .                           # every component, resource and message with its fields, as JSON
+        ```
+
+        `icicle mcp .` serves the same to an agent as tools: look at the running game, change it, take pictures. `icicle <command> --help` lists the flags.
+
+        """.ReplaceLineEndings("\n") + (documents is null ? "" : $"\nDocumentation: `{documents.Replace('\\', '/')}`\n");
+
     /// <summary>Lists sorted Project Template names under <paramref name="root"/>.</summary>
     public static IReadOnlyList<string> ListProjectTemplates(string root)
     {
@@ -220,8 +249,10 @@ public static class ProjectTemplateCopier
         if (hasCsproj)
         {
             var projectName = SanitizeProjectFileName(Path.GetFileName(dest));
-            var csprojContent = BuildStandaloneCsproj(source);
-            await WriteStandaloneFileAsync(dest, $"{projectName}.csproj", csprojContent, cancellationToken).ConfigureAwait(false);
+            var engineRoot = FindEngineRoot(source);
+            await WriteStandaloneFileAsync(dest, $"{projectName}.csproj", BuildStandaloneCsproj(engineRoot), cancellationToken).ConfigureAwait(false);
+            var documents = engineRoot is null ? null : Path.GetFullPath(Path.Combine(engineRoot, "..", "docs", "README.md"));
+            await WriteStandaloneFileAsync(dest, "AGENTS.md", AgentsContent(projectName, File.Exists(documents) ? documents : null), cancellationToken).ConfigureAwait(false);
         }
 
         return CopyProjectTemplateResult.Ok(dest);
@@ -242,14 +273,8 @@ public static class ProjectTemplateCopier
         return trimmed.Length > 0 ? trimmed : "Game";
     }
 
-    private static string BuildStandaloneCsproj(string sourceDir)
+    private static string BuildStandaloneCsproj(string? repoRoot)
     {
-        var sourceCsproj = Directory.EnumerateFiles(sourceDir, "*.csproj", SearchOption.TopDirectoryOnly)
-            .OrderBy(static p => p, StringComparer.Ordinal)
-            .FirstOrDefault();
-        var raw = sourceCsproj is not null ? File.ReadAllText(sourceCsproj, Encoding.UTF8) : string.Empty;
-        var repoRoot = FindEngineRoot(sourceDir);
-
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
@@ -266,25 +291,14 @@ public static class ProjectTemplateCopier
         sb.AppendLine("    <Compile Include=\"Src/**/*.cs\" />");
         sb.AppendLine("  </ItemGroup>");
 
-        if (repoRoot is not null && raw.Contains("<ProjectReference", StringComparison.Ordinal))
+        if (repoRoot is not null)
         {
-            var refs = new List<string>();
-            foreach (var line in raw.Split('\n'))
-            {
-                var trimmed = line.Trim();
-                if (!trimmed.StartsWith("<ProjectReference ", StringComparison.Ordinal))
-                    continue;
-                refs.Add(trimmed
-                    .Replace("Include=\"../../Src/", "Include=\"$(IcicleEngineRoot)Src/", StringComparison.Ordinal)
-                    .Replace("Include=\"..\\..\\Src\\", "Include=\"$(IcicleEngineRoot)Src/", StringComparison.Ordinal));
-            }
-            if (refs.Count > 0)
-            {
-                sb.AppendLine("  <ItemGroup Condition=\"Exists('$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj')\">");
-                foreach (var r in refs)
-                    sb.Append("    ").AppendLine(r);
-                sb.AppendLine("  </ItemGroup>");
-            }
+            // For the code editor alone: Icicle compiles a Game with every module, whatever stands here.
+            sb.AppendLine("  <ItemGroup Condition=\"Exists('$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj')\">");
+            foreach (var module in GameModules)
+                sb.AppendLine($"    <ProjectReference Include=\"$(IcicleEngineRoot)Src/{module}/{module}.csproj\" />");
+            sb.AppendLine("    <ProjectReference Include=\"$(IcicleEngineRoot)Src/Icicle.Generators/Icicle.Generators.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />");
+            sb.AppendLine("  </ItemGroup>");
         }
 
         sb.AppendLine("</Project>");

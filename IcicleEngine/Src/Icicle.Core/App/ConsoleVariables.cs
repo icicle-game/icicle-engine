@@ -23,13 +23,14 @@ public sealed class ConsoleVariable : IDefinedEntry
     /// <param name="read">What holds while nothing is set here; the default of <paramref name="field"/> without it.</param>
     /// <param name="write">Puts a value where <paramref name="read"/> finds it.</param>
     /// <param name="check">Throws for a value that the field takes but that cannot be had here.</param>
+    /// <param name="description">What it does; that of <paramref name="field"/> without it.</param>
     public ConsoleVariable(
-        string id, FieldSchema field, string description = "", Func<World, object>? read = null, Action<World, object>? write = null, Action<World, object>? check = null)
+        string id, FieldSchema field, string? description = null, Func<World, object>? read = null, Action<World, object>? write = null, Action<World, object>? check = null)
     {
         if (write is not null && read is null) throw new ArgumentException($"Console Variable \"{id}\" is written where nothing reads it.", nameof(read));
         Id = id;
         Field = field;
-        Description = description;
+        Description = description ?? field.Description ?? "";
         Default = field.Read(new uint[field.WordCount], 0);
         _read = read;
         _write = write;

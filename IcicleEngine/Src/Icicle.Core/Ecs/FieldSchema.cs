@@ -92,6 +92,7 @@ public sealed class FieldSchema
     public bool IsAsset => AssetKind is not null;
     public bool IsLazyAsset => LazyAssetKind is not null;
     public JsonObject JsonSchema => (JsonObject)_json.DeepClone();
+    public string? Description => (string?)_json["description"];
 
     public int ItemWordOffset(int index) =>
         _itemWordOffset is not null

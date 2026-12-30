@@ -6,7 +6,9 @@ namespace Icicle.Cli.Tests.Docs;
 public sealed class DocsTests
 {
     private static readonly string EngineRoot = Publish.FindRepoRoot(AppContext.BaseDirectory)!;
-    private static readonly string Reference = Path.Combine(EngineRoot, "..", "docs", "reference");
+    private static readonly string Repository = Path.GetFullPath(Path.Combine(EngineRoot, ".."));
+    private static readonly string Reference = Path.Combine(Repository, "docs", "reference");
+    private const string Update = "ICICLE_UPDATE_DOCS=1 dotnet test IcicleEngine/Tests/Icicle.Cli.Tests --filter Docs";
 
     private static readonly Lazy<IReadOnlyDictionary<string, SortedSet<string>>> Use = new(static () => EngineUse.Collect(EngineRoot));
 
@@ -33,6 +35,41 @@ public sealed class DocsTests
     public void TheApiPageOfAModuleIsUpToDate(string module) =>
         IsUpToDate(Path.Combine("api", $"{module}.md"), ApiReference.Page(EngineRoot, module, Use.Value));
 
+    [Theory]
+    [InlineData("components")]
+    [InlineData("resources-and-messages")]
+    [InlineData("systems")]
+    [InlineData("methods")]
+    [InlineData("console")]
+    [InlineData("settings")]
+    [InlineData("cli")]
+    public async Task AReferencePageIsUpToDate(string page) => IsUpToDate($"{page}.md", page switch
+    {
+        "components" => new EngineReference().Components(),
+        "resources-and-messages" => new EngineReference().ResourcesAndMessages(),
+        "systems" => new EngineReference().Systems(),
+        "methods" => new EngineReference().Methods(),
+        "console" => new EngineReference().Console(),
+        "settings" => EngineReference.Settings(),
+        _ => await EngineReference.CommandsAsync(),
+    });
+
+    public static TheoryData<string> Written => new(WrittenPages.Of(Repository));
+
+    [Theory]
+    [MemberData(nameof(Written))]
+    public async Task APageShowsCodeCommandsAndLinksThatExist(string page)
+    {
+        var path = Path.Combine(Repository, page);
+        var text = File.ReadAllText(path).ReplaceLineEndings("\n");
+        var expected = WrittenPages.WithCode(text, EngineRoot);
+        if (expected != text && Environment.GetEnvironmentVariable("ICICLE_UPDATE_DOCS") == "1") File.WriteAllText(path, text = expected);
+        Assert.True(expected == text, $"{page} shows code that is not what runs. Write it again with: {Update}");
+
+        string[] wrong = [.. WrittenPages.BrokenFragments(text), .. WrittenPages.BrokenLinks(Repository, page), .. await WrittenPages.UnknownCommandsAsync(text)];
+        Assert.True(wrong.Length == 0, $"{page}:\n{string.Join('\n', wrong)}");
+    }
+
     private static void IsUpToDate(string page, string expected)
     {
         var path = Path.Combine(Reference, page);
@@ -42,6 +79,6 @@ public sealed class DocsTests
             File.WriteAllText(path, expected);
         }
         var actual = File.Exists(path) ? File.ReadAllText(path).ReplaceLineEndings("\n") : "";
-        Assert.True(actual == expected, $"docs/reference/{page.Replace('\\', '/')} is out of date. Write it again with: ICICLE_UPDATE_DOCS=1 dotnet test IcicleEngine/Tests/Icicle.Cli.Tests --filter Docs");
+        Assert.True(actual == expected, $"docs/reference/{page.Replace('\\', '/')} is out of date. Write it again with: {Update}");
     }
 }

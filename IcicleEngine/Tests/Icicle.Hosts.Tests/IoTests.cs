@@ -1140,7 +1140,7 @@ public sealed class IoTests : IDisposable
         var okPhysics = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "physics", destPhysics);
         Assert.True(okPhysics.IsOk);
         Assert.Equal(
-            [".gitattributes", ".gitignore", ".vscode", "Assets", "Src", "out-physics.csproj", "project.icicle"],
+            [".gitattributes", ".gitignore", ".vscode", "AGENTS.md", "Assets", "Src", "out-physics.csproj", "project.icicle"],
             new DirectoryInfo(destPhysics).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.True(File.Exists(Path.Combine(destPhysics, "Assets", "Animations", "hero.animgraph")));
         var generatedCsproj = await File.ReadAllTextAsync(Path.Combine(destPhysics, "out-physics.csproj"));

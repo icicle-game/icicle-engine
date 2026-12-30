@@ -6,6 +6,7 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Icicle.Core.Tests" />
+    <InternalsVisibleTo Include="Icicle.Cli.Tests" />
     <InternalsVisibleTo Include="Icicle.Animation" />
     <InternalsVisibleTo Include="Icicle.Vrm" />
   </ItemGroup>

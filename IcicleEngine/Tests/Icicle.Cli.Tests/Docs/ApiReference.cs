@@ -13,7 +13,7 @@ namespace Icicle.Cli.Tests.Docs;
 internal static class ApiReference
 {
     public static readonly string[] Modules =
-        ["Icicle.Core", "Icicle.Render", "Icicle.UI", "Icicle.Physics", "Icicle.Animation", "Icicle.Audio", "Icicle.Particles", "Icicle.Vrm", "Icicle.Text"];
+        ["Icicle.Core", "Icicle.Render", "Icicle.UI", "Icicle.Physics", "Icicle.Animation", "Icicle.Audio", "Icicle.Particles", "Icicle.Text"];
 
     private static readonly SymbolDisplayFormat TypeName = SymbolDisplayFormat.MinimallyQualifiedFormat;
 

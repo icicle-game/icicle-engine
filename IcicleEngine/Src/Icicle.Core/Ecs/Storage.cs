@@ -62,6 +62,7 @@ public abstract class HostStorage : IResource<HostStorage>
         return true;
     }
 
+    /// <summary>The value kept under <paramref name="key"/>, or null. A Game reads what it needs in the <c>start</c> of its Plugin.</summary>
     public abstract ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default);
     public abstract ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default);
     public abstract ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default);

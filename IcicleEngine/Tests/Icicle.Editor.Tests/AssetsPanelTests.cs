@@ -558,7 +558,8 @@ public sealed class AssetsPanelTests
         var img = thumbs.Get("icicle.texture", "assets/tex.png");
         Assert.NotNull(img);
         Assert.Same(shared, img!.Texture);
-        Assert.Same(shared, img.ToImageSource().Texture);
+        // The picture names the App that has the texture, and does not hold on to a texture that a rebuild destroys.
+        Assert.Equal(new UiWindowTextureRef("main", "thumbnail:icicle.texture:assets/tex.png"), img.ToImageSource().WindowTexture);
         Assert.Empty(rig.Sent("render.thumbnail"));
     }
 

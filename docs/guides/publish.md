@@ -1,0 +1,67 @@
+# 发布
+
+```bash
+icicle publish Trail --target desktop --profile split   # 桌面：引擎和游戏代码分开，构建快，可以打补丁
+icicle publish Trail --target desktop --profile aot     # 桌面：单个原生程序，启动快
+icicle publish Trail --target web                       # 网页：静态文件，放到任何能传文件的服务器上
+icicle publish Trail --target web --wasm-threads        # 网页：游戏在后台线程运行，画面更顺
+icicle preview Trail/release/Trail-web                  # 在本机看网页版
+```
+
+都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。手机版见[移动工程](mobile.md)。
+
+发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--rid <rid>` | 目标系统，例如 `win-x64`。`aot` 只能在同一种系统上构建 |
+| `--name <name>` | 换一个程序名 |
+| `--dev-console` | 玩家可以打开[命令行](dev-console.md) |
+| `--include-fonts` | 带上全部内置字体 |
+| `--timestamp <int64>` | 指定构建时间，补丁按它比较新旧 |
+
+全部选项见 `icicle publish --help`。
+
+## 补丁
+
+`split` 和网页版的代码与素材在 `content/base-<时间>.icpak` 里。改了游戏以后，只发变了的部分：
+
+```bash
+icicle patch Trail --base Trail/release/Trail-linux-x64 --out Patches
+```
+
+把得到的 `patch-<时间>.icpak` 放进玩家的 `content/`，时间最新的生效。如果这期间改了 `project.icicle` 里的插件，补丁会被拒绝，需要重新发布。
+
+## 玩家的线程设置
+
+桌面和 Android 上，玩家可以调整 ECS 用几个线程。默认 `auto` 在宿主支持并行时使用 `max(1, 可用逻辑处理器数 - 2)` 个工作线程。线程数只控制 ECS 工作线程，系统之间的数据依赖仍决定哪些任务可以并行。
+
+每次启动从上到下选用第一个可用来源，整组选项一起生效，来源之间不合并。
+
+1. 桌面游戏的启动参数。运行 `./Trail --executor parallel --threads 4` 使用四个工作线程，`./Trail --executor single` 使用单线程。单次覆盖不会修改存档。`--threads` 取 1 到 256 的整数。桌面游戏与 `icicle desktop` 共用启动参数，`./Trail --help` 会列出全部参数。遇到未知参数、非法取值或 `--executor single` 加 `--threads` 时，游戏不会启动，而是在 stderr 输出原因和帮助，退出码为 2。
+2. `runtime.toml`。桌面放在游戏可执行文件旁，Android 放在应用的外部文件目录（通常为 `Android/data/<包名>/files/`）。删除文件即可恢复玩家设置。
+3. 游戏保存的玩家偏好。水电站的画面设置里可点击「ECS 线程」切换自动、单线程或 2、4、6、8 个工作线程。保存后完全退出游戏并重新启动。
+
+以下配置指定四个工作线程。可将 `executor` 改为 `"auto"`、`"single"` 或 `"parallel"`。`workers` 可省略或填 0 以使用默认数量。单线程模式请省略它或填 0。错误的配置会阻止启动，可修改或移除文件后重试。
+
+```toml
+[ecs]
+executor = "parallel"
+workers = 4
+```
+
+其他游戏也可从设置菜单直接保存偏好。把 `new EcsSettings(ExecutorMode.Parallel, 4)` 换成 `new EcsSettings()` 可清除偏好。浏览器和 iOS 上的发布版不读取这个偏好。游戏可读取每个 App 都有的 `LaunchPolicy` 资源：`EcsPreference` 表示这次启动是否采用偏好，只有桌面和 Android 上的发布版为 true，浏览器和 iOS 上的发布版以及 `icicle run`、`icicle desktop`、编辑器里的启动都为 false；`Executor`（`Single` 或 `Parallel`）和 `Workers` 是这个 App 实际使用的 Executor 与工作线程数。
+
+```csharp
+if (world.Resource<LaunchPolicy>().EcsPreference)
+    await new EcsSettings(ExecutorMode.Parallel, 4).SaveAsync(world.Resource<HostStorage>());
+```
+
+## 在真窗口里检查
+
+在独立的 960×540 X11 测试显示器，按生成结果的 `entry` 启动 Linux 程序，带上 `--software --width 960 --height 540 --title TestTrail`。另一终端执行下列对应检查。桌面脚本需要 Pillow、xwd 和 xdotool，浏览器脚本需要 Playwright 及 Chromium，浏览器检查按画面、Web Audio 状态、存储和 HTTP 206 确认。脚本把截图留在输出目录。
+
+```bash
+python3 IcicleEngine/Scripts/SmokeLanternDesktop.py --out DesktopShots
+ICICLE_HEADED=1 ICICLE_RESIZE_CYCLES=16 node IcicleEngine/Scripts/SmokeLanternTrail.cjs http://127.0.0.1:8080 WebShots
+```

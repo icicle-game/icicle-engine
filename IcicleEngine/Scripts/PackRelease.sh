@@ -70,6 +70,8 @@ fi
 # `icicle publish` can build games (split or Native AOT) from the unpacked bundle.
 git -C "$ROOT/.." archive --format=tar --prefix=IcicleEngine/ HEAD:IcicleEngine -- . ':(exclude)Tests' ':(exclude)Scripts' \
   | tar -x -C "$stage"
+# The documents beside them, as in the repository, so their links work.
+git -C "$ROOT/.." archive --format=tar HEAD README.md README.zh-CN.md GLOSSARY.md docs | tar -x -C "$stage"
 for f in Src/Icicle.Core/Icicle.Core.csproj Templates/Template3D/project.icicle Examples/NightWatch/project.icicle Native/Wasm/icicle-text.wasm; do
   [[ -f "$stage/IcicleEngine/$f" ]] || { echo "error: IcicleEngine/$f was not packed" >&2; exit 1; }
 done

@@ -107,20 +107,9 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                     SystemFiles = systemFiles,
                     UserThemesDir = UserConfigPaths.UserThemesDir(configDir),
                 },
-                StepMainAsync,
                 cancellationToken).ConfigureAwait(false);
             await CliApp.ServeHttpUntilClosedAsync(serving, http, io, cancellationToken).ConfigureAwait(false);
             return 0;
-
-            // The Editor's first frame shows a World that has stepped; main's own server takes the step under --read-only too.
-            async Task StepMainAsync(NativeAppHost host)
-            {
-                if (host.TryGetApp(PanelCatalog.EditedApp) is { } main)
-                {
-                    await new ProtocolClient(main.Inspection.CreateHandler())
-                        .CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
-                }
-            }
         }
 
         var win = launch.Window;

@@ -284,16 +284,18 @@ public sealed class HierarchyPanelTests
     }
 
     [Theory]
-    [InlineData("icicle.SubScene", "icicle.Volume")]
-    [InlineData("icicle.StreamingSource", null)]
-    [InlineData("icicle.ReflectionProbe", null)]
-    [InlineData("icicle.Camera", null)]
-    public async Task TheCreateMenuMakesAnEntityWithTheComponentsOfItsKind(string component, string? also)
+    [InlineData("sub-scene", "icicle.SubScene", "icicle.Volume")]
+    [InlineData("streaming-source", "icicle.StreamingSource", null)]
+    [InlineData("reflection-probe", "icicle.ReflectionProbe", null)]
+    [InlineData("camera", "icicle.Camera", null)]
+    [InlineData("sprite", "icicle.Sprite", null)]
+    [InlineData("ui-camera", "icicle.Camera", "icicle.Projection")]
+    public async Task TheCreateMenuMakesAnEntityWithTheComponentsOfItsKind(string kind, string component, string? also)
     {
         var (rig, _) = await ShowAsync();
         await using var __ = rig;
         await rig.RunAsync("entity.add-menu");
-        var entry = Assert.Single(Commands(rig.Menus.LastMenu!.Entries), c => c.Key == component);
+        var entry = Assert.Single(Commands(rig.Menus.LastMenu!.Entries), c => c.Key == kind);
 
         await rig.RunAsync(entry.Command, (JsonObject)entry.Args!);
 
@@ -301,7 +303,13 @@ public sealed class HierarchyPanelTests
         Assert.Equal([1.0, 2.0, 3.0], (await rig.ComponentAsync(made, "icicle.Transform"))!["translation"]!.AsArray().Select(static n => n!.GetValue<double>()));
         Assert.NotNull(await rig.ComponentAsync(made, component));
         if (also is not null) Assert.NotNull(await rig.ComponentAsync(made, also));
-        if (component != "icicle.ReflectionProbe") return;
+        if (kind == "ui-camera")
+        {
+            var camera = (await rig.ComponentAsync(made, component))!;
+            Assert.Equal(("icicle.ui", 100, "none"), ((string?)camera["path"], (int)camera["order"]!, (string?)camera["clear"]));
+            Assert.Equal("orthographic", (string?)(await rig.ComponentAsync(made, "icicle.Projection"))!["kind"]);
+        }
+        if (kind != "reflection-probe") return;
         var probe = (await rig.ComponentAsync(made, component))!;
         Assert.Equal([5.0, 5.0, 5.0], probe["halfExtents"]!.AsArray().Select(static n => n!.GetValue<double>()));
         Assert.Equal(1.0, probe["blendDistance"]!.GetValue<double>());

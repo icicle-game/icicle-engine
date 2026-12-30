@@ -51,7 +51,7 @@ size = [1.2, 1.2]
 translation = [-4.0, 5.0, 0.0]
 
 [[entities]]
-id = "star-2"
+id = "star-1"
 
 [entities.components."game.Spin"]
 speed = -1.2
@@ -67,7 +67,7 @@ size = [1.2, 1.2]
 translation = [3.0, 5.0, 0.0]
 
 [[entities]]
-id = "star-3"
+id = "star-2"
 
 [entities.components."game.Spin"]
 speed = 1.6

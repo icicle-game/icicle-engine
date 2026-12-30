@@ -14,7 +14,7 @@ public sealed class I18nTests
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
         ("shell", 43),
-        ("start", 49),
+        ("start", 51),
         ("panels", 12),
         ("profiler", 13),
         ("dock", 35),
@@ -26,7 +26,7 @@ public sealed class I18nTests
         ("categories", 18),
         ("themeDiagnostics", 15),
         ("console", 14),
-        ("hierarchy", 30),
+        ("hierarchy", 32),
         ("viewport", 124),
         ("fields", 13),
         ("fieldGallery", 21),

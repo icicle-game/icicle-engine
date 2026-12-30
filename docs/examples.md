@@ -1,0 +1,95 @@
+# 示例
+
+示例是做好的完整项目，每个有一个主题。复制一份就能改：
+
+```bash
+icicle new Trail --example lantern-trail
+icicle desktop Trail                                # 在窗口里玩
+icicle editor Trail                                 # 在编辑器里打开
+icicle run Trail --script Trail/checks.run          # 跑它自带的检查，不开窗口
+```
+
+| 名字 | 主题 |
+| --- | --- |
+| `star-catch` | 接星星，2D。[入门教程](tutorial/star-catch.zh-CN.md)做的就是它 |
+| `lantern-trail` | [灯塔小径](#灯塔小径)：菜单、改键、存档、切关、录制与回放 |
+| `cliff-gate` | [山门](#山门)：可编辑的地形和逻辑图 |
+| `night-watch` | [守夜人](#守夜人)：由状态树控制的角色 |
+| `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
+| `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、烘焙光照、画面设置 |
+| `feature-gallery` | 八个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面 |
+| `benchmark` | 六种压力负载，各四档。`icicle bench --stress all` 运行的就是它 |
+| `crowd`、`physics-pile`、`orrery`、`swarm` | 成千上万的动画角色、刚体、层级实体和精灵 |
+
+模板不一样，它们是起点：只有一个简短的 `Src/Game.cs` 和必需的素材。用 `icicle new <目录> --template empty|3d|2d|first-person|third-person|platformer` 新建。
+
+## 灯塔小径
+
+[灯塔小径](../IcicleEngine/Examples/LanternTrail) 是一个独立的两关收集游戏。每关点亮三盏灯，再走到最右侧的灯塔。主菜单、暂停和改键属于示例。输入动作、游戏时钟、存档、切关和回放由引擎提供。触摸屏可以直接点按钮和相邻格。
+
+| 意图 | 键盘 | 手柄 |
+| --- | --- | --- |
+| 移动 | 方向键、WASD 或改键后的 IJKL | 十字键 |
+| 继续、确认、通关后回菜单 | Enter | A |
+| 新游戏 | N | X |
+| 暂停、返回、恢复 | Esc | Start 或 B |
+| 打开设置 | O | Back |
+| 设置中切换方向键以外的移动键 | Enter | A |
+| 设置中切换英语与简体中文 | T | 右肩键 |
+| 重试 | R | Y |
+| 暂停或加载失败后回主菜单 | M | 左肩键 |
+
+`trail.status` 可读取模式、关卡、坐标和灯数。示例的 [checks.run](../IcicleEngine/Examples/LanternTrail/checks.run) 通过 `input.send` 发送真实格式的按键并检查九处状态。将新建项目中的第二关改成无法到达终点的布局，第一关仍能留在内存中。修复资源后可以重试。具体破坏与恢复步骤由 [示例测试](../IcicleEngine/Tests/Icicle.Cli.Tests/ExamplesAndTemplatesTests.cs) 在临时项目中执行。
+
+在编辑器使用 Game 面板查看菜单与游玩画面。灯塔小径使用屏幕 UI，没有供独立三维视口显示的场景几何。Game 面板调整尺寸后，静态菜单在下一次绘制时也会按新尺寸重新布局。
+
+## 山门
+
+```bash
+icicle new Pass --example cliff-gate
+icicle run Pass --script Pass/checks.run --adapter software --out Shots \
+  --shot 3:Start --shot 11:Open --shot 15:Raised --shot 19:Undo --shot 23:Reload
+icicle editor Pass
+```
+
+[山门](../IcicleEngine/Examples/CliffGate)使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
+
+在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。逻辑图是可选插件（`[plugins."icicle.logic"]`），游戏写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/Logic/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
+
+`Assets/Ridge.terrain` 保存世界坐标的离散高度和植被种子。示例在文件基础上叠加几座程序化山丘。`TerrainStream` 在每次同步时更新观察点附近的 49 个块。细、粗网格共享边缘采样，法线使用块外一圈高度。对相邻版本或撤销，未触及这圈范围的块可以跳过逐点比对。跨多个版本会比较实际样本。同步成功前保留旧资源，瞬时持有量最多为常驻上限的两倍。调用者在 World 线程、查询遍历之外同步与释放，物理端按需要选择 `TerrainColliders`，只为近处细网格生成静态碰撞体。示例本身展示渲染和规则，碰撞验证由独立的 Jolt 测试执行。
+
+程序生成的地形、植被、瓦片和山门示例实体带有 `SceneComponents.Generated`。保存 Scene 时会跳过带此标记的整棵子树，World Hash 仍覆盖运行时状态。游戏加载时应根据原始资产再创建这类实体。
+
+## 守夜人
+
+```bash
+icicle new Watch --example night-watch
+icicle run Watch --script Watch/checks.run --adapter software
+icicle desktop Watch
+```
+
+[守夜人](../IcicleEngine/Examples/NightWatch)是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定，写法见[用状态树控制角色](guides/state-trees.md)。示例脚本让玩家走进守卫的视线，再触发警报，检查十处状态。
+
+## 晨雾回廊
+
+```bash
+icicle new Cloister --example dawn-cloister
+icicle run Cloister --script Cloister/checks.run --adapter software
+icicle desktop Cloister --adapter hardware
+```
+
+[晨雾回廊](../IcicleEngine/Examples/DawnCloister)用一座晨雾里的回廊展示画面效果。左右键或 `1` 到 `6` 换视点，空格关掉全部效果做对比。效果都写在 `Assets/Scenes/Cloister.scene` 里，在编辑器里选中对应的 Entity 就能改。代码只负责换视点、转动星盘和登记命令行的名字。
+
+| 视点 | 效果 | 在哪里设置 |
+| --- | --- | --- |
+| 1 拱廊 | 体积雾、页式太阳阴影、环境光遮蔽与间接光 | `environment` 的 `volumetricFog`、`fogScattering`、`aoEnabled`、`ssilEnabled`，`sun` 的 `virtualShadows` |
+| 2 湿地面 | 屏幕空间反射、贴花 | `environment` 的 `ssrEnabled`，`mosaic` 与 `puddle_1` 到 `puddle_6` 的 `icicle.Decal` |
+| 3 琥珀玻璃 | 折射、吸收、景深 | `AmberGlass.material` 的 `transmissionFactor`、`thicknessFactor`、`attenuationColor`，视点的 `focus` 与 `blur` |
+| 4 漆、青铜、天鹅绒 | 清漆层、各向异性、绒毛 | `Lacquer`、`BrushedBronze`、`Velvet` 三个 `.material` |
+| 5 星盘 | 运动模糊、圆形光源的软阴影 | `environment` 的 `motionBlurEnabled`，`heart` 的 `sourceRadius` |
+| 6 花园 | 高度雾、雾体积、远处清晰的阴影 | `environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance` |
+
+空格的做法可以照搬：`plain` 是一个罩住全场、优先级更高的 `icicle.Volume`，带一份没有效果的 `icicle.PostProcess`，把它的 `weight` 从 0 改成 1 就盖住场景的设置。灯放在发光的网格里面时，网格用 `alphaMode = "blend"` 的材质，它不投影，光才照得出来。
+
+全部效果同时打开，适合独立显卡。软件渲染只用来跑检查。
+

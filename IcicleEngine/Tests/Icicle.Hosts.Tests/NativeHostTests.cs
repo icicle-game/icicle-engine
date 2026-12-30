@@ -859,6 +859,19 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task APausedEditAppDrawsOnRequestFromItsStartAndAfterARebuild()
+    {
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = new PluginDefinition("game"), Mode = AppMode.Edit },
+            Paused = true,
+        });
+        Assert.True(host.TryGetApp("main")!.Redraw());
+        await host.RebuildAsync("main");
+        Assert.True(host.TryGetApp("main")!.Redraw());
+    }
+
+    [Fact]
     public void RoslynGameLoader_ExposesJsonWarningsOnSuccessfulCompilation()
     {
         var dir = MakeDir("json-warning");
