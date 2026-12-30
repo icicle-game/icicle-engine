@@ -268,6 +268,7 @@ public sealed class BenchAndStressTests : IDisposable
             ["run", project, "--scene", $"Assets/Scenes/{name}.scene", "--script", Path.Combine(project, $"Checks/{name}.run"), "--config", Small, "--out", _tempRoot, "--adapter", "software"]);
         Assert.True(code == 0, $"{name}.run failed (exit {code}):\nOUT: {said}\nERR: {err}");
         Assert.True(JsonNode.Parse(said)!["ok"]!.GetValue<bool>(), $"{name}.run ok=false: {said}");
+        Assert.Equal(0, JsonNode.Parse(said)!["logCounts"]!["error"]!.GetValue<int>());
     }
 
     [Theory]
@@ -312,6 +313,8 @@ public sealed class BenchAndStressTests : IDisposable
             ["run", destDir, "--script", scriptPath, "--adapter", "software", "--out", Path.Combine(_tempRoot, "out"), .. golden, .. flags]);
         Assert.True(runCode == 0, $"{script} failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
         Assert.True(JsonNode.Parse(runOut)!["ok"]!.GetValue<bool>(), $"{script} ok=false for {slug}: {runOut}");
+        // An Asset that does not load leaves a hole in the picture, and the script goes on.
+        Assert.True(JsonNode.Parse(runOut)!["logCounts"]!["error"]!.GetValue<int>() == 0, $"{script} of {slug} logged errors:\n{runErr}");
     }
 
     [Theory]

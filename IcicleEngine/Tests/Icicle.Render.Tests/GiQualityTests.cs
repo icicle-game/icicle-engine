@@ -1003,6 +1003,48 @@ import package::lib::{ddgi_toroidal_slot, ddgi_slot_to_grid};
         }
     }
 
+    /// <summary>A wall that stands where the inner grid ends has pixels on both sides of that end, as rounding has it.</summary>
+    [Fact]
+    public async Task TheReachOfNearbyThingsGrowsWithoutAStepWhereOneProbeGridEndsAndTheNextBegins()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var libraries = new ShaderLibraries();
+        libraries.Add(new ShaderLibrary("spacing", new Dictionary<string, string>
+        {
+            ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl,
+            ["./main.wesl"] = """
+import package::lib::{DdgiUniforms, ddgi_select_cascade, ddgi_cascade_edge_blend, ddgi_spacing_at};
+@group(0) @binding(0) var<storage, read> cfg: DdgiUniforms;
+@group(0) @binding(1) var<storage, read> along: array<f32>;
+@group(0) @binding(2) var<storage, read_write> results: array<vec2f>;
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let at = vec3f(along[id.x], 0.0, 0.0);
+  let cascade = ddgi_select_cascade(cfg, at);
+  results[id.x] = vec2f(f32(cascade), ddgi_spacing_at(cfg, cascade, ddgi_cascade_edge_blend(cfg, cascade, at)));
+}
+""",
+        }));
+        // Two grids of 8 by 6 by 8 probes around zero, one with a probe every meter, which ends at 3, and one with a probe every 3 meters.
+        var cfg = new byte[19 * 16];
+        MemoryMarshal.Cast<byte, uint>(cfg.AsSpan())[0] = 2;
+        new uint[] { 8, 6, 8 }.CopyTo(MemoryMarshal.Cast<byte, uint>(cfg.AsSpan())[4..]);
+        MemoryMarshal.Cast<byte, float>(cfg.AsSpan())[11] = 1f;
+        MemoryMarshal.Cast<byte, float>(cfg.AsSpan())[15] = 3f;
+        float[] along = [0f, 1f, 2.6f, 2.9f, MathF.BitDecrement(3f), 3f, MathF.BitIncrement(3f), 3.1f, 4f];
+
+        var code = libraries.Link("spacing::main", session.Tier, constants: new Dictionary<string, int> { ["ddgi_probes_group"] = 1, ["ddgi_probes_binding"] = 0 }).Code;
+        var bytes = await ComputeAsync(session, code, ((uint)along.Length, 1), along.Length * 8, cfg, MemoryMarshal.AsBytes(along.AsSpan()).ToArray());
+
+        var results = MemoryMarshal.Cast<byte, Vector2>(bytes.AsSpan()).ToArray();
+        Assert.Equal([0f, 0f, 0f, 0f, 0f, 0f, 1f, 1f, 1f], results.Select(static r => r.X));
+        var spacings = results.Select(static r => r.Y).ToArray();
+        Assert.Equal((1f, 1f, 3f, 3f), (spacings[0], spacings[1], spacings[^2], spacings[^1]));
+        Assert.InRange(spacings[2], 1.01f, spacings[3]);
+        Assert.InRange(spacings[3], spacings[2], 2.99f);
+        Assert.All(spacings[4..7], static s => Assert.Equal(3f, s, 1e-3f));
+    }
+
     [Fact]
     public async Task ALightFallsOffTheSameInTheShaderAndInTheBake()
     {

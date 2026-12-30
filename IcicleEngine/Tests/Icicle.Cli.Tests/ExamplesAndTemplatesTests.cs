@@ -276,6 +276,7 @@ public sealed class ExamplesAndTemplatesTests
                 "--out", Path.Combine(temp.FullName, "frames"), "--config", "icicle.render={\"width\":512,\"height\":320}", .. shots], io);
             Assert.True(result == 0, stdout + stderr.ToString());
             using var output = JsonDocument.Parse(stdout.ToString());
+            Assert.Equal(0, output.RootElement.GetProperty("logCounts").GetProperty("error").GetInt32());
             var expects = output.RootElement.GetProperty("expects");
             if (shots.Length != 0)
             {
@@ -316,6 +317,7 @@ public sealed class ExamplesAndTemplatesTests
             Assert.True(result == 0, stdout + stderr.ToString());
             using var output = JsonDocument.Parse(stdout.ToString());
             Assert.Equal(checks, output.RootElement.GetProperty("expects").GetArrayLength());
+            Assert.Equal(0, output.RootElement.GetProperty("logCounts").GetProperty("error").GetInt32());
         }
         finally { temp.Delete(recursive: true); }
     }

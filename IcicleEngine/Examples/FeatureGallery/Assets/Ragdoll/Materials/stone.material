@@ -1,5 +1,5 @@
 id = "rd4ma2b5c6"
-shadingModel = "icicle.pbr@1"
+shadingModel = "icicle.pbr@2"
 
 [params]
 baseColorFactor = [0.56, 0.42, 0.3, 1.0]

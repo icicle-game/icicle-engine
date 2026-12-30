@@ -292,9 +292,17 @@ public abstract class BrowserAudioContractTests : HostAudioContractTests, IDispo
         _node.Page("audio.startsAs('suspended', 44100)");
         Audio.LoadClip(1, Wav(), AudioFormat.Wav);
         Assert.Equal((AudioBackendState.Suspended, 44100), (Audio.State, Audio.SampleRate));
+        // A browser complains about a source that starts before the player has done anything on the page.
+        PlayWith(10, 1, 1f);
+        Settle();
+        PlayWith(11, 1, 2f);
+        PlayWith(12, 1, 3f);
+        Audio.StopVoice(12);
+        Assert.Empty(Playing());
 
         _node.Page("""fire(window, "keydown"); await audio.settle();""");
         Assert.Equal(AudioBackendState.Running, Audio.State);
+        Assert.Equal([1f, 2f], Playing().Select(static v => v.Rate).Order());
         _node.Page("""document.hidden = true; fire(document, "visibilitychange"); await audio.settle();""");
         Assert.Equal(AudioBackendState.Suspended, Audio.State);
     }

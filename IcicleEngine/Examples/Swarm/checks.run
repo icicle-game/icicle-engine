@@ -12,7 +12,7 @@ call = "perf.read"
 names = ["icicle.render.sprites"]
 
 [steps.expect.counters]
-"icicle.render.sprites" = 10003
+"icicle.render.sprites" = 10005
 
 [[steps]]
 frame = 1
@@ -58,5 +58,5 @@ call = "perf.read"
 names = ["icicle.render.sprites", "icicle.render.draws"]
 
 [steps.expect.counters]
-"icicle.render.sprites" = 2503
+"icicle.render.sprites" = 2505
 "icicle.render.draws" = { "$lte" = 8 }

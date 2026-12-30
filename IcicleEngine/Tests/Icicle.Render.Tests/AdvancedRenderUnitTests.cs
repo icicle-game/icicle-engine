@@ -718,7 +718,7 @@ public sealed class AdvancedRenderUnitTests
         var gi = DdgiBinding.GiModuleWesl;
         Assert.Equal(1, Regex.Count(pbr, @"\birradiance\s*\("));
         Assert.Equal(1, Regex.Count(gi, @"(?<!fn )\bprobe_irradiance\s*\("));
-        Assert.Equal(2, Regex.Count(gi, @"\bddgi_cage_irradiance\s*\(\s*ddgi\b"));
+        Assert.Equal(1, Regex.Count(gi, @"\bddgi_cage_irradiance\s*\(\s*ddgi\b"));
     }
 
     [Fact]

@@ -166,6 +166,11 @@ public sealed class EnginePluginsTests : IDisposable
         var engine = CliEnginePlugins.Default;
         var game = new PluginDefinition("game");
         Assert.All(engine.Optional, plugin => Assert.NotEmpty(engine.Contents(plugin, game)));
+        Assert.All(engine.Optional, plugin =>
+        {
+            var needs = engine.NeedsOf(plugin, game);
+            App.Assemble([.. engine.AlwaysOn, .. engine.Optional.Where(p => p == plugin || needs.Contains(p.Name)).Select(static p => PluginRef.From(p))]);
+        });
         Assert.Contains("icicle.Collider", engine.Contents(engine.Optional.Single(static p => p.Name == "icicle.physics.jolt"), game));
         Assert.Equal(["icicle.animation", "icicle.physics.jolt"], engine.NeedsOf(engine.Optional.Single(static p => p.Name == "icicle.footIk"), game).Order());
         Assert.Equal(["icicle.animation"], engine.NeedsOf(engine.Optional.Single(static p => p.Name == "icicle.vrm.materials"), game));

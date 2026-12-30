@@ -201,7 +201,10 @@ fn atlas_uv(tile: u32, clip: vec4f) -> vec2f {
 }
 
 fn local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, dir: vec3f, dist: f32) -> f32 {
-  let place = local_place(gl, kind, world_pos, normal, dir, dist);
+  return shadow_at(local_place(gl, kind, world_pos, normal, dir, dist));
+}
+
+fn shadow_at(place: LocalPlace) -> f32 {
   if (place.count == 0u) { return 1.0; }
   let rect = local_shadows.tiles[place.tile].atlas_rect;
   let half_texel = 0.5 * local_shadows.info.y;
@@ -219,7 +222,7 @@ fn soft_local_shadow(gl: GpuLight, kind: u32, world_pos: vec3f, normal: vec3f, d
   let place = local_place(gl, kind, world_pos, normal, dir, dist);
   if (place.count == 0u) { return 1.0; }
   let tile = local_shadows.tiles[place.tile];
-  if (tile.softness == 0.0) { return local_shadow(gl, kind, world_pos, normal, dir, dist); }
+  if (tile.softness == 0.0) { return shadow_at(place); }
   let size = 1.0 / local_shadows.info.y;
   let at = atlas_uv(place.tile, place.clip) * size;
   let z = place.clip.z / place.clip.w;

@@ -32,23 +32,20 @@ public static class DrawShaders
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
 """;
 
+    /// <summary>The light a surface sends on once <c>light_surface</c> has set up what arrives: as a neutral surface in the View Mode <c>lighting</c>, else as its Shading Model has it.</summary>
     public const string Shade = """
-fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
-  light_surface(
-    input,
-    v,
-    instances[input.instance].lightmap_texture,
-    instances[input.instance].lightmap_params,
-    instances[input.instance].lightmap_st,
-  );
-  var lit = model::indirect(s, v);
-  if (lightmap_has_direct()) { return lit; }
+fn shade(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32) -> vec3f {
+  var lit = vec3f(0.0);
+  if (mode != mode_lighting) { lit = model::indirect(s, v); }
+  if (mode == mode_unlit || lightmap_has_direct()) { return lit; }
+  let sun = sun_light(input);
+  if (mode == mode_lighting) { return neutral_lit(input, v, sun); }
   let light_count = icicle_draw::dynamic_light_count();
   var li = 0u;
   loop {
     var l: LightSample;
     if (li == 0u) {
-      l = sun_light(input);
+      l = sun;
     } else {
       l = icicle_draw::eval_dynamic_light(li - 1u, input.position, input.normal);
     }
@@ -355,11 +352,18 @@ import icicle_draw::{view, sun_shadow};
 import icicle_draw::lightmap::apply_instance_lightmap;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
 import icicle::gi::{set_hemisphere, set_gi_context, set_env};
+import icicle_draw::view_mode::{mode_unlit, mode_lighting};
 
-// Sets up the indirect light at the surface: sky, GI, Environment Map, then the instance's lightmap over them.
-fn light_surface(input: SurfaceInput, v: vec3f, lm_tex: u32, lm_params: u32, lm_st: vec4f) {
+// Sets up the indirect light at the surface: sky, GI, Environment Map, then the instance's lightmap over them. Without light it is
+// white from everywhere, and neutral light has neither map. A shader has one call of it, for all View Modes.
+fn light_surface(input: SurfaceInput, v: vec3f, mode: u32, lm_tex: u32, lm_params: u32, lm_st: vec4f) {
+  if (mode == mode_unlit) {
+    set_hemisphere(vec3f(1.0), vec3f(1.0));
+    return;
+  }
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
+  if (mode == mode_lighting) { return; }
   set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {
     apply_instance_lightmap(lm_tex, lm_params, lm_st, input);
@@ -385,28 +389,17 @@ fn sun_light(input: SurfaceInput) -> LightSample {
             consts.Append("const mode_").Append(MaterialSchema.SnakeCase(ViewModeExtensions.WireNames[i])).Append(" = ").Append(i).Append("u;\n");
 
         return """
-import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context};
+import icicle::shading::{SurfaceInput, LightSample};
 import icicle::pbr::{plain_surface, direct, indirect};
 import icicle_draw::{dynamic_light_count, eval_dynamic_light};
 
 """ + consts + """
 const wireframe_base = vec3f(0.05);
 
-fn neutral_lit(
-  input: SurfaceInput,
-  v: vec3f,
-  sky: vec3f,
-  ground: vec3f,
-  sun_dir: vec3f,
-  sun_col: vec3f,
-  shadow_factor: f32,
-) -> vec3f {
+// A neutral surface's lit color under the View's light, once `light_surface` has set that up.
+fn neutral_lit(input: SurfaceInput, v: vec3f, sun: LightSample) -> vec3f {
   let n = normalize(input.normal);
   let s = plain_surface(vec3f(0.6), n, 0.0, 0.8);
-  set_hemisphere(sky, ground);
-  set_gi_context(input.position, n, v);
-  let sun = LightSample(normalize(sun_dir), sun_col, shadow_factor, light_directional);
   var lit = indirect(s, v) + direct(s, sun, v);
   let count = dynamic_light_count();
   for (var li = 0u; li < count; li++) {
@@ -470,7 +463,7 @@ import icicle::shading::SurfaceInput;
 """;
 
     private const string OutlineEntryWesl = """
-import icicle_draw::{view, instances, vertex, outward, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, instances, vertex, outward, surface_input, Varyings};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, outline_world, outline_screen};
@@ -510,34 +503,24 @@ struct Outline {
   let s = model::surface(params::load(header(in.material).params), input);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
-  var color: vec3f;
-  if (mode == mode_unlit) {
-    color = model::outline_color(s, vec3f(1.0), v).rgb;
-  } else if (mode == mode_lighting) {
-    color = neutral_lit(
-      input,
-      v,
-      view.sky.rgb,
-      view.ground.rgb,
-      view.sun_direction.xyz,
-      view.sun_color.rgb,
-      sun_shadow(input.position, input.normal),
-    );
-  } else {
-    color = model::outline_color(s, shade(s, input, v), v).rgb;
+  var color = vec3f(1.0);
+  if (mode != mode_unlit) {
+    light_surface(input, v, mode, instances[in.slot].lightmap_texture, instances[in.slot].lightmap_params, instances[in.slot].lightmap_st);
+    color = shade(s, input, v, mode);
   }
+  if (mode != mode_lighting) { color = model::outline_color(s, color, v).rgb; }
   return Outline(vec4f(color, 1.0), in.slot + 1u);
 }
 """;
 
     private const string TransparentImportsWesl = """
-import icicle_draw::{view, instances, picked_vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::{view, instances, picked_vertex, surface_input, Varyings};
 import icicle_view::{in_fog, fog_volume_before};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, Transmission};
-import icicle::gi::{set_hemisphere, lightmap_has_direct};
+import icicle::gi::lightmap_has_direct;
 """;
 
     private const string TransparentBodyWesl = Shade + """
@@ -567,30 +550,12 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
   let s = model::surface(params::load(h.params), input);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
-  var rgb: vec3f;
-  var a: f32;
-  if (mode == mode_unlit) {
-    set_hemisphere(vec3f(1.0), vec3f(1.0));
-    let c = model::resolve(s, model::indirect(s, v), v);
-    a = saturate(c.a);
-    rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
-  } else if (mode == mode_lighting) {
-    let lit = neutral_lit(
-      input,
-      v,
-      view.sky.rgb,
-      view.ground.rgb,
-      view.sun_direction.xyz,
-      view.sun_color.rgb,
-      sun_shadow(input.position, input.normal),
-    );
-    a = saturate(model::resolve(s, vec3f(0.0), v).a);
-    rgb = lit * a;
-  } else {
-    let c = model::resolve(s, shade(s, input, v), v);
-    a = saturate(c.a);
-    rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
-  }
+  light_surface(input, v, mode, instances[in.slot].lightmap_texture, instances[in.slot].lightmap_params, instances[in.slot].lightmap_st);
+  let lit = shade(s, input, v, mode);
+  let c = model::resolve(s, lit, v);
+  let a = saturate(c.a);
+  var rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
+  if (mode == mode_lighting) { rgb = lit * a; }
   var hides = a;
   @if(icicle_see_through) var through = vec3f(0.0);
   @if(icicle_see_through) if (mode != mode_lighting) {

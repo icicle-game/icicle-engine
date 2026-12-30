@@ -834,10 +834,12 @@ fn sample_pages(entry: vec4u, size: vec2f, uv: vec2f, lod: f32) -> vec4f {
   }
   var corner = vec2f(vec2u(slot, slot >> 5u) & vec2u(31u)) * slot_size + border;
   if (level < paged) { corner -= page_size * floor(texel / page_size); } else { corner += tail_cell(level - paged); }
-  if ((entry.z & clamped) == 0u || beyond == 0.0) { return page_texel(entry.x, corner + texel, slot >> 14u, beyond); }
+  let apart = (entry.z & clamped) != 0u && beyond > 0.0;
+  let here = page_texel(entry.x, corner + texel, slot >> 14u, select(beyond, 0.0, apart));
+  if (!apart) { return here; }
   // Half a texel of the next level is a whole one of this.
   let next = level_texel(entry.z, size, uv, level, 1.0);
-  return mix(page_texel(entry.x, corner + texel, slot >> 14u, 0.0), page_texel(entry.x, corner + next, slot >> 14u, 1.0), beyond);
+  return mix(here, page_texel(entry.x, corner + next, slot >> 14u, 1.0), beyond);
 }
 
 fn page_texel(cache: u32, at: vec2f, layer: u32, level: f32) -> vec4f {

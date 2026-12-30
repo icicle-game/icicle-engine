@@ -650,6 +650,12 @@ fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) ->
   let d = ddgi_sd_round_box(world_pos - center, inner_ext, 0.0);
   return saturate(d / max(margin, 1e-4));
 }
+
+// How far apart the probes around a point are. It turns into that of the next grid toward the edge of this one: in a surface right on
+// the edge, rounding picks one grid or the other from pixel to pixel, and a step would show as a pattern.
+fn ddgi_spacing_at(cfg: DdgiUniforms, cascade: u32, edge_blend: f32) -> f32 {
+  return mix(cfg.cascade_origins[cascade].w, cfg.cascade_origins[min(cascade + 1u, cfg.info.x - 1u)].w, edge_blend);
+}
 """;
 
     public const string DdgiCageWesl = """
@@ -866,8 +872,6 @@ const ENV_RGBM_MAX = 32.0;
 var<private> gi_sky: vec3f;
 var<private> gi_ground: vec3f;
 var<private> gi_world_pos: vec3f;
-var<private> gi_normal: vec3f;
-var<private> gi_view: vec3f;
 var<private> gi_force_hemisphere: bool;
 var<private> gi_has_lightmap: bool;
 var<private> gi_lightmap_rgb: vec3f;
@@ -880,12 +884,9 @@ var<private> gi_env_rot_cos: f32;
 var<private> gi_env_rot_sin: f32;
 var<private> gi_probes_enabled: bool;
 
-var<private> gi_ready: bool;
 var<private> gi_cascade: u32;
-var<private> gi_cage: DdgiCage;
-var<private> gi_cage_outer: DdgiCage;
+var<private> gi_cages: array<DdgiCage, 2>;
 var<private> gi_blend: f32;
-var<private> gi_near_wanted: bool;
 var<private> gi_near: NearField;
 
 fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
@@ -901,7 +902,6 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_env_rot_cos = 1.0;
   gi_env_rot_sin = 0.0;
   gi_probes_enabled = false;
-  gi_ready = false;
 }
 
 fn set_env(handle: u32, max_mip: f32, intensity: f32, rot_cos: f32, rot_sin: f32) {
@@ -928,66 +928,55 @@ fn lightmap_has_direct() -> bool {
   return gi_has_lightmap && gi_lightmap_direct;
 }
 
+// Looks up the light around a surface, after `set_hemisphere`. Its code is long and drivers write it out again at every call, so a
+// shader has one call of it.
 fn set_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
   set_volume_gi_context(world_pos, normal, view_dir);
-  gi_near_wanted = !gi_force_hemisphere;
+  if (gi_force_hemisphere || gi_cascade >= ddgi.info.x) { return; }
+  gi_near = near_field(gi_sdf, gi_surface, ddgi_sampler, gi_sdf_cfg, world_pos, normal, 1.5 * ddgi_spacing_at(ddgi, gi_cascade, gi_blend));
 }
 
+// The same for a point in a volume, where nothing right next to it takes light away.
 fn set_volume_gi_context(world_pos: vec3f, normal: vec3f, view_dir: vec3f) {
   gi_world_pos = world_pos;
-  gi_normal = normal;
-  gi_view = view_dir;
   gi_force_hemisphere = (ddgi.info.x == 0u);
-  gi_has_lightmap = false;
-  gi_lightmap_hybrid = false;
-  gi_lightmap_direct = false;
-  gi_near_wanted = false;
-  gi_ready = false;
-}
-
-fn prepare_gi() {
-  gi_ready = true;
-  gi_cage_outer.weight_sum = 0.0;
   gi_near = NearField(0.0, vec3f(0.0));
-  gi_cascade = ddgi_select_cascade(ddgi, gi_world_pos);
-  gi_cage.weight_sum = 0.0;
+  gi_cages[0].weight_sum = 0.0;
+  gi_cages[1].weight_sum = 0.0;
   gi_blend = 1.0;
+  if (gi_force_hemisphere) { return; }
+  gi_cascade = ddgi_select_cascade(ddgi, world_pos);
   if (gi_cascade >= ddgi.info.x) { return; }
-  gi_cage = ddgi_cage(
-    ddgi, ddgi_distance, ddgi_sampler, gi_sdf_cfg, gi_sdf, ddgi_sampler,
-    gi_cascade, gi_world_pos, gi_normal, gi_view, false,
-  );
-  gi_blend = ddgi_cascade_edge_blend(ddgi, gi_cascade, gi_world_pos);
-  if ((gi_blend > 0.0 || gi_cage.weight_sum <= 1e-6) && gi_cascade + 1u < ddgi.info.x) {
-    gi_cage_outer = ddgi_cage(
+  gi_blend = ddgi_cascade_edge_blend(ddgi, gi_cascade, world_pos);
+  for (var i = 0u; i < 2u; i++) {
+    // The next cascade counts near the edge of this one, and where this one has no probe that sees the point.
+    if (i == 1u && ((gi_blend <= 0.0 && gi_cages[0].weight_sum > 1e-6) || gi_cascade + 1u >= ddgi.info.x)) { break; }
+    gi_cages[i] = ddgi_cage(
       ddgi, ddgi_distance, ddgi_sampler, gi_sdf_cfg, gi_sdf, ddgi_sampler,
-      gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
+      gi_cascade + i, world_pos, normal, view_dir, false,
     );
   }
-  if (!gi_near_wanted) { return; }
-  gi_near = near_field(gi_sdf, gi_surface, ddgi_sampler, gi_sdf_cfg, gi_world_pos, gi_normal, 1.5 * ddgi.cascade_origins[gi_cascade].w);
 }
 
 fn probe_irradiance(dir: vec3f) -> vec3f {
   let hemi = mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5));
-  var inner = hemi;
-  let inner_valid = gi_cage.weight_sum > 1e-6;
-  if (inner_valid) {
-    inner = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage, gi_cascade, dir) * ddgi.params.w;
-    if (gi_blend <= 0.0) { return inner; }
+  let inner_valid = gi_cages[0].weight_sum > 1e-6;
+  let blend = select(1.0, gi_blend, inner_valid);
+  var sum = vec3f(0.0);
+  for (var i = 0u; i < 2u; i++) {
+    let share = select(1.0 - blend, blend, i == 1u);
+    if (share <= 0.0) { continue; }
+    var light = hemi;
+    if (gi_cages[i].weight_sum > 1e-6) {
+      light = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cages[i], gi_cascade + i, dir) * ddgi.params.w;
+    }
+    sum += share * light;
   }
-  var outer = hemi;
-  if (gi_cage_outer.weight_sum > 1e-6) {
-    outer = ddgi.params.w
-      * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
-  }
-  if (!inner_valid) { return outer; }
-  return mix(inner, outer, gi_blend);
+  return sum;
 }
 
 fn indirect_radiance(dir: vec3f) -> vec3f {
   if (gi_force_hemisphere) { return mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5)); }
-  if (!gi_ready) { prepare_gi(); }
   return probe_irradiance(dir);
 }
 

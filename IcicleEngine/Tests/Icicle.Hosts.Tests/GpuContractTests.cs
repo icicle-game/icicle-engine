@@ -306,6 +306,33 @@ public sealed class GpuContractTests : IDisposable
         Assert.Empty(uncaptured);
     }
 
+    // A driver may take gigabytes for one large shader, and a browser ends the process its GPU work is in when that needs too much.
+    [Fact]
+    public void ABrowserCompilesAFewPipelinesAtATimeAndAFailedOneMakesRoom()
+    {
+        _node = new NodeBridge();
+        var outcome = _node.Page("""
+            const adapter = JSON.parse(await js.gpuRequestAdapter(false, ""));
+            const device = JSON.parse(await js.gpuAdapterRequestDevice(adapter.handle, "")).handle;
+            const module = js.gpuDeviceCreateShaderModule(device, "fn cs() {}", "");
+            let running = 0, most = 0, made = 0;
+            const compile = async () => {
+              most = Math.max(most, ++running);
+              await new Promise(setImmediate);
+              running--;
+              if (++made % 3 === 0) throw new Error("no good");
+              return {};
+            };
+            gpu.types.GPUDevice.prototype.createComputePipelineAsync = gpu.types.GPUDevice.prototype.createRenderPipelineAsync = compile;
+            const stage = { module, entryPoint: "cs" };
+            const all = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => i % 2
+              ? js.gpuDeviceCreateComputePipelineAsync(device, JSON.stringify({ compute: stage }))
+              : js.gpuDeviceCreateRenderPipelineAsync(device, JSON.stringify({ vertex: stage }))));
+            return `${most} at a time, ${all.filter((one) => one.status === "rejected").length} of ${all.length} failed`;
+            """);
+        Assert.Equal("3 at a time, 4 of 12 failed", (string?)outcome);
+    }
+
     [Fact]
     public async Task PipelinesMadeSideBySideEachGetTheirOwnError()
     {

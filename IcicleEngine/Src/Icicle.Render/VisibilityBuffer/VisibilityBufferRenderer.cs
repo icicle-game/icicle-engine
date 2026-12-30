@@ -145,12 +145,12 @@ fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
     private static readonly string ResolveEntry = $$"""
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
-import icicle_draw::{view, sun_shadow};
+import icicle_draw::view;
 import icicle_draw::triangle::{Triangle, triangle_at, surface_input_of};
 import icicle_draw::surface_light::{light_surface, sun_light};
-import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
+import icicle_draw::lightmap::{eval_instance_lightmap, lightmap_density_color};
 import icicle::shading::SurfaceInput;
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct, packed_surface};
+import icicle::gi::{irradiance, lightmap_has_direct, packed_surface};
 import icicle::frame::set_time;
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
@@ -171,17 +171,13 @@ var<workgroup> aabb_max: array<vec3f, 64>;
 var<workgroup> tile_lights: array<u32, 256>;
 var<workgroup> tile_light_count: atomic<u32>;
 
-fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32) -> vec3f {
-  light_surface(
-    input,
-    v,
-    instances[input.instance].lightmap_texture,
-    instances[input.instance].lightmap_params,
-    instances[input.instance].lightmap_st,
-  );
-  var lit = model::indirect(s, v);
-  if (lightmap_has_direct()) { return lit; }
-  lit += model::direct(s, sun_light(input), v);
+fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_count: u32) -> vec3f {
+  var lit = vec3f(0.0);
+  if (mode != mode_lighting) { lit = model::indirect(s, v); }
+  if (mode == mode_unlit || lightmap_has_direct()) { return lit; }
+  let sun = sun_light(input);
+  if (mode == mode_lighting) { return neutral_lit(input, v, sun); }
+  lit += model::direct(s, sun, v);
   for (var li = 0u; li < tile_count; li += 1u) {
     let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position, input.normal);
     if (any(l.color > vec3f(0.0))) {
@@ -268,32 +264,27 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   let v = normalize(view.camera.xyz - seen.world);
   let mode = view.mode.x;
   var rgb: vec3f;
-  if (mode == mode_unlit) {
-    set_hemisphere(vec3f(1.0), vec3f(1.0));
-    rgb = model::resolve(s, model::indirect(s, v), v).rgb;
-  } else if (mode == mode_lighting) {
-    rgb = neutral_lit(input, v, view.sky.rgb, view.ground.rgb, view.sun_direction.xyz, view.sun_color.rgb, sun_shadow(input.position, input.normal));
-  } else if (mode == mode_wireframe) {
+  if (mode == mode_wireframe) {
     let fw = max(abs(b.ddx) + abs(b.ddy), vec3f(1e-6));
     let d = l / fw;
     let a = 1.0 - saturate(min(d.x, min(d.y, d.z)) - 0.75 + 0.5);
     rgb = mix(wireframe_base, vec3f(0.8), a);
-  } else if (mode == mode_gi_irradiance) {
-    let n_unit = normalize(input.normal);
-    set_hemisphere(view.sky.rgb, view.ground.rgb);
-    set_gi_context(input.position, n_unit, v);
-    if (inst.lightmap_texture != 0u || (inst.lightmap_params & 1u) != 0u) {
-      apply_instance_lightmap(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
-    }
-    rgb = irradiance(n_unit);
   } else if (mode == mode_lightmap) {
     let lm = eval_instance_lightmap(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
     rgb = select(vec3f(0.03, 0.03, 0.05), lm.rgb, lm.a > 0.0);
   } else if (mode == mode_lightmap_density) {
     rgb = lightmap_density_color(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
   } else {
-    rgb = model::resolve(s, shade_tile(s, input, v, tile_count), v).rgb;
-    if (textureDimensions(scene_surface).x > 1u) { textureStore(scene_surface, px, packed_surface()); }
+    light_surface(input, v, mode, inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st);
+    if (mode == mode_gi_irradiance) {
+      rgb = irradiance(normalize(input.normal));
+    } else {
+      rgb = shade_tile(s, input, v, mode, tile_count);
+      if (mode != mode_lighting) { rgb = model::resolve(s, rgb, v).rgb; }
+      if (mode != mode_lighting && mode != mode_unlit && textureDimensions(scene_surface).x > 1u) {
+        textureStore(scene_surface, px, packed_surface());
+      }
+    }
     if (mode == mode_lit_wireframe) {
       let fw = max(abs(b.ddx) + abs(b.ddy), vec3f(1e-6));
       let d = l / fw;

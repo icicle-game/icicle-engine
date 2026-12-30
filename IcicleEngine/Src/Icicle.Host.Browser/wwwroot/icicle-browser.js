@@ -611,10 +611,27 @@ export function gpuDeviceCreateComputePipeline(deviceHandle, descJson) {
   }
 }
 
+// A driver may take gigabytes to compile one large shader, and a browser ends its GPU process when that needs too much.
+const PIPELINES_AT_ONCE = 3;
+let compiling = 0;
+const turns = [];
+
+async function compileInTurn(compile) {
+  if (compiling < PIPELINES_AT_ONCE) compiling++;
+  else await new Promise((turn) => turns.push(turn));
+  try {
+    return allocGpu(await compile());
+  } finally {
+    const next = turns.shift();
+    if (next) next();
+    else compiling--;
+  }
+}
+
 export async function gpuDeviceCreateComputePipelineAsync(deviceHandle, descJson) {
   try {
-    const p = await getGpu(deviceHandle).createComputePipelineAsync(resolveComputePipelineDescriptor(JSON.parse(descJson)));
-    return allocGpu(p);
+    const [device, desc] = [getGpu(deviceHandle), resolveComputePipelineDescriptor(JSON.parse(descJson))];
+    return await compileInTurn(() => device.createComputePipelineAsync(desc));
   } catch (err) {
     throw mapPipelineError(err);
   }
@@ -630,8 +647,8 @@ export function gpuDeviceCreateRenderPipeline(deviceHandle, descJson) {
 
 export async function gpuDeviceCreateRenderPipelineAsync(deviceHandle, descJson) {
   try {
-    const p = await getGpu(deviceHandle).createRenderPipelineAsync(resolveRenderPipelineDescriptor(JSON.parse(descJson)));
-    return allocGpu(p);
+    const [device, desc] = [getGpu(deviceHandle), resolveRenderPipelineDescriptor(JSON.parse(descJson))];
+    return await compileInTurn(() => device.createRenderPipelineAsync(desc));
   } catch (err) {
     throw mapPipelineError(err);
   }
@@ -2181,7 +2198,8 @@ function createAudioOutput(decoded, statusChanged) {
   let closed = false;
   const sounds = new Map(); // data -> { buffer }: undefined while it is being decoded, null when there is nothing to play
   const voices = new Map();
-  // voice id -> { sound, params, at, since }: started, but its data is still being decoded. It was `at` seconds in at `since`.
+  // voice id -> { sound, params, at, since }: started, but its data is still being decoded, or the page may not make sound yet.
+  // It was `at` seconds in at `since`.
   const waiting = new Map();
 
   function status() {
@@ -2197,7 +2215,10 @@ function createAudioOutput(decoded, statusChanged) {
       if (typeof Ctor !== "function") return undefined;
       try {
         ctx = new Ctor();
-        ctx.onstatechange = statusChanged;
+        ctx.onstatechange = () => {
+          startWaiting();
+          statusChanged();
+        };
         if (background) ctx.suspend().catch(() => {});
         masterGain = ctx.createGain();
         masterGain.gain.value = 1;
@@ -2263,6 +2284,20 @@ function createAudioOutput(decoded, statusChanged) {
     waiter.since = ctx.currentTime;
   }
 
+  // Before the player has done something on the page a browser starts no source, and says so in its console for each.
+  function startWaiting() {
+    if (ctx?.state !== "running") return;
+    for (const [voiceId, voice] of [...waiting]) {
+      const buffer = voice.sound.buffer;
+      if (buffer === undefined) continue;
+      waiting.delete(voiceId);
+      if (!buffer) continue;
+      advance(voice);
+      if (voice.params.loop) startVoice(voiceId, voice.params, buffer, voice.at % buffer.duration);
+      else if (voice.at < buffer.duration) startVoice(voiceId, voice.params, buffer, voice.at);
+    }
+  }
+
   let background = false;
   const stopWatching = globalThis.document?.defaultView && watchWindowFocus(document, (type) => {
     background = type === "background";
@@ -2286,14 +2321,7 @@ function createAudioOutput(decoded, statusChanged) {
         if (closed) return;
         sound.buffer = buffer ?? null;
         decoded(clipId, data, error);
-        for (const [voiceId, voice] of [...waiting]) {
-          if (voice.sound !== sound) continue;
-          waiting.delete(voiceId);
-          if (!buffer) continue;
-          advance(voice);
-          if (voice.params.loop) startVoice(voiceId, voice.params, buffer, voice.at % buffer.duration);
-          else if (voice.at < buffer.duration) startVoice(voiceId, voice.params, buffer, voice.at);
-        }
+        startWaiting();
       };
       const audio = ensureContext();
       if (audio) audio.decodeAudioData(bytes).then((buffer) => finish(buffer), (error) => finish(undefined, String(error)));
@@ -2305,9 +2333,9 @@ function createAudioOutput(decoded, statusChanged) {
     playVoice(voiceId, data, params) {
       stopVoice(voiceId);
       const sound = sounds.get(data);
-      if (!sound) return;
-      if (sound.buffer) startVoice(voiceId, params, sound.buffer, params.offset);
-      else if (sound.buffer === undefined) waiting.set(voiceId, { sound, params, at: params.offset, since: ctx.currentTime });
+      if (!sound || sound.buffer === null) return;
+      waiting.set(voiceId, { sound, params, at: params.offset, since: ctx.currentTime });
+      startWaiting();
     },
     updateVoice(voiceId, params) {
       const voice = voices.get(voiceId);

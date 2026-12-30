@@ -1,7 +1,12 @@
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Icicle.Gpu;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.Materials;
+using Icicle.Render.OpaqueGeometry;
+using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
+using Icicle.Render.VisibilityBuffer;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -1335,5 +1340,43 @@ public sealed class WeslLinkerGpuTests
         Assert.Contains("page_is_resident", linked.Code, StringComparison.Ordinal);
         Assert.Contains("no_page_base", linked.Code, StringComparison.Ordinal);
         Assert.Contains("instance_deformed", linked.Code, StringComparison.Ordinal);
+    }
+
+    // Drivers write a function out again wherever it is called, and take gigabytes and seconds for what that makes of a long one.
+    [Theory]
+    [InlineData("icicle_vis::resolve::icicle_pbr", "resolve")]
+    [InlineData("icicle_forward_plus::opaque::icicle_pbr", "fs_surface")]
+    [InlineData("icicle_draw::transparent::icicle_pbr", "fs")]
+    [InlineData("icicle_draw::outline::icicle_toon", "fs")]
+    public void AShaderLooksUpTheLightAroundASurfaceAndTheShadowOfTheSunAtOnePlace(string module, string entry)
+    {
+        var models = new[] { BuiltInShadingModels.Pbr, BuiltInShadingModels.Toon };
+        var libraries = new ShaderLibraries();
+        libraries.Add(BuiltInShadingModels.IcicleLibrary);
+        libraries.Add(GeometryPool.Library);
+        libraries.Add(ViewUniform.Library);
+        libraries.Add(InstancePool.Library);
+        libraries.Add(MaterialTable.Library);
+        libraries.Add(new ShaderLibrary("icicle_texture", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./lib.wesl"] = "fn sample(handle: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f { return vec4f(uv, ddx); }\nfn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f { return vec4f(uv, lod, 1.0); }\n",
+        }));
+        libraries.Add(Barycentrics.Library);
+        libraries.Add(VisibilityBufferRenderer.BuildLibrary(models));
+        libraries.Add(ForwardPlusRenderer.BuildLibrary(models));
+        libraries.Add(DrawShaders.BuildLibrary(models));
+        foreach (var model in models) libraries.Add(model.ParamsLibrary);
+
+        var code = libraries.Link(
+            module,
+            CapabilityTier.T1,
+            conditions: new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_pbr_clearcoat"] = true, [SunPages.Condition] = true },
+            constants: module.StartsWith("icicle_vis", StringComparison.Ordinal) ? VisibilityBufferRenderer.ResolveConstants : DrawShaders.DrawConstants).Code;
+
+        var starts = Regex.Matches(code, @"\bfn (\w+)\s*\(");
+        var bodies = starts.Select((start, i) => (start.Groups[1].Value, code[(start.Index + start.Length)..(i + 1 < starts.Count ? starts[i + 1].Index : code.Length)])).ToDictionary();
+        int Copies(string from, string of) =>
+            from == of ? 1 : Regex.Matches(bodies[from], @"\b(\w+)\s*\(").Sum(call => bodies.ContainsKey(call.Groups[1].Value) ? Copies(call.Groups[1].Value, of) : 0);
+        Assert.Equal((1, 1, 1), (Copies(entry, "ddgi_cage"), Copies(entry, "near_field"), Copies(entry, "soft_sun_shadow")));
     }
 }

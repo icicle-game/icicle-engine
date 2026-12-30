@@ -44,6 +44,40 @@ size = [28.8, 16.2]
 [entities.components."icicle.Transform"]
 
 [[entities]]
+id = "backdrop_left"
+
+[entities.components."icicle.ChildOf"]
+parent = "camera"
+
+[entities.components."icicle.Sorting"]
+order = -10
+
+[entities.components."icicle.Sprite"]
+flags = 1
+texture = "icicle.texture:pf6b7a8c9k"
+size = [28.8, 16.2]
+
+[entities.components."icicle.Transform"]
+translation = [-28.8, 0.0, 0.0]
+
+[[entities]]
+id = "backdrop_right"
+
+[entities.components."icicle.ChildOf"]
+parent = "camera"
+
+[entities.components."icicle.Sorting"]
+order = -10
+
+[entities.components."icicle.Sprite"]
+flags = 1
+texture = "icicle.texture:pf6b7a8c9k"
+size = [28.8, 16.2]
+
+[entities.components."icicle.Transform"]
+translation = [28.8, 0.0, 0.0]
+
+[[entities]]
 id = "level"
 
 [entities.components."game.Level"]

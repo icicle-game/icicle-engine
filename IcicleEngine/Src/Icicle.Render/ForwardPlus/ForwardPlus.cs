@@ -42,25 +42,6 @@ public sealed class ForwardPlusRenderer : IDisposable
         ],
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["tonemap"] = "pbrNeutral" });
 
-    private const string ViewModeWesl = """
-import icicle_draw::{view, sun_shadow};
-import icicle_draw::view_mode::neutral_lit as neutral_lit_by;
-import icicle::shading::SurfaceInput;
-
-/** A neutral surface's lit color under the View's light. */
-fn neutral_lit(input: SurfaceInput, v: vec3f) -> vec3f {
-  return neutral_lit_by(
-    input,
-    v,
-    view.sky.rgb,
-    view.ground.rgb,
-    view.sun_direction.xyz,
-    view.sun_color.rgb,
-    sun_shadow(input.position, input.normal),
-  );
-}
-""";
-
     private const string WireframeWesl = """
 import icicle_draw::{view, vertex};
 import icicle_draw::view_mode::mode_wireframe;
@@ -110,14 +91,13 @@ struct Prepass {
     private static readonly string OpaqueEntry = $$"""
 import icicle_draw::{view, instances, vertex, surface_input, Varyings};
 import icicle_draw::surface_light::{light_surface, sun_light};
-import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
+import icicle_draw::lightmap::{eval_instance_lightmap, lightmap_density_color};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct, packed_surface};
+import icicle::gi::{irradiance, lightmap_has_direct, packed_surface};
 import icicle_draw::view_mode::{
-  mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base,
+  mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
 };
-import icicle_forward_plus::view_mode::neutral_lit;
 {{DrawShaders.Shade}}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
@@ -129,23 +109,7 @@ fn shade_opaque(in: Varyings, front: bool) -> vec4f {
   let s = with_decals(model::surface(params::load(header(in.material).params), input), input, in.clip.xy, instances[in.slot].flags);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
-  if (mode == mode_unlit) {
-    set_hemisphere(vec3f(1.0), vec3f(1.0));
-    return vec4f(model::resolve(s, model::indirect(s, v), v).rgb, 1.0);
-  }
-  if (mode == mode_lighting) { return vec4f(neutral_lit(input, v), 1.0); }
   if (mode == mode_wireframe) { return vec4f(wireframe_base, 1.0); }
-  if (mode == mode_gi_irradiance) {
-    let n = normalize(input.normal);
-    set_hemisphere(view.sky.rgb, view.ground.rgb);
-    set_gi_context(input.position, n, v);
-    let lm_tex = instances[input.instance].lightmap_texture;
-    let lm_params = instances[input.instance].lightmap_params;
-    if (lm_tex != 0u || (lm_params & 1u) != 0u) {
-      apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
-    }
-    return vec4f(irradiance(n), 1.0);
-  }
   if (mode == mode_lightmap) {
     let lm = eval_instance_lightmap(
       instances[input.instance].lightmap_texture,
@@ -166,7 +130,11 @@ fn shade_opaque(in: Varyings, front: bool) -> vec4f {
       1.0,
     );
   }
-  return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
+  light_surface(input, v, mode, instances[in.slot].lightmap_texture, instances[in.slot].lightmap_params, instances[in.slot].lightmap_st);
+  if (mode == mode_gi_irradiance) { return vec4f(irradiance(normalize(input.normal)), 1.0); }
+  let lit = shade(s, input, v, mode);
+  if (mode == mode_lighting) { return vec4f(lit, 1.0); }
+  return vec4f(model::resolve(s, lit, v).rgb, 1.0);
 }
 
 @fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
@@ -195,7 +163,6 @@ struct Shaded {
     {
         var modules = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./view_mode.wesl"] = ViewModeWesl,
             ["./wireframe.wesl"] = WireframeWesl,
         };
         foreach (var model in models)
