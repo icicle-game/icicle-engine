@@ -179,6 +179,7 @@ public sealed class LayoutNode
     public bool Visible { get; init; } = true;
 
     internal Layout.InlineMeasureCache MeasureCache;
+    internal bool? HoldsWrap;
     internal LayoutRect? LastParentClip;
     internal ComputedLayout? LastComputed;
 }
@@ -304,6 +305,8 @@ public static class Layout
         public double Shrink;
         public AlignItems Align;
         public double MainSize;
+        /// <summary>The width that <see cref="CrossSize"/> was measured with.</summary>
+        public double Measured;
         public bool Frozen;
         public bool Stretch;
         public double CrossSize;
@@ -428,6 +431,18 @@ public static class Layout
             var lineBreak = 0.0;
             var lineCross = 0.0;
             var lineCount = 0;
+            var rowWidth = isRow && mode == SizingMode.Fit ? innerWidth : null;
+            var scrolls = style.Overflow == OverflowMode.Scroll && (style.ScrollAxis ?? ScrollAxis.Y) != ScrollAxis.Y;
+            var line = rowWidth.HasValue && rawChildren is { Count: > 0 } ? ArrayPool<FlexItem>.Shared.Rent(rawChildren.Count) : null;
+            var held = 0;
+            var most = 0;
+
+            double EndLine()
+            {
+                var cross = line is null ? lineCross : HeightOfLine(line.AsSpan(0, held), rowWidth!.Value, mainGap, innerHeight);
+                held = 0;
+                return cross;
+            }
 
             if (rawChildren is not null)
             {
@@ -442,21 +457,25 @@ public static class Layout
                     var (cw, ch) = MeasureIntrinsic(child, innerWidth, innerHeight, mode);
                     var outerMain = isRow ? cw + margin.Left + margin.Right : ch + margin.Top + margin.Bottom;
                     var outerCross = isRow ? ch + margin.Top + margin.Bottom : cw + margin.Left + margin.Right;
-                    var breakMain = double.IsFinite(lineLimit)
-                        ? HypotheticalWidth(child, cw, innerWidth) + margin.Left + margin.Right
-                        : outerMain;
+                    var item = isRow ? RowItem(child, margin, cw, ch, innerWidth, scrolls) : default;
+                    var breakMain = double.IsFinite(lineLimit) ? item.MainSize + margin.Left + margin.Right : outerMain;
 
+                    // Without a limit everything is in one line.
                     if (lineCount > 0 && lineBreak + mainGap + breakMain <= lineLimit + Epsilon)
                     {
                         lineMain += mainGap + outerMain;
                         lineBreak += mainGap + breakMain;
                         lineCross = Math.Max(lineCross, outerCross);
+                        if (line is not null) line[held++] = item;
+                        most = Math.Max(most, held);
                         continue;
                     }
                     if (lineCount > 0)
                     {
-                        crossSum += lineCross + crossGap;
+                        crossSum += EndLine() + crossGap;
                     }
+                    if (line is not null) line[held++] = item;
+                    most = Math.Max(most, held);
                     mainMax = Math.Max(mainMax, lineMain);
                     lineMain = outerMain;
                     lineBreak = breakMain;
@@ -466,7 +485,12 @@ public static class Layout
             }
 
             mainMax = Math.Max(mainMax, lineMain);
-            crossSum += lineCross;
+            crossSum += EndLine();
+            if (line is not null)
+            {
+                Array.Clear(line, 0, most);
+                ArrayPool<FlexItem>.Shared.Return(line);
+            }
             size = (
                 (isRow ? mainMax : crossSum) + pad.Left + pad.Right,
                 (isRow ? crossSum : mainMax) + pad.Top + pad.Bottom);
@@ -476,14 +500,63 @@ public static class Layout
         return size;
     }
 
-    private static double HypotheticalWidth(LayoutNode node, double content, double? reference)
+    /// <summary>A child of a row as it is before the row shares out its width.</summary>
+    private static FlexItem RowItem(LayoutNode child, Edges margin, double width, double height, double? reference, bool scrolls)
     {
-        var cs = node.Style ?? LayoutStyle.Empty;
+        var cs = child.Style ?? LayoutStyle.Empty;
         var set = cs.FlexBasis is { Kind: not DimensionKind.Auto } basisDim
-            ? WidthOf(node, basisDim, reference)
-            : WidthOf(node, cs.Width, reference);
-        var basis = set ?? ((cs.FlexGrow ?? 0.0) > 0.0 && cs.FlexBasis is null ? 0.0 : content);
-        return ClampSize(basis, WidthOf(node, cs.MinWidth, reference), WidthOf(node, cs.MaxWidth, reference));
+            ? WidthOf(child, basisDim, reference)
+            : WidthOf(child, cs.Width, reference);
+        var basis = set ?? ((cs.FlexGrow ?? 0.0) > 0.0 && cs.FlexBasis is null ? 0.0 : width);
+        var (min, max) = (WidthOf(child, cs.MinWidth, reference), WidthOf(child, cs.MaxWidth, reference));
+        return new FlexItem
+        {
+            Child = child,
+            Margin = margin,
+            Basis = basis,
+            MinMain = min,
+            MaxMain = max,
+            Grow = cs.FlexGrow ?? 0.0,
+            Shrink = scrolls ? 0.0 : cs.FlexShrink ?? 1.0,
+            MainSize = ClampSize(basis, min, max),
+            Measured = width,
+            CrossSize = height,
+        };
+    }
+
+    /// <summary>How high a line of a row is once its width is shared out: text that gets less than the whole takes more lines.</summary>
+    private static double HeightOfLine(Span<FlexItem> line, double width, double gap, double? availHeight)
+    {
+        ResolveLine(line, width, gap, isRow: true);
+        var highest = 0.0;
+        foreach (ref readonly var item in line)
+        {
+            // A row that wraps breaks by what its children ask for, which may be more than they hold.
+            var again = item.MainSize < item.Measured - Epsilon || (item.MainSize < width - Epsilon && HoldsWrap(item.Child));
+            var height = again ? HeightAt(item.Child, item.MainSize, availHeight) : item.CrossSize;
+            highest = Math.Max(highest, height + item.Margin.Top + item.Margin.Bottom);
+        }
+        return highest;
+    }
+
+    private static bool HoldsWrap(LayoutNode node)
+    {
+        if (node.HoldsWrap is { } known) return known;
+        var holds = node.Style?.FlexWrap == FlexWrap.Wrap;
+        for (var i = 0; !holds && i < (node.Children?.Count ?? 0); i++) holds = HoldsWrap(node.Children![i]);
+        node.HoldsWrap = holds;
+        return holds;
+    }
+
+    /// <summary>The height of a node whose width is settled, whatever its style asks for.</summary>
+    private static double HeightAt(LayoutNode node, double width, double? availHeight)
+    {
+        if (!node.Visible) return 0.0;
+        var style = node.Style ?? LayoutStyle.Empty;
+        var pad = style.Padding ?? Edges.Zero;
+        var set = HeightOf(node, style.Height, availHeight, width);
+        var height = set ?? ContentSize(node, InnerExtent(width, pad.Left, pad.Right), InnerExtent(availHeight, pad.Top, pad.Bottom), SizingMode.Fit, exact: true).Height;
+        return ClampSize(height, HeightOf(node, style.MinHeight, availHeight, width), HeightOf(node, style.MaxHeight, availHeight, width));
     }
 
     private static double? WidthOf(
@@ -1141,11 +1214,9 @@ public static class Layout
         {
             var crossMargins = isRow ? item.Margin.Top + item.Margin.Bottom : item.Margin.Left + item.Margin.Right;
             var room = Math.Max(0.0, containerCross - crossMargins);
-            var (iw, ih) = MeasureIntrinsic(
-                child,
-                isRow ? mainSize : room,
-                isRow ? room : mainSize);
-            item.CrossSize = ClampSize(isRow ? ih : iw, item.MinCross, item.MaxCross);
+            item.CrossSize = isRow
+                ? HeightAt(child, mainSize, room)
+                : ClampSize(MeasureIntrinsic(child, room, mainSize).Width, item.MinCross, item.MaxCross);
         }
     }
 }

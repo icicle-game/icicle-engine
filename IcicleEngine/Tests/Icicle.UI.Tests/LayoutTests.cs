@@ -41,6 +41,58 @@ public sealed class LayoutTests
     }
 
     [Fact]
+    public void ARowIsAsHighAsTextThatIsLeftOnlyAPartOfItsWidth()
+    {
+        static LayoutNode Row(double text) => new()
+        {
+            Style = new LayoutStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center },
+            Children =
+            [
+                new LayoutNode
+                {
+                    Style = new LayoutStyle { Width = DimensionValue.Percent(text), FlexShrink = 0, FlexDirection = FlexDirection.Row },
+                    Children =
+                    [
+                        new LayoutNode { Style = new LayoutStyle { FlexGrow = 1, MinWidth = 0 }, Measure = Words("aaa bbb ccc") },
+                        new LayoutNode { Style = new LayoutStyle { Width = 20, Height = 5, FlexShrink = 0 } },
+                    ],
+                },
+                new LayoutNode { Style = new LayoutStyle { FlexGrow = 1, Height = 10 } },
+            ],
+        };
+
+        // 100 and 80 for "aaa bbb ccc" (110), 40 for one word after another, and room for all of it.
+        var root = Layout.ComputeLayout(
+            new LayoutNode { Style = new LayoutStyle { Width = 200, FlexDirection = FlexDirection.Column, AlignItems = AlignItems.Stretch }, Children = [Row(50), Row(30), Row(70)] }, 200, 500);
+        Assert.Equal([20.0, 30.0, 10.0], root.Children.Select(static r => r.Height));
+        Assert.Equal([0.0, 20.0, 50.0], root.Children.Select(static r => r.Y));
+        // The part with the text is as high as its text, not as if it had a share of its share.
+        Assert.Equal([20.0, 30.0, 10.0], root.Children.Select(static r => r.Children[0].Height));
+    }
+
+    [Fact]
+    public void ARowIsAsHighAsBoxesThatWrapInAPartOfItsWidth()
+    {
+        // Two boxes that ask for 60 each and hold less, in the 100 beside a label.
+        LayoutNode Box() => new() { Style = new LayoutStyle { FlexGrow = 1, FlexBasis = 60, MinWidth = 0, Height = 20 }, Children = [new LayoutNode { Measure = Words("a") }] };
+        var row = new LayoutNode
+        {
+            Style = new LayoutStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center },
+            Children =
+            [
+                new LayoutNode { Style = new LayoutStyle { Width = 100, Height = 10, FlexShrink = 0 } },
+                new LayoutNode
+                {
+                    Style = new LayoutStyle { FlexGrow = 1, FlexBasis = 50, MinWidth = 0 },
+                    Children = [new LayoutNode { Style = new LayoutStyle { FlexGrow = 1, FlexBasis = 0, MinWidth = 0, FlexWrap = FlexWrap.Wrap }, Children = [Box(), Box()] }],
+                },
+            ],
+        };
+        var root = Layout.ComputeLayout(new LayoutNode { Style = new LayoutStyle { Width = 200, FlexDirection = FlexDirection.Column }, Children = [row] }, 200, 500);
+        Assert.Equal(40.0, root.Children[0].Height);
+    }
+
+    [Fact]
     public void RowLayoutDistributesFlexGrowGapPaddingAndMarginDeterministically()
     {
         var tree = new LayoutNode
