@@ -29,24 +29,6 @@ public enum RigidBodyKind : uint
     Kinematic = 2,
 }
 
-public static class RigidBodyKindExtensions
-{
-    public static string ToWireName(this RigidBodyKind kind) => kind switch
-    {
-        RigidBodyKind.Static => "static",
-        RigidBodyKind.Dynamic => "dynamic",
-        RigidBodyKind.Kinematic => "kinematic",
-        _ => "static",
-    };
-
-    public static RigidBodyKind Parse(string? name) => name switch
-    {
-        "dynamic" => RigidBodyKind.Dynamic,
-        "kinematic" => RigidBodyKind.Kinematic,
-        _ => RigidBodyKind.Static,
-    };
-}
-
 /// <summary>Bit flags stored on <c>icicle.RigidBody.flags</c> and <c>icicle.RigidBody2D.flags</c>.</summary>
 [Flags]
 public enum RigidBodyFlags : uint
@@ -252,7 +234,7 @@ public readonly record struct QueryShape2D(
     }
 }
 
-/// <summary>Full descriptor passed to <see cref="IPhysicsWorld.CreateBody"/>.</summary>
+/// <summary>Full descriptor passed to <see cref="PhysicsWorld.CreateBody"/>.</summary>
 public readonly record struct RigidBodyDesc(
     RigidBodyKind Kind,
     bool IsPlanar,
@@ -271,7 +253,7 @@ public readonly record struct RigidBodyDesc(
     public bool ContinuousCollisionDetection => (Flags & RigidBodyFlags.Ccd) != 0;
 }
 
-/// <summary>Post-step snapshot of a rigid body returned by <see cref="IPhysicsWorld.CopyActiveBodyStates"/>.</summary>
+/// <summary>Post-step snapshot of a rigid body returned by <see cref="PhysicsWorld.CopyActiveBodyStates"/>.</summary>
 public readonly record struct BodyStateSnapshot(
     Entity Entity,
     uint Handle,
@@ -317,28 +299,6 @@ public enum PhysicsJointKind : uint
     Slider = 4,
 }
 
-public static class PhysicsJointKindExtensions
-{
-    public static string ToWireName(this PhysicsJointKind kind) => kind switch
-    {
-        PhysicsJointKind.Fixed => "fixed",
-        PhysicsJointKind.Point => "point",
-        PhysicsJointKind.Distance => "distance",
-        PhysicsJointKind.Hinge => "hinge",
-        PhysicsJointKind.Slider => "slider",
-        _ => "fixed",
-    };
-
-    public static PhysicsJointKind Parse(string? name) => name switch
-    {
-        "point" => PhysicsJointKind.Point,
-        "distance" => PhysicsJointKind.Distance,
-        "hinge" => PhysicsJointKind.Hinge,
-        "slider" => PhysicsJointKind.Slider,
-        _ => PhysicsJointKind.Fixed,
-    };
-}
-
 /// <summary>Bit flags stored on <c>icicle.PhysicsJoint.flags</c>.</summary>
 [Flags]
 public enum PhysicsJointFlags : uint
@@ -350,7 +310,7 @@ public enum PhysicsJointFlags : uint
     FixedToWorld = 2,
 }
 
-/// <summary>Descriptor passed to <see cref="IPhysicsWorld.UpsertJoint"/>.</summary>
+/// <summary>Descriptor passed to <see cref="PhysicsWorld.UpsertJoint"/>.</summary>
 public readonly record struct JointDesc(
     PhysicsJointKind Kind,
     Entity BodyA,
@@ -487,7 +447,7 @@ public readonly record struct QueryHit2D(
     Vector2 Point,
     Vector2 Normal);
 
-/// <summary>Single 3D raycast entry passed to <see cref="IPhysicsQueries.RaycastBatch"/>.</summary>
+/// <summary>Single 3D raycast entry passed to <see cref="PhysicsQueries.RaycastBatch"/>.</summary>
 public readonly record struct RaycastRequest(
     Vector3 Origin,
     Vector3 Direction,
@@ -495,7 +455,7 @@ public readonly record struct RaycastRequest(
     uint LayerMask = PhysicsConstants.AllLayers,
     bool IncludeSensors = true);
 
-/// <summary>Single 3D shape-cast entry passed to <see cref="IPhysicsQueries.ShapeCastBatch"/>.</summary>
+/// <summary>Single 3D shape-cast entry passed to <see cref="PhysicsQueries.ShapeCastBatch"/>.</summary>
 public readonly record struct ShapeCastRequest(
     QueryShape Shape,
     QueryPose Pose,
@@ -504,7 +464,7 @@ public readonly record struct ShapeCastRequest(
     uint LayerMask = PhysicsConstants.AllLayers,
     bool IncludeSensors = true);
 
-/// <summary>Single 3D shape-overlap entry passed to <see cref="IPhysicsQueries.OverlapShapeBatch"/>.</summary>
+/// <summary>Single 3D shape-overlap entry passed to <see cref="PhysicsQueries.OverlapShapeBatch"/>.</summary>
 public readonly record struct OverlapShapeRequest(
     QueryShape Shape,
     QueryPose Pose,

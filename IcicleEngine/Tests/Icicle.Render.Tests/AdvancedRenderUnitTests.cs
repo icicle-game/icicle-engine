@@ -269,13 +269,13 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(0, streamer.Stats().Pages.Loading);
     }
 
-    internal sealed class ListLogger : ISystemLogger
+    internal sealed class ListLogger : SystemLogger
     {
         public List<(string Level, string Message)> Entries { get; } = [];
-        public void Debug(string message, JsonNode? data = null) => Entries.Add(("debug", message));
-        public void Info(string message, JsonNode? data = null) => Entries.Add(("info", message));
-        public void Warn(string message, JsonNode? data = null) => Entries.Add(("warn", message));
-        public void Error(string message, JsonNode? data = null) => Entries.Add(("error", message));
+        public override void Debug(string message, JsonNode? data = null) => Entries.Add(("debug", message));
+        public override void Info(string message, JsonNode? data = null) => Entries.Add(("info", message));
+        public override void Warn(string message, JsonNode? data = null) => Entries.Add(("warn", message));
+        public override void Error(string message, JsonNode? data = null) => Entries.Add(("error", message));
     }
 
     [Fact]

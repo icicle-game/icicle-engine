@@ -23,10 +23,10 @@ public sealed class WorldShapeTests
         return app;
     }
 
-    private static IPhysicsQueries Queries(App app) => app.World.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+    private static PhysicsQueries Queries(App app) => app.World.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
 
     private static ComponentInit At(Vector3 position, Vector3 scale, Quaternion? rotation = null) =>
-        CoreComponents.Transform.Init(new TransformData(position, (rotation ?? Quaternion.Identity).AsVector4(), scale));
+        CoreComponents.Transform.Init(new Transform(position, rotation ?? Quaternion.Identity, scale));
 
     private static ComponentInit Body(string kind = "static") => PhysicsComponents.RigidBody.Init(("kind", kind), ("gravityScale", 0f));
 

@@ -70,7 +70,7 @@ internal sealed class Pass(World world) : IDisposable
     }
 
     private static ComponentInit At(Vector3 position, Vector3 scale) =>
-        CoreComponents.Transform.Init(TransformData.Identity with { Translation = position, Scale = scale });
+        CoreComponents.Transform.Init(new Transform { Translation = position, Scale = scale });
 
     private Entity Shape(uint mesh, uint color, Vector3 position, Vector3 scale) =>
         world.Spawn(SceneComponents.Generated.Init(), At(position, scale),

@@ -168,7 +168,7 @@ public sealed class TextureStreamer
     internal int Frame => _frame;
 
     /// <summary>Once a frame, before Views are drawn: takes in what was read, mounts it, and asks for more.</summary>
-    public void Tick(ISystemLogger? log = null)
+    public void Tick(SystemLogger? log = null)
     {
         _frame++;
         Advance(LoadsAtOnce, log);
@@ -306,7 +306,7 @@ public sealed class TextureStreamer
         return victims;
     }
 
-    private void Advance(int loadsAtOnce, ISystemLogger? log)
+    private void Advance(int loadsAtOnce, SystemLogger? log)
     {
         // Those that are done have queued what they read.
         _loads.RemoveAll(static load => load.IsCompleted);

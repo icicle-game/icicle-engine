@@ -37,7 +37,7 @@ internal static class BodyRows
 
     /// <summary>True for a <c>BlockingVolume</c> whose <c>Volume</c> is disabled; it has no body until it is enabled again.</summary>
     public static bool IsDisabled(RowCursor row) =>
-        row.Has(PhysicsComponents.BlockingVolume) && !VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!).IsEnabled;
+        row.Has(PhysicsComponents.BlockingVolume) && !row.Get(VolumeComponents.Volume).IsEnabled;
 
     /// <summary>The body of a row of <see cref="Terms"/> or <see cref="Terms2D"/>.</summary>
     public static RigidBodyDesc Read(RowCursor row) =>
@@ -45,95 +45,68 @@ internal static class BodyRows
 
     private static RigidBodyDesc Read3D(RowCursor row)
     {
-        var rb = row.Read(PhysicsComponents.RigidBody)!;
-        var col = row.Read(PhysicsComponents.Collider)!;
-        var tf = row.Read(CoreComponents.Transform)!;
-        var vel = row.Read(PhysicsComponents.Velocity)!;
+        var rb = row.Get(PhysicsComponents.RigidBody);
+        var col = row.Get(PhysicsComponents.Collider);
+        var tf = row.Get(CoreComponents.Transform);
+        var vel = row.Get(PhysicsComponents.Velocity);
         // A BlockingVolume is static and has the shape of its Volume, also before the System that writes both to its
         // RigidBody and Collider has run: a NavMesh is baked in Edit Mode, where it never does.
-        VolumeData? volume = row.Has(PhysicsComponents.BlockingVolume) ? VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!) : null;
+        Volume? volume = row.Has(PhysicsComponents.BlockingVolume) ? row.Get(VolumeComponents.Volume) : null;
         var shape = volume is { } v
-            ? new QueryShape(ParseShape(v.Shape), v.HalfExtents, v.Radius, v.HalfHeight, null)
+            ? new QueryShape(ShapeOf(v.Shape), v.HalfExtents, v.Radius, v.HalfHeight, null)
             : new QueryShape(
-                ParseShape((string)col["shape"]!),
-                ToVec3(col["halfExtents"]),
-                (float)col["radius"]!,
-                (float)col["halfHeight"]!,
+                col.Shape,
+                col.HalfExtents,
+                col.Radius,
+                col.HalfHeight,
                 row.Has(PhysicsComponents.ConvexHull) ? row.GetObject<Vector3[]>(PhysicsComponents.ConvexHull) : null);
         return new RigidBodyDesc(
-            volume is null ? RigidBodyKindExtensions.Parse((string)rb["kind"]!) : RigidBodyKind.Static,
+            volume is null ? rb.Kind : RigidBodyKind.Static,
             false,
-            ToVec3(tf["translation"]),
-            PhysicsStep.NormalizeOrIdentity(ToVec4(tf["rotation"]).AsQuaternion()),
-            ToVec3(vel["linear"]),
-            ToVec3(vel["angular"]),
-            (float)rb["mass"]!,
-            (RigidBodyFlags)(uint)rb["flags"]!,
-            ReadDynamic(rb),
-            ReadSurface(col),
-            shape.Scaled(ToVec3(tf["scale"])));
+            tf.Translation,
+            PhysicsStep.NormalizeOrIdentity(tf.Rotation),
+            vel.Linear,
+            vel.Angular,
+            rb.Mass,
+            rb.Flags,
+            new BodyDynamicProperties(rb.GravityScale, rb.LinearDamping, rb.AngularDamping),
+            new SurfaceMaterial(col.Friction, col.Restitution, col.Density, new CollisionLayers(col.Layers, col.Mask), col.Flags),
+            shape.Scaled(tf.Scale));
     }
 
     private static RigidBodyDesc Read2D(RowCursor row)
     {
-        var rb = row.Read(PhysicsComponents.RigidBody2D)!;
-        var col = row.Read(PhysicsComponents.Collider2D)!;
-        var tf = row.Read(CoreComponents.Transform)!;
-        var vel = row.Read(PhysicsComponents.Velocity2D)!;
-        var kind = ParseShape2D((string)col["shape"]!);
+        var rb = row.Get(PhysicsComponents.RigidBody2D);
+        var col = row.Get(PhysicsComponents.Collider2D);
+        var tf = row.Get(CoreComponents.Transform);
+        var vel = row.Get(PhysicsComponents.Velocity2D);
         var shape = new QueryShape2D(
-            kind,
-            ToVec2(col["halfExtents"]),
-            (float)col["radius"]!,
-            (float)col["halfHeight"]!,
-            kind == ColliderShape2DKind.Polygon ? ReadPolygon((object[])col["vertices"]!, (uint)col["vertexCount"]!) : null);
+            col.Shape,
+            col.HalfExtents,
+            col.Radius,
+            col.HalfHeight,
+            col.Shape == ColliderShape2DKind.Polygon
+                ? ((ReadOnlySpan<Vector2>)col.Vertices)[..(int)Math.Min(col.VertexCount, PhysicsConstants.MaxPolygon2DVertices)].ToArray()
+                : null);
         return new RigidBodyDesc(
-            RigidBodyKindExtensions.Parse((string)rb["kind"]!),
+            rb.Kind,
             true,
-            new Vector3(ToVec2(tf["translation"]), 0f),
-            PhysicsStep.AboutZ(TransformMath.Angle2D(ToVec4(tf["rotation"]))),
-            new Vector3(ToVec2(vel["linear"]), 0f),
-            new Vector3(0f, 0f, (float)vel["angular"]!),
-            (float)rb["mass"]!,
-            (RigidBodyFlags)(uint)rb["flags"]!,
-            ReadDynamic(rb),
-            ReadSurface(col),
+            new Vector3(tf.Translation.X, tf.Translation.Y, 0f),
+            PhysicsStep.AboutZ(TransformMath.Angle2D(tf.Rotation)),
+            new Vector3(vel.Linear, 0f),
+            new Vector3(0f, 0f, vel.Angular),
+            rb.Mass,
+            rb.Flags,
+            new BodyDynamicProperties(rb.GravityScale, rb.LinearDamping, rb.AngularDamping),
+            new SurfaceMaterial(col.Friction, col.Restitution, col.Density, new CollisionLayers(col.Layers, col.Mask), col.Flags),
             default,
-            shape.Scaled(ToVec2(tf["scale"])));
+            shape.Scaled(new Vector2(tf.Scale.X, tf.Scale.Y)));
     }
 
-    private static BodyDynamicProperties ReadDynamic(Dictionary<string, object?> rb) =>
-        new((float)rb["gravityScale"]!, (float)rb["linearDamping"]!, (float)rb["angularDamping"]!);
-
-    private static SurfaceMaterial ReadSurface(Dictionary<string, object?> col) =>
-        new(
-            (float)col["friction"]!,
-            (float)col["restitution"]!,
-            (float)col["density"]!,
-            new CollisionLayers((uint)col["layers"]!, (uint)col["mask"]!),
-            (ColliderFlags)(uint)col["flags"]!);
-
-    private static Vector2 ToVec2(object? value) => new((float[])value!);
-    private static Vector3 ToVec3(object? value) => new((float[])value!);
-    private static Vector4 ToVec4(object? value) => new((float[])value!);
-
-    private static ColliderShapeKind ParseShape(string name) => name switch
+    public static ColliderShapeKind ShapeOf(VolumeShape shape) => shape switch
     {
-        "sphere" => ColliderShapeKind.Sphere,
-        "capsule" => ColliderShapeKind.Capsule,
-        "cylinder" => ColliderShapeKind.Cylinder,
-        "convexHull" => ColliderShapeKind.ConvexHull,
+        VolumeShape.Sphere => ColliderShapeKind.Sphere,
+        VolumeShape.Capsule => ColliderShapeKind.Capsule,
         _ => ColliderShapeKind.Box,
     };
-
-    private static ColliderShape2DKind ParseShape2D(string name) => name switch
-    {
-        "box" => ColliderShape2DKind.Box,
-        "capsule" => ColliderShape2DKind.Capsule,
-        "polygon" => ColliderShape2DKind.Polygon,
-        _ => ColliderShape2DKind.Circle,
-    };
-
-    private static Vector2[] ReadPolygon(object[] vertices, uint count) =>
-        [.. vertices.Take((int)Math.Min(count, (uint)vertices.Length)).Select(ToVec2)];
 }

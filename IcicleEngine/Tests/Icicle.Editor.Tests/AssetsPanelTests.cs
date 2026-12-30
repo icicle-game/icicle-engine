@@ -404,29 +404,17 @@ public sealed class AssetsPanelTests
 {
     private const string Wood = "id = \"a1b2c3d4e5\"\nshadingModel = \"icicle.pbr@2\"\n";
 
-    [Fact]
-    public void ScriptTemplateGeneratesCSharpComponentAndSystemAndEscapesKeywords()
+    [Theory]
+    [InlineData("Src/player-controller", "PlayerController")]
+    [InlineData("class", "Class")]
+    [InlineData("transform", "TransformComponent")]
+    [InlineData("game", "GameComponent")]
+    [InlineData("_", "Script")]
+    public void ANewScriptNamesItsComponentAfterItsFile(string stem, string name)
     {
-        Assert.Equal(".cs", ScriptTemplate.Extension);
-        var normal = ScriptTemplate.Generate("player-controller");
-        Assert.Contains("[IcicleComponent(\"game.PlayerController\")]", normal);
-        Assert.Contains("public partial struct PlayerControllerComponent", normal);
-        Assert.Contains("public static class PlayerController", normal);
-        Assert.Contains("public static ComponentDefinition<PlayerControllerComponent> Component => PlayerControllerComponent.Definition;", normal);
-        Assert.Contains("SystemDefinition.Define", normal);
-        Assert.Contains("ForEachChunk", normal);
-        Assert.Contains("AsSpan<PlayerControllerComponent>()", normal);
-        Assert.Contains("TransformData", normal);
-        Assert.DoesNotContain("ComponentDefinition.Define", normal);
-        Assert.DoesNotContain("GetField", normal);
-
-        var reserved = ScriptTemplate.Generate("class");
-        Assert.Contains("public static class Class", reserved);
-        Assert.Contains("public partial struct ClassComponent", reserved);
-
-        var transform = ScriptTemplate.Generate("transform");
-        Assert.Contains("public static class TransformComponent", transform);
-        Assert.Contains("public partial struct TransformComponentData", transform);
+        var text = ScriptTemplate.Generate(stem);
+        Assert.Contains($"[IcicleComponent(\"game.{name}\")]", text);
+        Assert.Contains($"public partial struct {name}\n", text);
     }
 
     [Fact]

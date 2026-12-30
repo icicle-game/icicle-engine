@@ -52,7 +52,7 @@ public static class ParticlesLoad
         public int BuiltTier = -1;
     }
 
-    private static readonly ObjectResourceDefinition<State> StateRes =
+    private static readonly ResourceDefinition<State> StateRes =
         ResourceDefinition.DefineObject<State>("stress.particles.State", state: false);
 
     /// <summary>Lets every effect throw out a lot of particles at once.</summary>
@@ -114,7 +114,7 @@ public static class ParticlesLoad
                     var pos = new Vector3(MathF.Cos(angle) * ringRadius, 0.35f, MathF.Sin(angle) * ringRadius);
                     w.Spawn(
                         Spawned.Init(),
-                        CoreComponents.Transform.Init(TransformData.Identity with { Translation = pos }),
+                        CoreComponents.Transform.Init(new Transform { Translation = pos }),
                         ParticlePlugin.ParticleSystem.Init(
                             ("effect", effectHandle),
                             ("playing", 1u),
@@ -138,7 +138,7 @@ public static class ParticlesLoad
                         3u => 5.2f,  // vortex
                         _ => 2.8f,   // turbulence
                     };
-                    var ff = new ParticleForceFieldData
+                    var ff = new ParticleForceField
                     {
                         Kind = kind,
                         Shape = isGlobal ? 0u : 1u, // global : sphere
@@ -152,7 +152,7 @@ public static class ParticlesLoad
                     };
                     w.Spawn(
                         Spawned.Init(),
-                        CoreComponents.Transform.Init(TransformData.Identity with
+                        CoreComponents.Transform.Init(new Transform() with
                         {
                             Translation = new Vector3(MathF.Cos(angle) * orbitR, baseY, MathF.Sin(angle) * orbitR),
                         }),
@@ -209,7 +209,7 @@ public static class ParticlesLoad
                     var angle = sway.Phase + t * sway.Speed;
                     if (sway.IsGlobal == 0u)
                     {
-                        var tx = txCol.Get<TransformData>(i);
+                        var tx = txCol.Get<Transform>(i);
                         txCol.Set(i, tx with
                         {
                             Translation = new Vector3(
@@ -218,7 +218,7 @@ public static class ParticlesLoad
                                 MathF.Sin(angle) * sway.OrbitRadius),
                         });
                     }
-                    var ff = ffCol.Get<ParticleForceFieldData>(i);
+                    var ff = ffCol.Get<ParticleForceField>(i);
                     ff.Strength = sway.BaseStrength * (0.72f + 0.28f * MathF.Cos(t * 1.4f + sway.Phase));
                     if (ff.Kind != 3u)
                     {

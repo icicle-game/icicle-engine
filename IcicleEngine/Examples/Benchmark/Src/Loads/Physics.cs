@@ -94,7 +94,7 @@ public static class PhysicsLoad
         public OverlapShapeRequest[] OverlapRequests = [];
     }
 
-    private static readonly ObjectResourceDefinition<Runtime> RuntimeRes =
+    private static readonly ResourceDefinition<Runtime> RuntimeRes =
         ResourceDefinition.DefineObject<Runtime>("stress.physics.Runtime", state: false);
 
     private enum ShapeKind : byte { Cube, Plank, Capsule, Sphere }
@@ -238,7 +238,7 @@ public static class PhysicsLoad
                 var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.72f, spec.CameraDist));
                 cameras.ForEach((_, crow) =>
                 {
-                    crow.Set(CoreComponents.Transform, new TransformData(
+                    crow.Set(CoreComponents.Transform, new Transform(
                         new Vector3(0f, spec.CameraHeight, spec.CameraDist),
                         new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
                         Vector3.One));
@@ -274,7 +274,7 @@ public static class PhysicsLoad
                     };
 
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(new TransformData(new Vector3(b.X, b.Y, b.Z), new Vector4(rot.X, rot.Y, rot.Z, rot.W), scale)),
+                        CoreComponents.Transform.Init(new Transform(new Vector3(b.X, b.Y, b.Z), new Vector4(rot.X, rot.Y, rot.Z, rot.W), scale)),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", mat)),
                         PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
                         collider,
@@ -336,7 +336,7 @@ public static class PhysicsLoad
                         var dir = Vector3.Normalize(target - origin) * SalvoSpeed;
                         var serial = rt.NextSerial++;
                         cmd.Spawn(
-                            CoreComponents.Transform.Init(TransformData.Identity with { Translation = origin }),
+                            CoreComponents.Transform.Init(new Transform { Translation = origin }),
                             MeshRendererComponents.MeshRenderer.Init(("mesh", ball), ("material", ballMat)),
                             PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("flags", ccdFlags)),
                             PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f), ("density", 3200f), ("friction", 0.45f), ("restitution", 0.2f)),
@@ -362,7 +362,7 @@ public static class PhysicsLoad
         {
             var rt = ctx.Resource<Runtime>("runtime");
             if (rt.BuiltTier == uint.MaxValue) return;
-            if (!ctx.TryResource<IPhysicsQueries>("queries", out var queries)) return;
+            if (!ctx.TryResource<PhysicsQueries>("queries", out var queries)) return;
 
             var tick = ++rt.FixedTicks;
             if (tick % SalvoIntervalTicks == 0u) rt.PendingAutoSalvos++;
@@ -432,7 +432,7 @@ public static class PhysicsLoad
                 for (var i = from; i < to; i++)
                 {
                     if (rbCol.Get(RigidBodyKind, i) == DynamicBodyKind &&
-                        txCol.Get<TransformData>(i).Translation.Y < -30f)
+                        txCol.Get<Transform>(i).Translation.Y < -30f)
                     {
                         cmd.Despawn(entities[i]);
                     }

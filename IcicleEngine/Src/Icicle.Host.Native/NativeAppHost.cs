@@ -17,8 +17,8 @@ public sealed record LentHostOptions
     public string? Name { get; init; }
     public IHostInput? Input { get; init; }
     public IHostAudio? Audio { get; init; }
-    public IHostStorage? Storage { get; init; }
-    public Func<string, IHostStorage>? ProjectStorage { get; init; }
+    public HostStorage? Storage { get; init; }
+    public Func<string, HostStorage>? ProjectStorage { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }

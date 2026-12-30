@@ -3,22 +3,6 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
-/// <summary>Per-bus runtime gain multipliers applied non-destructively when the active listener overlaps.</summary>
-public readonly record struct AudioVolumeData(
-    float Master,
-    float Music,
-    float Sfx,
-    float Voice,
-    float Ui)
-{
-    public static AudioVolumeData FromRecord(IReadOnlyDictionary<string, object?> rec) => new(
-        (float)rec["master"]!,
-        (float)rec["music"]!,
-        (float)rec["sfx"]!,
-        (float)rec["voice"]!,
-        (float)rec["ui"]!);
-}
-
 /// <summary>Blended non-destructive per-bus gain multipliers produced for one Step.</summary>
 public readonly record struct AudioBusMultipliers(
     float Master,
@@ -59,7 +43,7 @@ public static class AudioVolumes
     internal static AudioBusMultipliers EvaluateMultipliers(Query volumes, Vector3 listenerPosition, bool now = false)
     {
         var (master, music, sfx, voice, ui) = VolumeMath.Blend(
-            VolumeMath.Collect<AudioVolumeData>(volumes, Read, now),
+            VolumeMath.Collect<AudioVolume>(volumes, Read, now),
             listenerPosition,
             (Master: 1.0, Music: 1.0, Sfx: 1.0, Voice: 1.0, Ui: 1.0),
             static (gains, audio, weight) => (
@@ -71,10 +55,10 @@ public static class AudioVolumes
         return new AudioBusMultipliers((float)master, (float)music, (float)sfx, (float)voice, (float)ui);
     }
 
-    private static bool Read(Chunk chunk, int row, out AudioVolumeData audio)
+    private static bool Read(Chunk chunk, int row, out AudioVolume audio)
     {
         chunk.TryGetColumn(AudioComponents.AudioVolume, out var column);
-        audio = AudioVolumeData.FromRecord(AudioComponents.AudioVolume.Schema.ReadRecord(column.Words, row * column.StrideWords));
+        audio = column.IsValid ? column.Get<AudioVolume>(row) : new AudioVolume();
         return true;
     }
 }

@@ -3,13 +3,13 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
-public delegate void AudioListenerVisitor(in AudioListenerData listener, ReadOnlySpan<float> matrix, Entity entity);
+public delegate void AudioListenerVisitor(in AudioListener listener, ReadOnlySpan<float> matrix, Entity entity);
 
 public readonly record struct TransientPlayOptions(
     AssetStore Store,
-    AudioMixerData Mixer,
-    uint ClipHandle,
-    string Bus,
+    AudioMixer Mixer,
+    AssetHandle ClipHandle,
+    AudioBus Bus,
     float Gain,
     float Pitch,
     bool Loop,
@@ -20,14 +20,16 @@ public readonly record struct TransientPlayResult(int VoiceId, string ClipRef);
 public readonly record struct AudioStopFilter(
     Entity? Entity = null,
     int? VoiceId = null,
-    string? Bus = null);
+    AudioBus? Bus = null);
 
 /// <summary>
 /// Deep audio runtime encapsulating <see cref="IHostAudio"/> clip residency, entity and transient
 /// voice lifecycles, deterministic listener selection, and single-application gain mixing.
 /// </summary>
-public sealed class AudioRuntime : IDisposable
+public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
 {
+    static ResourceDefinition<AudioRuntime> IResource<AudioRuntime>.Definition => AudioResources.AudioRuntime;
+
     private sealed class EntityVoiceRecord(int voiceId)
     {
         public int VoiceId { get; } = voiceId;
@@ -41,7 +43,7 @@ public sealed class AudioRuntime : IDisposable
         int voiceId,
         uint clipHandle,
         string clipRef,
-        string bus,
+        AudioBus bus,
         float gain,
         float pitch,
         bool loop,
@@ -51,7 +53,7 @@ public sealed class AudioRuntime : IDisposable
         public int VoiceId { get; } = voiceId;
         public uint ClipHandle { get; } = clipHandle;
         public string ClipRef { get; } = clipRef;
-        public string Bus { get; } = bus;
+        public AudioBus Bus { get; } = bus;
         public float Gain { get; } = gain;
         public float Pitch { get; } = pitch;
         public bool Loop { get; } = loop;
@@ -97,22 +99,7 @@ public sealed class AudioRuntime : IDisposable
     private static readonly ColumnField<uint> LstActive = AudioComponents.AudioListener.Schema.Column<uint>("active");
     private static readonly ColumnField<int> LstPriority = AudioComponents.AudioListener.Schema.Column<int>("priority");
 
-    private static readonly ColumnField<float> MixMaster = AudioResources.AudioMixer.Schema.Column<float>("master");
-    private static readonly ColumnField<float> MixMusic = AudioResources.AudioMixer.Schema.Column<float>("music");
-    private static readonly ColumnField<float> MixSfx = AudioResources.AudioMixer.Schema.Column<float>("sfx");
-    private static readonly ColumnField<float> MixVoice = AudioResources.AudioMixer.Schema.Column<float>("voice");
-    private static readonly ColumnField<float> MixUi = AudioResources.AudioMixer.Schema.Column<float>("ui");
-    private static readonly ColumnField<uint> MixMuted = AudioResources.AudioMixer.Schema.Column<uint>("muted");
-
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
-
-    internal static AudioMixerData ReadMixer(ReadOnlySpan<uint> words) => new(
-        MixMaster.Read(words, 0),
-        MixMusic.Read(words, 0),
-        MixSfx.Read(words, 0),
-        MixVoice.Read(words, 0),
-        MixUi.Read(words, 0),
-        MixMuted.Read(words, 0));
 
     private static int GenerationOf(AssetStore store, uint handle) =>
         store.TryGetGeneration(handle, out var gen) ? gen : 1;
@@ -201,7 +188,7 @@ public sealed class AudioRuntime : IDisposable
         ListenerCandidate? best = null;
         iter((in listener, mat, e) =>
         {
-            if (listener.Active != "active") return;
+            if (listener.Active != AudioListenerActive.Active) return;
             if (best is not { } cur ||
                 listener.Priority > cur.Priority ||
                 (listener.Priority == cur.Priority && e.Raw < cur.Entity.Raw))
@@ -222,7 +209,7 @@ public sealed class AudioRuntime : IDisposable
     /// <summary>Zero-closure, zero-yield direct ECS Step synchronization using compact byte enums and <see cref="AssetStore.TryGetGeneration"/>.</summary>
     internal void SyncStepDirect(
         float dt,
-        in AudioMixerData mixer,
+        in AudioMixer mixer,
         AssetStore store,
         MessageReader assetEvents,
         MessageReader addedSources,
@@ -235,22 +222,14 @@ public sealed class AudioRuntime : IDisposable
         var (aeFrom, aeTo) = assetEvents.Window;
         if (aeFrom < aeTo)
         {
-            foreach (var m in assetEvents.Read())
+            foreach (var m in assetEvents.Read<AssetEvent>())
             {
-                var evName = (string)m["event"]!;
-                var asset = (uint)m["asset"]!;
-                var kind = evName switch
-                {
-                    "released" => AudioAssetEventKind.Released,
-                    "reloaded" => AudioAssetEventKind.Reloaded,
-                    "failed" => AudioAssetEventKind.Failed,
-                    _ => AudioAssetEventKind.Loaded,
-                };
-                if (kind == AudioAssetEventKind.Released)
+                var asset = m.Asset;
+                if (m.Event == AssetEventKind.Released)
                 {
                     UnloadClip(asset);
                 }
-                else if (kind == AudioAssetEventKind.Reloaded)
+                else if (m.Event == AssetEventKind.Reloaded)
                 {
                     var clip = store.GetData<AudioClip>(asset);
                     if (clip is not null) UploadClip(asset, clip, GenerationOf(store, asset));
@@ -265,9 +244,8 @@ public sealed class AudioRuntime : IDisposable
         var (rmFrom, rmTo) = removedSources.Window;
         if (rmFrom < rmTo)
         {
-            foreach (var m in removedSources.Read())
+            foreach (var e in removedSources.ReadEntities())
             {
-                var e = (Entity)m["entity"]!;
                 if (_entityVoices.Remove(e.Raw, out var voice) && voice.PlayingOnBackend)
                     _backend.StopVoice(voice.VoiceId);
             }
@@ -282,10 +260,7 @@ public sealed class AudioRuntime : IDisposable
         var (adFrom, adTo) = addedSources.Window;
         if (adFrom < adTo)
         {
-            foreach (var m in addedSources.Read())
-            {
-                newlyAdded.Add(((Entity)m["entity"]!).Raw);
-            }
+            foreach (var e in addedSources.ReadEntities()) newlyAdded.Add(e.Raw);
         }
         else
         {
@@ -350,12 +325,11 @@ public sealed class AudioRuntime : IDisposable
 
         var mixerCopy = mixer;
         string? silentBus = null;
-        foreach (var name in AudioBuses.AllNames)
+        foreach (var checkedBus in Enum.GetValues<AudioBus>())
         {
-            var checkedBus = AudioBuses.Parse(name);
             if (float.IsFinite(ComputeEffectiveBusGain(in mixerCopy, in busMult, checkedBus))) continue;
-            mixerCopy = mixerCopy with { Muted = mixerCopy.Muted | (uint)AudioBuses.MaskOf(checkedBus) };
-            silentBus ??= $"Audio bus \"{name}\" is silent: its gain, from icicle.AudioMixer and every icicle.AudioVolume around the listener, is not a finite number.";
+            mixerCopy.Muted |= AudioBuses.MaskOf(checkedBus);
+            silentBus ??= $"Audio bus \"{checkedBus.ToWireName()}\" is silent: its gain, from icicle.AudioMixer and every icicle.AudioVolume around the listener, is not a finite number.";
         }
 
         var hasNewlyAdded = newlyAdded.Count > 0;
@@ -454,7 +428,7 @@ public sealed class AudioRuntime : IDisposable
                         {
                             sCol.Set(SrcState, row, (uint)AudioPlayState.Stopped);
                             sCol.Set(SrcTime, row, 0f);
-                            finished.Write(("entity", e), ("clip", clipHandle));
+                            finished.Write(AudioMessages.AudioFinished, new AudioFinished { Entity = e, Clip = clipHandle });
                             if (voice is { PlayingOnBackend: true })
                             {
                                 _backend.StopVoice(voice.VoiceId);
@@ -519,7 +493,7 @@ public sealed class AudioRuntime : IDisposable
 
     private static bool IsFinite((float X, float Y, float Z) v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-    private static float ComputeEffectiveBusGain(in AudioMixerData mixer, in AudioBusMultipliers? busMult, AudioBus bus)
+    private static float ComputeEffectiveBusGain(in AudioMixer mixer, in AudioBusMultipliers? busMult, AudioBus bus)
     {
         var baseGain = (double)AudioMath.BusGainOf(in mixer, bus);
         if (busMult is not { } m || baseGain == 0.0) return (float)baseGain;
@@ -527,7 +501,7 @@ public sealed class AudioRuntime : IDisposable
         return (float)(baseGain * factor);
     }
 
-    private void StepTransients(float dt, in AudioMixerData mixer, in AudioBusMultipliers? busMult, AssetStore store)
+    private void StepTransients(float dt, in AudioMixer mixer, in AudioBusMultipliers? busMult, AssetStore store)
     {
         if (_transientVoices.Count == 0) return;
         _transientIdsScratch.Clear();
@@ -548,7 +522,7 @@ public sealed class AudioRuntime : IDisposable
             }
 
             UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
-            var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, AudioBuses.Parse(v.Bus));
+            var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, v.Bus);
             if (!v.StartedOnBackend)
             {
                 var voiceParams = new AudioVoiceParams(
@@ -602,7 +576,7 @@ public sealed class AudioRuntime : IDisposable
             var busGain = AudioMath.BusGainOf(in mixer, options.Bus);
             UploadClip(options.ClipHandle, clipData, clipInfo?.Generation ?? 1);
             var voiceParams = new AudioVoiceParams(
-                unchecked((int)options.ClipHandle),
+                unchecked((int)options.ClipHandle.Value),
                 float.IsFinite(busGain) ? options.Gain * busGain : 0f,
                 options.Pitch,
                 options.Loop,
@@ -630,25 +604,25 @@ public sealed class AudioRuntime : IDisposable
     {
         ArgumentNullException.ThrowIfNull(world);
         var stopped = 0;
-        var toStop = new List<(Entity Entity, AudioSourceData Source)>();
+        var toStop = new List<(Entity Entity, AudioSource Source)>();
         var entityFilter = filter.Entity;
         var voiceIdFilter = filter.VoiceId;
         var busFilter = filter.Bus;
 
         world.Query(new QuerySpec([QueryTerm.Read(AudioComponents.AudioSource)])).ForEach((e, row) =>
         {
-            var src = AudioSourceData.FromRecord(row.Read(AudioComponents.AudioSource)!);
-            if (src.State == "stopped") return;
+            var src = row.Get(AudioComponents.AudioSource);
+            if (src.State == AudioPlayState.Stopped) return;
             if (entityFilter.HasValue && e != entityFilter.Value) return;
             _entityVoices.TryGetValue(e.Raw, out var existing);
             if (voiceIdFilter.HasValue && existing?.VoiceId != voiceIdFilter.Value) return;
-            if (busFilter is not null && !string.Equals(src.Bus, busFilter, StringComparison.Ordinal)) return;
+            if (busFilter is not null && src.Bus != busFilter) return;
             toStop.Add((e, src));
         });
 
         foreach (var (e, src) in toStop)
         {
-            world.Insert(e, AudioComponents.AudioSource, (src with { State = "stopped", Time = 0f }).ToRecord());
+            world.Set(e, src with { State = AudioPlayState.Stopped, Time = 0f });
             if (_entityVoices.Remove(e.Raw, out var existing) && existing.PlayingOnBackend)
                 _backend.StopVoice(existing.VoiceId);
             stopped++;
@@ -659,7 +633,7 @@ public sealed class AudioRuntime : IDisposable
             foreach (var (id, v) in _transientVoices.ToArray())
             {
                 if (voiceIdFilter.HasValue && id != voiceIdFilter.Value) continue;
-                if (busFilter is not null && !string.Equals(v.Bus, busFilter, StringComparison.Ordinal)) continue;
+                if (busFilter is not null && v.Bus != busFilter) continue;
                 if (v.StartedOnBackend) _backend.StopVoice(id);
                 _transientVoices.Remove(id);
                 stopped++;
@@ -687,7 +661,7 @@ public sealed class AudioRuntime : IDisposable
     }
 
     /// <summary>Produces the deterministic <c>audio.status</c> snapshot for Inspection Protocol clients.</summary>
-    public AudioStatusResult Status(World world, AssetStore store, in AudioMixerData mixer)
+    public AudioStatusResult Status(World world, AssetStore store, in AudioMixer mixer)
     {
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(store);
@@ -695,10 +669,10 @@ public sealed class AudioRuntime : IDisposable
         var buses = new AudioBusStatus[AudioBuses.AllNames.Length];
         for (var i = 0; i < AudioBuses.AllNames.Length; i++)
         {
-            var bus = AudioBuses.AllNames[i];
+            var bus = (AudioBus)i;
             var gain = mixer.GainOf(bus);
-            var muted = (mixer.Muted & (uint)AudioBuses.MaskOf(bus)) != 0u;
-            buses[i] = new AudioBusStatus(bus, gain, muted, AudioMath.BusGainOf(in mixer, bus));
+            var muted = (mixer.Muted & AudioBuses.MaskOf(bus)) != 0;
+            buses[i] = new AudioBusStatus(bus.ToWireName(), gain, muted, AudioMath.BusGainOf(in mixer, bus));
         }
 
         var picked = PickActiveListener(visit =>
@@ -706,7 +680,7 @@ public sealed class AudioRuntime : IDisposable
             world.Query(new QuerySpec([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]))
                 .ForEach((e, row) =>
                 {
-                    var l = AudioListenerData.FromRecord(row.Read(AudioComponents.AudioListener)!);
+                    var l = row.Get(AudioComponents.AudioListener);
                     visit(in l, TransformMath.CurrentGlobalMatrix(world, e), e);
                 });
         });
@@ -718,21 +692,21 @@ public sealed class AudioRuntime : IDisposable
         var activeVoices = new List<AudioVoiceInfo>();
         world.Query(new QuerySpec([QueryTerm.Read(AudioComponents.AudioSource)])).ForEach((e, row) =>
         {
-            var src = AudioSourceData.FromRecord(row.Read(AudioComponents.AudioSource)!);
-            if (src.State == "stopped") return;
+            var src = row.Get(AudioComponents.AudioSource);
+            if (src.State == AudioPlayState.Stopped) return;
             _entityVoices.TryGetValue(e.Raw, out var voice);
             var clipRef = src.Clip == 0u ? string.Empty : (store.GetInfo(src.Clip)?.Ref ?? string.Empty);
             activeVoices.Add(new AudioVoiceInfo(
                 voice?.VoiceId ?? 0,
                 e.Raw,
                 clipRef,
-                src.Bus,
-                src.State,
+                src.Bus.ToWireName(),
+                src.State.ToWireName(),
                 src.Time,
                 src.Gain,
                 src.Pitch,
-                (src.Flags & (uint)AudioSourceFlags.Loop) != 0u,
-                (src.Flags & (uint)AudioSourceFlags.Spatial) != 0u));
+                (src.Flags & AudioSourceFlags.Loop) != 0,
+                (src.Flags & AudioSourceFlags.Spatial) != 0));
         });
 
         foreach (var v in _transientVoices.Values)
@@ -741,7 +715,7 @@ public sealed class AudioRuntime : IDisposable
                 v.VoiceId,
                 null,
                 v.ClipRef,
-                v.Bus,
+                v.Bus.ToWireName(),
                 "playing",
                 v.Time,
                 v.Gain,

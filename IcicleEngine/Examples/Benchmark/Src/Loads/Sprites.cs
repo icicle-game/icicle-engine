@@ -71,7 +71,7 @@ public static class SpritesLoad
         public bool Scatters;
     }
 
-    private static readonly ObjectResourceDefinition<State> StateRes =
+    private static readonly ResourceDefinition<State> StateRes =
         ResourceDefinition.DefineObject<State>("stress.sprites.State", state: false, threadSafe: true);
 
     private static float Trait(uint index, uint salt)
@@ -181,13 +181,13 @@ public static class SpritesLoad
                 var sortGroupOrder = (int)(i % SortGroupCount);
                 var size = (0.18f + 0.22f * depth) * sizeScale;
 
-                var sprite = SpriteRow.Default;
+                var sprite = new Sprite();
                 sprite.Texture = texture;
                 sprite.Size = new Vector2(size);
                 sprite.Rect = new Vector4(0f, species * 0.25f, 0.25f, 0.25f);
 
                 w.Spawn(
-                    CoreComponents.Transform.Init(TransformData.Identity with
+                    CoreComponents.Transform.Init(new Transform() with
                     {
                         Translation = new Vector3(
                             MathF.Cos(around) * outR * ReachX,
@@ -250,7 +250,7 @@ public static class SpritesLoad
                 for (var i = from; i < to; i++)
                 {
                     var vel = bCol.Get<BoidComponent>(i).Velocity;
-                    var pos = tCol.Get<TransformData>(i).Translation;
+                    var pos = tCol.Get<Transform>(i).Translation;
                     var cx = Math.Clamp((int)((pos.X + ReachX) * InvCellX), 0, Columns - 1);
                     var cy = Math.Clamp((int)((pos.Y + ReachY) * InvCellY), 0, Rows - 1);
                     var at = (cy * Columns + cx) * CellStride;
@@ -298,8 +298,8 @@ public static class SpritesLoad
                 for (var i = from; i < to; i++)
                 {
                     var boid = bCol.Get<BoidComponent>(i);
-                    var tx = tCol.Get<TransformData>(i);
-                    var sp = sCol.Get<SpriteRow>(i);
+                    var tx = tCol.Get<Transform>(i);
+                    var sp = sCol.Get<Sprite>(i);
 
                     var vx = boid.Velocity.X;
                     var vy = boid.Velocity.Y;

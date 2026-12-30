@@ -120,7 +120,7 @@ public sealed class RenderUnitTests
         Vector4 Rect()
         {
             Assert.True(world.TryGet(hero, SpriteComponents.Sprite, out var sprite));
-            Assert.Equal(1u, sprite.Texture);
+            Assert.Equal(1u, sprite.Texture.Value);
             return sprite.Rect;
         }
         var walkHandle = app.Assets.Load("icicle.animationClip:walk.anim");
@@ -133,7 +133,7 @@ public sealed class RenderUnitTests
         PosePreview.Repose(world, player, PosePreview.CreateClipLayer(world, player, "icicle.animationClip:walk.anim", clip, .125f), null);
         Assert.Equal(atlas.Tiles[2].Rect, Rect());
         PosePreview.Repose(world, player, null, null);
-        Assert.Equal(SpriteRow.Default.Rect, Rect());
+        Assert.Equal(new Sprite().Rect, Rect());
         AnimationCodec.Play(world, player, idleHandle);
         app.Step(.1);
         Assert.Equal(atlas.Tiles[1].Rect, Rect());
@@ -143,7 +143,7 @@ public sealed class RenderUnitTests
         {
             var (first, end) = world.Messages.Live(AnimationComponents.AnimationEvent);
             var emitted = world.Messages.Read(AnimationComponents.AnimationEvent, Math.Max(first, cursor), end)
-                .Select(e => (string)e["name"]!).ToArray();
+                .ToArray().Select(static e => e.Name.ToString()).ToArray();
             cursor = end;
             return emitted;
         }
@@ -198,7 +198,7 @@ public sealed class RenderUnitTests
         Assert.True(world.TryGet(left, SpriteComponents.Sprite, out var tile));
         Assert.Equal(new(.5f, 0f, .5f, 1f), tile.Rect);
         Assert.Equal(new(10, 10), tile.Size);
-        Assert.Equal(5u, tile.Texture);
+        Assert.Equal(5u, tile.Texture.Value);
         Assert.NotNull(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
         Assert.Equal(0, sprites.Sync(map, atlas, view, 5));
         map = map.Paint(1, new(16, 2, 1, 1), 9);
@@ -213,7 +213,7 @@ public sealed class RenderUnitTests
         Assert.False(world.Alive(left));
         Assert.False(world.Alive(missing));
         Assert.True(world.TryGet(Assert.Single(sprites.Entities(new(1, 1, 0))), SpriteComponents.Sprite, out var reloaded));
-        Assert.Equal(6u, reloaded.Texture);
+        Assert.Equal(6u, reloaded.Texture.Value);
         sprites.Dispose();
         app.Step(1.0 / 60);
         Assert.Equal(before, world.AliveEntityCount);

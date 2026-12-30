@@ -104,15 +104,17 @@ when = [{ component = "icicle.NavAgentState", field = "status", op = "is", value
 System 发事件：
 
 ```csharp
-// paramsMap: ["events"] = SystemParam.WriteMessages(StateTreePlugin.Event)
-ctx.MessagesWriter("events").Write(new Dictionary<string, object?> { ["entity"] = guard, ["name"] = "alarm" });
+run: static (Query<Guard> guards, MessageWriter<StateTreeEvent> events) =>
+{
+    foreach (var (guard, _) in guards) events.Write(new StateTreeEvent { Entity = guard, Name = "alarm" });
+}
 ```
 
 身体由动画状态机负责，两边只隔着几个参数。`watch.animate` 把这一步实际走了多快写进 `speed`，站、走、跑按它混合，所以状态树给什么速度都合适。守卫带着 `watch.Turn`（“休息”和“张望”两个状态给的）时，`looking` 为真，`Guard.animgraph` 转到张望。举灯笼和扛宝物各是一个只管手臂的叠加层：
 
 ```csharp
 var speed = Vector3.Distance(at, stride.Last) / dt;
-row.Set(AnimationComponents.AnimationController, graph.WithParam(0, speed).WithParam(1, looking ? 1f : 0f)); // 序号是参数在图里的次序
+graph.Value = graph.Value.WithParam(0, speed).WithParam(1, looking ? 1f : 0f); // 序号是参数在图里的次序
 ```
 
 在编辑器选中 `.statetree` 可以编辑，资产面板的“新建”里有“新建状态树”。播放时选中带状态树的 Entity，检查器显示激活的状态、待了多久，以及最近几次转移的原因。agent 和脚本用协议方法 `ai.state_tree` 读到同样的内容，用 `ai.send_event` 发事件。
@@ -185,9 +187,11 @@ static readonly ConsoleVariable EnemySpeed = new("mygame.enemySpeed", FieldSchem
 static readonly ConsoleCommand Spawn = new("mygame.spawn", "生成敌人。",
     call => call.Print($"生成了 {call.Arguments[0]} 个"), ("count", FieldSchema.U32.Bounds(1, 50)));
 
-// Plugin 的 register 加上 EnemySpeed 和 Spawn，System 的 paramsMap 加上：
-//   ["console"] = SystemParam.Res(ConsoleValues.Resource)
-var speed = ctx.Resource<ConsoleValues>("console").Get<float>(EnemySpeed);
+// Plugin 的 register 加上 EnemySpeed 和 Spawn。
+run: static (ConsoleValues console, Query<Enemy, Mut<Transform>> enemies) =>
+{
+    var speed = console.Get<float>(EnemySpeed);
+}
 ```
 
 agent 和脚本用协议方法 `console.run` 执行同样的命令。

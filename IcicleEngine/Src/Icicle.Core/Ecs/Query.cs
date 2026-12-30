@@ -338,25 +338,55 @@ public sealed class Query
     public void ForEachChunk(Action<Chunk, int, int> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
+        for (var walk = Walk(); walk.MoveNext();) visitor(walk.Chunk, walk.From, walk.To);
+    }
+
+    /// <summary>The Chunks this Query reaches, one at a time. Reaching one marks what the Query writes as changed.</summary>
+    internal ChunkWalk Walk()
+    {
         if (!_hasRun) Begin();
-        if (Only is { } only)
+        if (Only is null) SyncMatches();
+        return new ChunkWalk(this);
+    }
+
+    internal struct ChunkWalk
+    {
+        private readonly Query _query;
+        private List<ArchetypeMatch>.Enumerator _matches;
+        private List<Chunk>.Enumerator _chunks;
+        private ArchetypeMatch? _match;
+        private bool _done;
+
+        internal ChunkWalk(Query query)
         {
-            var match = MatchOf(only.Archetype);
-            if (match is not null && only.From < only.To && ReachAndStamp(only.Chunk, match))
-            {
-                visitor(only.Chunk, only.From, only.To);
-            }
-            return;
+            _query = query;
+            _matches = query._matches.GetEnumerator();
         }
-        SyncMatches();
-        foreach (var match in _matches)
+
+        public Chunk Chunk { get; private set; } = null!;
+        public int From { get; private set; }
+        public int To { get; private set; }
+
+        public bool MoveNext()
         {
-            foreach (var chunk in match.Archetype.ChunkList)
+            if (_query.Only is { } only)
             {
-                if (ReachAndStamp(chunk, match))
+                if (_done) return false;
+                _done = true;
+                (Chunk, From, To) = (only.Chunk, only.From, only.To);
+                return _query.MatchOf(only.Archetype) is { } match && From < To && _query.ReachAndStamp(Chunk, match);
+            }
+            while (true)
+            {
+                while (_match is not null && _chunks.MoveNext())
                 {
-                    visitor(chunk, 0, chunk.Length);
+                    if (!_query.ReachAndStamp(_chunks.Current, _match)) continue;
+                    (Chunk, To) = (_chunks.Current, _chunks.Current.Length);
+                    return true;
                 }
+                if (!_matches.MoveNext()) return false;
+                _match = _matches.Current;
+                _chunks = _match.Archetype.ChunkList.GetEnumerator();
             }
         }
     }

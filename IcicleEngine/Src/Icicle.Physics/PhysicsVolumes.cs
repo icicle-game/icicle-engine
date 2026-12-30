@@ -9,34 +9,13 @@ public static class PhysicsVolumes
     public const string ApplySystemId = "icicle.physics.volumes";
     public const string BlockingSystemId = "icicle.physics.blocking_volumes";
 
-    internal readonly record struct PhysicsVolumeData(
-        Vector3 Gravity,
-        float GravityScale,
-        float LinearDrag,
-        float AngularDrag,
-        Vector3 Force,
-        float Buoyancy,
-        PhysicsVolumeFlags Flags,
-        uint FilterMask);
-
     private static readonly ColumnField<uint> ColliderLayers = PhysicsComponents.Collider.Schema.Column<uint>("layers");
     private static readonly ColumnField<uint> Collider2DLayers = PhysicsComponents.Collider2D.Schema.Column<uint>("layers");
 
-    private static bool ReadPhysicsVolume(Chunk chunk, int row, out PhysicsVolumeData data)
+    private static bool ReadPhysicsVolume(Chunk chunk, int row, out PhysicsVolume data)
     {
         chunk.TryGetColumn(PhysicsComponents.PhysicsVolume, out var column);
-        var pv = PhysicsComponents.PhysicsVolume.Schema.ReadRecord(column.Words, row * column.StrideWords);
-        var g = (float[])pv["gravity"]!;
-        var f = (float[])pv["force"]!;
-        data = new PhysicsVolumeData(
-            new Vector3(g[0], g[1], g[2]),
-            (float)pv["gravityScale"]!,
-            (float)pv["linearDrag"]!,
-            (float)pv["angularDrag"]!,
-            new Vector3(f[0], f[1], f[2]),
-            (float)pv["buoyancy"]!,
-            (PhysicsVolumeFlags)(uint)pv["flags"]!,
-            (uint)pv["filterMask"]!);
+        data = column.Get<PhysicsVolume>(row);
         return true;
     }
 
@@ -185,7 +164,7 @@ public static class PhysicsVolumes
             var volQuery = ctx.Query("volumes");
             if (!volQuery.Any()) return;
 
-            sync.ActiveVolumes = VolumeMath.Collect<PhysicsVolumeData>(volQuery, ReadPhysicsVolume, now: true);
+            sync.ActiveVolumes = VolumeMath.Collect<PhysicsVolume>(volQuery, ReadPhysicsVolume, now: true);
             if (sync.ActiveVolumes.Count == 0) return;
 
             var wg = PhysicsStep.GravityOf(ctx);
@@ -216,37 +195,17 @@ public static class PhysicsVolumes
                 ],
                 new QueryFilter(With: [PhysicsComponents.BlockingVolume], Changed: [VolumeComponents.Volume])),
         },
-        run: static ctx =>
+        run: static ctx => ctx.Query("blockers").ForEach((_, r) =>
         {
-            ctx.Query("blockers").ForEach((_, r) =>
-            {
-                var vol = VolumeData.FromRecord(r.Read(VolumeComponents.Volume)!);
-                var kind = r.GetField<string>(PhysicsComponents.RigidBody, "kind");
-                if (!string.Equals(kind, "static", StringComparison.Ordinal))
-                {
-                    r.SetField(PhysicsComponents.RigidBody, "kind", "static");
-                }
+            var vol = r.Get(VolumeComponents.Volume);
+            var body = r.Get(PhysicsComponents.RigidBody);
+            if (body.Kind != RigidBodyKind.Static) r.Set(PhysicsComponents.RigidBody, body with { Kind = RigidBodyKind.Static });
 
-                var colShape = r.GetField<string>(PhysicsComponents.Collider, "shape");
-                var colHe = r.GetField<float[]>(PhysicsComponents.Collider, "halfExtents");
-                var colRadius = r.GetField<float>(PhysicsComponents.Collider, "radius");
-                var colHalfH = r.GetField<float>(PhysicsComponents.Collider, "halfHeight");
-                var needsSync =
-                    !string.Equals(colShape, vol.Shape, StringComparison.Ordinal) ||
-                    colHe[0] != vol.HalfExtents.X ||
-                    colHe[1] != vol.HalfExtents.Y ||
-                    colHe[2] != vol.HalfExtents.Z ||
-                    colRadius != vol.Radius ||
-                    colHalfH != vol.HalfHeight;
-                if (needsSync)
-                {
-                    r.SetField(PhysicsComponents.Collider, "shape", vol.Shape);
-                    r.SetField(PhysicsComponents.Collider, "halfExtents", new[] { vol.HalfExtents.X, vol.HalfExtents.Y, vol.HalfExtents.Z });
-                    r.SetField(PhysicsComponents.Collider, "radius", vol.Radius);
-                    r.SetField(PhysicsComponents.Collider, "halfHeight", vol.HalfHeight);
-                }
-            });
-        });
+            var shape = BodyRows.ShapeOf(vol.Shape);
+            var was = r.Get(PhysicsComponents.Collider);
+            if (was.Shape != shape || was.HalfExtents != vol.HalfExtents || was.Radius != vol.Radius || was.HalfHeight != vol.HalfHeight)
+                r.Set(PhysicsComponents.Collider, was with { Shape = shape, HalfExtents = vol.HalfExtents, Radius = vol.Radius, HalfHeight = vol.HalfHeight });
+        }));
 
     private static List<Vector3> ClipPolygonPlane(List<Vector3> poly, Vector3 normal, float d)
     {
@@ -313,8 +272,7 @@ public static class PhysicsVolumes
     private static bool ReadExcludes(Chunk chunk, int row, out bool excludes)
     {
         chunk.TryGetColumn(PhysicsComponents.NavModifierVolume, out var column);
-        var record = PhysicsComponents.NavModifierVolume.Schema.ReadRecord(column.Words, row * column.StrideWords);
-        excludes = string.Equals((string)record["mode"]!, "exclude", StringComparison.Ordinal);
+        excludes = column.Get<NavModifierVolume>(row).Mode == NavModifierMode.Exclude;
         return true;
     }
 
@@ -342,7 +300,7 @@ public static class PhysicsVolumes
                 var c = new Vector3(raw[i + 6], raw[i + 7], raw[i + 8]);
                 foreach (var (_, vol, mat, _) in bounds)
                 {
-                    if (string.Equals(vol.Shape, "box", StringComparison.Ordinal))
+                    if (vol.Shape == VolumeShape.Box)
                     {
                         var poly = ClipTriangleToBoxVolume(a, b, c, mat, vol.HalfExtents);
                         for (var k = 1; k + 1 < poly.Count; k++)

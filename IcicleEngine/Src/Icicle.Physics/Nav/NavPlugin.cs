@@ -22,8 +22,10 @@ internal readonly record struct CachedAgentPath(
     int WaypointIndex);
 
 /// <summary>Runtime NavMesh resource holder inserted by <see cref="NavPlugin"/>.</summary>
-public sealed class NavMeshStore
+public sealed class NavMeshStore : IResource<NavMeshStore>
 {
+    static ResourceDefinition<NavMeshStore> IResource<NavMeshStore>.Definition => NavResources.NavMeshResource;
+
     internal readonly NavQueryScratch Scratch = new();
     internal readonly List<Entity> AgentEntities = [];
     internal readonly Dictionary<Entity, CachedAgentPath> PathCache = [];
@@ -48,31 +50,41 @@ public sealed class NavMeshStore
     public void Clear() => Mesh = null;
 }
 
+[IcicleComponent("icicle.NavAgentState", Derived = true)]
+public partial struct NavAgentState
+{
+    public NavAgentStatus Status;
+    public float RemainingDistance;
+    public Vector3 NextWaypoint;
+}
+
+[IcicleComponent("icicle.NavAgent", Requires = [typeof(NavAgentState), typeof(Transform)])]
+public partial struct NavAgent
+{
+    public Vector3 Target;
+
+    [IcicleField(Min = 0)]
+    public float Speed = 4f;
+
+    [IcicleField(Min = 0.01)]
+    public float StoppingDistance = 0.25f;
+
+    [IcicleField(AsNumber = true)]
+    public bool Active;
+}
+
 /// <summary>ECS Component definitions registered by <see cref="NavPlugin"/>.</summary>
 public static class NavComponents
 {
-    public static ComponentDefinition NavAgentState { get; } = ComponentDefinition.Define(
-        "icicle.NavAgentState",
-        ComponentSchema.Create(
-            ("status", FieldSchema.EnumOf("idle", "moving", "arrived", "unreachable")),
-            ("remainingDistance", FieldSchema.F32),
-            ("nextWaypoint", FieldSchema.Vec3f)),
-        derived: true);
+    public static ComponentDefinition<NavAgentState> NavAgentState => global::Icicle.Physics.Nav.NavAgentState.Definition;
 
-    public static ComponentDefinition NavAgent { get; } = ComponentDefinition.Define(
-        "icicle.NavAgent",
-        ComponentSchema.Create(
-            ("target", FieldSchema.Vec3f),
-            ("speed", FieldSchema.F32.Default(4f).Bounds(min: 0)),
-            ("stoppingDistance", FieldSchema.F32.Default(0.25f).Bounds(min: 0.01)),
-            ("active", FieldSchema.U32.Bounds(0, 1))),
-        requires: [NavAgentState, CoreComponents.Transform]);
+    public static ComponentDefinition<NavAgent> NavAgent => global::Icicle.Physics.Nav.NavAgent.Definition;
 }
 
 /// <summary>ECS Resource definitions registered by <see cref="NavPlugin"/>.</summary>
 public static class NavResources
 {
-    public static ResourceDefinition NavMeshResource { get; } =
+    public static ResourceDefinition<NavMeshStore> NavMeshResource { get; } =
         ResourceDefinition.DefineObject<NavMeshStore>("icicle.NavMesh", state: false);
 }
 

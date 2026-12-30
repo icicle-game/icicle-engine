@@ -148,13 +148,13 @@ public sealed class LightmapBakeSceneTests
     public async Task ALightThatCastsNoShadowsShinesThroughAWallInTheBakedDirectLight(string kind)
     {
         await using var stage = await Stage.CreateAsync();
-        Entity Light(uint castShadows) => stage.World.Spawn(
+        Entity Light(bool castShadows) => stage.World.Spawn(
             CoreComponents.Transform.Init(
                 ("translation", new[] { 0f, 2f, 0f }),
                 ("rotation", new[] { -MathF.Sin(MathF.PI / 4f), 0f, 0f, MathF.Cos(MathF.PI / 4f) })),
-            (kind == "point" ? LightingComponents.PointLight : LightingComponents.SpotLight).Init(("castShadows", castShadows)));
+            kind == "point" ? new PointLight { CastShadows = castShadows } : new SpotLight { CastShadows = castShadows });
 
-        var light = Light(0u);
+        var light = Light(false);
         var open = await stage.BakeFloorAsync(direct: true);
         Assert.True(open.X > 0.1f, $"The light must reach the open floor, got {open}.");
 
@@ -162,7 +162,7 @@ public sealed class LightmapBakeSceneTests
         Near(open, await stage.BakeFloorAsync(direct: true));
 
         stage.World.Despawn(light);
-        Light(1u);
+        Light(true);
         Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
     }
 

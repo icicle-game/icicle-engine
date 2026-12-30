@@ -4,56 +4,80 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+[IcicleComponent("icicle.SubScene", Requires = [typeof(Volume)], Track = true, SceneInstance = true)]
+public partial struct SubScene
+{
+    [IcicleField(AssetKind = "icicle.scene")]
+    public FixedString256 Scene;
+
+    [IcicleField(Min = 0, Unit = "m")]
+    public float LoadRadius = 50f;
+
+    [IcicleField(Min = 0, Unit = "m")]
+    public float UnloadRadius = 65f;
+
+    public int Priority;
+    public bool Pin;
+    public bool CascadeRelease = true;
+}
+
+[IcicleComponent("icicle.SubSceneState", Derived = true)]
+public partial struct SubSceneState
+{
+    public SubScenePhase State;
+    public uint SceneHandle;
+    public uint SpawnedEntities;
+    public uint TotalEntities;
+    public float Distance;
+}
+
+[IcicleComponent("icicle.StreamingSource", Requires = [typeof(Transform)])]
+public partial struct StreamingSource
+{
+    public bool Enabled = true;
+
+    [IcicleField(Min = 0)]
+    public float Weight = 1f;
+
+    [IcicleField(Min = 0.01)]
+    public float RadiusScale = 1f;
+
+    public uint ChannelMask = 0xFFFF_FFFFu;
+}
+
 /// <summary>Components for asynchronous distance/hysteresis-driven Sub-Scene World Streaming.</summary>
 public static class WorldStreamingComponents
 {
-    public static ComponentDefinition SubScene { get; } = ComponentDefinition.Define(
-        "icicle.SubScene",
-        ComponentSchema.Create(
-            ("scene", FieldSchema.LazyAssetRef("icicle.scene", 256)),
-            ("loadRadius", FieldSchema.F32.Default(50f).Unit("m").Bounds(min: 0)),
-            ("unloadRadius", FieldSchema.F32.Default(65f).Unit("m").Bounds(min: 0)),
-            ("priority", FieldSchema.I32.Default(0)),
-            ("pin", FieldSchema.Bool.Default(false)),
-            ("cascadeRelease", FieldSchema.Bool.Default(true))),
-        requires: [VolumeComponents.Volume],
-        track: true,
-        sceneInstance: true);
+    public static ComponentDefinition<SubScene> SubScene => global::Icicle.Core.SubScene.Definition;
 
-    public static ComponentDefinition SubSceneState { get; } = ComponentDefinition.Define(
-        "icicle.SubSceneState",
-        ComponentSchema.Create(
-            ("state", FieldSchema.EnumOf("unloaded", "loading", "spawning", "loaded", "unloading", "failed")),
-            ("sceneHandle", FieldSchema.U32),
-            ("spawnedEntities", FieldSchema.U32),
-            ("totalEntities", FieldSchema.U32),
-            ("distance", FieldSchema.F32)),
-        derived: true);
+    public static ComponentDefinition<SubSceneState> SubSceneState => global::Icicle.Core.SubSceneState.Definition;
 
-    public static ComponentDefinition StreamingSource { get; } = ComponentDefinition.Define(
-        "icicle.StreamingSource",
-        ComponentSchema.Create(
-            ("enabled", FieldSchema.Bool.Default(true)),
-            ("weight", FieldSchema.F32.Default(1f).Bounds(min: 0)),
-            ("radiusScale", FieldSchema.F32.Default(1f).Bounds(min: 0.01)),
-            ("channelMask", FieldSchema.U32.Default(0xFFFF_FFFFu))),
-        requires: [CoreComponents.Transform]);
+    public static ComponentDefinition<StreamingSource> StreamingSource => global::Icicle.Core.StreamingSource.Definition;
+}
+
+[IcicleResource("icicle.WorldStreamingConfig")]
+public partial struct WorldStreamingConfig
+{
+    public bool Enabled = true;
+
+    [IcicleField(Min = 1)]
+    public uint MaxConcurrentLoads = 4u;
+
+    [IcicleField(Min = 1)]
+    public uint MaxSpawnEntitiesPerStep = 64u;
+
+    [IcicleField(Min = 1)]
+    public uint MaxDespawnEntitiesPerStep = 128u;
+
+    public bool EditModeStream;
 }
 
 /// <summary>State configuration and transient runtime resources for World Streaming.</summary>
 public static class WorldStreamingResources
 {
-    public static ResourceDefinition Config { get; } = ResourceDefinition.Define(
-        "icicle.WorldStreamingConfig",
-        ComponentSchema.Create(
-            ("enabled", FieldSchema.Bool.Default(true)),
-            ("maxConcurrentLoads", FieldSchema.U32.Default(4u).Bounds(min: 1)),
-            ("maxSpawnEntitiesPerStep", FieldSchema.U32.Default(64u).Bounds(min: 1)),
-            ("maxDespawnEntitiesPerStep", FieldSchema.U32.Default(128u).Bounds(min: 1)),
-            ("editModeStream", FieldSchema.Bool.Default(false))),
-        state: true);
+    public static ResourceDefinition<WorldStreamingConfig> Config => WorldStreamingConfig.Definition;
 
-    public static ResourceDefinition Runtime { get; } =
+    public static ResourceDefinition<WorldStreamingRuntime> Runtime { get; } =
         ResourceDefinition.DefineObject<WorldStreamingRuntime>("icicle.WorldStreamingRuntime", state: false);
 }
 
@@ -65,7 +89,7 @@ internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities)
 }
 
 /// <summary>Where a Sub-Scene is in World Streaming; <see cref="SubSceneLifecycle.WireName"/> gives its <c>icicle.SubSceneState</c> string.</summary>
-internal enum SubScenePhase
+public enum SubScenePhase
 {
     Unloaded,
     Loading,
@@ -254,8 +278,10 @@ internal sealed class SubSceneLifecycle
 }
 
 /// <summary>Non-state runtime state and reusable scratch buffers for <see cref="WorldStreamingPlugin"/>.</summary>
-public sealed class WorldStreamingRuntime
+public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>
 {
+    static ResourceDefinition<WorldStreamingRuntime> IResource<WorldStreamingRuntime>.Definition => WorldStreamingResources.Runtime;
+
     internal readonly record struct SourceSnapshot(
         Entity Entity,
         Vector3 Position,
@@ -399,7 +425,7 @@ public static class WorldStreamingPlugin
 
     private static double EvaluateMinDistance(
         ReadOnlySpan<float> mat,
-        in VolumeData vol,
+        in Volume vol,
         List<WorldStreamingRuntime.SourceSnapshot> sources)
     {
         if (!vol.IsEnabled) return double.PositiveInfinity;
@@ -633,7 +659,7 @@ public static class WorldStreamingPlugin
                         var pin = subCol.Get(SubScenePin, row);
                         var cascadeRelease = subCol.Get(SubSceneCascadeRelease, row);
 
-                        var vol = VolumePlugin.ReadVolumeData(volCol, row);
+                        var vol = volCol.Get<Volume>(row);
                         var volMat = TransformMath.CurrentGlobalMatrix(world, e, gtSlot >= 0 ? gtFloats.Slice(row * 12, 12) : default);
                         var minDist = EvaluateMinDistance(volMat, in vol, sources);
                         var effUnload = Math.Max((double)loadRadius, (double)unloadRadius);

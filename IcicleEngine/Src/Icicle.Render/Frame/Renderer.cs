@@ -151,9 +151,11 @@ public delegate ValueTask SessionSetup(Renderer renderer);
 /// Public render-side state for the active <see cref="GpuSession"/>.
 /// Device loss replaces this resource with a fresh session and replays all <see cref="OnSession"/> setups without discarding the World.
 /// </summary>
-public sealed class Renderer
+public sealed class Renderer : IResource<Renderer>
 {
-    public static ResourceDefinition Resource { get; } =
+    static ResourceDefinition<Renderer> IResource<Renderer>.Definition => Resource;
+
+    public static ResourceDefinition<Renderer> Resource { get; } =
         ResourceDefinition.DefineObject<Renderer>("icicle.Renderer", state: false);
 
     private static readonly ConditionalWeakTable<Renderer, RendererState> States = new();

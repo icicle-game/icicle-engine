@@ -284,7 +284,7 @@ public sealed class SunShadowGpuTests
         // From a lamp 4 m up, the edge of a plate 2 m up casts its shadow on the floor as far from the edge as the edge is from the lamp.
         stage.Box("plate", new(-2f, 2f, 0f), new(2f, 0.01f, 3f), BuiltInShadingModels.Pbr, new(0.8f));
         var down = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI / 2f);
-        var component = kind == "icicle.PointLight" ? LightingComponents.PointLight : LightingComponents.SpotLight;
+        ComponentDefinition component = kind == "icicle.PointLight" ? LightingComponents.PointLight : LightingComponents.SpotLight;
         var lamp = stage.App.World.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 4f, 0f }), ("rotation", new[] { down.X, down.Y, down.Z, down.W })));
         foreach (var radius in new[] { 0f, 0.02f, 0.04f })
         {

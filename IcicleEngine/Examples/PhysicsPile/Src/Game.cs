@@ -88,7 +88,7 @@ public static class Game
         public double StepMs;
     }
 
-    private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
+    private static readonly ResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("pile.Console", state: false);
 
     private sealed class CollisionAudioState
@@ -97,7 +97,7 @@ public static class Game
         public readonly Dictionary<ulong, double> EntityCooldowns = [];
     }
 
-    private static readonly ObjectResourceDefinition<CollisionAudioState> AudioStateRes =
+    private static readonly ResourceDefinition<CollisionAudioState> AudioStateRes =
         ResourceDefinition.DefineObject<CollisionAudioState>("pile.CollisionAudio", state: false);
 
     private readonly record struct Placed(bool IsPlank, double X, double Y, double Z, double Turn, int Color);
@@ -338,7 +338,7 @@ public static class Game
                 {
                     var rot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)b.Turn);
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(new TransformData(
+                        CoreComponents.Transform.Init(new Transform(
                             new Vector3((float)b.X, (float)b.Y, (float)b.Z),
                             new Vector4(rot.X, rot.Y, rot.Z, rot.W),
                             Vector3.One)),
@@ -406,7 +406,7 @@ public static class Game
                     };
                     var serial = built.Launched++;
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(TransformData.Identity with { Translation = from }),
+                        CoreComponents.Transform.Init(new Transform { Translation = from }),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", ball), ("material", ballMat)),
                         PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
                         PhysicsComponents.Collider.Init(
@@ -444,7 +444,7 @@ public static class Game
                 for (var i = from; i < to; i++)
                 {
                     if (rbCol.Get(RigidBodyKind, i) == DynamicBodyKind &&
-                        txCol.Get<TransformData>(i).Translation.Y < -25f)
+                        txCol.Get<Transform>(i).Translation.Y < -25f)
                     {
                         cmd.Despawn(entities[i]);
                     }

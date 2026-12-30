@@ -1,0 +1,333 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+
+namespace Icicle.Core.Tests;
+
+public enum Mood
+{
+    Calm,
+    VeryAngry,
+}
+
+[Flags]
+public enum Tricks : uint
+{
+    None = 0,
+    Jump = 1,
+    Roll = 4,
+}
+
+[InlineArray(3)]
+public struct Three<T> where T : unmanaged
+{
+    private T _first;
+}
+
+/// <summary>How fast an <see cref="Entity"/> goes &amp; how it looks:
+/// see <c>Pace</c>.</summary>
+[IcicleComponent("typed.Speed", Track = true)]
+public partial struct Speed
+{
+    /// <summary>A plain initial value is the default of the field.</summary>
+    [IcicleField(Min = 0, Max = 50, Slider = new[] { 0d, 10d }, Unit = "m/s", Label = "Pace")]
+    public float Value = 4.5f;
+
+    [IcicleField(Color = true)] public Vector3 Tint = new(1f, 0.5f, 0f);
+    public Mood Mood = Mood.VeryAngry;
+    public Tricks Tricks = Tricks.Jump | Tricks.Roll;
+    public Three<Vector3> Marks;
+    public Three<AssetHandle> Meshes;
+    public FixedString64 Name = "bolt";
+    public int Laps;
+
+    public Speed(float value) => Value = value;
+}
+
+[IcicleComponent("typed.Place", Requires = [typeof(Speed)])]
+public partial record struct Place
+{
+    public Vector2 At;
+}
+
+[IcicleComponent("typed.Hat")]
+public partial struct Hat
+{
+    public float Height;
+}
+
+[IcicleComponent("typed.Marked")]
+public partial struct Marked;
+
+[IcicleResource("typed.Score")]
+public partial struct Score
+{
+    public int Points = 3;
+    public bool Won;
+}
+
+[IcicleMessage("typed.Hit")]
+public partial struct Hit
+{
+    public Entity Target;
+    public bool Hard;
+    public FixedString64 Reason;
+}
+
+public sealed class Journal : IResource<Journal>
+{
+    public static ResourceDefinition<Journal> Definition { get; } = ResourceDefinition.DefineObject<Journal>("typed.Journal", state: false);
+
+    public List<string> Lines { get; } = [];
+}
+
+public interface IWeather : IResource<IWeather>
+{
+    static ResourceDefinition<IWeather> IResource<IWeather>.Definition { get; } = ResourceDefinition.DefineObject<IWeather>("typed.weather", state: false);
+}
+
+public sealed class TypedSystemTests
+{
+    [Fact]
+    public void ASchemaSaysWhatTheSummaryOfTheStructAndItsFieldsSay()
+    {
+        var schema = Speed.Definition.ToJsonSchema();
+        Assert.Equal("How fast an Entity goes & how it looks: see Pace.", schema["description"]!.GetValue<string>());
+        Assert.Equal("A plain initial value is the default of the field.", schema["properties"]!["value"]!["description"]!.GetValue<string>());
+        Assert.Null(schema["properties"]!["laps"]!["description"]);
+        Assert.Null(Hat.Definition.ToJsonSchema()["description"]);
+    }
+
+    [Fact]
+    public void AnInterfaceIsNoParameter()
+    {
+        var refused = Assert.Throws<ArgumentException>(() => SystemDefinition.Define("typed.weather", on: CoreSchedules.Update, run: static (IWeather _) => { }));
+        Assert.Equal("IWeather is an interface, and a System can only ask for a class or a struct.", refused.Message);
+    }
+
+    private static async Task<App> StartAsync(params IDefinedEntry[] systems)
+    {
+        var app = App.Create(new AppOptions(Plugins:
+        [
+            new PluginDefinition(
+                "typed",
+                register: [Speed.Definition, Place.Definition, Marked.Definition, Hat.Definition, Score.Definition, Hit.Definition, Journal.Definition, .. systems],
+                startSync: static (ctx, _) => ctx.World.InsertObjectResource(Journal.Definition, new Journal())),
+        ]));
+        await app.StartAsync();
+        return app;
+    }
+
+    [Fact]
+    public void APlainInitialValueIsTheDefaultOfTheFieldEverywhere()
+    {
+        var schema = (JsonObject)Speed.Definition.ToJsonSchema()["properties"]!;
+
+        Assert.Equal(4.5, schema["value"]!["default"]!.GetValue<double>());
+        Assert.Equal(50, schema["value"]!["maximum"]!.GetValue<double>());
+        Assert.Equal("Pace", schema["value"]!["title"]!.GetValue<string>());
+        Assert.Equal("m/s", schema["value"]!["x-icicle"]!["unit"]!.GetValue<string>());
+        Assert.Equal(10, schema["value"]!["x-icicle"]!["slider"]!["max"]!.GetValue<double>());
+        Assert.Equal("linear", schema["tint"]!["x-icicle"]!["color"]!["space"]!.GetValue<string>());
+        Assert.Equal("""["calm","veryAngry"]""", schema["mood"]!["enum"]!.ToJsonString());
+        Assert.Equal("veryAngry", schema["mood"]!["default"]!.GetValue<string>());
+        Assert.Equal("bolt", schema["name"]!["default"]!.GetValue<string>());
+        Assert.Equal(0, schema["laps"]!["default"]!.GetValue<int>());
+
+        Assert.Equal(4.5f, new Speed().Value);
+        Assert.Equal((2f, Mood.VeryAngry), (new Speed(2f).Value, new Speed(2f).Mood));
+    }
+
+    [Fact]
+    public async Task EveryKindOfFieldRoundTripsBetweenTheTypeAndTheNames()
+    {
+        await using var app = await StartAsync();
+        var world = app.World;
+        var entity = world.Spawn(Speed.Definition.Init());
+
+        var speed = world.Get<Speed>(entity);
+        Assert.Equal((4.5f, Mood.VeryAngry, Tricks.Jump | Tricks.Roll, "bolt"), (speed.Value, speed.Mood, speed.Tricks, speed.Name.ToString()));
+
+        speed.Mood = Mood.Calm;
+        speed.Marks[2] = new Vector3(1, 2, 3);
+        speed.Meshes[1] = new AssetHandle(0);
+        speed.Name = "çedilla";
+        world.Set(entity, speed);
+
+        var byName = world.Get(entity, Speed.Definition)!;
+        Assert.Equal(("calm", "çedilla", 5u), ((string)byName["mood"]!, (string)byName["name"]!, (uint)byName["tricks"]!));
+        Assert.Equal([1f, 2f, 3f], (float[])((object[])byName["marks"]!)[2]);
+        Assert.Equal(new Vector3(1, 2, 3), world.Get<Speed>(entity).Marks[2]);
+    }
+
+    [Fact]
+    public async Task ValuesSpawnAsTheyAreAndBringWhatTheyRequire()
+    {
+        await using var app = await StartAsync();
+        var world = app.World;
+
+        var entity = world.Spawn(new Place { At = new(1, 2) }, new Marked());
+
+        Assert.Equal(new Place { At = new(1, 2) }, world.Get<Place>(entity));
+        Assert.True(world.Has<Marked>(entity));
+        Assert.Equal(4.5f, world.Get<Speed>(entity).Value);
+
+        world.Remove<Marked>(entity);
+        Assert.False(world.Has<Marked>(entity));
+        Assert.False(world.TryGet<Marked>(entity, out _));
+        Assert.Contains("typed.Marked", Assert.Throws<InvalidOperationException>(() => world.Get<Marked>(entity)).Message);
+    }
+
+    [Fact]
+    public async Task ASystemNamesWhatItReadsAndWritesByTheTypesOfItsParameters()
+    {
+        var move = SystemDefinition.Define(
+            "typed.move",
+            on: CoreSchedules.Update,
+            run: static (TimeData time, Score score, Query<Speed, Mut<Place>, Without<Marked>> movers) =>
+            {
+                foreach (var (speed, place, _) in movers)
+                    place.Value = place.Value with { At = place.Value.At + new Vector2(speed.Value * time.Dt * score.Points, 0f) };
+            });
+        await using var app = await StartAsync(move);
+        var moved = app.World.Spawn(new Speed(2f), new Place { At = new(1, 5) });
+        var still = app.World.Spawn(new Speed(2f), new Place { At = new(1, 5) }, new Marked());
+
+        app.Step(0.5);
+
+        Assert.Equal(new Vector2(4, 5), app.World.Get<Place>(moved).At);
+        Assert.Equal(new Vector2(1, 5), app.World.Get<Place>(still).At);
+        var access = SystemAccess.Of(move);
+        Assert.Equal(["icicle.Time", "typed.Score", "typed.Speed"], access.Read);
+        Assert.Equal(["typed.Place"], access.Write);
+        Assert.False(access.Exclusive);
+    }
+
+    [Fact]
+    public async Task ASystemFindsRowsByEntityAndSeesOptionalAndChangedComponents()
+    {
+        List<string> seen = [];
+        var look = SystemDefinition.Define(
+            "typed.look",
+            on: CoreSchedules.Update,
+            run: (Query<Speed, Opt<Hat>, Opt<Marked>> speeds, Query<Changed<Speed>> changed) =>
+            {
+                var moved = 0;
+                foreach (var _ in changed) moved++;
+                foreach (var (entity, speed, hat, marked) in speeds)
+                {
+                    Assert.True(speeds.TryGet(entity, out var same));
+                    Assert.Equal((entity, speed.Value), (same.Entity, same.Item1.Value));
+                    seen.Add($"{speed.Value} {(hat.TryGet(out var value) ? value.Height : -1)} {marked.HasValue} {moved} {changed.Any()}");
+                }
+                Assert.False(speeds.TryGet(Entity.None, out _));
+            });
+        await using var app = await StartAsync(look);
+        var one = app.World.Spawn(new Speed(7f), new Hat { Height = 2f }, new Marked());
+        app.Step(0.1);
+        app.World.Remove<Hat>(one);
+        app.World.Remove<Marked>(one);
+        app.Step(0.1);
+        app.Step(0.1);
+
+        Assert.Equal(["7 2 True 1 True", "7 -1 False 1 True", "7 -1 False 0 False"], seen);
+    }
+
+    [Fact]
+    public async Task ASystemWritesResourcesMessagesAndCommands()
+    {
+        var hurt = SystemDefinition.Define(
+            "typed.hurt",
+            on: CoreSchedules.Update,
+            run: static (ResMut<Score> score, MessageWriter<Hit> hits, Commands commands, Query<Marked> marked) =>
+            {
+                foreach (var (entity, _) in marked)
+                {
+                    hits.Write(new Hit { Target = entity, Hard = true, Reason = "fell" });
+                    commands.Remove<Marked>(entity);
+                    commands.Set(entity, new Speed(9f));
+                }
+                score.Value = score.Value with { Points = score.Value.Points + 1 };
+            });
+        var note = SystemDefinition.Define(
+            "typed.note",
+            on: CoreSchedules.Update,
+            after: ["typed.hurt"],
+            run: static (MessageReader<Hit> hits, Added<Speed> added, Removed<Speed> removed, Score score, Journal journal, Hierarchy hierarchy, SystemLogger log) =>
+            {
+                foreach (var hit in hits) journal.Lines.Add($"{hit.Target.Index} {hit.Hard} {hit.Reason} {score.Points}");
+                foreach (var entity in added) journal.Lines.Add($"added {entity.Index}");
+                foreach (var entity in removed) journal.Lines.Add($"removed {entity.Index} {hierarchy.HasChildren(entity)}");
+                log.Info("noted");
+            });
+        await using var app = await StartAsync(hurt, note);
+        var journal = app.World.Resource<Journal>().Lines;
+        var target = app.World.Spawn(new Marked());
+
+        app.Step(0.1);
+        app.World.Remove<Speed>(target);
+        app.Step(0.1);
+
+        Assert.Equal([$"{target.Index} True fell 4", $"added {target.Index}", $"removed {target.Index} False"], journal);
+        Assert.Equal(5, app.World.Resource<Score>().Points);
+        Assert.False(app.World.Has<Marked>(target));
+    }
+
+    [Fact]
+    public async Task AParallelSystemSplitsItsFirstQueryAndEndsWithTheSameWorld()
+    {
+        static SystemDefinition Grow(bool parallel) => SystemDefinition.Define(
+            "typed.grow",
+            on: CoreSchedules.Update,
+            parallel: parallel,
+            slicePartitions: 4,
+            run: static (Query<Mut<Place>> places, Query<Speed> speeds) =>
+            {
+                foreach (var (entity, place) in places)
+                {
+                    if (speeds.TryGet(entity, out var row)) place.Value = new Place { At = place.Value.At + new Vector2(row.Item1.Value, 1f) };
+                }
+            });
+
+        async Task<string> RunAsync(bool parallel)
+        {
+            var grow = Grow(parallel);
+            Assert.Equal(parallel, grow.ParallelParam is not null);
+            await using var app = await StartAsync(grow);
+            for (var i = 0; i < 1000; i++) app.World.Spawn(new Place { At = new(i, 0) }, new Speed(i * 0.25f));
+            for (var i = 0; i < 3; i++) app.Step(0.1);
+            var rows = new List<string>();
+            foreach (var (entity, place) in Query<Place>.In(app.World)) rows.Add($"{entity.Index}:{place.At}");
+            return string.Join(' ', rows);
+        }
+
+        Assert.Equal(await RunAsync(false), await RunAsync(true));
+    }
+
+    [Fact]
+    public async Task ReadingRowsAllocatesNothing()
+    {
+        var allocated = -1L;
+        var sum = 0f;
+        var read = SystemDefinition.Define(
+            "typed.read",
+            on: CoreSchedules.Update,
+            run: (Query<Speed, Mut<Place>> rows) =>
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                foreach (var (speed, place) in rows)
+                {
+                    sum += speed.Value;
+                    place.Value = place.Value with { At = new(sum, 0f) };
+                }
+                allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            });
+        await using var app = await StartAsync(read);
+        for (var i = 0; i < 600; i++) app.World.Spawn(new Place(), new Speed(1f));
+        app.Step(0.1);
+        app.Step(0.1);
+
+        Assert.Equal((0L, 1200f), (allocated, sum));
+    }
+}

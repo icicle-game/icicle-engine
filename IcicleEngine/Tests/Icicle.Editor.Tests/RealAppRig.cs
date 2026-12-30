@@ -343,8 +343,8 @@ internal sealed class RealAppRig : IAsyncDisposable
         {
             ["window"] = "main",
             ["path"] = "icicle.forwardPlus",
-            ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
-                new Vector3(0, 0, 10), new Vector4(0, 0, 0, 1), Vector3.One)).Select(static v => (JsonNode)v)]),
+            ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new Transform(
+                new Vector3(0, 0, 10))).Select(static v => (JsonNode)v)]),
             ["projection"] = new JsonArray(1, 0, 0, 0, 0, 1.732, 0, 0, 0, 0, 0.0002, -1, 0, 0, 0.1, 0),
         }),
     };

@@ -940,14 +940,25 @@ public sealed record AssetJobs(int Importing, int Baking, int Done, IReadOnlyLis
 
 public sealed record InlineAsset(string Ref, object Data, IReadOnlyList<string> Loads);
 
+public enum AssetEventKind
+{
+    Loaded,
+    Failed,
+    Reloaded,
+    Released,
+}
+
+[IcicleMessage("icicle.AssetEvent")]
+public partial struct AssetEvent
+{
+    public uint Asset;
+    public AssetEventKind Event;
+}
+
 /// <summary>Core Asset Event message written at the start of each Step by <c>icicle.applyAssetLoads</c>.</summary>
 public static class CoreMessages
 {
-    public static MessageDefinition AssetEvent { get; } = MessageDefinition.Define(
-        "icicle.AssetEvent",
-        ComponentSchema.Create(
-            ("asset", FieldSchema.U32),
-            ("event", FieldSchema.EnumOf("loaded", "failed", "reloaded", "released"))));
+    public static MessageDefinition<AssetEvent> AssetEvent => global::Icicle.Core.AssetEvent.Definition;
 }
 
 /// <summary>
@@ -955,8 +966,10 @@ public static class CoreMessages
 /// Loads decode asynchronously in the background and commit atomically in request order at the
 /// start of the next Step via <c>icicle.applyAssetLoads</c>.
 /// </summary>
-public sealed partial class AssetStore : IDisposable
+public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 {
+    static ResourceDefinition<AssetStore> IResource<AssetStore>.Definition => CoreResources.Assets;
+
     public const string ApplySystemId = "icicle.applyAssetLoads";
     public const int ChangesKept = 2000;
 
@@ -976,7 +989,7 @@ public sealed partial class AssetStore : IDisposable
     /// <summary>The Host's files, where the Project Manifest is.</summary>
     internal IHostFiles? HostFiles => _hostFiles;
 
-    public static ObjectResourceDefinition<AssetStore> Resource { get; } =
+    public static ResourceDefinition<AssetStore> Resource { get; } =
         ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
 
     public static SystemDefinition ApplyLoadsSystem { get; } = SystemDefinition.Define(
@@ -1830,7 +1843,7 @@ public sealed partial class AssetStore : IDisposable
     internal IReadOnlyList<uint>? ReplayCommits { get; set; }
 
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
-    public int ApplyPending(MessageWriter? eventWriter = null, ISystemLogger? log = null)
+    public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null)
     {
         List<PendingCommit> ready;
         lock (_gate)

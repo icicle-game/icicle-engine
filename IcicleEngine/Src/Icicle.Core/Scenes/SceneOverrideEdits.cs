@@ -249,7 +249,7 @@ public static partial class SceneOverrides
             {
                 RequireInstance(world, instance);
                 var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
-                    ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
+                    ? new MessageWriter((m, words) => world.Messages.WriteWords(m, words), CoreMessages.AssetEvent)
                     : null;
                 assets.ApplyPending(eventWriter);
 

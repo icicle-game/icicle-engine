@@ -99,7 +99,7 @@ public static class Game
         public readonly HashSet<uint> ThereScratch = new(Most + 1);
     }
 
-    private static readonly ObjectResourceDefinition<StageState> Stage =
+    private static readonly ResourceDefinition<StageState> Stage =
         ResourceDefinition.DefineObject<StageState>("orrery.Stage", state: false);
 
     private sealed class PartsData
@@ -133,7 +133,7 @@ public static class Game
     }
 
     private static ComponentInit TxInit(Vector3 at, Vector3 scale) =>
-        CoreComponents.Transform.Init(new TransformData(at, IdentityRot, scale));
+        CoreComponents.Transform.Init(new Transform(at, IdentityRot, scale));
 
     private static ComponentInit TurnInit(double tilt = 0.0, double phase = 0.0, double speed = 0.0) =>
         Turn.Init(new TurnComponent { Tilt = (float)tilt, Phase = (float)phase, Speed = (float)speed });
@@ -178,7 +178,7 @@ public static class Game
         var pinion = SpawnWheel(cmd, root, shaft, new Vector3((float)(wide / 3.0), 0.35f, (float)(wide / 3.0)), 0.0, 0.0, -3.0 * speed, p.Pinion, p.Steel);
         var post = SpawnAxis(cmd, pinion, scale: new Vector3(1f, (float)(1.0 / 0.35), 1f));
         cmd.Spawn(
-            CoreComponents.Transform.Init(new TransformData(
+            CoreComponents.Transform.Init(new Transform(
                 Vector3.Zero,
                 new Vector4(0f, 0f, -Sqrt12, Sqrt12),
                 new Vector3((float)height, 0.12f, 0.12f))),
@@ -187,7 +187,7 @@ public static class Game
 
         var stem = Height - height;
         cmd.Spawn(
-            CoreComponents.Transform.Init(new TransformData(
+            CoreComponents.Transform.Init(new Transform(
                 new Vector3((float)orbit, 0f, 0f),
                 new Vector4(0f, 0f, Sqrt12, Sqrt12),
                 new Vector3((float)stem, 0.06f, 0.06f))),
@@ -378,7 +378,7 @@ public static class Game
 
                 Entity SpawnBranch(uint planet) => cmd.Spawn(
                     Branch.Init(new BranchComponent { Planet = planet }),
-                    CoreComponents.Transform.Init(TransformData.Identity),
+                    CoreComponents.Transform.Init(new Transform()),
                     CoreComponents.ChildOf.Init(("parent", e)));
 
                 if (!there.Contains(Sky)) GrowSky(cmd, SpawnBranch(Sky), p);
@@ -418,7 +418,7 @@ public static class Game
                     var c = Math.Cos(half);
                     var sx = Math.Sin(t.Tilt * 0.5);
                     var cx = Math.Cos(t.Tilt * 0.5);
-                    var tx = txCol.Get<TransformData>(i);
+                    var tx = txCol.Get<Transform>(i);
                     txCol.Set(i, tx with
                     {
                         Rotation = new Vector4((float)(sx * c), (float)(cx * s), (float)(sx * s), (float)(cx * c)),
@@ -461,7 +461,7 @@ public static class Game
                     if (!chunk.TryGetColumn(CoreComponents.Transform, out var txCol)) return;
                     var scale = new Vector3(reachF);
                     for (var i = fromIdx; i < toIdx; i++)
-                        txCol.Set(i, txCol.Get<TransformData>(i) with { Scale = scale });
+                        txCol.Set(i, txCol.Get<Transform>(i) with { Scale = scale });
                 });
 
                 var wide = Math.Max(reachF, 9.0);
@@ -480,7 +480,7 @@ public static class Game
                         var flat = distance * Math.Cos(cam.Elevation);
                         var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)turn) *
                                 Quaternion.CreateFromAxisAngle(Vector3.UnitX, -cam.Elevation);
-                        var tx = txCol.Get<TransformData>(i);
+                        var tx = txCol.Get<Transform>(i);
                         txCol.Set(i, tx with
                         {
                             Translation = new Vector3(

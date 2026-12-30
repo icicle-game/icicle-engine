@@ -149,9 +149,11 @@ public sealed record UiSurfacesReport(
 /// routes each window's events to its HUD and 3D world panels, resolves cursor and IME ownership across
 /// surfaces, and projects world-panel IME rectangles into window coordinates.
 /// </summary>
-public sealed class UiRuntime : IDisposable
+public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
 {
-    public static ResourceDefinition Resource { get; } =
+    static ResourceDefinition<UiRuntime> IResource<UiRuntime>.Definition => Resource;
+
+    public static ResourceDefinition<UiRuntime> Resource { get; } =
         ResourceDefinition.DefineObject<UiRuntime>("icicle.UiRuntime", state: false);
 
     private readonly record struct ShownPanel(WorldUiSurfaceOptions Reg, CameraView View, double[] Transform);

@@ -45,7 +45,7 @@ public sealed class PhysicsCoreTests
         var console = app.World.GetObjectResource(DevConsole.Resource)!;
         Assert.Equal("physics.gravity = 0 20 0", Assert.Single(console.Run("physics.gravity 0 20 0")).Text);
         Assert.True(Fall() > 1f);
-        Assert.Equal([0f, -9.81f, 0f], (float[])app.World.GetResource(PhysicsResources.Gravity)["value"]!);
+        Assert.Equal(new Vector3(0f, -9.81f, 0f), app.World.Resource<Gravity>().Value);
         console.Run("reset all");
         Assert.True(Fall() < 1.5f);
     }
@@ -76,7 +76,7 @@ public sealed class PhysicsCoreTests
         await using var app = App.Create(new AppOptions(Plugins: [TransformPlugin.Instance, VolumePlugin.Instance,
             JoltPhysicsPlugin.Instance, new PluginDefinition("game.level", register: [source])]));
         await app.StartAsync();
-        var queries = app.World.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = app.World.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         using var levels = new SceneTransition(app.World);
         for (int i = 0; i < 20; i++)
         {
@@ -103,7 +103,7 @@ public sealed class PhysicsCoreTests
         await using var app = await StartPhysicsAppAsync(interpolate: false);
         var world = app.World;
         var field = new TerrainField(123).Raise(new Vector2(4, 4), 2, 2);
-        var queries = world.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         var before = world.AliveEntityCount;
         using var terrain = new TerrainStream(1, patch => new TerrainColliders(world, patch));
         terrain.Sync(field, Vector2.Zero);
@@ -332,7 +332,7 @@ public sealed class PhysicsCoreTests
         Assert.InRange(pos2[1], 0.35f, 0.8f);
 
         // Physics world holds polygon at z = 0, while ECS Transform preserves visual Z depth (-2.5).
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         var polyInfo = queries.GetBody(poly2d);
         Assert.NotNull(polyInfo);
         Assert.Equal(0f, polyInfo.Value.Translation.Z);
@@ -389,7 +389,7 @@ public sealed class PhysicsCoreTests
         var refused = Spawn(points, 0f);
         var falling = Spawn([Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ], 5f);
         app.Step(1.0 / 60.0);
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         Assert.Null(queries.GetBody(refused));
         Assert.NotNull(queries.GetBody(falling));
 
@@ -415,7 +415,7 @@ public sealed class PhysicsCoreTests
             PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f)));
         var body = Spawn(float.NaN);
         app.Step(1.0 / 60.0);
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         Assert.Null(queries.GetBody(body));
         w.Insert(body, At(0f));
         app.Step(1.0 / 60.0);

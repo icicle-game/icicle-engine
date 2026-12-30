@@ -213,17 +213,24 @@ public sealed class PreparedScenePlan(
     internal bool ReplacesUnder { get; init; }
 }
 
+/// <summary>Omit this runtime-generated subtree from scene files. It remains part of the World Hash.</summary>
+[IcicleComponent("icicle.Generated", Derived = true)]
+public partial struct Generated;
+
+/// <summary>Spawns the referenced <c>icicle.scene</c> asset as a derived child subtree.</summary>
+[IcicleComponent("icicle.SceneInstance", SceneInstance = true)]
+public partial struct SceneInstance
+{
+    [IcicleField(AssetKind = "icicle.scene")]
+    public AssetHandle Scene;
+}
+
 /// <summary>Built-in Scene Instance components and <c>icicle.scene</c> Asset Kind.</summary>
 public static class SceneComponents
 {
-    /// <summary>Omit this runtime-generated subtree from scene files. It remains part of the World Hash.</summary>
-    public static ComponentDefinition Generated { get; } = ComponentDefinition.DefineTag("icicle.Generated", derived: true);
+    public static ComponentDefinition<Generated> Generated => global::Icicle.Core.Generated.Definition;
 
-    /// <summary>Spawns the referenced <c>icicle.scene</c> asset as a derived child subtree.</summary>
-    public static ComponentDefinition SceneInstance { get; } = ComponentDefinition.Define(
-        "icicle.SceneInstance",
-        ComponentSchema.Create(("scene", FieldSchema.AssetRef("icicle.scene"))),
-        sceneInstance: true);
+    public static ComponentDefinition<SceneInstance> SceneInstance => global::Icicle.Core.SceneInstance.Definition;
 
     /// <summary>Deterministic per-instance overrides recorded on a Scene Instance Entity.</summary>
     public static ObjectComponentDefinition<SceneOverrideSet> SceneOverrides { get; } = ComponentDefinition.DefineObject<SceneOverrideSet>(

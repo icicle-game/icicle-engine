@@ -421,7 +421,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var screen = ctx.App.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!;
+            var screen = ctx.App.World.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)!;
             screen.Print(p.String("text"), new ScreenPrintOptions
             {
                 Key = p.StringOrNull("key"),
@@ -440,7 +440,7 @@ public static class CoreInspectionMethods
         Open,
         static (p, ctx) =>
         {
-            var screen = ctx.App.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!;
+            var screen = ctx.App.World.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)!;
             return new JsonObject { ["cleared"] = screen.Clear(p.StringOrNull("key")) };
         });
 
@@ -452,7 +452,7 @@ public static class CoreInspectionMethods
         Open,
         static (_, ctx) =>
         {
-            var screen = ctx.App.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!;
+            var screen = ctx.App.World.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)!;
             var arr = new JsonArray();
             foreach (var m in screen.Read())
             {
@@ -1972,11 +1972,11 @@ public static class CoreInspectionMethods
             return new JsonObject { ["action"] = action, ["count"] = clear ? 0 : bindings?.Length ?? 1 };
         });
 
-    private static IHostStorage RequireStorage(App app)
+    private static HostStorage RequireStorage(App app)
     {
         if (app.Registry.GetEntry(ResourceDefinition.Kind, StoragePlugin.Resource.Id) is null)
             throw new IcicleError(IcicleErrorCodes.BadState, "StoragePlugin is not installed on this App.");
-        return app.World.GetObjectResource<IHostStorage>(StoragePlugin.Resource)
+        return app.World.GetObjectResource<HostStorage>(StoragePlugin.Resource)
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Storage resource is not initialized.");
     }
 

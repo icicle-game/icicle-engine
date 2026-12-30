@@ -64,7 +64,7 @@ public sealed class AudioVolumesTests
                 ("priority", 1)),
             AudioComponents.AudioVolume.Init(("master", 1f), ("sfx", 0.2f)));
 
-        var mixerBefore = AudioMixerData.FromRecord(app.World.GetResource(AudioResources.AudioMixer));
+        var mixerBefore = app.World.Resource<AudioMixer>();
 
         // Outside volume -> full gain 1.0.
         app.Step(1.0 / 60.0);
@@ -81,7 +81,7 @@ public sealed class AudioVolumesTests
         Assert.Equal(0.2f, backend.Gains[^1], 5);
 
         // AudioMixer state resource was NEVER mutated.
-        var mixerAfter = AudioMixerData.FromRecord(app.World.GetResource(AudioResources.AudioMixer));
+        var mixerAfter = app.World.Resource<AudioMixer>();
         Assert.Equal(mixerBefore, mixerAfter);
 
         // Deterministic world hash unaffected by runtime gain multiplier.

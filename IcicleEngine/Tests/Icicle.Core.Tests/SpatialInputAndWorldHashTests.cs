@@ -59,22 +59,22 @@ public sealed class SpatialInputAndWorldHashTests
         Assert.InRange(MathF.Abs(MathF.Abs(TransformMath.Angle2D(q180)) - MathF.PI), 0f, 1e-5f);
 
         // Round-trip parent * local via GlobalMatrix + TransformUnder across all Shepperd branches.
-        Vector4[] rotations =
+        Quaternion[] rotations =
         [
             new(0, 0, 0, 1), // trace > 0
             new(1, 0, 0, 0), // r00 largest
             new(0, 1, 0, 0), // r11 largest
             new(0, 0, 1, 0), // r22 largest
-            Vector4.Normalize(new(0.2f, -0.5f, 0.3f, 0.7f)),
+            Quaternion.Normalize(new(0.2f, -0.5f, 0.3f, 0.7f)),
         ];
-        var parentMat = TransformMath.GlobalMatrix(new TransformData(
+        var parentMat = TransformMath.GlobalMatrix(new Transform(
             new Vector3(10, -2, 5),
-            Vector4.Normalize(new Vector4(0.1f, 0.2f, 0.3f, 0.9f)),
+            Quaternion.Normalize(new Quaternion(0.1f, 0.2f, 0.3f, 0.9f)),
             new Vector3(2, 3, 4)));
 
         foreach (var rot in rotations)
         {
-            var local = new TransformData(new Vector3(-1.5f, 2.5f, 0.75f), rot, new Vector3(1.5f, 2f, 0.5f));
+            var local = new Transform(new Vector3(-1.5f, 2.5f, 0.75f), rot, new Vector3(1.5f, 2f, 0.5f));
             var world = TransformMath.GlobalMatrix(local, parentMat);
             var recovered = TransformMath.TransformUnder(world, parentMat);
             Assert.True(recovered.HasValue);
@@ -102,17 +102,17 @@ public sealed class SpatialInputAndWorldHashTests
         float defaultX,
         float keptX, float keptY, float keptZ)
     {
-        var parent = TransformMath.GlobalMatrix(new TransformData(
+        var parent = TransformMath.GlobalMatrix(new Transform(
             new Vector3(10, -2, 5),
-            Vector4.Normalize(new Vector4(0.1f, 0.2f, 0.3f, 0.9f)),
+            Quaternion.Normalize(new Quaternion(0.1f, 0.2f, 0.3f, 0.9f)),
             new Vector3(2, 3, 4)));
-        var local = new TransformData(
+        var local = new Transform(
             new Vector3(-1.5f, 2.5f, 0.75f),
-            Vector4.Normalize(new Vector4(0.2f, -0.5f, 0.3f, 0.7f)),
+            Quaternion.Normalize(new Quaternion(0.2f, -0.5f, 0.3f, 0.7f)),
             new Vector3(sx, sy, sz));
         var world = TransformMath.GlobalMatrix(local, parent);
 
-        void AssertDecomposes(Optional<TransformData> decomposed, Vector3 scale)
+        void AssertDecomposes(Optional<Transform> decomposed, Vector3 scale)
         {
             Assert.True(decomposed.HasValue);
             Assert.InRange(Vector3.Distance(decomposed.Value.Scale, scale), 0f, 1e-4f);
@@ -203,7 +203,7 @@ public sealed class SpatialInputAndWorldHashTests
         var nodesQ = world.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]));
         TransformMath.PlaceSubtree(roots[1], nodesQ, world);
         var expectedChild = TransformMath.GlobalMatrix(
-            new TransformData(new Vector3(2f, 0f, 0f), new Vector4(0, 0, 0, 1), Vector3.One),
+            new Transform(new Vector3(2f, 0f, 0f), Quaternion.Identity, Vector3.One),
             expectedRoots[1]);
         var actualChild = (float[])world.Get(child, CoreComponents.GlobalTransform)!["matrix"]!;
         for (var k = 0; k < 12; k++)

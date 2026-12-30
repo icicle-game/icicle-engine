@@ -87,7 +87,7 @@ public static class Game
 
     public static ComponentDefinition Lamp { get; } = ComponentDefinition.DefineTag("watch.Lamp");
 
-    private static ComponentDefinition<TransformData> Transform => CoreComponents.Transform;
+    private static ComponentDefinition<Transform> Transform => CoreComponents.Transform;
     private static ComponentDefinition<SightComponent> Sight => SightComponent.Definition;
     private static ComponentDefinition<GoalComponent> Goal => GoalComponent.Definition;
     private static ComponentDefinition<StrideComponent> Stride => StrideComponent.Definition;
@@ -145,7 +145,7 @@ public static class Game
         },
         run: static ctx =>
         {
-            var (world, queries) = (ctx.World, ctx.Resource<IPhysicsQueries>("queries"));
+            var (world, queries) = (ctx.World, ctx.Resource<PhysicsQueries>("queries"));
             ctx.Query("guards").ForEach((_, row) =>
             {
                 var (sight, at) = (row.Get(Sight), row.Get(Transform));
@@ -314,21 +314,21 @@ public static class Game
         });
 
     /// <summary>How far to the left of where somebody looks a direction is, in radians.</summary>
-    private static float OffAhead(in TransformData at, Vector3 to)
+    private static float OffAhead(in Transform at, Vector3 to)
     {
         var ahead = Ahead(at);
         return MathF.IEEERemainder(MathF.Atan2(-to.X, -to.Z) - MathF.Atan2(-ahead.X, -ahead.Z), MathF.Tau);
     }
 
-    private static TransformData Turned(in TransformData at, float angle, float most)
+    private static Transform Turned(in Transform at, float angle, float most)
     {
         var next = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, Math.Clamp(angle, -most, most)) * TurnOf(at));
         return at with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) };
     }
 
-    private static Quaternion TurnOf(in TransformData at) => new(at.Rotation.X, at.Rotation.Y, at.Rotation.Z, at.Rotation.W);
+    private static Quaternion TurnOf(in Transform at) => new(at.Rotation.X, at.Rotation.Y, at.Rotation.Z, at.Rotation.W);
 
-    private static Vector3 Ahead(in TransformData at) => Vector3.Transform(-Vector3.UnitZ, TurnOf(at));
+    private static Vector3 Ahead(in Transform at) => Vector3.Transform(-Vector3.UnitZ, TurnOf(at));
 
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "watch",

@@ -49,7 +49,7 @@ public sealed class MobileGame : IAsyncDisposable
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
         if (audio) Audio = new MobileAudio(Lifecycle);
         var backend = new NativeStorage(storage);
-        IHostStorage PlayerStorageOf(string storageId) => PlayerStorage.ForProject(backend, storageId);
+        HostStorage PlayerStorageOf(string storageId) => PlayerStorage.ForProject(backend, storageId);
         _published = await PublishedGame.OpenAsync(new PublishedGameOptions
         {
             BundleDir = root,

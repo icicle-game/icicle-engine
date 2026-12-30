@@ -17,7 +17,7 @@ public sealed class FootIkTests
             ["workerThreads"] = 0,
         };
         var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, (JoltPhysicsPlugin.Instance, cfg), FootIk.Plugin],
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, (JoltPhysicsPlugin.Instance, cfg), FootIkPlugin.Plugin],
             Mode: mode,
             ExecutorMode: ExecutorMode.Single,
             Ambiguity: AmbiguityPolicy.Error));
@@ -37,12 +37,12 @@ public sealed class FootIkTests
     public void PhysicsAndPoseScheduleHasZeroAmbiguityAndPlacesFootIkBeforeTwoBoneIk()
     {
         var assembled = App.Assemble(
-            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance, FootIk.Plugin],
+            [TransformPlugin.Instance, VolumePlugin.Instance, AnimationPlugin.Instance, VrmPlugin.Instance, JoltPhysicsPlugin.Instance, FootIkPlugin.Plugin],
             ambiguity: AmbiguityPolicy.Error);
 
         var postUpdate = assembled.ScheduleReport.Schedules.Single(s => s.Id == CoreSchedules.PostUpdate);
         var order = postUpdate.Systems.Select(s => s.Id).ToList();
-        var footIdx = order.IndexOf(FootIk.SystemId);
+        var footIdx = order.IndexOf(FootIkPlugin.SystemId);
         var twoBoneIdx = order.IndexOf(AnimationPlugin.TwoBoneIkSystemId);
         var fabrikIdx = order.IndexOf(AnimationPlugin.FabrikIkSystemId);
         var lookAtIdx = order.IndexOf("icicle.vrm.lookAt");
@@ -267,7 +267,7 @@ public sealed class FootIkTests
         app.Step(1.0 / 60.0);
 
         // Sanity: the sensor is genuinely in the ray's path when sensors are included.
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         var withSensors = queries.Raycast(new Vector3(0f, 0.5f, 0f), -Vector3.UnitY, 1.2f, PhysicsQueryFilter.All);
         Assert.True(withSensors.HasValue && withSensors.Value.Entity == sensor);
 

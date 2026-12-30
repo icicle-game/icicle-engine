@@ -192,7 +192,7 @@ public sealed class BenchAndStressTests : IDisposable
                     startSync: static (ctx, _) =>
                     {
                         for (var i = 0; i < 128; i++)
-                            ctx.World.Spawn(CoreComponents.Transform.Init(TransformData.Identity));
+                            ctx.World.Spawn(CoreComponents.Transform.Init(new Transform()));
                     });
             }
             """);

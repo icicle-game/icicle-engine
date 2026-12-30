@@ -85,7 +85,7 @@ public static class Game
         public double StepMs;
     }
 
-    private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
+    private static readonly ResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("swarm.Console", state: false);
 
 
@@ -262,11 +262,11 @@ public static class Game
                     var d4 = d2 * d2;
                     var size = (float)(0.24 + 0.2 * depth + 0.75 * d4 * d4);
                     var species = pick < 0.5 ? 0u : pick < 0.72 ? 3u : pick < 0.88 ? 1u : 2u;
-                    var sprite = SpriteRow.Default;
+                    var sprite = new Sprite();
                     sprite.Texture = texture;
                     sprite.Size = new Vector2(size);
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(TransformData.Identity with
+                        CoreComponents.Transform.Init(new Transform() with
                         {
                             Translation = new Vector3(
                                 (float)(Math.Cos(around) * outR * reach.X),
@@ -354,7 +354,7 @@ public static class Game
                 for (var i = from; i < to; i++)
                 {
                     var vel = cCol.Get<CreatureComponent>(i).Velocity;
-                    var pos = tCol.Get<TransformData>(i).Translation;
+                    var pos = tCol.Get<Transform>(i).Translation;
                     var x = ColumnOf(pos.X);
                     var y = RowOf(pos.Y);
                     var cx = (int)Math.Floor(x);
@@ -422,8 +422,8 @@ public static class Game
                 for (var i = from; i < to; i++)
                 {
                     var creature = cCol.Get<CreatureComponent>(i);
-                    var tx = tCol.Get<TransformData>(i);
-                    var sp = sCol.Get<SpriteRow>(i);
+                    var tx = tCol.Get<Transform>(i);
+                    var sp = sCol.Get<Sprite>(i);
 
                     double vx = creature.Velocity.X;
                     double vy = creature.Velocity.Y;

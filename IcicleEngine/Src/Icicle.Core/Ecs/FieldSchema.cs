@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -212,6 +213,15 @@ public sealed class FieldSchema
     {
         var next = (JsonObject)_json.DeepClone();
         next["title"] = text;
+        return WithJson(next);
+    }
+
+    /// <summary>What the field means, for the Inspector, the reference pages and whoever reads the schema.</summary>
+    public FieldSchema Describe(string? text)
+    {
+        if (text is null) return this;
+        var next = (JsonObject)_json.DeepClone();
+        next["description"] = text;
         return WithJson(next);
     }
 
@@ -784,7 +794,22 @@ public sealed class ComponentSchema
 {
     public static ComponentSchema Empty { get; } = new([], 0, 4);
 
+    /// <summary>Whether schemas say what they are for. A published Game has nobody to tell, so it is built without.</summary>
+    [FeatureSwitchDefinition("Icicle.Descriptions")]
+    public static bool KeepsDescriptions => !AppContext.TryGetSwitch("Icicle.Descriptions", out var kept) || kept;
+
     private readonly Dictionary<string, SchemaField> _byName;
+
+    /// <summary>What the Component, Resource or Message is for.</summary>
+    public string? Description { get; private set; }
+
+    public ComponentSchema Describe(string? text)
+    {
+        if (text is null) return this;
+        var next = (ComponentSchema)MemberwiseClone();
+        next.Description = text;
+        return next;
+    }
 
     private ComponentSchema(SchemaField[] fields, int size, int align)
     {
@@ -1011,7 +1036,7 @@ public sealed class ComponentSchema
             fieldSchema["default"] = FieldSchema.ValueToJson(f.Field, defVal);
             props[f.Name] = fieldSchema;
         }
-        return new JsonObject
+        var schema = new JsonObject
         {
             ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
             ["title"] = id,
@@ -1019,5 +1044,7 @@ public sealed class ComponentSchema
             ["properties"] = props,
             ["additionalProperties"] = false,
         };
+        if (Description is not null) schema["description"] = Description;
+        return schema;
     }
 }

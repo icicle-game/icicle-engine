@@ -42,7 +42,7 @@ public interface ISystemRun
 public sealed record ScheduleRunOptions(
     bool EditMode,
     EngineLog Log,
-    IScreenPrinter Screen,
+    ScreenState Screen,
     Func<double?>? Now,
     Func<Dictionary<string, double>> SystemMs,
     Func<string> ExecutorKind);
@@ -66,7 +66,7 @@ internal readonly record struct BufferedLogEntry(
 internal sealed class SliceOutput
 {
     public List<Commands> Commands { get; } = [];
-    public List<(MessageDefinition Message, IReadOnlyDictionary<string, object?>? Value)> Messages { get; } = [];
+    public List<(MessageDefinition Message, uint[] Words)> Messages { get; } = [];
     public List<BufferedLogEntry> Logs { get; } = [];
     public List<string> IteratedReaders { get; } = [];
 
@@ -111,20 +111,20 @@ internal static class ExecutorPools
     }
 }
 
-internal sealed class BufferedLogger(List<BufferedLogEntry> target) : ISystemLogger
+internal sealed class BufferedLogger(List<BufferedLogEntry> target) : SystemLogger
 {
     public List<BufferedLogEntry> Target = target;
-    public void Debug(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Debug, message, data, null));
-    public void Info(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Info, message, data, null));
-    public void Warn(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Warn, message, data, null));
-    public void Error(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Error, message, data, null));
+    public override void Debug(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Debug, message, data, null));
+    public override void Info(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Info, message, data, null));
+    public override void Warn(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Warn, message, data, null));
+    public override void Error(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Error, message, data, null));
 }
 
-internal sealed class BufferedScreen(List<BufferedLogEntry> target) : IScreenPrinter
+internal sealed class BufferedScreen(List<BufferedLogEntry> target) : ScreenPrinter
 {
     public List<BufferedLogEntry> Target = target;
-    public void Print(string text, ScreenPrintOptions? options = null) => Target.Add(new(1, default, text, null, options));
-    public void Clear(string? key = null) => Target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
+    public override void Print(string text, ScreenPrintOptions? options = null) => Target.Add(new(1, default, text, null, options));
+    public override void Clear(string? key = null) => Target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
 }
 
 /// <summary>Immutable precomputed DAG adjacency and in-degree tables for a Schedule Run.</summary>
@@ -274,7 +274,7 @@ public sealed class ScheduleRuns
 
                 Writers = new Dictionary<string, MessageWriter>(owner._writers.Count, StringComparer.Ordinal);
                 foreach (var (name, msg) in owner._writers)
-                    Writers[name] = new MessageWriter((m, v) => CurrentOutput!.Messages.Add((m, v)), msg);
+                    Writers[name] = new MessageWriter((m, words) => CurrentOutput!.Messages.Add((m, words)), msg);
 
                 CommandsMap = new Dictionary<string, Commands>(owner._commandParams.Count, StringComparer.Ordinal);
                 Commands? placeholder = null;
@@ -391,7 +391,7 @@ public sealed class ScheduleRuns
 
             _appWriters = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
             foreach (var (name, msg) in _writers)
-                _appWriters[name] = new MessageWriter((m, v) => Owner.World.Messages.Write(m, v), msg);
+                _appWriters[name] = new MessageWriter((m, words) => Owner.World.Messages.WriteWords(m, words), msg);
 
             _appCommands = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
             var dummyLogs = new List<BufferedLogEntry>();
@@ -603,9 +603,9 @@ public sealed class ScheduleRuns
                     {
                         if (_readers.TryGetValue(name, out var r)) r.MarkIteratedElsewhere();
                     }
-                    foreach (var (m, v) in output.Messages)
+                    foreach (var (m, words) in output.Messages)
                     {
-                        Owner.World.Messages.Write(m, v);
+                        Owner.World.Messages.WriteWords(m, words);
                     }
                     ExecutorPools.ReturnOutput(output);
                 }

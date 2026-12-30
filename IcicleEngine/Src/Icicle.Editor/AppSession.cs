@@ -101,9 +101,9 @@ public sealed class AppSession
         });
         if (read?["components"] is not { } components || components["icicle.Transform"] is not { } own) return null;
         float At(string field, int i) => JsonNodeHelpers.TryGetDouble(own[field]![i], out var number) ? (float)number : float.NaN;
-        var local = new TransformData(
+        var local = new Transform(
             new Vector3(At("translation", 0), At("translation", 1), At("translation", 2)),
-            new Vector4(At("rotation", 0), At("rotation", 1), At("rotation", 2), At("rotation", 3)),
+            new Quaternion(At("rotation", 0), At("rotation", 1), At("rotation", 2), At("rotation", 3)),
             new Vector3(At("scale", 0), At("scale", 1), At("scale", 2)));
         return TransformMath.GlobalMatrix(
             local,

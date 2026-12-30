@@ -40,7 +40,7 @@ public sealed class AudioParamsTests
         await using var app = await NewAppAsync();
         await app.Inspection.CreateDirectTransport().CallNodeAsync("audio.play",
             new JsonObject { ["entity"] = 0, ["gain"] = JsonValue.Create((byte)2), ["pitch"] = JsonValue.Create((short)3) });
-        var source = AudioSourceData.FromRecord(app.World.Get(new Entity(0), AudioComponents.AudioSource)!);
+        var source = app.World.Get<AudioSource>(new Entity(0));
         Assert.Equal((2f, 3f), (source.Gain, source.Pitch));
     }
 

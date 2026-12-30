@@ -3,7 +3,6 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
-/// <summary>Compact mixer bus identifier matching <see cref="AudioBuses.AllNames"/> schema indices.</summary>
 public enum AudioBus : byte
 {
     Master = 0,
@@ -13,7 +12,6 @@ public enum AudioBus : byte
     Ui = 4,
 }
 
-/// <summary>Compact playback state matching <c>icicle.AudioSource.state</c> schema enum indices.</summary>
 public enum AudioPlayState : byte
 {
     Stopped = 0,
@@ -21,20 +19,10 @@ public enum AudioPlayState : byte
     Paused = 2,
 }
 
-/// <summary>Compact listener state matching <c>icicle.AudioListener.active</c> schema enum indices.</summary>
 public enum AudioListenerActive : byte
 {
     Inactive = 0,
     Active = 1,
-}
-
-/// <summary>Compact asset event identifier matching <c>icicle.AssetEvent.event</c> schema enum indices.</summary>
-public enum AudioAssetEventKind : byte
-{
-    Loaded = 0,
-    Failed = 1,
-    Reloaded = 2,
-    Released = 3,
 }
 
 /// <summary>Built-in mixer bus names and bitmask mapping.</summary>
@@ -75,6 +63,13 @@ public static class AudioBuses
 
     public static AudioBusMask MaskOf(string bus) => MaskOf(Parse(bus));
 
+    public static string ToWireName(this AudioPlayState state) => state switch
+    {
+        AudioPlayState.Playing => "playing",
+        AudioPlayState.Paused => "paused",
+        _ => "stopped",
+    };
+
     public static bool IsValid(string bus) =>
         bus is Master or Music or Sfx or Voice or Ui;
 }
@@ -100,72 +95,97 @@ public enum AudioBusMask : uint
     Ui = 16,
 }
 
-/// <summary>Typed snapshot of an <c>icicle.AudioSource</c> component.</summary>
-public readonly record struct AudioSourceData(
-    uint Clip,
-    string Bus,
-    string State,
-    float Time,
-    float Gain,
-    float Pitch,
-    uint Flags,
-    float RefDistance,
-    float MaxDistance,
-    float Rolloff)
+[IcicleComponent("icicle.AudioSource", Track = true)]
+public partial struct AudioSource
 {
-    public static AudioSourceData FromRecord(IReadOnlyDictionary<string, object?> rec) => new(
-        (uint)rec["clip"]!,
-        (string)rec["bus"]!,
-        (string)rec["state"]!,
-        (float)rec["time"]!,
-        (float)rec["gain"]!,
-        (float)rec["pitch"]!,
-        (uint)rec["flags"]!,
-        (float)rec["refDistance"]!,
-        (float)rec["maxDistance"]!,
-        (float)rec["rolloff"]!);
+    [IcicleField(AssetKind = AudioAssets.AssetKindId)]
+    public AssetHandle Clip;
 
-    public Dictionary<string, object?> ToRecord() => new(10, StringComparer.Ordinal)
-    {
-        ["clip"] = Clip,
-        ["bus"] = Bus,
-        ["state"] = State,
-        ["time"] = Time,
-        ["gain"] = Gain,
-        ["pitch"] = Pitch,
-        ["flags"] = Flags,
-        ["refDistance"] = RefDistance,
-        ["maxDistance"] = MaxDistance,
-        ["rolloff"] = Rolloff,
-    };
+    public AudioBus Bus = AudioBus.Sfx;
+    public AudioPlayState State;
+
+    [IcicleField(Min = 0, Unit = "s")]
+    public float Time;
+
+    [IcicleField(Min = 0, Slider = [0, 2], Animatable = true)]
+    public float Gain = 1f;
+
+    [IcicleField(Min = 0.01, Max = 16, Slider = [0.25, 4], Animatable = true)]
+    public float Pitch = 1f;
+
+    public AudioSourceFlags Flags;
+
+    [IcicleField(Min = 0.001, Unit = "m")]
+    public float RefDistance = 1f;
+
+    [IcicleField(Min = 0.001, Unit = "m")]
+    public float MaxDistance = 50f;
+
+    [IcicleField(Min = 0, Slider = [0, 4])]
+    public float Rolloff = 1f;
 }
 
-/// <summary>Typed snapshot of an <c>icicle.AudioListener</c> component.</summary>
-public readonly record struct AudioListenerData(
-    float Gain,
-    string Active,
-    int Priority)
+[IcicleComponent("icicle.AudioListener", Requires = [typeof(Transform)])]
+public partial struct AudioListener
 {
-    public static AudioListenerData FromRecord(IReadOnlyDictionary<string, object?> rec) => new(
-        (float)rec["gain"]!,
-        (string)rec["active"]!,
-        (int)rec["priority"]!);
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Gain = 1f;
+
+    public AudioListenerActive Active = AudioListenerActive.Active;
+    public int Priority;
 }
 
-/// <summary>Typed snapshot of the <c>icicle.AudioMixer</c> state resource.</summary>
-public readonly record struct AudioMixerData(
-    float Master,
-    float Music,
-    float Sfx,
-    float Voice,
-    float Ui,
-    uint Muted)
+[IcicleComponent("icicle.AudioVolume", Requires = [typeof(Volume)])]
+public partial struct AudioVolume
 {
-    public static AudioMixerData Default => new(1f, 1f, 1f, 1f, 1f, 0u);
+    [IcicleField(Min = 0, Max = 4)]
+    public float Master = 1f;
 
-    public float GainOf(AudioBus bus) => bus switch
+    [IcicleField(Min = 0, Max = 4)]
+    public float Music = 1f;
+
+    [IcicleField(Min = 0, Max = 4)]
+    public float Sfx = 1f;
+
+    [IcicleField(Min = 0, Max = 4)]
+    public float Voice = 1f;
+
+    [IcicleField(Min = 0, Max = 4)]
+    public float Ui = 1f;
+}
+
+/// <summary>Audio ECS Component definitions (<c>icicle.AudioSource</c>, <c>icicle.AudioListener</c>, <c>icicle.AudioVolume</c>).</summary>
+public static class AudioComponents
+{
+    public static ComponentDefinition<AudioSource> AudioSource => global::Icicle.Audio.AudioSource.Definition;
+
+    public static ComponentDefinition<AudioListener> AudioListener => global::Icicle.Audio.AudioListener.Definition;
+
+    public static ComponentDefinition<AudioVolume> AudioVolume => global::Icicle.Audio.AudioVolume.Definition;
+}
+
+[IcicleResource("icicle.AudioMixer")]
+public partial struct AudioMixer
+{
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Master = 1f;
+
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Music = 1f;
+
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Sfx = 1f;
+
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Voice = 1f;
+
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Ui = 1f;
+
+    public AudioBusMask Muted;
+
+    public readonly float GainOf(AudioBus bus) => bus switch
     {
-        AudioBus.Master => Master,
         AudioBus.Music => Music,
         AudioBus.Sfx => Sfx,
         AudioBus.Voice => Voice,
@@ -173,125 +193,53 @@ public readonly record struct AudioMixerData(
         _ => Master,
     };
 
-    public float GainOf(string bus) => GainOf(AudioBuses.Parse(bus));
-
-    public AudioMixerData WithBusGain(string bus, float gain) => bus switch
+    public readonly AudioMixer WithBusGain(AudioBus bus, float gain) => bus switch
     {
-        AudioBuses.Master => this with { Master = gain },
-        AudioBuses.Music => this with { Music = gain },
-        AudioBuses.Sfx => this with { Sfx = gain },
-        AudioBuses.Voice => this with { Voice = gain },
-        AudioBuses.Ui => this with { Ui = gain },
-        _ => throw new ArgumentOutOfRangeException(nameof(bus), bus, "Unknown audio bus."),
+        AudioBus.Music => this with { Music = gain },
+        AudioBus.Sfx => this with { Sfx = gain },
+        AudioBus.Voice => this with { Voice = gain },
+        AudioBus.Ui => this with { Ui = gain },
+        _ => this with { Master = gain },
     };
-
-    public static AudioMixerData FromRecord(IReadOnlyDictionary<string, object?> rec) => new(
-        (float)rec["master"]!,
-        (float)rec["music"]!,
-        (float)rec["sfx"]!,
-        (float)rec["voice"]!,
-        (float)rec["ui"]!,
-        (uint)rec["muted"]!);
-
-    public Dictionary<string, object?> ToRecord() => new(6, StringComparer.Ordinal)
-    {
-        ["master"] = Master,
-        ["music"] = Music,
-        ["sfx"] = Sfx,
-        ["voice"] = Voice,
-        ["ui"] = Ui,
-        ["muted"] = Muted,
-    };
-}
-
-/// <summary>Message payload emitted when a non-looping <c>icicle.AudioSource</c> finishes playback.</summary>
-public readonly record struct AudioFinishedEvent(Entity Entity, uint Clip);
-
-/// <summary>Audio ECS Component definitions (<c>icicle.AudioSource</c>, <c>icicle.AudioListener</c>, <c>icicle.AudioVolume</c>).</summary>
-public static class AudioComponents
-{
-    public static ComponentDefinition AudioSource { get; } = ComponentDefinition.Define(
-        "icicle.AudioSource",
-        ComponentSchema.Create(
-            ("clip", FieldSchema.AssetRef(AudioAssets.AssetKindId)),
-            ("bus", FieldSchema.EnumOf(AudioBuses.AllNames).Default(AudioBuses.Sfx)),
-            ("state", FieldSchema.EnumOf("stopped", "playing", "paused")),
-            ("time", FieldSchema.F32.Bounds(min: 0).Unit("s")),
-            ("gain", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2).Animatable()),
-            ("pitch", FieldSchema.F32.Default(1f).Bounds(min: 0.01, max: 16).Slider(0.25, 4).Animatable()),
-            ("flags", FieldSchema.U32),
-            ("refDistance", FieldSchema.F32.Default(1f).Bounds(min: 0.001).Unit("m")),
-            ("maxDistance", FieldSchema.F32.Default(50f).Bounds(min: 0.001).Unit("m")),
-            ("rolloff", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 4))),
-        version: 1,
-        track: true);
-
-    public static ComponentDefinition AudioListener { get; } = ComponentDefinition.Define(
-        "icicle.AudioListener",
-        ComponentSchema.Create(
-            ("gain", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("active", FieldSchema.EnumOf("inactive", "active").Default("active")),
-            ("priority", FieldSchema.I32)),
-        version: 1,
-        requires: [CoreComponents.Transform]);
-
-    public static ComponentDefinition AudioVolume { get; } = ComponentDefinition.Define(
-        "icicle.AudioVolume",
-        ComponentSchema.Create(
-            ("master", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 4)),
-            ("music", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 4)),
-            ("sfx", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 4)),
-            ("voice", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 4)),
-            ("ui", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 4))),
-        version: 1,
-        requires: [VolumeComponents.Volume]);
 }
 
 /// <summary>Audio ECS Resource definitions (<c>icicle.AudioMixer</c>, <c>icicle.AudioRuntime</c>).</summary>
 public static class AudioResources
 {
-    public static ResourceDefinition AudioMixer { get; } = ResourceDefinition.Define(
-        "icicle.AudioMixer",
-        ComponentSchema.Create(
-            ("master", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("music", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("sfx", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("voice", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("ui", FieldSchema.F32.Default(1f).Bounds(min: 0).Slider(0, 2)),
-            ("muted", FieldSchema.U32)),
-        version: 1,
-        state: true);
+    public static ResourceDefinition<AudioMixer> AudioMixer => global::Icicle.Audio.AudioMixer.Definition;
 
     internal static ConsoleOverrides Console { get; } = new(AudioMixer, static field => $"audio.{field}");
 
-    public static ResourceDefinition AudioRuntime { get; } =
+    public static ResourceDefinition<AudioRuntime> AudioRuntime { get; } =
         ResourceDefinition.DefineObject<AudioRuntime>("icicle.AudioRuntime", version: 1, state: false);
+}
+
+/// <summary>A non-looping <c>icicle.AudioSource</c> reached the end of its clip.</summary>
+[IcicleMessage("icicle.AudioFinished")]
+public partial struct AudioFinished
+{
+    public Entity Entity;
+
+    [IcicleField(AssetKind = AudioAssets.AssetKindId)]
+    public AssetHandle Clip;
 }
 
 /// <summary>Audio ECS Message definitions (<c>icicle.AudioFinished</c>).</summary>
 public static class AudioMessages
 {
-    public static MessageDefinition AudioFinished { get; } = MessageDefinition.Define(
-        "icicle.AudioFinished",
-        ComponentSchema.Create(
-            ("entity", FieldSchema.EntityRef),
-            ("clip", FieldSchema.AssetRef(AudioAssets.AssetKindId))));
+    public static MessageDefinition<AudioFinished> AudioFinished => global::Icicle.Audio.AudioFinished.Definition;
 }
 
 /// <summary>Deterministic mixer bus gain evaluation and spatial inverse-distance math.</summary>
 public static class AudioMath
 {
     /// <summary>Effective gain for <paramref name="bus"/>, accounting for master and per-bus mute and gain.</summary>
-    public static float BusGainOf(in AudioMixerData mixer, AudioBus bus)
+    public static float BusGainOf(in AudioMixer mixer, AudioBus bus)
     {
-        if ((mixer.Muted & (uint)AudioBusMask.Master) != 0u) return 0f;
-        if ((mixer.Muted & (uint)AudioBuses.MaskOf(bus)) != 0u) return 0f;
+        if ((mixer.Muted & AudioBusMask.Master) != 0) return 0f;
+        if ((mixer.Muted & AudioBuses.MaskOf(bus)) != 0) return 0f;
         return bus == AudioBus.Master ? mixer.Master : mixer.Master * mixer.GainOf(bus);
     }
-
-    /// <summary>Effective gain for <paramref name="bus"/>, accounting for master and per-bus mute and gain.</summary>
-    public static float BusGainOf(in AudioMixerData mixer, string bus) =>
-        BusGainOf(in mixer, AudioBuses.Parse(bus));
 
     /// <summary>
     /// Clamped inverse-distance attenuation matching Web Audio <c>inverse</c> and miniaudio inverse models.

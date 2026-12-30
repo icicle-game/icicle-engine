@@ -206,7 +206,7 @@ public sealed class PhysicsInteractionTests
         Assert.Equal(5f, tr[1], precision: 4);
         Assert.Equal(-3f, tr[2], precision: 4);
 
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         var info = queries.GetBody(body)!.Value;
         Assert.Equal(12f, info.Translation.X, precision: 4);
         Assert.Equal(5f, info.Translation.Y, precision: 4);
@@ -233,7 +233,7 @@ public sealed class PhysicsInteractionTests
         PhysicsStep.Teleport(w, platform, new Vector3(10f, 0f, 0f));
         app.Step(1.0 / 60.0);
 
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         Assert.Equal(10f, queries.GetBody(platform)!.Value.Translation.X, precision: 4);
         var platformV = (float[])w.Get(platform, PhysicsComponents.Velocity)!["linear"]!;
         Assert.InRange(platformV[0], -0.01f, 0.01f);
@@ -280,7 +280,7 @@ public sealed class PhysicsInteractionTests
         app.Step(1.0 / 60.0);
         app.Step(1.0 / 60.0);
 
-        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var queries = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         Assert.Equal(10f, queries.GetBody(platform)!.Value.Translation.X, precision: 4);
         var platformV = (float[])w.Get(platform, PhysicsComponents.Velocity)!["linear"]!;
         Assert.InRange(platformV[0], -0.01f, 0.01f);

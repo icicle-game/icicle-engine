@@ -167,7 +167,7 @@ public sealed class PublishedGameTests : IDisposable
         var bundle = await WriteBundleAsync(Path.Combine(_root, "bundle"));
         var roots = new List<string>();
         var game = new PluginDefinition("test.game", startSync: (ctx, _) =>
-            roots.Add(((NativeStorage)ctx.World.GetObjectResource<IHostStorage>(StoragePlugin.Resource)!).Root));
+            roots.Add(((NativeStorage)ctx.World.GetObjectResource<HostStorage>(StoragePlugin.Resource)!).Root));
 
         foreach (var title in new[] { "A", "B" })
             Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle,

@@ -82,7 +82,7 @@ public static class CharacterAnimation
                     var x = o.CenterX + o.AmpX * MathF.Sin(elapsed * o.FreqX + o.Phase);
                     var y = o.CenterY + o.AmpY * MathF.Cos(elapsed * o.FreqY + o.Phase);
                     var z = o.CenterZ + o.AmpZ * MathF.Sin(elapsed * o.FreqZ + o.Phase);
-                    var tx = txCol.Get<TransformData>(i);
+                    var tx = txCol.Get<Transform>(i);
                     txCol.Set(i, tx with { Translation = new Vector3(x, y, z) });
                 }
             });

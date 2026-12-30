@@ -25,8 +25,9 @@ public class MessageDefinition : IDefinedEntry
 
     public static MessageDefinition Define(string id, ComponentSchema schema) => new(id, schema);
 
-    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema) where T : unmanaged =>
-        new(id, schema);
+    /// <summary>A Message read as a <typeparamref name="T"/>. Without <paramref name="readRow"/> and <paramref name="writeRow"/> its fields have to lie as the schema's do.</summary>
+    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null) where T : unmanaged =>
+        new(id, schema, readRow, writeRow);
 
     public override string ToString() => Id;
 }
@@ -34,7 +35,16 @@ public class MessageDefinition : IDefinedEntry
 /// <summary>Strongly-typed unmanaged POD <see cref="MessageDefinition"/>.</summary>
 public sealed class MessageDefinition<T> : MessageDefinition where T : unmanaged
 {
-    internal MessageDefinition(string id, ComponentSchema schema) : base(id, schema) { }
+    internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow) : base(id, schema)
+    {
+        Codec = new(schema, readRow, writeRow);
+        IsDirect = readRow is null && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.StrideWords * 4;
+    }
+
+    internal RowCodec<T> Codec { get; }
+
+    /// <summary>Whether the words of a Message are a <typeparamref name="T"/> as they stand.</summary>
+    internal bool IsDirect { get; }
 }
 
 /// <summary>Lazily cached lifecycle Messages for tracked Components (<see cref="ComponentDefinition.Track"/>).</summary>
@@ -51,7 +61,7 @@ public static class LifecycleMessage
         if (!component.Track)
         {
             throw new InvalidOperationException(
-                $"Component \"{component.Id}\" is not tracked, so it has no Lifecycle Messages.");
+                $"Component \"{component.Id}\" is not tracked, so it has no Lifecycle Messages: declare it with Track = true.");
         }
         return Cache.GetValue(component, static c => new Pair(
             MessageDefinition.Define($"added({c.Id})", EntitySchema),
@@ -67,7 +77,7 @@ public static class LifecycleMessage
 public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
 {
     private readonly ReadOnlySpan<nint> _segments;
-    private readonly ComponentSchema? _schema;
+    private readonly RowCodec<T> _codec;
     private readonly int _perSegment;
     private readonly int _strideWords;
     private readonly bool _isDirect;
@@ -82,7 +92,7 @@ public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
 
     internal TypedMessageEnumerable(
         ReadOnlySpan<nint> segments,
-        ComponentSchema schema,
+        RowCodec<T> codec,
         int perSegment,
         int strideWords,
         long startOffset,
@@ -90,7 +100,7 @@ public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
         bool isDirect)
     {
         _segments = segments;
-        _schema = schema;
+        _codec = codec;
         _perSegment = perSegment;
         _strideWords = strideWords;
         _isDirect = isDirect;
@@ -108,6 +118,14 @@ public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
 
     public readonly TypedMessageEnumerable<T> GetEnumerator() => this;
 
+    public readonly T[] ToArray()
+    {
+        var all = new T[_remaining];
+        var at = 0;
+        foreach (var message in this) all[at++] = message;
+        return all;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool MoveNext()
     {
@@ -115,7 +133,7 @@ public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
         {
             _current = _isDirect
                 ? _typedSpan[_slotIndex++]
-                : _schema!.ReadBlittable<T>(_wordSpan, _slotIndex++ * _strideWords);
+                : _codec.Read(_wordSpan, _slotIndex++ * _strideWords);
             return true;
         }
         return MoveNextSegment();
@@ -139,7 +157,7 @@ public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
         _segEnd = startSlot + take;
         _current = _isDirect
             ? _typedSpan[_slotIndex++]
-            : _schema!.ReadBlittable<T>(_wordSpan, _slotIndex++ * _strideWords);
+            : _codec.Read(_wordSpan, _slotIndex++ * _strideWords);
         return true;
     }
 }
@@ -287,7 +305,17 @@ public sealed unsafe class MessageStore : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
         var span = EnsureSlot(log, out var at, clearSlot: false);
-        m.Schema.WriteBlittable(span, at, in value);
+        span.Slice(at, log.StrideWords).Clear();
+        m.Codec.Write(span, at, in value);
+        log.End++;
+    }
+
+    /// <summary>Writes a Message already in the words of its schema.</summary>
+    internal void WriteWords(MessageDefinition m, ReadOnlySpan<uint> words)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var log = LogOf(m);
+        words.CopyTo(EnsureSlot(log, out var at, clearSlot: true)[at..]);
         log.End++;
     }
 
@@ -326,7 +354,8 @@ public sealed unsafe class MessageStore : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
-        if (Unsafe.SizeOf<T>() != m.Schema.Size)
+        var typed = m as MessageDefinition<T>;
+        if (typed is null && Unsafe.SizeOf<T>() != m.Schema.Size)
         {
             throw new InvalidOperationException(
                 $"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match message \"{m.Id}\" schema size ({m.Schema.Size}B).");
@@ -334,9 +363,9 @@ public sealed unsafe class MessageStore : IDisposable
         var clampedFrom = Math.Max(from, log.First);
         var clampedTo = Math.Min(to, log.End);
         var count = Math.Max(0L, clampedTo - clampedFrom);
-        var isDirect = m.Schema.FullMask is null && Unsafe.SizeOf<T>() == log.StrideWords * 4;
+        var isDirect = typed?.IsDirect ?? (m.Schema.FullMask is null && Unsafe.SizeOf<T>() == log.StrideWords * 4);
         var segs = count > 0 ? CollectionsMarshal.AsSpan(log.Segments)[log.Head..] : ReadOnlySpan<nint>.Empty;
-        return new TypedMessageEnumerable<T>(segs, m.Schema, log.PerSegment, log.StrideWords, clampedFrom - log.Base, count, isDirect);
+        return new TypedMessageEnumerable<T>(segs, typed?.Codec ?? new(m.Schema, null, null), log.PerSegment, log.StrideWords, clampedFrom - log.Base, count, isDirect);
     }
 
     internal EntityMessageEnumerable ReadEntities(MessageDefinition m, long from, long to)
@@ -498,15 +527,28 @@ public sealed class MessageReader
     }
 }
 
-/// <summary>Writer passed to Systems to emit buffered Messages deterministically.</summary>
-public sealed class MessageWriter(Action<MessageDefinition, IReadOnlyDictionary<string, object?>?> sink, MessageDefinition message)
+/// <summary>Writer passed to Systems to emit buffered Messages deterministically. Each Message reaches the sink in the words of its schema.</summary>
+public sealed class MessageWriter(Action<MessageDefinition, uint[]> sink, MessageDefinition message)
 {
-    public void Write(IReadOnlyDictionary<string, object?>? value = null) => sink(message, value);
+    public void Write(IReadOnlyDictionary<string, object?>? value = null)
+    {
+        var words = new uint[message.Schema.StrideWords];
+        message.Schema.ClearRecord(words);
+        message.Schema.WriteRecord(words, 0, value);
+        sink(message, words);
+    }
 
     public void Write(params (string Name, object? Value)[] fields)
     {
         var map = new Dictionary<string, object?>(fields.Length, StringComparer.Ordinal);
         foreach (var (k, v) in fields) map[k] = v;
-        sink(message, map);
+        Write(map);
+    }
+
+    public void Write<T>(MessageDefinition<T> typed, in T value) where T : unmanaged
+    {
+        var words = new uint[typed.Schema.StrideWords];
+        typed.Codec.Write(words, 0, in value);
+        sink(typed, words);
     }
 }

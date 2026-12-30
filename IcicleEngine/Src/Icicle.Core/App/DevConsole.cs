@@ -15,11 +15,13 @@ public sealed record ConsoleSuggestion(string Text, string Value, string Hint);
 public sealed record ConsoleCompletion(int Start, int End, IReadOnlyList<ConsoleSuggestion> Items);
 
 /// <summary>The command line of a running App: what it can do, what it has said, and the line being typed.</summary>
-public sealed class DevConsole
+public sealed class DevConsole : IResource<DevConsole>
 {
+    static ResourceDefinition<DevConsole> IResource<DevConsole>.Definition => Resource;
+
     public const int MaxOutput = 500;
 
-    public static ObjectResourceDefinition<DevConsole> Resource { get; } =
+    public static ResourceDefinition<DevConsole> Resource { get; } =
         ResourceDefinition.DefineObject<DevConsole>("icicle.DevConsole", state: false);
 
     // Its own commands have no dot in their names, so no Plugin can add one of the same name.

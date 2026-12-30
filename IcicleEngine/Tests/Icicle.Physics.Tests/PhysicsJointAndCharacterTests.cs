@@ -39,7 +39,7 @@ public sealed class PhysicsJointAndCharacterTests
             PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("mass", 1f)),
             PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.25f, 0.25f, 0.25f))));
 
-        w.Spawn(PhysicsJoints.FixedJoint(anchor, child, anchorA: new Vector3(1f, 0f, 0f), anchorB: new Vector3(-1f, 0f, 0f)));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Fixed, BodyA = anchor, BodyB = child, AnchorA = new Vector3(1f, 0f, 0f), AnchorB = new Vector3(-1f, 0f, 0f) });
 
         for (var i = 0; i < 90; i++) app.Step(1.0 / 60.0);
 
@@ -61,10 +61,10 @@ public sealed class PhysicsJointAndCharacterTests
 
         var post = w.Spawn(At(Vec3(0f, 5f, 0f), Vec3(1f, 2f, 1f)), Body("static"), ball);
         var held = w.Spawn(At(Vec3(4f, 5f, 0f), Vec3(3f, 1f, 1f)), Body("dynamic"), ball);
-        w.Spawn(PhysicsJoints.FixedJoint(post, held, anchorA: new Vector3(1f, 0f, 0f), anchorB: new Vector3(-1f, 0f, 0f)));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Fixed, BodyA = post, BodyB = held, AnchorA = new Vector3(1f, 0f, 0f), AnchorB = new Vector3(-1f, 0f, 0f) });
         // An anchor on the world is a place in the world.
         var hung = w.Spawn(At(Vec3(0f, 9f, 4f), Vec3(1f, 2f, 1f)), Body("dynamic"), ball);
-        w.Spawn(PhysicsJoints.PointJoint(Entity.None, hung, anchorA: new Vector3(0f, 10f, 4f), anchorB: new Vector3(0f, 0.5f, 0f), fixedToWorld: true));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Point, BodyB = hung, AnchorA = new Vector3(0f, 10f, 4f), AnchorB = new Vector3(0f, 0.5f, 0f), Flags = PhysicsJointFlags.FixedToWorld });
         for (var i = 0; i < 60; i++) app.Step(1.0 / 60.0);
 
         Assert.True(Vector3.Distance(new Vector3(4f, 5f, 0f), PosOf(w, held)) < 0.02f, $"held at {PosOf(w, held)}");
@@ -108,7 +108,7 @@ public sealed class PhysicsJointAndCharacterTests
             PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.25f)));
 
         var pivotWorld = new Vector3(0f, 5f, 0f);
-        w.Spawn(PhysicsJoints.PointJoint(Entity.None, bob, anchorA: pivotWorld, anchorB: new Vector3(-2f, 0f, 0f), fixedToWorld: true));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Point, BodyB = bob, AnchorA = pivotWorld, AnchorB = new Vector3(-2f, 0f, 0f), Flags = PhysicsJointFlags.FixedToWorld });
 
         for (var i = 0; i < 45; i++) app.Step(1.0 / 60.0);
 
@@ -135,7 +135,7 @@ public sealed class PhysicsJointAndCharacterTests
             PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("mass", 1f)),
             PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.2f)));
 
-        w.Spawn(PhysicsJoints.DistanceJoint(top, hanging, minDistance: 0.5f, maxDistance: 2.0f, springFrequency: 15f, springDamping: 0.8f));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Distance, BodyA = top, BodyB = hanging, MinLimit = 0.5f, MaxLimit = 2.0f, SpringFrequency = 15f, SpringDamping = 0.8f });
 
         for (var i = 0; i < 120; i++) app.Step(1.0 / 60.0);
 
@@ -155,20 +155,11 @@ public sealed class PhysicsJointAndCharacterTests
             PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("mass", 1f), ("angularDamping", 0f)),
             PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.1f))));
 
-        var joint = w.Spawn(PhysicsJoints.HingeJoint(
-            Entity.None,
-            door,
-            anchorA: Vector3.Zero,
-            anchorB: new Vector3(-1f, 0f, 0f),
-            axisA: Vector3.UnitY,
-            axisB: Vector3.UnitY,
-            motorTarget: 3.0f,
-            motorMaxForce: 50f,
-            fixedToWorld: true));
+        var joint = w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Hinge, BodyB = door, AnchorA = Vector3.Zero, AnchorB = new Vector3(-1f, 0f, 0f), AxisA = Vector3.UnitY, AxisB = Vector3.UnitY, MotorTarget = 3.0f, MotorMaxForce = 50f, Flags = PhysicsJointFlags.FixedToWorld });
 
         for (var i = 0; i < 25; i++) app.Step(1.0 / 60.0);
 
-        var pw = w.GetObjectResource<IPhysicsWorld>(PhysicsResources.World)!;
+        var pw = w.GetObjectResource<PhysicsWorld>(PhysicsResources.World)!;
         var buildsAfterFirst = pw.JointBuildCount;
         Assert.Equal(1, buildsAfterFirst);
         var ang1 = ((float[])w.Get(door, PhysicsComponents.Velocity)!["angular"]!)[1];
@@ -197,16 +188,7 @@ public sealed class PhysicsJointAndCharacterTests
             PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("mass", 1f)),
             PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.25f, 0.25f, 0.25f))));
 
-        w.Spawn(PhysicsJoints.SliderJoint(
-            Entity.None,
-            carriage,
-            anchorA: new Vector3(0f, 2f, 0f),
-            anchorB: Vector3.Zero,
-            axisA: Vector3.UnitX,
-            axisB: Vector3.UnitX,
-            minOffset: -1f,
-            maxOffset: 1.5f,
-            fixedToWorld: true));
+        w.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Slider, BodyB = carriage, AnchorA = new Vector3(0f, 2f, 0f), AnchorB = Vector3.Zero, AxisA = Vector3.UnitX, AxisB = Vector3.UnitX, MinLimit = -1f, MaxLimit = 1.5f, Flags = PhysicsJointFlags.FixedToWorld });
 
         for (var i = 0; i < 120; i++) app.Step(1.0 / 60.0);
 

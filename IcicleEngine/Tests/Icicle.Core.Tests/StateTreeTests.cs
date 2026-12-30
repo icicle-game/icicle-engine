@@ -119,7 +119,7 @@ public sealed class StateTreeTests
         app.Step(0);
         var rig = new Rig(app, tree, files);
         rig.Guard = app.World.Spawn(
-            StateTreePlugin.Component.Init(("tree", tree)), Health.Init(), Target.Init(), CoreComponents.Transform.Init(TransformData.Identity));
+            StateTreePlugin.Component.Init(("tree", tree)), Health.Init(), Target.Init(), CoreComponents.Transform.Init(new Transform()));
         return rig;
     }
 
@@ -269,7 +269,7 @@ public sealed class StateTreeTests
             [[states]]
             name = "No"
             """);
-        var player = rig.World.Spawn(CoreComponents.Transform.Init(TransformData.Identity with { Translation = new Vector3(3, 0, 4) }));
+        var player = rig.World.Spawn(CoreComponents.Transform.Init(new Transform { Translation = new Vector3(3, 0, 4) }));
         rig.World.Insert(rig.Guard, Health, new Dictionary<string, object?> { ["name"] = "Bob" });
         rig.World.Insert(rig.Guard, Target, new Dictionary<string, object?> { ["entity"] = player, ["home"] = new[] { 0f, 2f, 0f } });
         rig.Step();
@@ -361,7 +361,7 @@ public sealed class StateTreeTests
             to = "Off"
             on = "next"
             """);
-        var there = TransformData.Identity with { Translation = new Vector3(5, 6, 7) };
+        var there = new Transform { Translation = new Vector3(5, 6, 7) };
         rig.World.Insert(rig.Guard, CoreComponents.Transform.Init(there));
         var others = Enumerable.Range(0, 3).Select(_ => rig.World.Spawn(
             StateTreePlugin.Component.Init(("tree", rig.Tree)), Health.Init(), Target.Init(), CoreComponents.Transform.Init(there))).ToArray();

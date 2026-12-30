@@ -87,7 +87,7 @@ public sealed class ScreenText : IDisposable
 }
 
 /// <summary>
-/// Renders <see cref="IScreenMessages"/>, or the open <see cref="DevConsole"/>, onto window targets outside
+/// Renders <see cref="ScreenState"/>, or the open <see cref="DevConsole"/>, onto window targets outside
 /// <see cref="RenderGraph"/> so Graph Snapshots are identical with or without them.
 /// </summary>
 public sealed class ScreenOverlay : IDisposable
@@ -380,7 +380,7 @@ public sealed class ScreenOverlay : IDisposable
 
     private List<(string Text, float[] Color)> ReadMessages(string? windowId)
     {
-        var src = _world.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)?.Read();
+        var src = _world.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)?.Read();
         var list = new List<(string, float[])>();
         if (src is null) return list;
         foreach (var m in src)

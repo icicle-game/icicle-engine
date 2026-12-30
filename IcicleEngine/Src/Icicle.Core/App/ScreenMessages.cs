@@ -23,16 +23,13 @@ public sealed record ScreenMessage(
     string? Window,
     double? Remaining);
 
-public interface IScreenPrinter
+public abstract class ScreenPrinter : ISystemParam<ScreenPrinter>
 {
-    void Print(string text, ScreenPrintOptions? options = null);
-    void Clear(string? key = null);
-}
+    static SystemParam? ISystemParam<ScreenPrinter>.Declare() => SystemParam.Screen();
+    static ScreenPrinter ISystemParam<ScreenPrinter>.Bind(SystemContext context, string name) => context.Screen;
 
-public interface IScreenMessages : IScreenPrinter
-{
-    new int Clear(string? key = null);
-    IReadOnlyList<ScreenMessage> Read();
+    public abstract void Print(string text, ScreenPrintOptions? options = null);
+    public abstract void Clear(string? key = null);
 }
 
 /// <summary>
@@ -40,15 +37,15 @@ public interface IScreenMessages : IScreenPrinter
 /// Keyed messages keep first-printed order and replace in place; unkeyed follow newest-first.
 /// Eviction drops oldest unkeyed first, then oldest keyed.
 /// </summary>
-public sealed class ScreenState : IScreenMessages, IDisposable
+public sealed class ScreenState : IDisposable
 {
     public const double DefaultDuration = 2.0;
     public const int Capacity = 32;
     public const int MaxTextLength = 1000;
     public const int MinWaitMs = 20;
 
-    public static ResourceDefinition Resource { get; } =
-        ResourceDefinition.DefineObject<IScreenMessages>("icicle.ScreenMessages", state: false);
+    public static ResourceDefinition<ScreenState> Resource { get; } =
+        ResourceDefinition.DefineObject<ScreenState>("icicle.ScreenMessages", state: false);
 
     private sealed class Entry(string? key, string text, ScreenColor color, string? window, double duration)
     {
@@ -203,8 +200,6 @@ public sealed class ScreenState : IScreenMessages, IDisposable
         }
         _changed();
     }
-
-    void IScreenPrinter.Clear(string? key) => Clear(key);
 
     public int Clear(string? key = null)
     {

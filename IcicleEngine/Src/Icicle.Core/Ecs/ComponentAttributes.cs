@@ -1,6 +1,10 @@
 namespace Icicle.Core;
 
-/// <summary>Marks a <c>partial struct</c> for compile-time <see cref="ComponentDefinition{T}"/> generation.</summary>
+/// <summary>
+/// Makes a <c>partial struct</c> a Component. Its fields are the fields of the schema, and a plain initial value is the
+/// default: <c>public float Speed = 4.5f;</c>. The struct gains a <c>Definition</c> to register, and is itself what
+/// Systems, <see cref="World"/> and <see cref="Commands"/> take.
+/// </summary>
 [AttributeUsage(AttributeTargets.Struct, Inherited = false, AllowMultiple = false)]
 public sealed class IcicleComponentAttribute(string id) : Attribute
 {
@@ -8,18 +12,66 @@ public sealed class IcicleComponentAttribute(string id) : Attribute
     public int Version { get; set; } = 1;
     public bool Derived { get; set; }
     public bool SceneInstance { get; set; }
+
+    /// <summary>Whether <see cref="Added{T}"/> and <see cref="Removed{T}"/> tell who gained and lost it.</summary>
     public bool Track { get; set; }
+
+    /// <summary>The Components an Entity gains with this one.</summary>
+    public Type[] Requires { get; set; } = [];
 }
 
-/// <summary>Configures schema metadata and default value for a field on an <see cref="IcicleComponentAttribute"/> struct.</summary>
+/// <summary>Makes a <c>partial struct</c> a Resource: one value for the whole World, with the same fields a Component may have.</summary>
+[AttributeUsage(AttributeTargets.Struct, Inherited = false, AllowMultiple = false)]
+public sealed class IcicleResourceAttribute(string id) : Attribute
+{
+    public string Id { get; } = id;
+    public int Version { get; set; } = 1;
+
+    /// <summary>Whether it is part of the state of the game, so that saves and the World Hash hold it.</summary>
+    public bool State { get; set; } = true;
+}
+
+/// <summary>Makes a <c>partial struct</c> a Message, with the same fields a Component may have.</summary>
+[AttributeUsage(AttributeTargets.Struct, Inherited = false, AllowMultiple = false)]
+public sealed class IcicleMessageAttribute(string id) : Attribute
+{
+    public string Id { get; } = id;
+}
+
+/// <summary>What the Inspector and the schema know of a field beside its type and initial value.</summary>
 [AttributeUsage(AttributeTargets.Field, Inherited = false, AllowMultiple = false)]
 public sealed class IcicleFieldAttribute : Attribute
 {
+    /// <summary>The name in files and the protocol; the field's own in camelCase otherwise.</summary>
     public string? Name { get; set; }
-    public object? Default { get; set; }
+
+    /// <summary>The name the Inspector shows.</summary>
+    public string? Label { get; set; }
+    public string? Unit { get; set; }
     public double Min { get; set; } = double.NaN;
     public double Max { get; set; } = double.NaN;
+
+    /// <summary>The range of a slider: from, to and, when it has one, the step.</summary>
+    public double[]? Slider { get; set; }
+
+    /// <summary>Whether the vector is a linear RGB or RGBA color.</summary>
+    public bool Color { get; set; }
+
+    /// <summary>Whether the RGB of the color is multiplied by its alpha.</summary>
+    public bool Premultiplied { get; set; }
+
+    /// <summary>Whether files and the protocol hold the bool as the number 0 or 1.</summary>
+    public bool AsNumber { get; set; }
+
+    /// <summary>The kind of Asset an <see cref="AssetHandle"/> names. On a fixed string: an Asset that is only loaded when someone asks for it.</summary>
     public string? AssetKind { get; set; }
+
+    /// <summary>Whether Animation Clips may drive it.</summary>
     public bool Animatable { get; set; }
+
+    /// <summary>Whether Animation Clips drive it as a rotation.</summary>
     public bool Rotation { get; set; }
+
+    /// <summary>Whether Animation Clips switch it from value to value without blending.</summary>
+    public bool Discrete { get; set; }
 }

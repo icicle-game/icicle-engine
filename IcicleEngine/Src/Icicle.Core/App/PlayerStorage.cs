@@ -5,7 +5,7 @@ namespace Icicle.Core;
 /// <summary>Separate a player's progress and preferences on the project's existing storage backend.</summary>
 public sealed class PlayerStorage
 {
-    public PlayerStorage(IHostStorage project, string profile = "default")
+    public PlayerStorage(HostStorage project, string profile = "default")
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
@@ -14,14 +14,14 @@ public sealed class PlayerStorage
         Settings = new Scope(project, $"player/{id}/settings/");
     }
 
-    public IHostStorage Saves { get; }
-    public IHostStorage Settings { get; }
+    public HostStorage Saves { get; }
+    public HostStorage Settings { get; }
 
     /// <summary>
     /// The storage a Project's Game sees on a host that keeps one store for every Project (mobile, Web): its keys under
     /// <c>project/&lt;storage ID&gt;/</c>.
     /// </summary>
-    public static IHostStorage ForProject(IHostStorage backend, string storageId)
+    public static HostStorage ForProject(HostStorage backend, string storageId)
     {
         ArgumentNullException.ThrowIfNull(backend);
         return new Scope(backend, $"project/{Checked(storageId)}/");
@@ -37,24 +37,24 @@ public sealed class PlayerStorage
         return storageId;
     }
 
-    private sealed class Scope(IHostStorage backend, string scope) : IHostStorage
+    private sealed class Scope(HostStorage backend, string scope) : HostStorage
     {
-        public string Backend => backend.Backend;
+        public override string Backend => backend.Backend;
 
-        public ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) =>
+        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) =>
             backend.GetAsync(scope + key, cancellationToken);
 
-        public ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default) =>
+        public override ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default) =>
             backend.SetAsync(scope + key, value, cancellationToken);
 
-        public ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null,
+        public override ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null,
             CancellationToken cancellationToken = default) =>
             backend.TryReplaceAsync(scope + key, expected, value, backupKey is null ? null : scope + backupKey, cancellationToken);
 
-        public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) =>
+        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) =>
             backend.RemoveAsync(scope + key, cancellationToken);
 
-        public async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+        public override async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
         {
             var keys = await backend.KeysAsync(scope + prefix, cancellationToken).ConfigureAwait(false);
             return keys.Select(key => key[scope.Length..]).ToArray();

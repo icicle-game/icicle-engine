@@ -49,17 +49,17 @@ internal sealed class TrackedBody
     public readonly float[] LastVelocity = new float[6];
     // Pose last synchronized with the backend.
     private Vector3 _lastTranslation;
-    private Vector4 _lastRotation;
+    private Quaternion _lastRotation;
 
     /// <summary>Remembers the pose the body was created at or written back to.</summary>
-    public void WrotePose(Vector3 translation, Vector4 rotation)
+    public void WrotePose(Vector3 translation, Quaternion rotation)
     {
         _lastTranslation = translation;
         _lastRotation = rotation;
     }
 
     /// <summary>True when the pose differs bit-for-bit from the last one; it becomes the last pose.</summary>
-    public bool Moved(Vector3 translation, Vector4 rotation)
+    public bool Moved(Vector3 translation, Quaternion rotation)
     {
         if (translation.AsVector128().AsInt32() == _lastTranslation.AsVector128().AsInt32() &&
             rotation.AsVector128().AsInt32() == _lastRotation.AsVector128().AsInt32())
@@ -85,7 +85,7 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
-    public List<PlacedVolume<PhysicsVolumes.PhysicsVolumeData>> ActiveVolumes { get; set; } = [];
+    public List<PlacedVolume<PhysicsVolume>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
 
@@ -96,7 +96,7 @@ internal sealed class PhysicsSyncState
 }
 
 /// <summary>
-/// ECS synchronization systems driving <see cref="IPhysicsWorld"/> during <c>FixedUpdate</c>
+/// ECS synchronization systems driving <see cref="PhysicsWorld"/> during <c>FixedUpdate</c>
 /// and non-destructive <c>GlobalTransform</c> interpolation during <c>PostUpdate</c>.
 /// </summary>
 public static class PhysicsStep
@@ -109,7 +109,7 @@ public static class PhysicsStep
     public const string InterpolateSystemId = "icicle.physics.interpolate";
 
     internal static readonly ColumnField<Vector3> TfTranslation = CoreComponents.Transform.Schema.Column<Vector3>("translation");
-    private static readonly ColumnField<Vector4> TfRotation = CoreComponents.Transform.Schema.Column<Vector4>("rotation");
+    private static readonly ColumnField<Quaternion> TfRotation = CoreComponents.Transform.Schema.Column<Quaternion>("rotation");
     private static readonly ColumnField<Vector3> TfScale = CoreComponents.Transform.Schema.Column<Vector3>("scale");
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
@@ -147,9 +147,9 @@ public static class PhysicsStep
     private static readonly ColumnField<uint> Handle = PhysicsComponents.PhysicsHandle.Schema.Column<uint>("handle");
 
     private static readonly ColumnField<Vector3> SpPreviousTranslation = PhysicsComponents.StepPoses.Schema.Column<Vector3>("previousTranslation");
-    private static readonly ColumnField<Vector4> SpPreviousRotation = PhysicsComponents.StepPoses.Schema.Column<Vector4>("previousRotation");
+    private static readonly ColumnField<Quaternion> SpPreviousRotation = PhysicsComponents.StepPoses.Schema.Column<Quaternion>("previousRotation");
     private static readonly ColumnField<Vector3> SpTranslation = PhysicsComponents.StepPoses.Schema.Column<Vector3>("translation");
-    private static readonly ColumnField<Vector4> SpRotation = PhysicsComponents.StepPoses.Schema.Column<Vector4>("rotation");
+    private static readonly ColumnField<Quaternion> SpRotation = PhysicsComponents.StepPoses.Schema.Column<Quaternion>("rotation");
 
     private static readonly ColumnField<uint> CsGroundState = PhysicsComponents.CharacterState.Schema.Column<uint>("groundState");
     private static readonly ColumnField<Vector3> CsGroundNormal = PhysicsComponents.CharacterState.Schema.Column<Vector3>("groundNormal");
@@ -181,7 +181,7 @@ public static class PhysicsStep
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SameVec4(Vector4 a, Vector4 b) =>
+    private static bool SameRotation(Quaternion a, Quaternion b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z) && SameBits(a.W, b.W);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -226,16 +226,16 @@ public static class PhysicsStep
         world.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState)?.Teleports.Request(entity);
     }
 
-    internal static IPhysicsWorld? EnsureWorld(World world, PhysicsSyncState state)
+    internal static PhysicsWorld? EnsureWorld(World world, PhysicsSyncState state)
     {
-        var pw = world.GetObjectResource<IPhysicsWorld>(PhysicsResources.World);
+        var pw = world.GetObjectResource<PhysicsWorld>(PhysicsResources.World);
         if (pw is not null) return pw;
         var backend = world.GetObjectResource<IPhysicsBackend>(PhysicsResources.Backend);
         if (backend is null) return null;
         pw = backend.CreateWorld();
         state.OwnsWorld = true;
         world.InsertObjectResource(PhysicsResources.World, pw);
-        world.InsertObjectResource<IPhysicsQueries>(PhysicsResources.Queries, pw);
+        world.InsertObjectResource<PhysicsQueries>(PhysicsResources.Queries, pw);
         return pw;
     }
 
@@ -261,14 +261,12 @@ public static class PhysicsStep
         last[3] = ang.X; last[4] = ang.Y; last[5] = ang.Z;
     }
 
-    private static Vector3 ToVec3(float[] a) => new(a[0], a[1], a[2]);
-
     private readonly record struct WantedBody(
         RigidBodyDesc Desc,
         bool IsRoot,
         uint CurrentHandle,
         Vector3 Translation,
-        Vector4 Rotation,
+        Quaternion Rotation,
         Vector3 Scale);
 
     /// <summary>False when the Entity asks for no body: its Components are gone, or it is a disabled blocker.</summary>
@@ -281,7 +279,7 @@ public static class PhysicsStep
         wanted = new WantedBody(
             BodyRows.Read(row),
             BodyRows.IsRoot(row),
-            row.GetField<uint>(PhysicsComponents.PhysicsHandle, "handle"),
+            row.Get(PhysicsComponents.PhysicsHandle).Handle,
             tf.Get(TfTranslation, row.Row),
             tf.Get(TfRotation, row.Row),
             tf.Get(TfScale, row.Row));
@@ -291,22 +289,10 @@ public static class PhysicsStep
     /// <summary>The Joint with its anchors in metres: an anchor on a body is a point of that Entity, so its Transform scales it.</summary>
     private static JointDesc ReadJoint(Entity joint, RowCursor row, Dictionary<Entity, TrackedBody> bodies)
     {
-        var j = row.Read(PhysicsComponents.PhysicsJoint)!;
+        var j = row.Get(PhysicsComponents.PhysicsJoint);
         var desc = new JointDesc(
-            PhysicsJointKindExtensions.Parse((string)j["kind"]!),
-            (Entity)j["bodyA"]!,
-            (Entity)j["bodyB"]!,
-            ToVec3((float[])j["anchorA"]!),
-            ToVec3((float[])j["anchorB"]!),
-            ToVec3((float[])j["axisA"]!),
-            ToVec3((float[])j["axisB"]!),
-            (float)j["minLimit"]!,
-            (float)j["maxLimit"]!,
-            (float)j["motorTarget"]!,
-            (float)j["motorMaxForce"]!,
-            (float)j["springFrequency"]!,
-            (float)j["springDamping"]!,
-            (PhysicsJointFlags)(uint)j["flags"]!);
+            j.Kind, j.BodyA, j.BodyB, j.AnchorA, j.AnchorB, j.AxisA, j.AxisB,
+            j.MinLimit, j.MaxLimit, j.MotorTarget, j.MotorMaxForce, j.SpringFrequency, j.SpringDamping, j.Flags);
         if (desc.BodyB.IsNone)
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
         if (desc.BodyA.IsNone && !desc.FixedToWorld)
@@ -383,7 +369,7 @@ public static class PhysicsStep
             DrainTo(ctx.MessagesReader("removedChars2d"), s.TouchedCharacters);
         });
 
-    /// <summary>Synchronizes ECS rigid bodies, dynamic properties, teleports, forces, impulses, joints, and characters into <see cref="IPhysicsWorld"/>.</summary>
+    /// <summary>Synchronizes ECS rigid bodies, dynamic properties, teleports, forces, impulses, joints, and characters into <see cref="PhysicsWorld"/>.</summary>
     public static SystemDefinition PrepareSystem { get; } = SystemDefinition.Define(
         PrepareSystemId,
         on: CoreSchedules.FixedUpdate,
@@ -433,7 +419,7 @@ public static class PhysicsStep
         run: static ctx =>
         {
             var s = ctx.Resource<PhysicsSyncState>("state");
-            if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
+            if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
 
             pw.SetGravity(GravityOf(ctx));
             var dt = ctx.Resource<FixedTimeData>("fixed").Step;
@@ -565,7 +551,7 @@ public static class PhysicsStep
                     else
                     {
                         var rbQ = tracked.IsPlanar ? bodies2d : bodies3d;
-                        var rbDef = tracked.IsPlanar ? PhysicsComponents.RigidBody2D : PhysicsComponents.RigidBody;
+                        ComponentDefinition rbDef = tracked.IsPlanar ? PhysicsComponents.RigidBody2D : PhysicsComponents.RigidBody;
                         if (!rbQ.Locate(entity, ref loc) || loc.Chunk is null || !loc.Chunk.TryGetColumn(rbDef, out var rbCol))
                             continue;
                         target = new BodyDynamicProperties(
@@ -608,7 +594,7 @@ public static class PhysicsStep
                         var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                         var quat = tracked.IsPlanar
                             ? AboutZ(TransformMath.Angle2D(in rot))
-                            : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
+                            : NormalizeOrIdentity(rot);
                         pw.SetBodyPose(entity, pos, quat, activate: tracked.Kind == RigidBodyKind.Dynamic);
                         if (tracked.Kind == RigidBodyKind.Static) bodiesChanged = true;
                     }
@@ -724,7 +710,7 @@ public static class PhysicsStep
                     var pos = tracked.IsPlanar ? new Vector3(tr.X, tr.Y, 0f) : tr;
                     var q = tracked.IsPlanar
                         ? AboutZ(TransformMath.Angle2D(in rot))
-                        : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
+                        : NormalizeOrIdentity(rot);
                     if (s.Teleports.IsRequested(e))
                     {
                         pw.SetBodyPose(e, pos, q, activate: true);
@@ -789,10 +775,10 @@ public static class PhysicsStep
             s.Teleports.EndPrepare();
         });
 
-    private static void PrepareCharacters(ISystemLogger log, PhysicsSyncState s, IPhysicsWorld pw, Chunk chunk, int from, int to, bool planar)
+    private static void PrepareCharacters(SystemLogger log, PhysicsSyncState s, PhysicsWorld pw, Chunk chunk, int from, int to, bool planar)
     {
-        var ccDef = planar ? PhysicsComponents.CharacterController2D : PhysicsComponents.CharacterController;
-        var cmDef = planar ? PhysicsComponents.CharacterMove2D : PhysicsComponents.CharacterMove;
+        ComponentDefinition ccDef = planar ? PhysicsComponents.CharacterController2D : PhysicsComponents.CharacterController;
+        ComponentDefinition cmDef = planar ? PhysicsComponents.CharacterMove2D : PhysicsComponents.CharacterMove;
         if (!chunk.TryGetColumn(ccDef, out var ccCol) ||
             !chunk.TryGetColumn(cmDef, out var cmCol) ||
             !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
@@ -838,14 +824,14 @@ public static class PhysicsStep
         return ordered;
     }
 
-    private static void WarnOnce(ISystemLogger log, Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> refused, Entity entity, string reason, Vector3 translation = default, Vector3 scale = default)
+    private static void WarnOnce(SystemLogger log, Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> refused, Entity entity, string reason, Vector3 translation = default, Vector3 scale = default)
     {
         var isKnown = refused.TryGetValue(entity, out var last) && last.Reason == reason;
         refused[entity] = (reason, translation, scale);
         if (!isKnown) log.Warn(reason);
     }
 
-    /// <summary>Advances the active <see cref="IPhysicsWorld"/> by <c>FixedTime.step</c>.</summary>
+    /// <summary>Advances the active <see cref="PhysicsWorld"/> by <c>FixedTime.step</c>.</summary>
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(
         StepSystemId,
         on: CoreSchedules.FixedUpdate,
@@ -861,7 +847,7 @@ public static class PhysicsStep
         },
         run: static ctx =>
         {
-            if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
+            if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
             var dt = ctx.Resource<FixedTimeData>("fixed").Step;
             var steps = (int)Math.Max(1u, ctx.Resource<uint>("settings"));
             if (dt > 0f) pw.Step(dt, steps);
@@ -908,7 +894,7 @@ public static class PhysicsStep
         run: static ctx =>
         {
             var s = ctx.Resource<PhysicsSyncState>("state");
-            if (!ctx.TryResource<IPhysicsWorld>("physicsWorld", out var pw)) return;
+            if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
             var loc = new RowLocation();
 
             // Character states & transforms.
@@ -967,49 +953,25 @@ public static class PhysicsStep
             s.StartedEvents.Clear();
             s.EndedEvents.Clear();
             pw.DrainEvents(s.StartedEvents, s.EndedEvents);
-            var colStartWriter = ctx.MessagesWriter("collisionStarted");
-            var colEndWriter = ctx.MessagesWriter("collisionEnded");
-            var senEnterWriter = ctx.MessagesWriter("sensorEntered");
-            var senExitWriter = ctx.MessagesWriter("sensorExited");
+            var collisionStarted = ctx.MessagesWriter("collisionStarted");
+            var collisionEnded = ctx.MessagesWriter("collisionEnded");
+            var sensorEntered = ctx.MessagesWriter("sensorEntered");
+            var sensorExited = ctx.MessagesWriter("sensorExited");
 
             foreach (var ev in s.StartedEvents)
             {
-                var pt = new[] { ev.Point.X, ev.Point.Y, ev.Point.Z };
-                var n = new[] { ev.Normal.X, ev.Normal.Y, ev.Normal.Z };
-                colStartWriter.Write(
-                    ("a", ev.A),
-                    ("b", ev.B),
-                    ("point", pt),
-                    ("normal", n),
-                    ("flags", (uint)ev.Flags));
+                var flags = (uint)ev.Flags;
+                collisionStarted.Write(PhysicsMessages.CollisionStarted, new CollisionStarted { A = ev.A, B = ev.B, Point = ev.Point, Normal = ev.Normal, Flags = flags });
                 if (ev.IsSensor)
-                {
-                    senEnterWriter.Write(
-                        ("a", ev.A),
-                        ("b", ev.B),
-                        ("sensor", ev.Sensor),
-                        ("other", ev.Other),
-                        ("point", pt),
-                        ("normal", n),
-                        ("flags", (uint)ev.Flags));
-                }
+                    sensorEntered.Write(PhysicsMessages.SensorEntered, new SensorEntered { A = ev.A, B = ev.B, Sensor = ev.Sensor, Other = ev.Other, Point = ev.Point, Normal = ev.Normal, Flags = flags });
             }
 
             foreach (var ev in s.EndedEvents)
             {
-                colEndWriter.Write(
-                    ("a", ev.A),
-                    ("b", ev.B),
-                    ("flags", (uint)ev.Flags));
+                var flags = (uint)ev.Flags;
+                collisionEnded.Write(PhysicsMessages.CollisionEnded, new CollisionEnded { A = ev.A, B = ev.B, Flags = flags });
                 if (ev.IsSensor)
-                {
-                    senExitWriter.Write(
-                        ("a", ev.A),
-                        ("b", ev.B),
-                        ("sensor", ev.Sensor),
-                        ("other", ev.Other),
-                        ("flags", (uint)ev.Flags));
-                }
+                    sensorExited.Write(PhysicsMessages.SensorExited, new SensorExited { A = ev.A, B = ev.B, Sensor = ev.Sensor, Other = ev.Other, Flags = flags });
             }
 
             // Write back active (and newly sleeping) rigid bodies.
@@ -1037,7 +999,7 @@ public static class PhysicsStep
                             var qLen = MathF.Sqrt(qz * qz + qw * qw);
                             var nqz = qLen > 1e-8f ? qz / qLen : 0f;
                             var nqw = qLen > 1e-8f ? qw / qLen : 1f;
-                            (tr, rot) = (snap.Position with { Z = tr.Z }, new Vector4(0f, 0f, nqz, nqw));
+                            (tr, rot) = (snap.Position with { Z = tr.Z }, new Quaternion(0f, 0f, nqz, nqw));
                             tfCol.Set(TfTranslation, r, tr);
                             tfCol.Set(TfRotation, r, rot);
                         }
@@ -1059,7 +1021,7 @@ public static class PhysicsStep
                     var r = loc.Row;
                     if (snap.Kind == RigidBodyKind.Dynamic && c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        var rot = snap.Rotation.AsVector4();
+                        var rot = snap.Rotation;
                         tfCol.Set(TfTranslation, r, snap.Position);
                         tfCol.Set(TfRotation, r, rot);
                         tracked.WrotePose(snap.Position, rot);
@@ -1131,12 +1093,12 @@ public static class PhysicsStep
                         var (pPrevTr, pPrevRot) = (spCol.Get(SpPreviousTranslation, row), spCol.Get(SpPreviousRotation, row));
                         var (pTr, pRot) = (spCol.Get(SpTranslation, row), spCol.Get(SpRotation, row));
 
-                        var atStep = SameVec3(tTr, pTr) && SameVec4(tRot, pRot);
-                        var atRest = SameVec3(pPrevTr, pTr) && SameVec4(pPrevRot, pRot);
+                        var atStep = SameVec3(tTr, pTr) && SameRotation(tRot, pRot);
+                        var atRest = SameVec3(pPrevTr, pTr) && SameRotation(pPrevRot, pRot);
                         if (atRest && atStep) continue;
 
                         // A teleport starts interpolation at the new pose instead of sweeping from the old one.
-                        var restart = pRot == Vector4.Zero || s.Teleports.TeleportedThisStep(entities[row]);
+                        var restart = pRot == Quaternion.Zero || s.Teleports.TeleportedThisStep(entities[row]);
 
                         if (!poses.Locate(entities[row], ref dstLoc) || dstLoc.Chunk is null ||
                             !dstLoc.Chunk.TryGetColumn(PhysicsComponents.StepPoses, out var dstCol))
@@ -1207,14 +1169,14 @@ public static class PhysicsStep
                     var (pTr, pRot) = (spCol.Get(SpTranslation, row), spCol.Get(SpRotation, row));
 
                     // Skip bodies never stepped or teleported since the latest physics step.
-                    if (!SameVec3(tTr, pTr) || !SameVec4(tRot, pRot)) continue;
+                    if (!SameVec3(tTr, pTr) || !SameRotation(tRot, pRot)) continue;
 
                     var tScale = tfCol.Get(TfScale, row);
                     var (pPrevTr, pPrevRot) = (spCol.Get(SpPreviousTranslation, row), spCol.Get(SpPreviousRotation, row));
 
                     Vector3 shownTr;
-                    Vector4 shownRot;
-                    if (SameVec3(pPrevTr, pTr) && SameVec4(pPrevRot, pRot))
+                    Quaternion shownRot;
+                    if (SameVec3(pPrevTr, pTr) && SameRotation(pPrevRot, pRot))
                     {
                         shownTr = tTr;
                         shownRot = tRot;
@@ -1234,7 +1196,7 @@ public static class PhysicsStep
                         var rz = pPrevRot.Z * oneMinus + pRot.Z * sign;
                         var rw = pPrevRot.W * oneMinus + pRot.W * sign;
                         var n = MathF.Sqrt(rx * rx + ry * ry + rz * rz + rw * rw);
-                        shownRot = n > 1e-8f ? new Vector4(rx / n, ry / n, rz / n, rw / n) : new Vector4(0f, 0f, 0f, 1f);
+                        shownRot = n > 1e-8f ? new Quaternion(rx / n, ry / n, rz / n, rw / n) : new Quaternion(0f, 0f, 0f, 1f);
                     }
 
                     float x = shownRot.X, y = shownRot.Y, z = shownRot.Z, w = shownRot.W;

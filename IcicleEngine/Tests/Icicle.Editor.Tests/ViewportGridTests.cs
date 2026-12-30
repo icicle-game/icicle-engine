@@ -15,8 +15,8 @@ public sealed class ViewportGridTests
         {
             ["window"] = "main",
             ["path"] = path,
-            ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new TransformData(
-                new Vector3(0, 0, 10), Vector4.UnitW, Vector3.One)).Select(static v => (JsonNode)v)]),
+            ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new Transform(
+                new Vector3(0, 0, 10))).Select(static v => (JsonNode)v)]),
             ["projection"] = projection,
         }),
     };

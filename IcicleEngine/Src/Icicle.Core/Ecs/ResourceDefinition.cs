@@ -52,16 +52,26 @@ public class ResourceDefinition : IDefinedEntry
         IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null) =>
         new(id, version, schema, isObject: false, isState: state, threadSafe: false, serializer: null, migrations);
 
+    /// <summary>A Resource read as a <typeparamref name="T"/>. Without <paramref name="readRow"/> and <paramref name="writeRow"/> its fields have to lie as the schema's do.</summary>
     public static ResourceDefinition<T> Define<T>(
         string id,
         ComponentSchema schema,
         int version = 1,
         bool state = true,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null)
-        where T : unmanaged =>
-        new(id, version, schema, state, migrations);
+        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null,
+        ReadRow<T>? readRow = null,
+        WriteRow<T>? writeRow = null)
+        where T : unmanaged
+    {
+        if (readRow is null && (Unsafe.SizeOf<T>() != schema.Size || schema.Fields.Sum(static f => f.Field.Size) != schema.Size))
+            throw new ArgumentException($"Resource \"{id}\" cannot be read as a {typeof(T).Name} of {Unsafe.SizeOf<T>()} bytes: its schema takes {schema.Size}, and its fields must lie in the type as they do there.", nameof(schema));
+        var codec = new RowCodec<T>(schema, readRow, writeRow);
+        return new(id, version, schema, isObject: false, state, threadSafe: false, serializer: null, migrations,
+            (world, resource) => world.ReadResource(resource, codec),
+            (world, resource, value) => world.WriteResource(resource, codec, in value));
+    }
 
-    public static ObjectResourceDefinition<T> DefineObject<T>(
+    public static ResourceDefinition<T> DefineObject<T>(
         string id,
         int version = 1,
         bool state = true,
@@ -69,46 +79,38 @@ public class ResourceDefinition : IDefinedEntry
         IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations = null,
         bool threadSafe = false)
         where T : class =>
-        new(id, version, state, threadSafe, serializer, migrations);
+        new(id, version, ComponentSchema.Empty, isObject: true, state, threadSafe, serializer, migrations,
+            static (world, resource) => world.GetObjectResource<T>((ResourceDefinition)resource),
+            static (world, resource, value) => world.InsertObjectResource((ResourceDefinition)resource, value));
 
     public override string ToString() => Id;
 }
 
-/// <summary>A Resource that a System reads as a <typeparamref name="T"/>. Without a constraint, so that one method reads every kind of Resource.</summary>
-internal interface IResourceOf<T>
+/// <summary>A <see cref="ResourceDefinition"/> that knows the type it holds: a plain value kept in the World's words, or an object.</summary>
+public sealed class ResourceDefinition<T> : ResourceDefinition
 {
-    T Of(World world);
-}
-
-/// <summary>Strongly-typed unmanaged POD <see cref="ResourceDefinition"/>.</summary>
-public sealed class ResourceDefinition<T> : ResourceDefinition, IResourceOf<T> where T : unmanaged
-{
-    T IResourceOf<T>.Of(World world) => world.GetResource(this);
+    private readonly Func<World, ResourceDefinition<T>, T?> _of;
+    private readonly Action<World, ResourceDefinition<T>, T> _put;
 
     internal ResourceDefinition(
         string id,
         int version,
         ComponentSchema schema,
-        bool isState,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations)
-        : base(id, version, schema, isObject: false, isState, threadSafe: false, serializer: null, migrations)
-    {
-        if (Unsafe.SizeOf<T>() != schema.Size || schema.Fields.Sum(static f => f.Field.Size) != schema.Size)
-            throw new ArgumentException($"Resource \"{id}\" cannot be read as a {typeof(T).Name} of {Unsafe.SizeOf<T>()} bytes: its schema takes {schema.Size}, and its fields must follow each other without a gap, which a vec2, vec3 or vec4 can leave.", nameof(schema));
-    }
-}
-
-/// <summary>Strongly-typed reference <see cref="ResourceDefinition"/> for Object Resources.</summary>
-public sealed class ObjectResourceDefinition<T> : ResourceDefinition where T : class
-{
-    internal ObjectResourceDefinition(
-        string id,
-        int version,
+        bool isObject,
         bool isState,
         bool threadSafe,
         IValueSerializer? serializer,
-        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations)
-        : base(id, version, ComponentSchema.Empty, isObject: true, isState, threadSafe, serializer, migrations)
+        IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>>? migrations,
+        Func<World, ResourceDefinition<T>, T?> of,
+        Action<World, ResourceDefinition<T>, T> put)
+        : base(id, version, schema, isObject, isState, threadSafe, serializer, migrations)
     {
+        _of = of;
+        _put = put;
     }
+
+    /// <summary>The value in <paramref name="world"/>; null for an object nobody inserted.</summary>
+    internal T? Of(World world) => _of(world, this);
+
+    internal void Put(World world, T value) => _put(world, this, value);
 }

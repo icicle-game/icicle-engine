@@ -1,31 +1,50 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+/// <summary>For how many seconds each active state has been, outermost first.</summary>
+[InlineArray(StateTree.MaxDepth)]
+public struct StateTreeSeconds
+{
+    private float _first;
+}
+
+/// <summary>
+/// <c>state</c> and <c>seconds</c> are where the tree is: the innermost active state and how long each active one, outermost first,
+/// has been so. They are kept in a Scene and count for the World Hash.
+/// </summary>
+[IcicleComponent("icicle.StateTree")]
+public partial struct StateTreeAgent
+{
+    [IcicleField(AssetKind = StateTree.KindId)]
+    public AssetHandle Tree;
+
+    public bool Enabled = true;
+    public uint State;
+    public StateTreeSeconds Seconds;
+}
+
+/// <summary>Something that happened to an Entity, for its tree to act on. One that no transition waits for now is forgotten.</summary>
+[IcicleMessage("icicle.StateTreeEvent")]
+public partial struct StateTreeEvent
+{
+    public Entity Entity;
+    public FixedString32 Name;
+}
+
 /// <summary>Runs the <see cref="StateTree"/> of every Entity that has one: a Game that uses them requires this Plugin.</summary>
 public static class StateTreePlugin
 {
     public const string StepSystemId = "icicle.stateTree.step";
 
-    /// <summary>
-    /// <c>state</c> and <c>seconds</c> are where the tree is: the innermost active state and how long each active one, outermost first,
-    /// has been so. They are kept in a Scene and count for the World Hash.
-    /// </summary>
-    public static ComponentDefinition Component { get; } = ComponentDefinition.Define(
-        "icicle.StateTree",
-        ComponentSchema.Create(
-            ("tree", FieldSchema.AssetRef(StateTree.KindId)),
-            ("enabled", FieldSchema.Bool.Default(true)),
-            ("state", FieldSchema.U32),
-            ("seconds", FieldSchema.Array(FieldSchema.F32, StateTree.MaxDepth))));
+    public static ComponentDefinition<StateTreeAgent> Component => StateTreeAgent.Definition;
 
-    /// <summary>Something that happened to an Entity, for its tree to act on. One that no transition waits for now is forgotten.</summary>
-    public static MessageDefinition Event { get; } = MessageDefinition.Define(
-        "icicle.StateTreeEvent", ComponentSchema.Create(("entity", FieldSchema.EntityRef), ("name", FieldSchema.FixedString(StateTree.MaxEventBytes))));
+    public static MessageDefinition<StateTreeEvent> Event => StateTreeEvent.Definition;
 
-    private static readonly ObjectResourceDefinition<StateTreeRunner> Runner =
+    private static readonly ResourceDefinition<StateTreeRunner> Runner =
         ResourceDefinition.DefineObject<StateTreeRunner>("icicle.StateTrees", state: false);
 
     private static readonly SystemDefinition Step = SystemDefinition.Define(

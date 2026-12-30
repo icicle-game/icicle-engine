@@ -10,20 +10,38 @@ public sealed record RenderHiddenState(
     bool Only,
     int Version);
 
+public enum VisibilityMode
+{
+    Inherited,
+    Hidden,
+}
+
+public enum VisibilityState
+{
+    Visible,
+    Hidden,
+}
+
+[IcicleComponent("icicle.Visibility", Track = true)]
+public partial struct Visibility
+{
+    public VisibilityMode Mode;
+}
+
+[IcicleComponent("icicle.InheritedVisibility", Derived = true)]
+public partial struct InheritedVisibility
+{
+    public VisibilityState State;
+}
+
 /// <summary><c>icicle.Visibility</c>, <c>icicle.InheritedVisibility</c>, hierarchy propagation, and <c>render.set_hidden</c>.</summary>
 public static class VisibilityComponents
 {
-    public static ComponentDefinition Visibility { get; } = ComponentDefinition.Define(
-        "icicle.Visibility",
-        ComponentSchema.Create(("mode", FieldSchema.EnumOf("inherited", "hidden"))),
-        track: true);
+    public static ComponentDefinition<Visibility> Visibility => global::Icicle.Render.Visibility.Definition;
 
-    public static ComponentDefinition InheritedVisibility { get; } = ComponentDefinition.Define(
-        "icicle.InheritedVisibility",
-        ComponentSchema.Create(("state", FieldSchema.EnumOf("visible", "hidden"))),
-        derived: true);
+    public static ComponentDefinition<InheritedVisibility> InheritedVisibility => global::Icicle.Render.InheritedVisibility.Definition;
 
-    public static ResourceDefinition RenderHidden { get; } =
+    public static ResourceDefinition<RenderHiddenState> RenderHidden { get; } =
         ResourceDefinition.DefineObject<RenderHiddenState>("icicle.RenderHidden", state: false);
 
     private static readonly ColumnField<uint> InheritedState = InheritedVisibility.Schema.Column<uint>("state");

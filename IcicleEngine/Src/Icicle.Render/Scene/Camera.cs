@@ -112,35 +112,69 @@ public sealed record ViewTargets(
     IReadOnlyList<RenderPath> Paths,
     IReadOnlyDictionary<int, IGpuTexture>? Images = null);
 
+public enum ProjectionKind
+{
+    Perspective,
+    Orthographic,
+    Custom,
+}
+
+/// <summary>What decides how much an orthographic camera shows.</summary>
+public enum OrthographicScaling
+{
+    PixelsPerUnit,
+    FixedHeight,
+}
+
+public enum CameraTarget
+{
+    Window,
+    Image,
+}
+
+public enum CameraClear
+{
+    Color,
+    None,
+}
+
+[IcicleComponent("icicle.Projection")]
+public partial struct Projection
+{
+    public ProjectionKind Kind;
+    public float FovY = MathF.PI / 4f;
+    public float Near = 0.1f;
+    public float Far = 1000f;
+    public OrthographicScaling Scaling;
+    public float PixelsPerUnit = 100f;
+    public float Height = 10f;
+    public Matrix4x4 Matrix = Matrix4x4.Identity;
+}
+
+[IcicleComponent("icicle.Camera", Requires = [typeof(Projection), typeof(Transform)])]
+public partial struct Camera
+{
+    public int Order;
+    public CameraTarget Target;
+    public uint Image;
+    public uint Width;
+    public uint Height;
+    public Vector4 Viewport = new(0f, 0f, 1f, 1f);
+    public CameraClear Clear;
+
+    [IcicleField(Color = true, Premultiplied = true)]
+    public Vector4 ClearColor = new(0f, 0f, 0f, 1f);
+
+    public uint Layers = 1u;
+    public FixedString64 Path;
+}
+
 /// <summary><c>icicle.Camera</c>, <c>icicle.Projection</c>, reversed-Z projection math, and view extraction.</summary>
 public static class CameraComponents
 {
-    public static ComponentDefinition Projection { get; } = ComponentDefinition.Define(
-        "icicle.Projection",
-        ComponentSchema.Create(
-            ("kind", FieldSchema.EnumOf("perspective", "orthographic", "custom")),
-            ("fovY", FieldSchema.F32.Default(MathF.PI / 4f)),
-            ("near", FieldSchema.F32.Default(0.1f)),
-            ("far", FieldSchema.F32.Default(1000f)),
-            ("scaling", FieldSchema.EnumOf("pixelsPerUnit", "fixedHeight")),
-            ("pixelsPerUnit", FieldSchema.F32.Default(100f)),
-            ("height", FieldSchema.F32.Default(10f)),
-            ("matrix", FieldSchema.Mat4x4f.Default((float[])ViewMath.Identity4x4.Clone()))));
+    public static ComponentDefinition<Projection> Projection => global::Icicle.Render.Projection.Definition;
 
-    public static ComponentDefinition Camera { get; } = ComponentDefinition.Define(
-        "icicle.Camera",
-        ComponentSchema.Create(
-            ("order", FieldSchema.I32),
-            ("target", FieldSchema.EnumOf("window", "image")),
-            ("image", FieldSchema.U32),
-            ("width", FieldSchema.U32),
-            ("height", FieldSchema.U32),
-            ("viewport", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f })),
-            ("clear", FieldSchema.EnumOf("color", "none")),
-            ("clearColor", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 1f }).Color(premultiplied: true)),
-            ("layers", FieldSchema.U32.Default(1u)),
-            ("path", FieldSchema.FixedString(64))),
-        requires: [Projection, CoreComponents.Transform]);
+    public static ComponentDefinition<Camera> Camera => global::Icicle.Render.Camera.Definition;
 
     /// <summary>Returns <see cref="ComponentInit"/> entries for a perspective 3D camera using <c>icicle.forwardPlus</c>.</summary>
     public static ComponentInit[] Camera3d(

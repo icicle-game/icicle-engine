@@ -13,44 +13,78 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Animation;
 
-/// <summary>Strongly-typed 4-slot <c>icicle.AnimationPlayer</c> row value.</summary>
-public readonly record struct AnimationPlayerData(
-    uint Clip0,
-    uint Clip1,
-    uint Clip2,
-    uint Clip3,
-    Vector4 Time,
-    Vector4 Speed,
-    Vector4 Weight,
-    Vector4 WeightRate,
-    uint Mode0,
-    uint Mode1,
-    uint Mode2,
-    uint Mode3)
+/// <summary>What a slot does when its clip ends.</summary>
+public enum AnimationWrap
 {
-    public static AnimationPlayerData Default => new(0u, 0u, 0u, 0u, Vector4.Zero, Vector4.One, Vector4.Zero, Vector4.Zero, 0u, 0u, 0u, 0u);
+    Loop,
+    Once,
 }
 
-/// <summary>Strongly-typed POD <c>icicle.AnimationController</c> row value.</summary>
-public readonly record struct AnimationControllerData(
-    uint Graph,
-    uint Enabled,
-    int StateIndex,
-    int NextStateIndex,
-    float StateTime,
-    float TransitionTime,
-    float TransitionDuration,
-    float Param0,
-    float Param1,
-    float Param2,
-    float Param3,
-    float Param4,
-    float Param5,
-    float Param6,
-    float Param7,
-    uint SetParams = 0u)
+/// <summary>One value for each playback slot of an <see cref="AnimationPlayer"/>.</summary>
+[InlineArray(AnimationComponents.PlayerSlots)]
+public struct PerSlot<T> where T : unmanaged
 {
-    public static AnimationControllerData Default => new(0u, 1u, -1, -1, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
+    private T _first;
+
+    public PerSlot(T all) => ((Span<T>)this).Fill(all);
+}
+
+/// <summary>One value for each layer of <see cref="AnimationLayers"/>.</summary>
+[InlineArray(AnimationComponents.MaxOverlayLayers)]
+public struct PerLayer<T> where T : unmanaged
+{
+    private T _first;
+
+    public PerLayer(T all) => ((Span<T>)this).Fill(all);
+}
+
+/// <summary>One value for each playback slot of <see cref="AnimationLayers"/>: those of the first layer, then the next.</summary>
+[InlineArray(AnimationComponents.TotalOverlaySlots)]
+public struct PerLayerSlot<T> where T : unmanaged
+{
+    private T _first;
+
+    public PerLayerSlot(T all) => ((Span<T>)this).Fill(all);
+}
+
+/// <summary>Plays up to four Animation Clips at once, each at a weight.</summary>
+[IcicleComponent("icicle.AnimationPlayer")]
+public partial struct AnimationPlayer
+{
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public PerSlot<AssetHandle> Clip;
+
+    public PerSlot<float> Time;
+    public PerSlot<float> Speed = new(1f);
+    public PerSlot<float> Weight;
+    public PerSlot<float> WeightRate;
+    public PerSlot<AnimationWrap> Mode;
+}
+
+/// <summary>Drives the <see cref="AnimationPlayer"/> of its Entity by an Animation Graph.</summary>
+[IcicleComponent("icicle.AnimationController", Requires = [typeof(AnimationPlayer)])]
+public partial struct AnimationController
+{
+    [IcicleField(AssetKind = AnimationGraphCodec.KindId)]
+    public AssetHandle Graph;
+
+    [IcicleField(AsNumber = true)]
+    public bool Enabled = true;
+
+    public int StateIndex = -1;
+    public int NextStateIndex = -1;
+    public float StateTime;
+    public float TransitionTime;
+    public float TransitionDuration;
+    public float Param0;
+    public float Param1;
+    public float Param2;
+    public float Param3;
+    public float Param4;
+    public float Param5;
+    public float Param6;
+    public float Param7;
+    public uint SetParams;
 
     public float GetParam(int index) => index switch
     {
@@ -66,7 +100,7 @@ public readonly record struct AnimationControllerData(
     };
 
     /// <summary>These values with parameter <paramref name="index"/> set, in <see cref="SetParams"/> too: a parameter set to 0 is 0, not its default.</summary>
-    public AnimationControllerData WithParam(int index, float value) => (index switch
+    public AnimationController WithParam(int index, float value) => (index switch
     {
         0 => this with { Param0 = value },
         1 => this with { Param1 = value },
@@ -251,6 +285,49 @@ public sealed record AnimationClip(
     }
 }
 
+[IcicleComponent("icicle.AnimationLayers")]
+public partial struct AnimationLayers
+{
+    public PerLayer<int> StateIndex = new(-1);
+    public PerLayer<int> NextStateIndex = new(-1);
+    public PerLayer<float> StateTime;
+    public PerLayer<float> TransitionTime;
+    public PerLayer<float> TransitionDuration;
+    public PerLayer<float> LayerWeight = new(1f);
+    public PerLayer<AnimationLayerBlendMode> BlendMode;
+
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public PerLayerSlot<AssetHandle> Clip;
+
+    public PerLayerSlot<float> Time;
+    public PerLayerSlot<float> Speed = new(1f);
+    public PerLayerSlot<float> Weight;
+    public PerLayerSlot<AnimationWrap> Mode;
+}
+
+[IcicleMessage("icicle.AnimationFinished")]
+public partial struct AnimationFinished
+{
+    public Entity Player;
+    public uint Slot;
+}
+
+[IcicleMessage("icicle.AnimationEvent")]
+public partial struct AnimationEvent
+{
+    public Entity Player;
+
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public AssetHandle Clip;
+
+    public uint Slot;
+    public uint Layer;
+    public float Time;
+    public FixedString64 Name;
+    public FixedString64 Payload;
+    public float Value;
+}
+
 /// <summary>Built-in animation playback components.</summary>
 public static class AnimationComponents
 {
@@ -259,96 +336,9 @@ public static class AnimationComponents
     public const int OverlaySlotsPerLayer = 4;
     public const int TotalOverlaySlots = MaxOverlayLayers * OverlaySlotsPerLayer;
 
-    private static readonly ComponentSchema AnimationPlayerSchema = ComponentSchema.Create(
-        ("clip", FieldSchema.Array(FieldSchema.AssetRef("icicle.animationClip"), PlayerSlots)),
-        ("time", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
-        ("speed", FieldSchema.Array(FieldSchema.F32, PlayerSlots).Default(new object[] { 1f, 1f, 1f, 1f })),
-        ("weight", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
-        ("weightRate", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
-        ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), PlayerSlots)));
+    public static ComponentDefinition<AnimationPlayer> AnimationPlayer => global::Icicle.Animation.AnimationPlayer.Definition;
 
-    public static ComponentDefinition<AnimationPlayerData> AnimationPlayer { get; } = ComponentDefinition.Define(
-        "icicle.AnimationPlayer",
-        AnimationPlayerSchema,
-        readRow: static (words, baseWord) => AnimationSlots.ReadPlayer(words, baseWord),
-        writeRow: static (Span<uint> words, int baseWord, in AnimationPlayerData v) => AnimationSlots.WritePlayer(words, baseWord, v));
-
-    private static readonly ComponentSchema AnimationControllerSchema = ComponentSchema.Create(
-        ("graph", FieldSchema.AssetRef(AnimationGraphCodec.KindId)),
-        ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-        ("stateIndex", FieldSchema.I32.Default(-1)),
-        ("nextStateIndex", FieldSchema.I32.Default(-1)),
-        ("stateTime", FieldSchema.F32),
-        ("transitionTime", FieldSchema.F32),
-        ("transitionDuration", FieldSchema.F32),
-        ("param0", FieldSchema.F32),
-        ("param1", FieldSchema.F32),
-        ("param2", FieldSchema.F32),
-        ("param3", FieldSchema.F32),
-        ("param4", FieldSchema.F32),
-        ("param5", FieldSchema.F32),
-        ("param6", FieldSchema.F32),
-        ("param7", FieldSchema.F32),
-        // One bit per parameter that has a value of its own before the first evaluation. Only a value of 0 needs it.
-        ("setParams", FieldSchema.U32));
-
-    private static readonly ColumnField<uint> AcGraph = AnimationControllerSchema.Column<uint>("graph");
-    private static readonly ColumnField<uint> AcEnabled = AnimationControllerSchema.Column<uint>("enabled");
-    private static readonly ColumnField<int> AcStateIndex = AnimationControllerSchema.Column<int>("stateIndex");
-    private static readonly ColumnField<int> AcNextStateIndex = AnimationControllerSchema.Column<int>("nextStateIndex");
-    private static readonly ColumnField<float> AcStateTime = AnimationControllerSchema.Column<float>("stateTime");
-    private static readonly ColumnField<float> AcTransitionTime = AnimationControllerSchema.Column<float>("transitionTime");
-    private static readonly ColumnField<float> AcTransitionDuration = AnimationControllerSchema.Column<float>("transitionDuration");
-    private static readonly ColumnField<float> AcParam0 = AnimationControllerSchema.Column<float>("param0");
-    private static readonly ColumnField<float> AcParam1 = AnimationControllerSchema.Column<float>("param1");
-    private static readonly ColumnField<float> AcParam2 = AnimationControllerSchema.Column<float>("param2");
-    private static readonly ColumnField<float> AcParam3 = AnimationControllerSchema.Column<float>("param3");
-    private static readonly ColumnField<float> AcParam4 = AnimationControllerSchema.Column<float>("param4");
-    private static readonly ColumnField<float> AcParam5 = AnimationControllerSchema.Column<float>("param5");
-    private static readonly ColumnField<float> AcParam6 = AnimationControllerSchema.Column<float>("param6");
-    private static readonly ColumnField<float> AcParam7 = AnimationControllerSchema.Column<float>("param7");
-    private static readonly ColumnField<uint> AcSetParams = AnimationControllerSchema.Column<uint>("setParams");
-
-    public static ComponentDefinition<AnimationControllerData> AnimationController { get; } = ComponentDefinition.Define(
-        "icicle.AnimationController",
-        AnimationControllerSchema,
-        requires: [AnimationPlayer],
-        readRow: static (words, row) => new AnimationControllerData(
-            AcGraph.Read(words, row),
-            AcEnabled.Read(words, row),
-            AcStateIndex.Read(words, row),
-            AcNextStateIndex.Read(words, row),
-            AcStateTime.Read(words, row),
-            AcTransitionTime.Read(words, row),
-            AcTransitionDuration.Read(words, row),
-            AcParam0.Read(words, row),
-            AcParam1.Read(words, row),
-            AcParam2.Read(words, row),
-            AcParam3.Read(words, row),
-            AcParam4.Read(words, row),
-            AcParam5.Read(words, row),
-            AcParam6.Read(words, row),
-            AcParam7.Read(words, row),
-            AcSetParams.Read(words, row)),
-        writeRow: static (Span<uint> words, int row, in AnimationControllerData v) =>
-        {
-            AcGraph.Write(words, row, v.Graph);
-            AcEnabled.Write(words, row, v.Enabled);
-            AcStateIndex.Write(words, row, v.StateIndex);
-            AcNextStateIndex.Write(words, row, v.NextStateIndex);
-            AcStateTime.Write(words, row, v.StateTime);
-            AcTransitionTime.Write(words, row, v.TransitionTime);
-            AcTransitionDuration.Write(words, row, v.TransitionDuration);
-            AcParam0.Write(words, row, v.Param0);
-            AcParam1.Write(words, row, v.Param1);
-            AcParam2.Write(words, row, v.Param2);
-            AcParam3.Write(words, row, v.Param3);
-            AcParam4.Write(words, row, v.Param4);
-            AcParam5.Write(words, row, v.Param5);
-            AcParam6.Write(words, row, v.Param6);
-            AcParam7.Write(words, row, v.Param7);
-            AcSetParams.Write(words, row, v.SetParams);
-        });
+    public static ComponentDefinition<AnimationController> AnimationController => global::Icicle.Animation.AnimationController.Definition;
 
     private static readonly ComponentSchema AnimationLayersSchema = ComponentSchema.Create(
         ("stateIndex", FieldSchema.Array(FieldSchema.I32, MaxOverlayLayers).Default(new object[] { -1, -1, -1 })),
@@ -364,30 +354,14 @@ public static class AnimationComponents
         ("weight", FieldSchema.Array(FieldSchema.F32, TotalOverlaySlots)),
         ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), TotalOverlaySlots)));
 
-    public static ComponentDefinition AnimationLayers { get; } = ComponentDefinition.Define(
-        "icicle.AnimationLayers",
-        AnimationLayersSchema);
+    public static ComponentDefinition<AnimationLayers> AnimationLayers => global::Icicle.Animation.AnimationLayers.Definition;
 
-    public static ComponentDefinition<TwoBoneIkData> TwoBoneIk => IkRuntime.TwoBoneIk;
-    public static ComponentDefinition<FabrikIkData> FabrikIk => IkRuntime.FabrikIk;
+    public static ComponentDefinition<TwoBoneIk> TwoBoneIk => global::Icicle.Animation.TwoBoneIk.Definition;
+    public static ComponentDefinition<FabrikIk> FabrikIk => global::Icicle.Animation.FabrikIk.Definition;
 
-    public static MessageDefinition AnimationFinished { get; } = MessageDefinition.Define(
-        "icicle.AnimationFinished",
-        ComponentSchema.Create(
-            ("player", FieldSchema.EntityRef),
-            ("slot", FieldSchema.U32)));
+    public static MessageDefinition<AnimationFinished> AnimationFinished => global::Icicle.Animation.AnimationFinished.Definition;
 
-    public static MessageDefinition AnimationEvent { get; } = MessageDefinition.Define(
-        "icicle.AnimationEvent",
-        ComponentSchema.Create(
-            ("player", FieldSchema.EntityRef),
-            ("clip", FieldSchema.AssetRef("icicle.animationClip")),
-            ("slot", FieldSchema.U32),
-            ("layer", FieldSchema.U32),
-            ("time", FieldSchema.F32),
-            ("name", FieldSchema.FixedString(64)),
-            ("payload", FieldSchema.FixedString(64)),
-            ("value", FieldSchema.F32)));
+    public static MessageDefinition<AnimationEvent> AnimationEvent => global::Icicle.Animation.AnimationEvent.Definition;
 }
 
 /// <summary>Binary &amp; <c>.anim</c> TOML encoding, property path resolution, keyframe sampling, and playback helpers.</summary>
@@ -2469,14 +2443,14 @@ public static class AnimationPlugin
 
                     if (le.IsRotation)
                     {
-                        var refInv = new Vector4(-refVals[0], -refVals[1], -refVals[2], refVals[3]);
-                        var delta = TransformMath.MultiplyRotations(refInv, new Vector4(layerVals[0], layerVals[1], layerVals[2], layerVals[3]));
+                        var refInv = new Quaternion(-refVals[0], -refVals[1], -refVals[2], refVals[3]);
+                        var delta = TransformMath.MultiplyRotations(refInv, new Quaternion(layerVals[0], layerVals[1], layerVals[2], layerVals[3]));
                         if (delta.W < 0f) delta = -delta;
                         deltaQuat[0] = delta.X; deltaQuat[1] = delta.Y; deltaQuat[2] = delta.Z; deltaQuat[3] = delta.W;
                         AnimationCodec.Slerp(idQuat, deltaQuat, lw, quatTmp);
                         var composed = TransformMath.MultiplyRotations(
-                            new Vector4(baseVals[0], baseVals[1], baseVals[2], baseVals[3]),
-                            new Vector4(quatTmp[0], quatTmp[1], quatTmp[2], quatTmp[3]));
+                            new Quaternion(baseVals[0], baseVals[1], baseVals[2], baseVals[3]),
+                            new Quaternion(quatTmp[0], quatTmp[1], quatTmp[2], quatTmp[3]));
                         baseVals[0] = composed.X; baseVals[1] = composed.Y; baseVals[2] = composed.Z; baseVals[3] = composed.W;
                         AnimationCodec.NormalizeQuat(baseVals);
                     }
@@ -2653,7 +2627,7 @@ public static class AnimationPlugin
                                     ctrlLoc.Chunk is not null &&
                                     ctrlLoc.Chunk.TryGetColumn(AnimationComponents.AnimationController, out var ctrlCol))
                                 {
-                                    var gh = ctrlCol.Get<AnimationControllerData>(ctrlLoc.Row).Graph;
+                                    var gh = ctrlCol.Get<AnimationController>(ctrlLoc.Row).Graph;
                                     if (gh != 0u) graph = assets.GetData<AnimationGraph>(gh);
                                 }
 

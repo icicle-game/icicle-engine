@@ -27,7 +27,7 @@ public abstract class TileEntities : IDisposable
     protected abstract IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set, uint texture);
 
     protected ComponentInit At(float x, float y) =>
-        CoreComponents.Transform.Init(TransformData.Identity with { Translation = new(Origin + new Vector2(x, y) * CellSize, 0) });
+        CoreComponents.Transform.Init(new Transform { Translation = new(Origin + new Vector2(x, y) * CellSize, 0) });
 
     protected int SyncBlocks(TileMap map, TileSet set, TileArea area, uint texture)
     {

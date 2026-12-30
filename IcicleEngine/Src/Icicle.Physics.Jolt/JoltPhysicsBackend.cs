@@ -31,7 +31,7 @@ public sealed class JoltPhysicsBackend : IPhysicsBackend
         return NativeJoltBridge.Shared;
     }
 
-    public IPhysicsWorld CreateWorld(PhysicsWorldOptions? options = null) =>
+    public PhysicsWorld CreateWorld(PhysicsWorldOptions? options = null) =>
         new JoltPhysicsWorld(options);
 }
 
@@ -83,8 +83,8 @@ public static class JoltPhysicsPlugin
                 Substeps: cfg.Integer("substeps"));
             var pw = new JoltPhysicsWorld(opts);
             ctx.World.InsertObjectResource<IPhysicsBackend>(PhysicsResources.Backend, JoltPhysicsBackend.Shared);
-            ctx.World.InsertObjectResource<IPhysicsWorld>(PhysicsResources.World, pw);
-            ctx.World.InsertObjectResource<IPhysicsQueries>(PhysicsResources.Queries, pw);
+            ctx.World.InsertObjectResource<PhysicsWorld>(PhysicsResources.World, pw);
+            ctx.World.InsertObjectResource<PhysicsQueries>(PhysicsResources.Queries, pw);
             ctx.World.InsertObjectResource(JoltWorldResource, pw);
         },
         disposeSync: static (ctx, _) =>

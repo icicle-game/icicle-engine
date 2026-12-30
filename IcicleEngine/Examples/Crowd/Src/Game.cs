@@ -186,7 +186,7 @@ public static class Game
         public readonly HashSet<uint> ThereScratch = new(Most);
     }
 
-    private static readonly ObjectResourceDefinition<StageState> Stage =
+    private static readonly ResourceDefinition<StageState> Stage =
         ResourceDefinition.DefineObject<StageState>("crowd.Stage", state: false);
 
     private const int Fewest = 10;
@@ -373,9 +373,9 @@ public static class Game
                     var newcomer = Newcomer(index);
                     cmd.Spawn(
                         Agent.Init(in newcomer),
-                        CoreComponents.Transform.Init(TransformData.Identity),
+                        CoreComponents.Transform.Init(new Transform()),
                         SceneComponents.SceneInstance.Init(("scene", character)),
-                        AnimationComponents.AnimationPlayer.Init(AnimationPlayerData.Default));
+                        AnimationComponents.AnimationPlayer.Init(new AnimationPlayer()));
                 }
             });
         });
@@ -436,7 +436,7 @@ public static class Game
                 }
                 for (var i = from; i < to; i++)
                 {
-                    var pos = tCol.Get<TransformData>(i).Translation;
+                    var pos = tCol.Get<Transform>(i).Translation;
                     blocksList.Add((pos.X, pos.Z, oCol.Get<ObstacleComponent>(i).Radius));
                 }
             });
@@ -580,7 +580,7 @@ public static class Game
                         var a = aCol.Get<AgentData>(i);
                         var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a.Heading);
                         var size = (float)(0.94 + 0.12 * ((a.Index * 0.7549) % 1.0));
-                        tCol.Set(i, new TransformData(
+                        tCol.Set(i, new Transform(
                             new Vector3(a.At.X, 0f, a.At.Y),
                             new Vector4(q.X, q.Y, q.Z, q.W),
                             new Vector3(size)));
@@ -588,7 +588,7 @@ public static class Game
                         var running = Clamp01((a.Speed - WalkSpeed * 1.15) / (RunSpeed * 0.8 - WalkSpeed * 1.15));
                         var gait = 1.0 - a.Dancing;
                         var beat = elapsed + (a.Index % 4u);
-                        var prev = pCol.Get<AnimationPlayerData>(i);
+                        var prev = pCol.Get<AnimationPlayer>(i);
                         pCol.Set(i, prev with
                         {
                             Clip0 = walk,
@@ -707,7 +707,7 @@ public static class Game
                     var (x, z) = Polar(o.Distance, angle);
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)angle) *
                             Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)(-Math.Atan2(o.Height, o.Distance)));
-                    var tx = tCol.Get<TransformData>(i);
+                    var tx = tCol.Get<Transform>(i);
                     tCol.Set(i, tx with
                     {
                         Translation = new Vector3((float)(o.Target.X + x), o.Target.Y + o.Height, (float)(o.Target.Z + z)),

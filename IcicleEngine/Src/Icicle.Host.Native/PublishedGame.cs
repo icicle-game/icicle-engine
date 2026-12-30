@@ -53,7 +53,7 @@ public sealed record PublishedGameOptions
     public required string SettingsDir { get; init; }
 
     /// <summary>The player storage the Game will see for its Project's storage ID: where its saved <see cref="EcsSettings"/> are read.</summary>
-    public required Func<string, IHostStorage> PlayerStorage { get; init; }
+    public required Func<string, HostStorage> PlayerStorage { get; init; }
 }
 
 /// <summary>
@@ -126,7 +126,7 @@ public sealed class PublishedGame : IDisposable
     /// The platform's fixed settings (<see cref="EcsSettings.PlatformFixed"/>), else the launch flags' executor, else
     /// <c>runtime.toml</c> in <paramref name="settingsDir"/>, else the settings saved in <paramref name="player"/>.
     /// </summary>
-    public static async ValueTask<EcsSettings> ResolveEcsAsync(EcsSettings? launch, string settingsDir, IHostStorage player,
+    public static async ValueTask<EcsSettings> ResolveEcsAsync(EcsSettings? launch, string settingsDir, HostStorage player,
         CancellationToken ct = default)
     {
         if ((EcsSettings.PlatformFixed ?? launch) is { } settings)

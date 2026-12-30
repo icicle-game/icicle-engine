@@ -7,7 +7,7 @@ namespace Icicle.Physics.Tests;
 public sealed class FollowCameraTests
 {
     private static ComponentInit At(float x, float y, float z) =>
-        CoreComponents.Transform.Init(TransformData.Identity with { Translation = new(x, y, z) });
+        CoreComponents.Transform.Init(new Transform { Translation = new(x, y, z) });
 
     [Theory]
     [InlineData(1)]

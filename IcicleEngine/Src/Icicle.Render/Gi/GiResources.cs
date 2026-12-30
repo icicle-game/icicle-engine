@@ -1,3 +1,4 @@
+using System.Numerics;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Gi;
@@ -83,55 +84,54 @@ public sealed class GiRuntime : IGiProbeCountProvider, IDisposable
     }
 }
 
+public enum GiPreset
+{
+    Medium,
+    Test,
+    Low,
+    High,
+}
+
+[IcicleResource("icicle.GlobalIllumination")]
+public partial struct GlobalIllumination
+{
+    public bool Enabled;
+    public GiPreset Preset;
+
+    [IcicleField(Min = 0, Max = 16)]
+    public float GiIntensity = 1f;
+
+    [IcicleField(Min = 0, Max = 0.99)]
+    public float Hysteresis = 0.98f;
+
+    [IcicleField(Min = 0, Max = 2)]
+    public float NormalBias = 0.2f;
+
+    [IcicleField(Min = 0, Max = 2)]
+    public float ViewBias = 0.1f;
+
+    [IcicleField(Min = 0, Max = 2)]
+    public float BounceIntensity = 1f;
+
+    public bool RelocationEnabled = true;
+    public Vector4 CascadeRadii;
+
+    [IcicleField(Min = 0.01, Max = 2)]
+    public float DebugProbeRadius = 0.15f;
+}
+
 /// <summary>Scene-serializable <c>icicle.GlobalIllumination</c> resource settings.</summary>
 public static class GiResources
 {
-    public static ResourceDefinition GlobalIllumination { get; } = ResourceDefinition.Define(
-        "icicle.GlobalIllumination",
-        ComponentSchema.Create(
-            ("enabled", FieldSchema.Bool.Default(false)),
-            ("preset", FieldSchema.EnumOf("medium", "test", "low", "high")),
-            ("giIntensity", FieldSchema.F32.Default(1f).Bounds(0, 16)),
-            ("hysteresis", FieldSchema.F32.Default(0.98f).Bounds(0, 0.99)),
-            ("normalBias", FieldSchema.F32.Default(0.2f).Bounds(0, 2)),
-            ("viewBias", FieldSchema.F32.Default(0.1f).Bounds(0, 2)),
-            ("bounceIntensity", FieldSchema.F32.Default(1f).Bounds(0, 2)),
-            ("relocationEnabled", FieldSchema.Bool.Default(true)),
-            ("cascadeRadii", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 0f })),
-            ("debugProbeRadius", FieldSchema.F32.Default(0.15f).Bounds(0.01, 2))));
+    public static ResourceDefinition<GlobalIllumination> GlobalIllumination => global::Icicle.Render.GlobalIllumination.Definition;
 
     internal static ConsoleOverrides Console { get; } = new(GlobalIllumination, static field => $"gi.{field}");
 
     /// <summary>The settings to draw with: those of the Scene under what the Dev Console set.</summary>
-    internal static Dictionary<string, object?> Read(World world)
+    internal static GlobalIllumination Read(World world)
     {
         var words = world.GetResourceWords(GlobalIllumination);
-        return GlobalIllumination.Schema.ReadRecord(
+        return global::Icicle.Render.GlobalIllumination.ReadRow(
             world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource) is { } values ? Console.Over(values, words) : words, 0);
-    }
-
-    internal static bool ReadBool(IReadOnlyDictionary<string, object?> rec, string key, bool fallback)
-    {
-        if (!rec.TryGetValue(key, out var raw) || raw is null) return fallback;
-        return raw switch
-        {
-            bool b => b,
-            uint u => u != 0u,
-            int i => i != 0,
-            _ => fallback,
-        };
-    }
-
-    internal static float ReadFloat(IReadOnlyDictionary<string, object?> rec, string key, float fallback)
-    {
-        if (!rec.TryGetValue(key, out var raw) || raw is null) return fallback;
-        return raw switch
-        {
-            float f => f,
-            double d => (float)d,
-            int i => i,
-            uint u => u,
-            _ => fallback,
-        };
     }
 }

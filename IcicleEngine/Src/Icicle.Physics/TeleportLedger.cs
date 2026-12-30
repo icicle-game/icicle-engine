@@ -24,7 +24,7 @@ internal sealed class TeleportLedger
     /// True, and requested, when a non-kinematic body's Transform differs from its last pose; that Transform becomes the last pose.
     /// A kinematic body's Transform is a move target, so only <see cref="Request"/> teleports it.
     /// </summary>
-    public bool BodyMoved(Entity entity, TrackedBody body, Vector3 translation, Vector4 rotation)
+    public bool BodyMoved(Entity entity, TrackedBody body, Vector3 translation, Quaternion rotation)
     {
         if (!body.Moved(translation, rotation)) return false;
         _pending.Add(entity);

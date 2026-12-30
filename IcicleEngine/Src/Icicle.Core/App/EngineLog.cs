@@ -19,12 +19,15 @@ public sealed record LogRecord(
     JsonNode? Data = null);
 
 /// <summary>Per-System logging facade whose records flush deterministically at Schedule end or failure.</summary>
-public interface ISystemLogger
+public abstract class SystemLogger : ISystemParam<SystemLogger>
 {
-    void Debug(string message, JsonNode? data = null);
-    void Info(string message, JsonNode? data = null);
-    void Warn(string message, JsonNode? data = null);
-    void Error(string message, JsonNode? data = null);
+    static SystemParam? ISystemParam<SystemLogger>.Declare() => SystemParam.Log();
+    static SystemLogger ISystemParam<SystemLogger>.Bind(SystemContext context, string name) => context.Logger;
+
+    public abstract void Debug(string message, JsonNode? data = null);
+    public abstract void Info(string message, JsonNode? data = null);
+    public abstract void Warn(string message, JsonNode? data = null);
+    public abstract void Error(string message, JsonNode? data = null);
 }
 
 /// <summary>Ring-buffered deterministic engine log retaining the newest 20,000 records.</summary>

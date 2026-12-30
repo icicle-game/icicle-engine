@@ -20,7 +20,7 @@ public sealed class FollowCamera
     private bool _snap = true;
     public bool Obstructed { get; private set; }
     public bool HasTarget { get; private set; }
-    public TransformData Pose { get; private set; } = TransformData.Identity;
+    public Transform Pose { get; private set; } = new Transform();
 
     public void Follow(Entity camera, Entity target, CameraOrbit orbit)
     {
@@ -55,7 +55,7 @@ public sealed class FollowCamera
             HasTarget = true;
             var dt = w.GetResource(CoreResources.Time).Dt;
             if (dt <= 0) return;
-            Update(new(matrix[3], matrix[7], matrix[11]), _orbit, dt, w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries));
+            Update(new(matrix[3], matrix[7], matrix[11]), _orbit, dt, w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries));
             w.Set(_camera, CoreComponents.Transform, Pose);
             var nodes = w.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]));
             TransformMath.PlaceSubtree(_camera, nodes, w);
@@ -72,7 +72,7 @@ public sealed class FollowCamera
     }
 
     /// <summary>Moves towards the requested pose and then constrains the full path from the actual pivot.</summary>
-    public TransformData Update(Vector3 target, CameraOrbit orbit, double delta, IPhysicsQueries? queries = null)
+    public Transform Update(Vector3 target, CameraOrbit orbit, double delta, PhysicsQueries? queries = null)
     {
         Validate(orbit);
         if (!double.IsFinite(delta) || delta < 0) throw new ArgumentOutOfRangeException(nameof(delta));

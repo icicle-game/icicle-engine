@@ -7,8 +7,11 @@ namespace Icicle.Core;
 /// Supports temporary entities resolved in scalar <see cref="FieldSchema.EntityRef"/> fields,
 /// with per-Slice <see cref="Mark"/> boundaries keeping temporary IDs independent across Slices.
 /// </summary>
-public sealed class Commands
+public sealed class Commands : ISystemParam<Commands>
 {
+    static SystemParam? ISystemParam<Commands>.Declare() => SystemParam.Commands();
+    static Commands ISystemParam<Commands>.Bind(SystemContext context, string name) => context.CommandsOf(name);
+
     private enum OpKind : byte
     {
         Spawn,
@@ -83,6 +86,11 @@ public sealed class Commands
         }
         _records.Add(new Record(OpKind.SetWords, entity, component, null, offset, stride));
     }
+
+    /// <summary>Writes the <typeparamref name="T"/> of <paramref name="entity"/>, which gains one when it has none.</summary>
+    public void Set<T>(Entity entity, in T value) where T : unmanaged, IComponent<T> => Set(entity, T.Definition, in value);
+
+    public void Remove<T>(Entity entity) where T : unmanaged, IComponent<T> => Remove(entity, T.Definition);
 
     public void Remove(Entity entity, ComponentDefinition component) =>
         _records.Add(new Record(OpKind.Remove, entity, component, null));

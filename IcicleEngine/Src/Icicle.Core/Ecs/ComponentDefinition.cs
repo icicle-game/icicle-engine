@@ -3,6 +3,23 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
+public delegate T ReadRow<T>(ReadOnlySpan<uint> words, int baseWord);
+public delegate void WriteRow<T>(Span<uint> words, int baseWord, in T value);
+
+/// <summary>How the words of a schema and a <typeparamref name="T"/> become each other: by the two methods, or word for word.</summary>
+internal readonly struct RowCodec<T>(ComponentSchema schema, ReadRow<T>? read, WriteRow<T>? write) where T : unmanaged
+{
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Read(ReadOnlySpan<uint> words, int baseWord) => read is not null ? read(words, baseWord) : schema.ReadBlittable<T>(words, baseWord);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Write(Span<uint> words, int baseWord, in T value)
+    {
+        if (write is not null) write(words, baseWord, in value);
+        else schema.WriteBlittable(words, baseWord, in value);
+    }
+}
+
 internal interface ITypedComponentInit
 {
     void WriteTo(Span<uint> words, int baseWord);
@@ -102,8 +119,8 @@ public class ComponentDefinition : IDefinedEntry
     public static ComponentDefinition<T> Define<T>(
         string id,
         ComponentSchema schema,
-        ComponentDefinition<T>.ReadRowDelegate? readRow = null,
-        ComponentDefinition<T>.WriteRowDelegate? writeRow = null,
+        ReadRow<T>? readRow = null,
+        WriteRow<T>? writeRow = null,
         bool isDirectBlittable = false,
         int version = 1,
         bool derived = false,
@@ -197,16 +214,12 @@ public class ComponentDefinition : IDefinedEntry
 /// <summary>Strongly-typed unmanaged POD <see cref="ComponentDefinition"/> with transparent XOR default mask handling.</summary>
 public sealed class ComponentDefinition<T> : ComponentDefinition where T : unmanaged
 {
-    public delegate T ReadRowDelegate(ReadOnlySpan<uint> words, int baseWord);
-    public delegate void WriteRowDelegate(Span<uint> words, int baseWord, in T value);
-
     private sealed class TypedInit(ComponentDefinition<T> owner, T value) : ITypedComponentInit
     {
         public void WriteTo(Span<uint> words, int baseWord) => owner.WriteRow(words, baseWord, in value);
     }
 
-    private readonly ReadRowDelegate? _readRow;
-    private readonly WriteRowDelegate? _writeRow;
+    private readonly RowCodec<T> _codec;
 
     internal ComponentDefinition(
         string id,
@@ -217,13 +230,12 @@ public sealed class ComponentDefinition<T> : ComponentDefinition where T : unman
         bool track,
         IReadOnlyList<ComponentDefinition> requires,
         IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations,
-        ReadRowDelegate? readRow,
-        WriteRowDelegate? writeRow,
+        ReadRow<T>? readRow,
+        WriteRow<T>? writeRow,
         bool isDirectBlittable)
         : base(id, version, schema, isObject: false, isDerived, isSceneInstance, track, requires, migrations, serializer: null)
     {
-        _readRow = readRow;
-        _writeRow = writeRow;
+        _codec = new(schema, readRow, writeRow);
         IsDirectBlittable = isDirectBlittable;
     }
 
@@ -231,15 +243,10 @@ public sealed class ComponentDefinition<T> : ComponentDefinition where T : unman
     public bool IsDirectBlittable { get; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public T ReadRow(ReadOnlySpan<uint> words, int baseWord) =>
-        _readRow is not null ? _readRow(words, baseWord) : Schema.ReadBlittable<T>(words, baseWord);
+    public T ReadRow(ReadOnlySpan<uint> words, int baseWord) => _codec.Read(words, baseWord);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void WriteRow(Span<uint> words, int baseWord, in T value)
-    {
-        if (_writeRow is not null) _writeRow(words, baseWord, in value);
-        else Schema.WriteBlittable(words, baseWord, in value);
-    }
+    public void WriteRow(Span<uint> words, int baseWord, in T value) => _codec.Write(words, baseWord, in value);
 
     public ComponentInit Init(in T value) => new(this, new TypedInit(this, value));
 }

@@ -4,40 +4,46 @@ using Icicle.Core;
 
 namespace Icicle.Animation;
 
-/// <summary>Strongly-typed POD <c>icicle.TwoBoneIk</c> row value.</summary>
-public readonly record struct TwoBoneIkData(
-    Entity RootJoint,
-    Entity MidJoint,
-    Entity EndJoint,
-    Entity TargetEntity,
-    Vector3 TargetPos,
-    Entity PoleEntity,
-    Vector3 PolePos,
-    float Weight,
-    bool Enabled)
+/// <summary>Bends the middle joint of three so that the end joint reaches a target: an arm or a leg.</summary>
+[IcicleComponent("icicle.TwoBoneIk")]
+public partial struct TwoBoneIk
 {
-    public static TwoBoneIkData Default => new(
-        Entity.None, Entity.None, Entity.None,
-        Entity.None, Vector3.Zero,
-        Entity.None, new Vector3(0f, 0f, 1f),
-        1f, true);
+    public Entity RootJoint;
+    public Entity MidJoint;
+    public Entity EndJoint;
+    public Entity TargetEntity;
+    public Vector3 TargetPos;
+    public Entity PoleEntity;
+    public Vector3 PolePos = new(0f, 0f, 1f);
+
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
+    public float Weight = 1f;
+
+    public bool Enabled = true;
 }
 
-/// <summary>Strongly-typed POD <c>icicle.FabrikIk</c> row value.</summary>
-public readonly record struct FabrikIkData(
-    Entity EndJoint,
-    uint ChainLength,
-    Entity TargetEntity,
-    Vector3 TargetPos,
-    uint Iterations,
-    float Tolerance,
-    float Weight,
-    bool Enabled)
+/// <summary>Bends a chain of joints so that its end reaches a target.</summary>
+[IcicleComponent("icicle.FabrikIk")]
+public partial struct FabrikIk
 {
-    public static FabrikIkData Default => new(
-        Entity.None, 3u,
-        Entity.None, Vector3.Zero,
-        10u, 0.001f, 1f, true);
+    public Entity EndJoint;
+
+    [IcicleField(Min = IkRuntime.MinFabrikChainLength, Max = IkRuntime.MaxFabrikChainLength)]
+    public uint ChainLength = 3u;
+
+    public Entity TargetEntity;
+    public Vector3 TargetPos;
+
+    [IcicleField(Min = 1, Max = 32)]
+    public uint Iterations = 10u;
+
+    [IcicleField(Min = 0.0001, Max = 1)]
+    public float Tolerance = 0.001f;
+
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
+    public float Weight = 1f;
+
+    public bool Enabled = true;
 }
 
 /// <summary>
@@ -52,98 +58,8 @@ public static class IkRuntime
     private const string TwoBoneIkName = "TwoBoneIk";
     private const string FabrikIkName = "FabrikIk";
 
-    private static readonly ComponentSchema TwoBoneIkSchema = ComponentSchema.Create(
-        ("rootJoint", FieldSchema.EntityRef),
-        ("midJoint", FieldSchema.EntityRef),
-        ("endJoint", FieldSchema.EntityRef),
-        ("targetEntity", FieldSchema.EntityRef),
-        ("targetPos", FieldSchema.Vec3f),
-        ("poleEntity", FieldSchema.EntityRef),
-        ("polePos", FieldSchema.Vec3f.Default(new[] { 0f, 0f, 1f })),
-        ("weight", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 1).Slider(0, 1)),
-        ("enabled", FieldSchema.Bool.Default(true)));
-
-    private static readonly ColumnField<Entity> TbRoot = TwoBoneIkSchema.Column<Entity>("rootJoint");
-    private static readonly ColumnField<Entity> TbMid = TwoBoneIkSchema.Column<Entity>("midJoint");
-    private static readonly ColumnField<Entity> TbEnd = TwoBoneIkSchema.Column<Entity>("endJoint");
-    private static readonly ColumnField<Entity> TbTargetEntity = TwoBoneIkSchema.Column<Entity>("targetEntity");
-    private static readonly ColumnField<Vector3> TbTargetPos = TwoBoneIkSchema.Column<Vector3>("targetPos");
-    private static readonly ColumnField<Entity> TbPoleEntity = TwoBoneIkSchema.Column<Entity>("poleEntity");
-    private static readonly ColumnField<Vector3> TbPolePos = TwoBoneIkSchema.Column<Vector3>("polePos");
-    private static readonly ColumnField<float> TbWeight = TwoBoneIkSchema.Column<float>("weight");
-    private static readonly ColumnField<bool> TbEnabled = TwoBoneIkSchema.Column<bool>("enabled");
-
-    public static ComponentDefinition<TwoBoneIkData> TwoBoneIk { get; } = ComponentDefinition.Define(
-        "icicle.TwoBoneIk",
-        TwoBoneIkSchema,
-        readRow: static (words, row) => new TwoBoneIkData(
-            TbRoot.Read(words, row),
-            TbMid.Read(words, row),
-            TbEnd.Read(words, row),
-            TbTargetEntity.Read(words, row),
-            TbTargetPos.Read(words, row),
-            TbPoleEntity.Read(words, row),
-            TbPolePos.Read(words, row),
-            TbWeight.Read(words, row),
-            TbEnabled.Read(words, row)),
-        writeRow: static (Span<uint> words, int row, in TwoBoneIkData v) =>
-        {
-            TbRoot.Write(words, row, v.RootJoint);
-            TbMid.Write(words, row, v.MidJoint);
-            TbEnd.Write(words, row, v.EndJoint);
-            TbTargetEntity.Write(words, row, v.TargetEntity);
-            TbTargetPos.Write(words, row, v.TargetPos);
-            TbPoleEntity.Write(words, row, v.PoleEntity);
-            TbPolePos.Write(words, row, v.PolePos);
-            TbWeight.Write(words, row, v.Weight);
-            TbEnabled.Write(words, row, v.Enabled);
-        });
-
-    private static readonly ComponentSchema FabrikIkSchema = ComponentSchema.Create(
-        ("endJoint", FieldSchema.EntityRef),
-        ("chainLength", FieldSchema.U32.Default(3u).Bounds(min: MinFabrikChainLength, max: MaxFabrikChainLength)),
-        ("targetEntity", FieldSchema.EntityRef),
-        ("targetPos", FieldSchema.Vec3f),
-        ("iterations", FieldSchema.U32.Default(10u).Bounds(min: 1, max: 32)),
-        ("tolerance", FieldSchema.F32.Default(0.001f).Bounds(min: 0.0001, max: 1)),
-        ("weight", FieldSchema.F32.Default(1f).Bounds(min: 0, max: 1).Slider(0, 1)),
-        ("enabled", FieldSchema.Bool.Default(true)));
-
-    private static readonly ColumnField<Entity> FkEnd = FabrikIkSchema.Column<Entity>("endJoint");
-    private static readonly ColumnField<uint> FkChainLength = FabrikIkSchema.Column<uint>("chainLength");
-    private static readonly ColumnField<Entity> FkTargetEntity = FabrikIkSchema.Column<Entity>("targetEntity");
-    private static readonly ColumnField<Vector3> FkTargetPos = FabrikIkSchema.Column<Vector3>("targetPos");
-    private static readonly ColumnField<uint> FkIterations = FabrikIkSchema.Column<uint>("iterations");
-    private static readonly ColumnField<float> FkTolerance = FabrikIkSchema.Column<float>("tolerance");
-    private static readonly ColumnField<float> FkWeight = FabrikIkSchema.Column<float>("weight");
-    private static readonly ColumnField<bool> FkEnabled = FabrikIkSchema.Column<bool>("enabled");
-
-    public static ComponentDefinition<FabrikIkData> FabrikIk { get; } = ComponentDefinition.Define(
-        "icicle.FabrikIk",
-        FabrikIkSchema,
-        readRow: static (words, row) => new FabrikIkData(
-            FkEnd.Read(words, row),
-            FkChainLength.Read(words, row),
-            FkTargetEntity.Read(words, row),
-            FkTargetPos.Read(words, row),
-            FkIterations.Read(words, row),
-            FkTolerance.Read(words, row),
-            FkWeight.Read(words, row),
-            FkEnabled.Read(words, row)),
-        writeRow: static (Span<uint> words, int row, in FabrikIkData v) =>
-        {
-            FkEnd.Write(words, row, v.EndJoint);
-            FkChainLength.Write(words, row, v.ChainLength);
-            FkTargetEntity.Write(words, row, v.TargetEntity);
-            FkTargetPos.Write(words, row, v.TargetPos);
-            FkIterations.Write(words, row, v.Iterations);
-            FkTolerance.Write(words, row, v.Tolerance);
-            FkWeight.Write(words, row, v.Weight);
-            FkEnabled.Write(words, row, v.Enabled);
-        });
-
-    private readonly record struct TwoBoneWork(int Depth, Entity Owner, TwoBoneIkData Data);
-    private readonly record struct FabrikWork(int Depth, Entity Owner, FabrikIkData Data);
+    private readonly record struct TwoBoneWork(int Depth, Entity Owner, TwoBoneIk Data);
+    private readonly record struct FabrikWork(int Depth, Entity Owner, FabrikIk Data);
 
     [ThreadStatic]
     private static List<TwoBoneWork>? t_twoBoneWork;
@@ -173,13 +89,13 @@ public static class IkRuntime
         return len > 1e-6f ? perp / len : Vector3.UnitZ;
     }
 
-    private static Vector4 FromToRotation(Vector3 fromUnit, Vector3 toUnit, Vector3 fallbackAxis)
+    private static Quaternion FromToRotation(Vector3 fromUnit, Vector3 toUnit, Vector3 fallbackAxis)
     {
         double fx = fromUnit.X, fy = fromUnit.Y, fz = fromUnit.Z;
         double tx = toUnit.X, ty = toUnit.Y, tz = toUnit.Z;
         var dot = fx * tx + fy * ty + fz * tz;
         if (dot >= 0.9999999)
-            return new Vector4(0f, 0f, 0f, 1f);
+            return Quaternion.Identity;
         if (dot <= -0.9999999)
         {
             var ax = fallbackAxis;
@@ -187,7 +103,7 @@ public static class IkRuntime
                 ax = DeterministicOrthogonal(fromUnit);
             else
                 ax = Vector3.Normalize(ax);
-            return new Vector4(ax.X, ax.Y, ax.Z, 0f);
+            return new Quaternion(ax.X, ax.Y, ax.Z, 0f);
         }
 
         var cx = fy * tz - fz * ty;
@@ -195,12 +111,12 @@ public static class IkRuntime
         var cz = fx * ty - fy * tx;
         var cw = 1.0 + dot;
         var inv = 1.0 / Math.Sqrt(cx * cx + cy * cy + cz * cz + cw * cw);
-        return new Vector4((float)(cx * inv), (float)(cy * inv), (float)(cz * inv), (float)(cw * inv));
+        return new Quaternion((float)(cx * inv), (float)(cy * inv), (float)(cz * inv), (float)(cw * inv));
     }
 
     private static void ApplyWorldDeltaRotation(
         Entity joint,
-        in Vector4 worldDeltaQ,
+        in Quaternion worldDeltaQ,
         float weight,
         in JointPose pose,
         Query globals,
@@ -254,7 +170,7 @@ public static class IkRuntime
             targetRotSpan[2] = targetRot.Z;
             targetRotSpan[3] = targetRot.W;
             AnimationCodec.Slerp(origRotSpan, targetRotSpan, weight, slerpOut);
-            targetRot = new Vector4(slerpOut[0], slerpOut[1], slerpOut[2], slerpOut[3]);
+            targetRot = new Quaternion(slerpOut[0], slerpOut[1], slerpOut[2], slerpOut[3]);
         }
 
         pose.Rotate(joint, targetRot);
@@ -268,7 +184,7 @@ public static class IkRuntime
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
-            ["iks"] = SystemParam.Query([QueryTerm.Read(TwoBoneIk)]),
+            ["iks"] = SystemParam.Query([QueryTerm.Read(TwoBoneIk.Definition)]),
             ["nodes"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
             ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
@@ -285,11 +201,11 @@ public static class IkRuntime
 
             ctx.Query("iks").ForEachChunk((chunk, from, to) =>
             {
-                if (!chunk.TryGetColumn(TwoBoneIk, out var col)) return;
+                if (!chunk.TryGetColumn(TwoBoneIk.Definition, out var col)) return;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    var d = col.Get<TwoBoneIkData>(row);
+                    var d = col.Get<TwoBoneIk>(row);
                     if (!d.Enabled) continue;
                     JointPose.RequireFinite(TwoBoneIkName, entities[row], "weight", d.Weight);
                     if (d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
@@ -423,7 +339,7 @@ public static class IkRuntime
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
-            ["iks"] = SystemParam.Query([QueryTerm.Read(FabrikIk)]),
+            ["iks"] = SystemParam.Query([QueryTerm.Read(FabrikIk.Definition)]),
             ["nodes"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
             ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
@@ -440,11 +356,11 @@ public static class IkRuntime
 
             ctx.Query("iks").ForEachChunk((chunk, from, to) =>
             {
-                if (!chunk.TryGetColumn(FabrikIk, out var col)) return;
+                if (!chunk.TryGetColumn(FabrikIk.Definition, out var col)) return;
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    var d = col.Get<FabrikIkData>(row);
+                    var d = col.Get<FabrikIk>(row);
                     if (!d.Enabled) continue;
                     JointPose.RequireFinite(FabrikIkName, entities[row], "weight", d.Weight);
                     JointPose.RequireFinite(FabrikIkName, entities[row], "tolerance", d.Tolerance);

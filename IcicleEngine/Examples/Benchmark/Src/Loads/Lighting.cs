@@ -110,7 +110,7 @@ public static class LightingLoad
         public bool TsrEnabled;
     }
 
-    private static readonly ObjectResourceDefinition<Runtime> RuntimeRes =
+    private static readonly ResourceDefinition<Runtime> RuntimeRes =
         ResourceDefinition.DefineObject<Runtime>("stress.lighting.Runtime", state: false);
 
     private static float[] LightColor(int index)
@@ -197,7 +197,7 @@ public static class LightingLoad
                     var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.45f, spec.CameraDist));
                     cameras.ForEach((_, crow) =>
                     {
-                        crow.Set(CoreComponents.Transform, new TransformData(
+                        crow.Set(CoreComponents.Transform, new Transform(
                             new Vector3(0f, spec.CameraHeight, spec.CameraDist),
                             new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
                             Vector3.One));
@@ -241,7 +241,7 @@ public static class LightingLoad
                             ? MeshRendererComponents.MeshRenderer.Init(("mesh", mesh))
                             : MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", mat));
                         cmd.Spawn(
-                            CoreComponents.Transform.Init(new TransformData(origin, new Vector4(0f, 0f, 0f, 1f), scale)),
+                            CoreComponents.Transform.Init(new Transform(origin, new Vector4(0f, 0f, 0f, 1f), scale)),
                             rendererInit,
                             Occluder.Init(new OccluderMotionComponent
                             {
@@ -282,7 +282,7 @@ public static class LightingLoad
                         if (isSpot)
                         {
                             cmd.Spawn(
-                                CoreComponents.Transform.Init(new TransformData(origin, new Vector4(downRot.X, downRot.Y, downRot.Z, downRot.W), Vector3.One)),
+                                CoreComponents.Transform.Init(new Transform(origin, new Vector4(downRot.X, downRot.Y, downRot.Z, downRot.W), Vector3.One)),
                                 LightingComponents.SpotLight.Init(
                                     ("color", color),
                                     ("intensity", lightCount >= 128 ? 16f : 26f),
@@ -294,7 +294,7 @@ public static class LightingLoad
                         else
                         {
                             cmd.Spawn(
-                                CoreComponents.Transform.Init(TransformData.Identity with { Translation = origin }),
+                                CoreComponents.Transform.Init(new Transform { Translation = origin }),
                                 LightingComponents.PointLight.Init(
                                     ("color", color),
                                     ("intensity", lightCount >= 128 ? 8f : 14f),
@@ -350,7 +350,7 @@ public static class LightingLoad
                         o.Origin.Y + MathF.Cos(t * 0.7f) * (o.Amplitude * 0.35f),
                         o.Origin.Z + MathF.Cos(t * 0.5f) * (o.Amplitude * 0.5f));
                     var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * o.Spin + o.Phase);
-                    var prev = txCol.Get<TransformData>(i);
+                    var prev = txCol.Get<Transform>(i);
                     txCol.Set(i, prev with
                     {
                         Translation = pos,
@@ -387,7 +387,7 @@ public static class LightingLoad
                         l.Origin.X + MathF.Cos(a) * l.DriftRadius,
                         l.Origin.Y + MathF.Sin(a * 1.3f) * 0.25f,
                         l.Origin.Z + MathF.Sin(a) * l.DriftRadius);
-                    var prev = txCol.Get<TransformData>(i);
+                    var prev = txCol.Get<Transform>(i);
                     if (l.IsSpot != 0u)
                     {
                         var sway = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a * 0.45f) *

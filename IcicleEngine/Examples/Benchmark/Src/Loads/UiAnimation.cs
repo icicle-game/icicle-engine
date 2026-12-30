@@ -111,7 +111,7 @@ public static class UiAnimationLoad
         public UiTree? HudTree;
     }
 
-    private static readonly ObjectResourceDefinition<Runtime> RuntimeRes =
+    private static readonly ResourceDefinition<Runtime> RuntimeRes =
         ResourceDefinition.DefineObject<Runtime>("stress.uiAnimation.Runtime", state: false);
 
     private readonly record struct Grid(int Across, double ChunkWidth, double ChunkHeight, int Rows);
@@ -366,7 +366,7 @@ public static class UiAnimationLoad
                     cameras.ForEach((_, crow) =>
                     {
                         if (crow.GetField<int>(CameraComponents.Camera, "order") != 0) return;
-                        crow.Set(CoreComponents.Transform, new TransformData(
+                        crow.Set(CoreComponents.Transform, new Transform(
                             new Vector3(0f, spec.CameraHeight, spec.CameraDist),
                             new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
                             Vector3.One));
@@ -394,9 +394,9 @@ public static class UiAnimationLoad
                         var pos = new Vector3(MathF.Sin(baseAngle) * radius, 0f, MathF.Cos(baseAngle) * radius);
                         cmd.Spawn(
                             Rig.Init(in agent),
-                            CoreComponents.Transform.Init(new TransformData(pos, new Vector4(0f, 0f, 0f, 1f), new Vector3(scale))),
+                            CoreComponents.Transform.Init(new Transform(pos, new Vector4(0f, 0f, 0f, 1f), new Vector3(scale))),
                             SceneComponents.SceneInstance.Init(("scene", character)),
-                            AnimationComponents.AnimationPlayer.Init(AnimationPlayerData.Default));
+                            AnimationComponents.AnimationPlayer.Init(new AnimationPlayer()));
                     }
                 }
 
@@ -461,7 +461,7 @@ public static class UiAnimationLoad
                             ? angle + MathF.PI
                             : angle + (a.AngularSpeed >= 0f ? MathF.PI * 0.5f : -MathF.PI * 0.5f);
                         var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, heading);
-                        tCol.Set(i, new TransformData(
+                        tCol.Set(i, new Transform(
                             new Vector3(x, 0f, z),
                             new Vector4(q.X, q.Y, q.Z, q.W),
                             new Vector3(a.Scale)));
@@ -475,7 +475,7 @@ public static class UiAnimationLoad
                             1u => new Vector4(0f, 1f, 0f, 0f),
                             _ => new Vector4(0f, 0f, 1f, 0f),
                         };
-                        var prev = pCol.Get<AnimationPlayerData>(i);
+                        var prev = pCol.Get<AnimationPlayer>(i);
                         pCol.Set(i, prev with
                         {
                             Clip0 = walk,

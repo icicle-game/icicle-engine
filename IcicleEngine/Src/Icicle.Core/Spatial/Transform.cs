@@ -5,12 +5,6 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Icicle.Core;
 
-/// <summary>Local TRS transform value (rotation is a unit quaternion [x, y, z, w]).</summary>
-public readonly record struct TransformData(Vector3 Translation, Vector4 Rotation, Vector3 Scale)
-{
-    public static TransformData Identity => new(Vector3.Zero, new Vector4(0f, 0f, 0f, 1f), Vector3.One);
-}
-
 /// <summary>
 /// Double-precision affine transform math, SIMD 4-wide root propagation, Shepperd quaternion
 /// decomposition, and local subtree recomputation.
@@ -23,24 +17,24 @@ public static unsafe class TransformMath
     private static readonly uint ScaleZMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![2];
 
     /// <summary>Composes unit quaternions [x, y, z, w], applying <paramref name="b"/> followed by <paramref name="a"/>.</summary>
-    public static Vector4 MultiplyRotations(in Vector4 a, in Vector4 b) => new(
+    public static Quaternion MultiplyRotations(in Quaternion a, in Quaternion b) => new(
         a.W * b.X + a.X * b.W + a.Y * b.Z - a.Z * b.Y,
         a.W * b.Y - a.X * b.Z + a.Y * b.W + a.Z * b.X,
         a.W * b.Z + a.X * b.Y - a.Y * b.X + a.Z * b.W,
         a.W * b.W - a.X * b.X - a.Y * b.Y - a.Z * b.Z);
 
     /// <summary>Creates a Transform in the XY plane rotated by <paramref name="angle"/> radians about Z.</summary>
-    public static TransformData Transform2D(float x, float y, float angle = 0f, float sx = 1f, float sy = 1f)
+    public static Transform Transform2D(float x, float y, float angle = 0f, float sx = 1f, float sy = 1f)
     {
         var half = angle * 0.5;
-        return new TransformData(
+        return new Transform(
             new Vector3(x, y, 0f),
-            new Vector4(0f, 0f, (float)Math.Sin(half), (float)Math.Cos(half)),
+            new Quaternion(0f, 0f, (float)Math.Sin(half), (float)Math.Cos(half)),
             new Vector3(sx, sy, 1f));
     }
 
     /// <summary>Extracts rotation about Z in [-pi, pi] from a unit quaternion [x, y, z, w].</summary>
-    public static float Angle2D(in Vector4 rotation)
+    public static float Angle2D(in Quaternion rotation)
     {
         var z = (double)rotation.Z;
         var w = (double)rotation.W;
@@ -48,7 +42,7 @@ public static unsafe class TransformMath
     }
 
     /// <summary>Computes a row-major 3x4 affine global matrix in deterministic IEEE-754 float precision (no FMA).</summary>
-    public static float[] GlobalMatrix(in TransformData transform, ReadOnlySpan<float> parent = default)
+    public static float[] GlobalMatrix(in Transform transform, ReadOnlySpan<float> parent = default)
     {
         var x = transform.Rotation.X;
         var y = transform.Rotation.Y;
@@ -119,7 +113,7 @@ public static unsafe class TransformMath
     public static float[] CurrentGlobalMatrix(World world, Entity entity)
     {
         ArgumentNullException.ThrowIfNull(world);
-        var chain = new Stack<TransformData>();
+        var chain = new Stack<Transform>();
         for (Entity? current = entity; current is { } e && world.TryGet(e, CoreComponents.Transform, out var local);
              current = ValueCodec.TryGetParent(world, e))
             chain.Push(local);
@@ -128,7 +122,7 @@ public static unsafe class TransformMath
         {
             return world.Get(entity, CoreComponents.GlobalTransform)?["matrix"] is float[] own && IsPropagated(own)
                 ? own
-                : GlobalMatrix(TransformData.Identity);
+                : GlobalMatrix(new Transform());
         }
 
         float[] matrix = [];
@@ -141,7 +135,7 @@ public static unsafe class TransformMath
     /// GlobalTransform, says. Only for an Entity that propagation has not reached yet is it <see cref="CurrentGlobalMatrix(World, Entity)"/>.
     /// A Rigid Body between two Physics Steps is where interpolation shows it.
     /// </summary>
-    public static ReadOnlySpan<float> CurrentGlobalMatrix(IHierarchy hierarchy, Entity entity, ReadOnlySpan<float> propagated) =>
+    public static ReadOnlySpan<float> CurrentGlobalMatrix(Hierarchy hierarchy, Entity entity, ReadOnlySpan<float> propagated) =>
         IsPropagated(propagated) ? propagated : CurrentGlobalMatrix((World)hierarchy, entity);
 
     // GlobalTransform is all zero until propagation writes it for the first time.
@@ -161,7 +155,7 @@ public static unsafe class TransformMath
     /// With <paramref name="scaleSigns"/> (typically the Transform's current local scale) the scale takes those
     /// component signs, negating X when they disagree with the matrix handedness.
     /// </summary>
-    public static Optional<TransformData> TransformUnder(
+    public static Optional<Transform> TransformUnder(
         ReadOnlySpan<float> world,
         ReadOnlySpan<float> parent = default,
         Vector3? scaleSigns = null)
@@ -174,7 +168,7 @@ public static unsafe class TransformMath
             Span<double> p = stackalloc double[12];
             for (var k = 0; k < 12; k++) p[k] = parent[k];
             var dp = Det3(p);
-            if (!(Math.Abs(dp) >= 1e-12)) return Optional<TransformData>.None;
+            if (!(Math.Abs(dp) >= 1e-12)) return Optional<Transform>.None;
 
             double a = p[0], b = p[1], c = p[2], tx = p[3];
             double e = p[4], f = p[5], g = p[6], ty = p[7];
@@ -208,12 +202,12 @@ public static unsafe class TransformMath
         }
 
         var d = Det3(m);
-        if (!(Math.Abs(d) >= 1e-12)) return Optional<TransformData>.None;
+        if (!(Math.Abs(d) >= 1e-12)) return Optional<Transform>.None;
 
         var sx = Math.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
         var sy = Math.Sqrt(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);
         var sz = Math.Sqrt(m[2] * m[2] + m[6] * m[6] + m[10] * m[10]);
-        if (!(sx >= 1e-12 && sy >= 1e-12 && sz >= 1e-12)) return Optional<TransformData>.None;
+        if (!(sx >= 1e-12 && sy >= 1e-12 && sz >= 1e-12)) return Optional<Transform>.None;
         if (scaleSigns is { } signs)
         {
             var sgnX = signs.X < 0f ? -1.0 : 1.0;
@@ -269,13 +263,13 @@ public static unsafe class TransformMath
         }
 
         var norm = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw) * (qw < 0.0 ? -1.0 : 1.0);
-        if (!(Math.Abs(norm) >= 1e-12)) return Optional<TransformData>.None;
+        if (!(Math.Abs(norm) >= 1e-12)) return Optional<Transform>.None;
         var translation = new Vector3((float)m[3], (float)m[7], (float)m[11]);
         var scale = new Vector3((float)sx, (float)sy, (float)sz);
-        if (!IsFinite(translation) || !IsFinite(scale)) return Optional<TransformData>.None;
-        return new TransformData(
+        if (!IsFinite(translation) || !IsFinite(scale)) return Optional<Transform>.None;
+        return new Transform(
             translation,
-            new Vector4((float)(qx / norm), (float)(qy / norm), (float)(qz / norm), (float)(qw / norm)),
+            new Quaternion((float)(qx / norm), (float)(qy / norm), (float)(qz / norm), (float)(qw / norm)),
             scale);
     }
 
@@ -596,7 +590,7 @@ public static unsafe class TransformMath
     public static void PlaceSubtree(
         Entity root,
         Query nodes,
-        IHierarchy hierarchy,
+        Hierarchy hierarchy,
         ReadOnlySpan<float> parent = default)
     {
         ArgumentNullException.ThrowIfNull(nodes);

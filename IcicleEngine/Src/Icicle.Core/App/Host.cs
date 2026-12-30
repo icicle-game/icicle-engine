@@ -117,7 +117,7 @@ public interface IHost
     bool AssignIds => false;
     IHostInput? Input => null;
     IHostAudio? Audio => null;
-    IHostStorage? Storage => null;
+    HostStorage? Storage => null;
 }
 
 /// <summary>Default headless single-threaded Host with no clock, IO, input, or audio.</summary>
@@ -143,7 +143,7 @@ public sealed class MultithreadedHost : IHost
         int? coreBudget = null,
         IHostInput? input = null,
         IHostAudio? audio = null,
-        IHostStorage? storage = null,
+        HostStorage? storage = null,
         IHostFiles? files = null,
         Func<double>? clock = null)
     {
@@ -165,7 +165,7 @@ public sealed class MultithreadedHost : IHost
     public int CoreBudget { get; }
     public IHostInput? Input { get; }
     public IHostAudio? Audio { get; }
-    public IHostStorage? Storage { get; }
+    public HostStorage? Storage { get; }
     public IHostFiles? Files { get; }
 
     public double? Now() =>

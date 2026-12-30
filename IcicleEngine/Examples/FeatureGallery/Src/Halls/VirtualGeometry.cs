@@ -89,7 +89,7 @@ public static class VirtualGeometry
             var meshInit = material.HasValue
                 ? MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", material.Value))
                 : MeshRendererComponents.MeshRenderer.Init(("mesh", mesh));
-            var txInit = CoreComponents.Transform.Init(new TransformData(translation, new Vector4(q.X, q.Y, q.Z, q.W), scale));
+            var txInit = CoreComponents.Transform.Init(new Transform(translation, new Vector4(q.X, q.Y, q.Z, q.W), scale));
             if (spinSpeed != 0f)
                 w.Spawn(SceneComponents.Generated.Init(), meshInit, txInit, SpinComponent.Definition.Init(new SpinComponent { Speed = spinSpeed }));
             else

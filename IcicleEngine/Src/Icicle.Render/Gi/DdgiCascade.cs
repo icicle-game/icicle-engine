@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
@@ -7,14 +8,6 @@ using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Gi;
-
-public enum GiPreset
-{
-    Test,
-    Low,
-    Medium,
-    High,
-}
 
 public sealed record GiPresetSpec(
     int CascadeCount,
@@ -54,6 +47,10 @@ public static class GiPresets
         GiPreset.High => "high",
         _ => "medium",
     };
+
+    /// <summary>The preset's radii, but for those of <paramref name="overrides"/> above zero.</summary>
+    public static float[] ResolveRadii(GiPreset preset, Vector4 overrides) =>
+        ResolveRadii(preset, [overrides.X, overrides.Y, overrides.Z, overrides.W]);
 
     public static float[] ResolveRadii(GiPreset preset, ReadOnlySpan<float> overrideRadii)
     {

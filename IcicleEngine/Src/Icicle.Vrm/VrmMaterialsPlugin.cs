@@ -154,7 +154,7 @@ public static class VrmMaterialsPlugin
 
     private static void BlendRoot(
         Query renderers,
-        IHierarchy hierarchy,
+        Hierarchy hierarchy,
         AssetStore assets,
         MessageWriter events,
         Commands commands,

@@ -128,6 +128,81 @@ public sealed class LightmapRuntimeStore : IDisposable
     }
 }
 
+public enum LightmapMode
+{
+    Baked,
+    Hybrid,
+    Realtime,
+}
+
+[IcicleResource("icicle.LightmapGI")]
+public partial struct LightmapGI
+{
+    [IcicleField(AsNumber = true)]
+    public bool Enabled = true;
+
+    public LightmapMode Mode;
+
+    [IcicleField(AsNumber = true)]
+    public bool BakeDirect;
+
+    [IcicleField(Min = 0, Max = 6)]
+    public uint Bounces = 2u;
+
+    [IcicleField(Min = 1, Max = 512)]
+    public uint Samples = 32u;
+
+    [IcicleField(Min = 0.25, Max = 64)]
+    public float TexelsPerUnit = 4f;
+
+    [IcicleField(Min = 16, Max = 2048)]
+    public uint AtlasSize = 256u;
+
+    [IcicleField(Min = 0, Max = 16)]
+    public float Intensity = 1f;
+
+    [IcicleField(Min = 0.25, Max = 64)]
+    public float ProbeSpacing = 2f;
+
+    [IcicleField(Min = 1, Max = 64)]
+    public float MaxRange = LightmapUv.DefaultRgbMMax;
+}
+
+[IcicleComponent("icicle.LightmapStatic", Requires = [typeof(MeshRenderer)])]
+public partial struct LightmapStatic
+{
+    [IcicleField(Min = 0.1, Max = 16)]
+    public float Scale = 1f;
+
+    [IcicleField(AsNumber = true)]
+    public bool CastShadow = true;
+
+    [IcicleField(AsNumber = true)]
+    public bool ReceiveLightmap = true;
+}
+
+[IcicleComponent("icicle.BakedLightmap", Track = true)]
+public partial struct BakedLightmap
+{
+    public uint Atlas;
+    public Vector4 St = new(1f, 1f, 0f, 0f);
+
+    [IcicleField(Min = 0, Max = 16)]
+    public float Intensity = 1f;
+
+    public uint Flags;
+}
+
+[IcicleComponent("icicle.LightmapImportanceVolume", Requires = [typeof(Volume)])]
+public partial struct LightmapImportanceVolume
+{
+    [IcicleField(Min = 0.1, Max = 16)]
+    public float TexelScale = 1f;
+
+    [IcicleField(Min = 0, Max = 64)]
+    public float ProbeSpacing;
+}
+
 /// <summary>
 /// Zero-extra-binding Lightmap GI plugin reusing <see cref="GeometryPool"/> Stream 9 (<c>uv1</c>),
 /// <see cref="InstancePool"/> 128 B slots (<c>lightmap_texture</c>, <c>lightmap_params</c>, <c>lightmap_st</c>),
@@ -135,43 +210,13 @@ public sealed class LightmapRuntimeStore : IDisposable
 /// </summary>
 public static class LightmapPlugin
 {
-    public static ResourceDefinition LightmapGI { get; } = ResourceDefinition.Define(
-        "icicle.LightmapGI",
-        ComponentSchema.Create(
-            ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-            ("mode", FieldSchema.EnumOf("baked", "hybrid", "realtime")),
-            ("bakeDirect", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("bounces", FieldSchema.U32.Default(2u).Bounds(0, 6)),
-            ("samples", FieldSchema.U32.Default(32u).Bounds(1, 512)),
-            ("texelsPerUnit", FieldSchema.F32.Default(4f).Bounds(0.25, 64)),
-            ("atlasSize", FieldSchema.U32.Default(256u).Bounds(16, 2048)),
-            ("intensity", FieldSchema.F32.Default(1f).Bounds(0, 16)),
-            ("probeSpacing", FieldSchema.F32.Default(2f).Bounds(0.25, 64)),
-            ("maxRange", FieldSchema.F32.Default(LightmapUv.DefaultRgbMMax).Bounds(1, 64))));
+    public static ResourceDefinition<LightmapGI> LightmapGI => global::Icicle.Render.LightmapGI.Definition;
 
-    public static ComponentDefinition LightmapStatic { get; } = ComponentDefinition.Define(
-        "icicle.LightmapStatic",
-        ComponentSchema.Create(
-            ("scale", FieldSchema.F32.Default(1f).Bounds(0.1, 16)),
-            ("castShadow", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-            ("receiveLightmap", FieldSchema.U32.Default(1u).Bounds(0, 1))),
-        requires: [MeshRendererComponents.MeshRenderer]);
+    public static ComponentDefinition<LightmapStatic> LightmapStatic => global::Icicle.Render.LightmapStatic.Definition;
 
-    public static ComponentDefinition BakedLightmap { get; } = ComponentDefinition.Define(
-        "icicle.BakedLightmap",
-        ComponentSchema.Create(
-            ("atlas", FieldSchema.U32.Default(0u)),
-            ("st", FieldSchema.Vec4f.Default(new[] { 1f, 1f, 0f, 0f })),
-            ("intensity", FieldSchema.F32.Default(1f).Bounds(0, 16)),
-            ("flags", FieldSchema.U32.Default(0u))),
-        track: true);
+    public static ComponentDefinition<BakedLightmap> BakedLightmap => global::Icicle.Render.BakedLightmap.Definition;
 
-    public static ComponentDefinition LightmapImportanceVolume { get; } = ComponentDefinition.Define(
-        "icicle.LightmapImportanceVolume",
-        ComponentSchema.Create(
-            ("texelScale", FieldSchema.F32.Default(1f).Bounds(0.1, 16)),
-            ("probeSpacing", FieldSchema.F32.Default(0f).Bounds(0, 64))),
-        requires: [VolumeComponents.Volume]);
+    public static ComponentDefinition<LightmapImportanceVolume> LightmapImportanceVolume => global::Icicle.Render.LightmapImportanceVolume.Definition;
 
     public static ResourceDefinition RuntimeResource => LightmapRuntimeStore.Resource;
 
@@ -181,11 +226,6 @@ public static class LightmapPlugin
         var flags = (hasProbe ? 1u : 0u) | (hybrid ? 2u : 0u) | (bakedDirect ? 4u : 0u);
         return (q << 16) | flags;
     }
-
-    private static uint ReadUInt(IReadOnlyDictionary<string, object?> rec, string key, uint fallback) =>
-        rec.TryGetValue(key, out var raw) && raw is not null
-            ? raw switch { uint u => u, int i => (uint)Math.Max(0, i), _ => fallback }
-            : fallback;
 
     /// <summary>
     /// What the bake sees of the Scene, read by the rules that draw it: the lights, the sky no camera has a say in,
@@ -251,29 +291,29 @@ public static class LightmapPlugin
                 ? new MaterialOverridePairs(MaterialOverridePairs.Materials(ov["from"]), MaterialOverridePairs.Materials(ov["to"]))
                 : null;
             if (SectionMaterials(baked, (uint)mr["material"]!, overrides) is not { } materials) return;
-            var ls = world.Get(e, LightmapStatic);
+            var ls = world.TryGet<LightmapStatic>(e, out var own) ? own : new LightmapStatic();
             instances.Add(new LightmapBakeInstance
             {
                 Id = e.Raw,
                 Mesh = baked,
                 World = TransformMath.CurrentGlobalMatrix(world, e),
                 SectionMaterials = materials,
-                CastShadow = ls is null || GiResources.ReadBool(ls, "castShadow", true),
-                ReceiveLightmap = ls is null || GiResources.ReadBool(ls, "receiveLightmap", true),
-                Scale = ls is not null ? GiResources.ReadFloat(ls, "scale", 1f) : 1f,
+                CastShadow = ls.CastShadow,
+                ReceiveLightmap = ls.ReceiveLightmap,
+                Scale = ls.Scale,
             });
         });
 
         var importance = new List<LightmapImportanceRegion>();
         world.Query(new QuerySpec([QueryTerm.Read(LightmapImportanceVolume), QueryTerm.Read(VolumeComponents.Volume)])).ForEach((e, row) =>
         {
-            var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
+            var vol = row.Get(VolumeComponents.Volume);
             if (!vol.IsEnabled || vol.IsUnbound) return;
-            var iv = row.Read(LightmapImportanceVolume)!;
+            var iv = row.Get(LightmapImportanceVolume);
             importance.Add(new LightmapImportanceRegion(
                 VolumeMath.VolumeWorldAabb(TransformMath.CurrentGlobalMatrix(world, e), in vol),
-                GiResources.ReadFloat(iv, "texelScale", 1f),
-                GiResources.ReadFloat(iv, "probeSpacing", 0f)));
+                iv.TexelScale,
+                iv.ProbeSpacing));
         });
 
         var illumination = LightingComponents.ReadIllumination(world, viewpoint: null);
@@ -291,21 +331,21 @@ public static class LightmapPlugin
 
     public static LightmapStatus CurrentStats(World world)
     {
-        var cfg = world.GetResource(LightmapGI);
+        var cfg = world.Resource<LightmapGI>();
         var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
         var s = store?.LastStats;
         return new LightmapStatus(
-            Enabled: GiResources.ReadBool(cfg, "enabled", true),
-            Mode: cfg.TryGetValue("mode", out var mn) && mn is string ms ? ms : "baked",
-            BakeDirect: s?.BakeDirect ?? GiResources.ReadBool(cfg, "bakeDirect", false),
-            Bounces: (int)ReadUInt(cfg, "bounces", 2u),
-            Samples: (int)ReadUInt(cfg, "samples", 32u),
-            TexelsPerUnit: GiResources.ReadFloat(cfg, "texelsPerUnit", 4f),
-            Intensity: GiResources.ReadFloat(cfg, "intensity", 1f),
-            ProbeSpacing: GiResources.ReadFloat(cfg, "probeSpacing", 2f),
-            MaxRange: GiResources.ReadFloat(cfg, "maxRange", LightmapUv.DefaultRgbMMax),
+            Enabled: cfg.Enabled,
+            Mode: cfg.Mode.ToString().ToLowerInvariant(),
+            BakeDirect: s?.BakeDirect ?? cfg.BakeDirect,
+            Bounces: (int)cfg.Bounces,
+            Samples: (int)cfg.Samples,
+            TexelsPerUnit: cfg.TexelsPerUnit,
+            Intensity: cfg.Intensity,
+            ProbeSpacing: cfg.ProbeSpacing,
+            MaxRange: cfg.MaxRange,
             AtlasCount: s?.AtlasCount ?? 0,
-            AtlasSize: s?.AtlasSize ?? (int)ReadUInt(cfg, "atlasSize", 256u),
+            AtlasSize: s?.AtlasSize ?? (int)cfg.AtlasSize,
             BakedEntities: s?.BakedEntities ?? 0,
             ProbeCount: s?.ProbeCount ?? 0,
             TotalTriangles: s?.TotalTriangles ?? 0,
@@ -338,35 +378,31 @@ public static class LightmapPlugin
     {
         overrides ??= new LightmapBakeOverrides();
         var world = app.World;
-        var cfg = world.GetResource(LightmapGI);
-        var enabled = GiResources.ReadBool(cfg, "enabled", true);
-        var mode = cfg.TryGetValue("mode", out var mn) && mn is string ms ? ms : "baked";
-        var bakeDirect = overrides.BakeDirect ?? GiResources.ReadBool(cfg, "bakeDirect", false);
-        var bounces = overrides.Bounces ?? (int)ReadUInt(cfg, "bounces", 2u);
-        var samples = overrides.Samples ?? (int)ReadUInt(cfg, "samples", 32u);
-        var texelsPerUnit = overrides.TexelsPerUnit ?? GiResources.ReadFloat(cfg, "texelsPerUnit", 4f);
-        var atlasSize = overrides.AtlasSize ?? (int)ReadUInt(cfg, "atlasSize", 256u);
-        var intensity = overrides.Intensity ?? GiResources.ReadFloat(cfg, "intensity", 1f);
-        var probeSpacing = overrides.ProbeSpacing ?? GiResources.ReadFloat(cfg, "probeSpacing", 2f);
-        var maxRange = GiResources.ReadFloat(cfg, "maxRange", LightmapUv.DefaultRgbMMax);
-        if (maxRange <= 0f) maxRange = LightmapUv.DefaultRgbMMax;
+        var cfg = world.Resource<LightmapGI>();
+        var bakeDirect = overrides.BakeDirect ?? cfg.BakeDirect;
+        var bounces = overrides.Bounces ?? (int)cfg.Bounces;
+        var samples = overrides.Samples ?? (int)cfg.Samples;
+        var texelsPerUnit = overrides.TexelsPerUnit ?? cfg.TexelsPerUnit;
+        var atlasSize = overrides.AtlasSize ?? (int)cfg.AtlasSize;
+        var intensity = overrides.Intensity ?? cfg.Intensity;
+        var probeSpacing = overrides.ProbeSpacing ?? cfg.ProbeSpacing;
+        var maxRange = cfg.MaxRange > 0f ? cfg.MaxRange : LightmapUv.DefaultRgbMMax;
 
         if (overrides.BakeDirect is not null || overrides.Bounces is not null || overrides.Samples is not null ||
             overrides.TexelsPerUnit is not null || overrides.AtlasSize is not null ||
             overrides.Intensity is not null || overrides.ProbeSpacing is not null)
         {
-            world.InsertResource(
-                LightmapGI,
-                ("enabled", enabled ? 1u : 0u),
-                ("mode", mode),
-                ("bakeDirect", bakeDirect ? 1u : 0u),
-                ("bounces", (uint)Math.Clamp(bounces, 0, 6)),
-                ("samples", (uint)Math.Clamp(samples, 1, 512)),
-                ("texelsPerUnit", Math.Clamp(texelsPerUnit, 0.25f, 64f)),
-                ("atlasSize", (uint)Math.Clamp(atlasSize, 16, 2048)),
-                ("intensity", Math.Clamp(intensity, 0f, 16f)),
-                ("probeSpacing", Math.Clamp(probeSpacing, 0.25f, 64f)),
-                ("maxRange", Math.Clamp(maxRange, 1f, 64f)));
+            world.SetResource(cfg with
+            {
+                BakeDirect = bakeDirect,
+                Bounces = (uint)Math.Clamp(bounces, 0, 6),
+                Samples = (uint)Math.Clamp(samples, 1, 512),
+                TexelsPerUnit = Math.Clamp(texelsPerUnit, 0.25f, 64f),
+                AtlasSize = (uint)Math.Clamp(atlasSize, 16, 2048),
+                Intensity = Math.Clamp(intensity, 0f, 16f),
+                ProbeSpacing = Math.Clamp(probeSpacing, 0.25f, 64f),
+                MaxRange = Math.Clamp(maxRange, 1f, 64f),
+            });
         }
 
         var result = LightmapBaker.Bake(ReadScene(app, overrides.IncludeAllStatic) with

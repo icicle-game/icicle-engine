@@ -187,7 +187,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
         return reset;
     }
 
-    public TransformData Step()
+    public Transform Step()
     {
         float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
         _time += dt;
@@ -215,7 +215,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
         }
         _sounds.Update(_eye, dt, Running, Speeds, _lift > 0, reset);
         var q = Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0);
-        return new TransformData(_eye, new(q.X, q.Y, q.Z, q.W), Vector3.One);
+        return new Transform(_eye, new(q.X, q.Y, q.Z, q.W), Vector3.One);
     }
 
     private int NearbyUnit()

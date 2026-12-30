@@ -108,9 +108,11 @@ public sealed class ConsoleCommand : IDefinedEntry
 public sealed record ConsoleCall(World World, IReadOnlyList<object> Arguments, Action<string> Print);
 
 /// <summary>What the Dev Console has set. In every App, so that a game without a Dev Console reads the defaults.</summary>
-public sealed class ConsoleValues
+public sealed class ConsoleValues : IResource<ConsoleValues>
 {
-    public static ObjectResourceDefinition<ConsoleValues> Resource { get; } =
+    static ResourceDefinition<ConsoleValues> IResource<ConsoleValues>.Definition => Resource;
+
+    public static ResourceDefinition<ConsoleValues> Resource { get; } =
         ResourceDefinition.DefineObject<ConsoleValues>("icicle.ConsoleValues", state: false, threadSafe: true);
 
     // Written only by the Dev Console, while no other System runs.

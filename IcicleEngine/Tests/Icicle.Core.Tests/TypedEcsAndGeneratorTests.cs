@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -8,41 +9,32 @@ namespace Icicle.Core.Tests;
 [IcicleComponent("test.Mover", Version = 2, Track = true)]
 public partial struct TestMover
 {
-    [IcicleField(Default = new float[] { 1f, 2f, 3f })]
-    public Vector3 Velocity;
+    public Vector3 Velocity = new(1f, 2f, 3f);
 
-    [IcicleField(Default = 5.5f, Min = 0.0, Max = 100.0, Animatable = true)]
-    public float Speed;
+    [IcicleField(Min = 0.0, Max = 100.0, Animatable = true)]
+    public float Speed = 5.5f;
 
-    [IcicleField(Default = 12.25)]
-    public double Precise;
+    public double Precise = 12.25;
 
-    [IcicleField(Default = -7)]
-    public int SignedCount;
+    public int SignedCount = -7;
 
-    [IcicleField(Default = 9u)]
-    public uint UnsignedCount;
+    public uint UnsignedCount = 9u;
 
-    [IcicleField(Default = true)]
-    public bool Active;
+    public bool Active = true;
 
-    [IcicleField(Default = (byte)42)]
-    public byte Layer;
+    public byte Layer = 42;
 
-    [IcicleField(Default = 0x7FFF_FFFF_FFFF_FFFFUL)]
-    public Entity Target;
+    public Entity Target = Entity.None;
 
     [IcicleField(AssetKind = "icicle.mesh")]
     public AssetHandle Mesh;
 
-    [IcicleField(Default = new float[] { 0.5f, -0.5f })]
-    public Vector2 Offset2D;
+    public Vector2 Offset2D = new(0.5f, -0.5f);
 
-    [IcicleField(Default = new float[] { 1f, 0f, 0f, 1f })]
-    public Vector4 Tint;
+    public Vector4 Tint = new(1f, 0f, 0f, 1f);
 
-    [IcicleField(Default = new float[] { 0f, 0f, 0f, 1f }, Rotation = true)]
-    public Quaternion Facing;
+    [IcicleField(Rotation = true)]
+    public Quaternion Facing = Quaternion.Identity;
 
     public Matrix4x4 LocalMatrix;
 }
@@ -61,8 +53,52 @@ public partial struct TestReversed
     [FieldOffset(0)] public int Second;
 }
 
+[IcicleComponent("test.Follows")]
+public partial struct TestFollows
+{
+    public Entity Target;
+    public float Distance;
+    public PairOfEntities Others;
+}
+
+[InlineArray(2)]
+public struct PairOfEntities
+{
+    private Entity _first;
+}
+
 public sealed class TypedEcsAndGeneratorTests
 {
+    [Fact]
+    public void AnEntityFieldNobodySetIsNone()
+    {
+        using var world = new World(BuildRegistry(TestFollows.Definition));
+        var first = world.Spawn();
+        var typed = world.Spawn(new TestFollows { Distance = 2f });
+        var named = world.Spawn(TestFollows.Definition.Init(("distance", 2f)));
+
+        foreach (var entity in (Entity[])[typed, named])
+        {
+            var read = world.Get<TestFollows>(entity);
+            Assert.True(read.Target.IsNone);
+            Assert.True(read.Others[0].IsNone && read.Others[1].IsNone);
+            Assert.Equal(2f, read.Distance);
+        }
+        Assert.Equal(world.GetRawWords(named, TestFollows.Definition).ToArray(), world.GetRawWords(typed, TestFollows.Definition).ToArray());
+        world.Set(typed, new TestFollows { Target = first });
+        Assert.Equal(first, world.Get<TestFollows>(typed).Target);
+    }
+
+    [Fact]
+    public void AColumnFieldOfFourFloatsReadsAsAQuaternion()
+    {
+        var facing = TestMover.Definition.Schema.Column<Quaternion>("facing");
+        var words = new uint[TestMover.Definition.Schema.StrideWords];
+        Assert.Equal(Quaternion.Identity, facing.Read(words, 0));
+        facing.Write(words, 0, new Quaternion(0.5f, 0.5f, 0.5f, 0.5f));
+        Assert.Equal(new Quaternion(0.5f, 0.5f, 0.5f, 0.5f), facing.Read(words, 0));
+    }
+
     private static IRegistry BuildRegistry(params IDefinedEntry[] entries)
     {
         var rb = new RegistryBuilder();
@@ -408,8 +444,8 @@ public sealed class TypedEcsAndGeneratorTests
         var expected = new float[count][];
         for (var i = 0; i < count; i++)
         {
-            var rot = Vector4.Normalize(new Vector4(0.1f * (i + 1), -0.2f * i, 0.15f * i, 1f));
-            var td = new TransformData(new Vector3(i * 1.25f, -i * 0.75f, i * 0.5f), rot, new Vector3(1f + i * 0.1f, 2f, 0.5f + i * 0.05f));
+            var rot = Quaternion.Normalize(new Quaternion(0.1f * (i + 1), -0.2f * i, 0.15f * i, 1f));
+            var td = new Transform(new Vector3(i * 1.25f, -i * 0.75f, i * 0.5f), rot, new Vector3(1f + i * 0.1f, 2f, 0.5f + i * 0.05f));
             entities[i] = world.Spawn(CoreComponents.Transform.Init(
                 ("translation", new[] { td.Translation.X, td.Translation.Y, td.Translation.Z }),
                 ("rotation", new[] { td.Rotation.X, td.Rotation.Y, td.Rotation.Z, td.Rotation.W }),

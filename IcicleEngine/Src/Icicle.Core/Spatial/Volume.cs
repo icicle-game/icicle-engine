@@ -19,46 +19,15 @@ public enum TriggerVolumeFlags : uint
     Once = 1,
 }
 
-/// <summary>Snapshot of an <c>icicle.Volume</c> component for SDF/weight evaluation.</summary>
-public readonly record struct VolumeData(
-    string Shape,
-    Vector3 HalfExtents,
-    float Radius,
-    float HalfHeight,
-    int Priority,
-    float BlendRadius,
-    float Weight,
-    uint Channel,
-    uint Flags)
-{
-    public bool IsEnabled => (Flags & (uint)VolumeFlags.Enabled) != 0u;
-    public bool IsUnbound => (Flags & (uint)VolumeFlags.Unbound) != 0u;
-
-    public static VolumeData FromRecord(IReadOnlyDictionary<string, object?> rec)
-    {
-        var he = (float[])rec["halfExtents"]!;
-        return new VolumeData(
-            (string)rec["shape"]!,
-            new Vector3(he[0], he[1], he[2]),
-            (float)rec["radius"]!,
-            (float)rec["halfHeight"]!,
-            (int)rec["priority"]!,
-            (float)rec["blendRadius"]!,
-            (float)rec["weight"]!,
-            (uint)rec["channel"]!,
-            (uint)rec["flags"]!);
-    }
-}
-
 public sealed record ActiveVolume(
     Entity Entity,
-    VolumeData Volume,
+    Volume Volume,
     float[] Matrix,
     double Distance,
     double Weight);
 
 /// <summary>One enabled Volume, where it is, and what a domain keeps on it.</summary>
-public sealed record PlacedVolume<T>(Entity Entity, VolumeData Volume, float[] Matrix, T Data)
+public sealed record PlacedVolume<T>(Entity Entity, Volume Volume, float[] Matrix, T Data)
 {
     public double WeightAt(Vector3 point) => VolumeMath.EvaluateVolumeWeight(point, Matrix, Volume);
 }
@@ -68,65 +37,121 @@ public delegate bool VolumeReader<T>(Chunk chunk, int row, out T data);
 
 public readonly record struct VolumeOverlap(Entity Volume, Entity Target, uint Channel);
 
+public enum VolumeShape
+{
+    Box,
+    Sphere,
+    Capsule,
+}
+
+[IcicleComponent("icicle.Volume", Requires = [typeof(Transform)], Track = true)]
+public partial struct Volume
+{
+    public VolumeShape Shape;
+
+    [IcicleField(Unit = "m")]
+    public Vector3 HalfExtents = Vector3.One;
+
+    [IcicleField(Min = 0, Unit = "m")]
+    public float Radius = 1f;
+
+    [IcicleField(Min = 0, Unit = "m")]
+    public float HalfHeight = 1f;
+
+    public int Priority;
+
+    [IcicleField(Min = 0, Unit = "m")]
+    public float BlendRadius;
+
+    [IcicleField(Slider = [0, 1])]
+    public float Weight = 1f;
+
+    public uint Channel = 1u;
+    public VolumeFlags Flags = VolumeFlags.Enabled;
+
+    public readonly bool IsEnabled => (Flags & VolumeFlags.Enabled) != 0;
+    public readonly bool IsUnbound => (Flags & VolumeFlags.Unbound) != 0;
+}
+
+[IcicleComponent("icicle.VolumeTarget", Requires = [typeof(Transform)])]
+public partial struct VolumeTarget
+{
+    public uint Mask = 0xFFFF_FFFFu;
+}
+
+[IcicleComponent("icicle.TriggerVolume", Requires = [typeof(Volume)])]
+public partial struct TriggerVolume
+{
+    public uint FilterMask = 0xFFFF_FFFFu;
+    public TriggerVolumeFlags Flags;
+
+    [IcicleField(Min = 0, Unit = "s")]
+    public float Cooldown;
+}
+
+[IcicleComponent("icicle.KillVolume", Requires = [typeof(Volume)])]
+public partial struct KillVolume
+{
+    public uint FilterMask = 0xFFFF_FFFFu;
+
+    [IcicleField(Min = 0)]
+    public float DamagePerSecond;
+}
+
 /// <summary>Composable spatial volume components (<c>box</c>, <c>sphere</c>, Y-axis <c>capsule</c>).</summary>
 public static class VolumeComponents
 {
     public static IReadOnlyList<string> Shapes { get; } = ["box", "sphere", "capsule"];
 
-    public static ComponentDefinition Volume { get; } = ComponentDefinition.Define(
-        "icicle.Volume",
-        ComponentSchema.Create(
-            ("shape", FieldSchema.EnumOf("box", "sphere", "capsule")),
-            ("halfExtents", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f }).Unit("m")),
-            ("radius", FieldSchema.F32.Default(1f).Unit("m").Bounds(min: 0)),
-            ("halfHeight", FieldSchema.F32.Default(1f).Unit("m").Bounds(min: 0)),
-            ("priority", FieldSchema.I32.Default(0)),
-            ("blendRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(min: 0)),
-            ("weight", FieldSchema.F32.Default(1f).Slider(0, 1)),
-            ("channel", FieldSchema.U32.Default(1u)),
-            ("flags", FieldSchema.U32.Default((uint)VolumeFlags.Enabled))),
-        requires: [CoreComponents.Transform],
-        track: true);
+    public static ComponentDefinition<Volume> Volume => global::Icicle.Core.Volume.Definition;
 
-    public static ComponentDefinition VolumeTarget { get; } = ComponentDefinition.Define(
-        "icicle.VolumeTarget",
-        ComponentSchema.Create(("mask", FieldSchema.U32.Default(0xFFFF_FFFFu))),
-        requires: [CoreComponents.Transform]);
+    public static ComponentDefinition<VolumeTarget> VolumeTarget => global::Icicle.Core.VolumeTarget.Definition;
 
-    public static ComponentDefinition TriggerVolume { get; } = ComponentDefinition.Define(
-        "icicle.TriggerVolume",
-        ComponentSchema.Create(
-            ("filterMask", FieldSchema.U32.Default(0xFFFF_FFFFu)),
-            ("flags", FieldSchema.U32.Default(0u)),
-            ("cooldown", FieldSchema.F32.Default(0f).Unit("s").Bounds(min: 0))),
-        requires: [Volume]);
+    public static ComponentDefinition<TriggerVolume> TriggerVolume => global::Icicle.Core.TriggerVolume.Definition;
 
-    public static ComponentDefinition KillVolume { get; } = ComponentDefinition.Define(
-        "icicle.KillVolume",
-        ComponentSchema.Create(
-            ("filterMask", FieldSchema.U32.Default(0xFFFF_FFFFu)),
-            ("damagePerSecond", FieldSchema.F32.Default(0f).Bounds(min: 0))),
-        requires: [Volume]);
+    public static ComponentDefinition<KillVolume> KillVolume => global::Icicle.Core.KillVolume.Definition;
+}
+
+[IcicleMessage("icicle.VolumeEntered")]
+public partial struct VolumeEntered
+{
+    public Entity Volume;
+    public Entity Target;
+    public uint Channel;
+}
+
+[IcicleMessage("icicle.VolumeStayed")]
+public partial struct VolumeStayed
+{
+    public Entity Volume;
+    public Entity Target;
+    public uint Channel;
+}
+
+[IcicleMessage("icicle.VolumeExited")]
+public partial struct VolumeExited
+{
+    public Entity Volume;
+    public Entity Target;
+    public uint Channel;
+}
+
+[IcicleMessage("icicle.VolumeHazard")]
+public partial struct VolumeHazard
+{
+    public Entity Volume;
+    public Entity Target;
+    public float Damage;
+    public uint Lethal;
 }
 
 /// <summary>Deterministic overlap and hazard messages emitted by <see cref="VolumePlugin"/>.</summary>
 public static class VolumeMessages
 {
-    private static ComponentSchema OverlapSchema() => ComponentSchema.Create(
-        ("volume", FieldSchema.EntityRef),
-        ("target", FieldSchema.EntityRef),
-        ("channel", FieldSchema.U32));
-
-    public static MessageDefinition Entered { get; } = MessageDefinition.Define("icicle.VolumeEntered", OverlapSchema());
-    public static MessageDefinition Stayed { get; } = MessageDefinition.Define("icicle.VolumeStayed", OverlapSchema());
-    public static MessageDefinition Exited { get; } = MessageDefinition.Define("icicle.VolumeExited", OverlapSchema());
-    public static MessageDefinition Hazard { get; } = MessageDefinition.Define(
-        "icicle.VolumeHazard",
-        ComponentSchema.Create(
-            ("volume", FieldSchema.EntityRef),
-            ("target", FieldSchema.EntityRef),
-            ("damage", FieldSchema.F32),
-            ("lethal", FieldSchema.U32)));
+    public static MessageDefinition<VolumeEntered> Entered => VolumeEntered.Definition;
+    public static MessageDefinition<VolumeStayed> Stayed => VolumeStayed.Definition;
+    public static MessageDefinition<VolumeExited> Exited => VolumeExited.Definition;
+    public static MessageDefinition<VolumeHazard> Hazard => VolumeHazard.Definition;
 }
 
 /// <summary>Transient overlap tracking state held by <see cref="VolumePlugin"/>.</summary>
@@ -135,8 +160,8 @@ public sealed class VolumeOverlapState
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<VolumeOverlapState>("icicle.VolumeOverlapState", state: false);
 
-    internal readonly record struct TriggerEntry(Entity Entity, uint FilterMask, uint Flags, float Cooldown, VolumeData Vol, float[] Mat);
-    internal readonly record struct KillEntry(Entity Entity, uint FilterMask, float Dps, VolumeData Vol, float[] Mat);
+    internal readonly record struct TriggerEntry(Entity Entity, uint FilterMask, uint Flags, float Cooldown, Volume Vol, float[] Mat);
+    internal readonly record struct KillEntry(Entity Entity, uint FilterMask, float Dps, Volume Vol, float[] Mat);
 
     public double Elapsed { get; set; }
     public Dictionary<(Entity Volume, Entity Target), VolumeOverlap> Active { get; private set; } = [];
@@ -180,7 +205,7 @@ public static class VolumeMath
     /// row-major 3x4 <paramref name="matrix"/> (supports rotation and non-uniform scale).
     /// Negative inside, 0 on boundary, positive outside, <c>+Infinity</c> on degenerate scale.
     /// </summary>
-    public static double EvaluateVolumeSdf(Vector3 point, ReadOnlySpan<float> matrix, in VolumeData volume)
+    public static double EvaluateVolumeSdf(Vector3 point, ReadOnlySpan<float> matrix, in Volume volume)
     {
         if (matrix.Length < 12) return double.PositiveInfinity;
         double m0 = matrix[0], m1 = matrix[1], m2 = matrix[2], tx = matrix[3];
@@ -197,7 +222,7 @@ public static class VolumeMath
         var ly = dx * (m1 / sy) + dy * (m5 / sy) + dz * (m9 / sy);
         var lz = dx * (m2 / sz) + dy * (m6 / sz) + dz * (m10 / sz);
 
-        if (volume.Shape == "box")
+        if (volume.Shape == VolumeShape.Box)
         {
             var hx = Math.Max(0.0, volume.HalfExtents.X) * sx;
             var hy = Math.Max(0.0, volume.HalfExtents.Y) * sy;
@@ -210,7 +235,7 @@ public static class VolumeMath
             return outside + inside;
         }
 
-        if (volume.Shape == "sphere")
+        if (volume.Shape == VolumeShape.Sphere)
         {
             var r = Math.Max(0.0, volume.Radius);
             if (r <= Eps) return Hypot3(lx, ly, lz);
@@ -233,11 +258,11 @@ public static class VolumeMath
         return Hypot3(lx, ly - cy, lz) - cr;
     }
 
-    public static double SignedDistanceToVolume(Vector3 point, ReadOnlySpan<float> matrix, in VolumeData volume) =>
+    public static double SignedDistanceToVolume(Vector3 point, ReadOnlySpan<float> matrix, in Volume volume) =>
         EvaluateVolumeSdf(point, matrix, volume);
 
     /// <summary>Evaluates cubic smoothstep blend weight in <c>[0, 1]</c> across <c>(0, blendRadius)</c>.</summary>
-    public static double EvaluateVolumeWeight(Vector3 point, ReadOnlySpan<float> matrix, in VolumeData volume)
+    public static double EvaluateVolumeWeight(Vector3 point, ReadOnlySpan<float> matrix, in Volume volume)
     {
         if (!volume.IsEnabled) return 0.0;
         var w = Math.Clamp((double)volume.Weight, 0.0, 1.0);
@@ -251,18 +276,18 @@ public static class VolumeMath
     }
 
     /// <summary>Tight world-space AABB <c>(minX, minY, minZ, maxX, maxY, maxZ)</c> enclosing a bounded volume.</summary>
-    public static float[] VolumeWorldAabb(ReadOnlySpan<float> matrix, in VolumeData volume)
+    public static float[] VolumeWorldAabb(ReadOnlySpan<float> matrix, in Volume volume)
     {
         var tx = matrix[3];
         var ty = matrix[7];
         var tz = matrix[11];
-        var hx = volume.Shape == "box" ? MathF.Max(0f, volume.HalfExtents.X) : MathF.Max(0f, volume.Radius);
-        var hy = volume.Shape == "box"
+        var hx = volume.Shape == VolumeShape.Box ? MathF.Max(0f, volume.HalfExtents.X) : MathF.Max(0f, volume.Radius);
+        var hy = volume.Shape == VolumeShape.Box
             ? MathF.Max(0f, volume.HalfExtents.Y)
-            : volume.Shape == "sphere"
+            : volume.Shape == VolumeShape.Sphere
                 ? MathF.Max(0f, volume.Radius)
                 : MathF.Max(0f, volume.HalfHeight) + MathF.Max(0f, volume.Radius);
-        var hz = volume.Shape == "box" ? MathF.Max(0f, volume.HalfExtents.Z) : MathF.Max(0f, volume.Radius);
+        var hz = volume.Shape == VolumeShape.Box ? MathF.Max(0f, volume.HalfExtents.Z) : MathF.Max(0f, volume.Radius);
 
         var ex = MathF.Abs(matrix[0]) * hx + MathF.Abs(matrix[1]) * hy + MathF.Abs(matrix[2]) * hz;
         var ey = MathF.Abs(matrix[4]) * hx + MathF.Abs(matrix[5]) * hy + MathF.Abs(matrix[6]) * hz;
@@ -305,7 +330,7 @@ public static class VolumeMath
             var entities = chunk.Entities;
             for (var row = from; row < to; row++)
             {
-                var volume = VolumePlugin.ReadVolumeData(volumeCol, row);
+                var volume = volumeCol.Get<Volume>(row);
                 if (!volume.IsEnabled || !read(chunk, row, out var data)) continue;
                 ReadOnlySpan<float> propagated = hasGlobal && !now ? globalCol.Floats.Slice(row * globalCol.StrideWords, 12) : default;
                 var matrix = TransformMath.CurrentGlobalMatrix(query.World, entities[row], propagated).ToArray();
@@ -408,36 +433,12 @@ public static class VolumePlugin
         "icicle.EditorMetadata",
     };
 
-    private static readonly ColumnField<uint> VolShape = VolumeComponents.Volume.Schema.Column<uint>("shape");
-    private static readonly ColumnField<Vector3> VolHalfExtents = VolumeComponents.Volume.Schema.Column<Vector3>("halfExtents");
-    private static readonly ColumnField<float> VolRadius = VolumeComponents.Volume.Schema.Column<float>("radius");
-    private static readonly ColumnField<float> VolHalfHeight = VolumeComponents.Volume.Schema.Column<float>("halfHeight");
-    private static readonly ColumnField<int> VolPriority = VolumeComponents.Volume.Schema.Column<int>("priority");
-    private static readonly ColumnField<float> VolBlendRadius = VolumeComponents.Volume.Schema.Column<float>("blendRadius");
-    private static readonly ColumnField<float> VolWeight = VolumeComponents.Volume.Schema.Column<float>("weight");
-    private static readonly ColumnField<uint> VolChannel = VolumeComponents.Volume.Schema.Column<uint>("channel");
-    private static readonly ColumnField<uint> VolFlags = VolumeComponents.Volume.Schema.Column<uint>("flags");
     private static readonly ColumnField<uint> TargetMask = VolumeComponents.VolumeTarget.Schema.Column<uint>("mask");
     private static readonly ColumnField<uint> TrigFilterMask = VolumeComponents.TriggerVolume.Schema.Column<uint>("filterMask");
     private static readonly ColumnField<uint> TrigFlags = VolumeComponents.TriggerVolume.Schema.Column<uint>("flags");
     private static readonly ColumnField<float> TrigCooldown = VolumeComponents.TriggerVolume.Schema.Column<float>("cooldown");
     private static readonly ColumnField<uint> KillFilterMask = VolumeComponents.KillVolume.Schema.Column<uint>("filterMask");
     private static readonly ColumnField<float> KillDps = VolumeComponents.KillVolume.Schema.Column<float>("damagePerSecond");
-
-    internal static VolumeData ReadVolumeData(in ColumnView volumes, int row)
-    {
-        var shape = volumes.Get(VolShape, row);
-        return new VolumeData(
-            shape < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shape] : "box",
-            volumes.Get(VolHalfExtents, row),
-            volumes.Get(VolRadius, row),
-            volumes.Get(VolHalfHeight, row),
-            volumes.Get(VolPriority, row),
-            volumes.Get(VolBlendRadius, row),
-            volumes.Get(VolWeight, row),
-            volumes.Get(VolChannel, row),
-            volumes.Get(VolFlags, row));
-    }
 
     public static SystemSetDefinition VolumeSet { get; } = new(
         VolumeSetId,
@@ -520,7 +521,7 @@ public static class VolumePlugin
                             tvCol.Get(TrigFilterMask, row),
                             tvCol.Get(TrigFlags, row),
                             tvCol.Get(TrigCooldown, row),
-                            ReadVolumeData(vCol, row),
+                            vCol.Get<Volume>(row),
                             mat));
                         liveTriggers.Add(e);
                     }
@@ -645,7 +646,7 @@ public static class VolumePlugin
                         entities[row],
                         kvCol.Get(KillFilterMask, row),
                         kvCol.Get(KillDps, row),
-                        ReadVolumeData(vCol, row),
+                        vCol.Get<Volume>(row),
                         mat));
                 }
             });
@@ -706,13 +707,11 @@ public static class VolumePlugin
             var arr = new JsonArray();
             foreach (var e in VolumeMath.SortedEntitiesWith(ctx.App.World, VolumeComponents.Volume))
             {
-                var rec = ctx.App.World.Get(e, VolumeComponents.Volume);
-                if (rec is null) continue;
-                var v = VolumeData.FromRecord(rec);
+                var v = ctx.App.World.Get<Volume>(e);
                 arr.Add((JsonNode?)new JsonObject
                 {
                     ["entity"] = ValueCodec.EncodeEntityId(e),
-                    ["shape"] = v.Shape,
+                    ["shape"] = VolumeComponents.Shapes[(int)v.Shape],
                     ["halfExtents"] = FloatArray([v.HalfExtents.X, v.HalfExtents.Y, v.HalfExtents.Z]),
                     ["radius"] = (double)v.Radius,
                     ["halfHeight"] = (double)v.HalfHeight,
@@ -820,9 +819,8 @@ public static class VolumePlugin
         static (p, ctx) =>
         {
             var e = p.Entity(ctx.App.World, "entity");
-            var rec = ctx.App.World.Get(e, VolumeComponents.Volume)
-                ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.Volume Component");
-            var vol = VolumeData.FromRecord(rec);
+            if (!ctx.App.World.TryGet<Volume>(e, out var vol))
+                throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.Volume Component");
             var pt = new Vector3(p.Floats("point", 3));
             var mat = TransformMath.CurrentGlobalMatrix(ctx.App.World, e);
             var dist = vol.IsUnbound ? double.NegativeInfinity : VolumeMath.EvaluateVolumeSdf(pt, mat, vol);

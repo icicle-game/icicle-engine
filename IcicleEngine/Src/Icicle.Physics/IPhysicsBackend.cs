@@ -3,7 +3,7 @@ using Icicle.Core;
 
 namespace Icicle.Physics;
 
-/// <summary>Configuration used by an <see cref="IPhysicsBackend"/> when constructing an <see cref="IPhysicsWorld"/>.</summary>
+/// <summary>Configuration used by an <see cref="IPhysicsBackend"/> when constructing an <see cref="PhysicsWorld"/>.</summary>
 public sealed record PhysicsWorldOptions(
     int MaxBodies = 10240,
     int MaxBodyPairs = 65536,
@@ -17,14 +17,16 @@ public sealed record PhysicsWorldOptions(
 /// 3D queries inspect only 3D colliders; 2D queries inspect only 2D colliders.
 /// Ties in distance break by ascending <see cref="Entity.Raw"/>; entity lists are sorted ascending.
 /// </summary>
-public interface IPhysicsQueries
+public abstract class PhysicsQueries : IResource<PhysicsQueries>
 {
-    QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null);
+    static ResourceDefinition<PhysicsQueries> IResource<PhysicsQueries>.Definition => PhysicsResources.Queries;
+
+    public abstract QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null);
     /// <summary>Clears <paramref name="destination"/>, writes overlapping entities in ascending <see cref="Entity.Raw"/> order, and returns the hit count.</summary>
-    int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
+    public virtual int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
     {
         ArgumentNullException.ThrowIfNull(destination);
         destination.Clear();
@@ -32,10 +34,10 @@ public interface IPhysicsQueries
         destination.AddRange(hits);
         return hits.Length;
     }
-    Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null);
+    public abstract Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null);
 
     /// <summary>Evaluates a batch of 3D nearest-hit raycasts, writing each hit or <see langword="null"/> to <paramref name="results"/> and returning total hits.</summary>
-    int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
+    public virtual int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
     {
         if (requests.IsEmpty) return 0;
         if (results.Length < requests.Length)
@@ -52,7 +54,7 @@ public interface IPhysicsQueries
     }
 
     /// <summary>Evaluates a batch of 3D nearest-hit shape casts, writing each hit or <see langword="null"/> to <paramref name="results"/> and returning total hits.</summary>
-    int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
+    public virtual int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
     {
         if (requests.IsEmpty) return 0;
         if (results.Length < requests.Length)
@@ -74,7 +76,7 @@ public interface IPhysicsQueries
     /// Evaluates a batch of 3D shape overlaps into a flat CSR entity buffer (pass empty <paramref name="entities"/> for a count-only pass)
     /// and returns total overlapping entities across all requests.
     /// </summary>
-    int OverlapShapeBatch(
+    public virtual int OverlapShapeBatch(
         ReadOnlySpan<OverlapShapeRequest> requests,
         Span<Entity> entities,
         Span<int> offsets = default,
@@ -106,66 +108,68 @@ public interface IPhysicsQueries
         return total;
     }
 
-    QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
-    Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null);
-    Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null);
+    public abstract QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
+    public abstract Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null);
+    public abstract Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null);
 
-    PhysicsBodyInfo? GetBody(Entity entity);
-    PhysicsBodyInfo[] GetBodies();
-    PhysicsStats GetStats();
+    public abstract PhysicsBodyInfo? GetBody(Entity entity);
+    public abstract PhysicsBodyInfo[] GetBodies();
+    public abstract PhysicsStats GetStats();
 }
 
 /// <summary>
 /// Replaceable simulation world owned by a physics backend.
 /// Dispose releases solver memory pools and optional worker threads deterministically.
 /// </summary>
-public interface IPhysicsWorld : IPhysicsQueries, IDisposable
+public abstract class PhysicsWorld : PhysicsQueries, IDisposable
 {
-    string BackendId { get; }
-    string Build { get; }
-    int WorkerThreads { get; }
-    int JointBuildCount { get; }
+    public abstract void Dispose();
 
-    Entity? EntityOf(uint handle);
-    void SetGravity(Vector3 gravity);
+    public abstract string BackendId { get; }
+    public abstract string Build { get; }
+    public abstract int WorkerThreads { get; }
+    public abstract int JointBuildCount { get; }
+
+    public abstract Entity? EntityOf(uint handle);
+    public abstract void SetGravity(Vector3 gravity);
 
     /// <summary>Creates a rigid body and returns its stable handle, or <see cref="PhysicsConstants.NoBodyHandle"/> if rejected.</summary>
-    uint CreateBody(Entity entity, in RigidBodyDesc desc);
-    void DestroyBody(Entity entity);
-    bool HasBody(Entity entity, out uint handle);
+    public abstract uint CreateBody(Entity entity, in RigidBodyDesc desc);
+    public abstract void DestroyBody(Entity entity);
+    public abstract bool HasBody(Entity entity, out uint handle);
 
-    void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate);
-    void SetBodyVelocity(Entity entity, Vector3 linear, Vector3 angular, bool activate = true);
-    void MoveKinematic(Entity entity, Vector3 targetPosition, Quaternion targetRotation, float dt);
-    void AddForce(Entity entity, Vector3 force, Vector3 torque);
-    void AddImpulse(Entity entity, Vector3 linearImpulse, Vector3 angularImpulse);
+    public abstract void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate);
+    public abstract void SetBodyVelocity(Entity entity, Vector3 linear, Vector3 angular, bool activate = true);
+    public abstract void MoveKinematic(Entity entity, Vector3 targetPosition, Quaternion targetRotation, float dt);
+    public abstract void AddForce(Entity entity, Vector3 force, Vector3 torque);
+    public abstract void AddImpulse(Entity entity, Vector3 linearImpulse, Vector3 angularImpulse);
 
     /// <summary>Updates per-body gravity scale, damping, and volume acceleration in-place without rebuilding the body.</summary>
-    void SetBodyDynamicProperties(Entity entity, in BodyDynamicProperties properties);
+    public abstract void SetBodyDynamicProperties(Entity entity, in BodyDynamicProperties properties);
 
     /// <summary>Creates or updates a constraint; live motor changes update in-place without rebuilding when structure matches.</summary>
-    bool UpsertJoint(Entity jointEntity, in JointDesc desc);
-    void RemoveJoint(Entity jointEntity);
+    public abstract bool UpsertJoint(Entity jointEntity, in JointDesc desc);
+    public abstract void RemoveJoint(Entity jointEntity);
 
-    void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition);
-    void RemoveCharacter(Entity entity);
-    void PrepareCharacter(Entity entity, in CharacterStepInput input);
+    public abstract void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition);
+    public abstract void RemoveCharacter(Entity entity);
+    public abstract void PrepareCharacter(Entity entity, in CharacterStepInput input);
 
-    void Step(float dt, int collisionSteps = 1);
+    public abstract void Step(float dt, int collisionSteps = 1);
 
     /// <summary>Copies post-step states of bodies that moved or went to sleep this step, sorted by ascending <see cref="Entity.Raw"/>.</summary>
-    void CopyActiveBodyStates(List<BodyStateSnapshot> destination);
+    public abstract void CopyActiveBodyStates(List<BodyStateSnapshot> destination);
     /// <summary>Copies post-step character states sorted by ascending <see cref="Entity.Raw"/>.</summary>
-    void CopyCharacterResults(List<CharacterStepResult> destination);
+    public abstract void CopyCharacterResults(List<CharacterStepResult> destination);
     /// <summary>Drains contact and sensor transitions since the previous drain, sorted by ascending <c>(A.Raw, B.Raw)</c>.</summary>
-    void DrainEvents(List<ContactEvent> started, List<ContactEndEvent> ended);
+    public abstract void DrainEvents(List<ContactEvent> started, List<ContactEndEvent> ended);
 }
 
 /// <summary>Factory contract provided by a concrete physics backend plugin (<c>Provides = "icicle.physics.backend"</c>).</summary>
 public interface IPhysicsBackend
 {
     string Id { get; }
-    IPhysicsWorld CreateWorld(PhysicsWorldOptions? options = null);
+    PhysicsWorld CreateWorld(PhysicsWorldOptions? options = null);
 }

@@ -26,11 +26,11 @@ public static class GiPlugin
             : new GiMeshSdfSummary(s.Descriptors.Used, s.Voxels.Used, s.Bytes.Used, s.Bytes.Capacity);
     }
 
-    private static GiStats DefaultStats(IReadOnlyDictionary<string, object?> cfg, bool enabled, GiMeshSdfSummary meshSdf)
+    private static GiStats DefaultStats(in GlobalIllumination cfg, bool enabled, GiMeshSdfSummary meshSdf)
     {
-        var preset = GiPresets.Parse(cfg.TryGetValue("preset", out var pn) ? pn as string : null);
+        var preset = cfg.Preset;
         var spec = GiPresets.Of(preset);
-        var radii = GiPresets.ResolveRadii(preset, cfg.TryGetValue("cascadeRadii", out var cr) && cr is float[] fa ? fa : default);
+        var radii = GiPresets.ResolveRadii(preset, cfg.CascadeRadii);
         return new GiStats(
             enabled,
             preset,
@@ -56,15 +56,13 @@ public static class GiPlugin
             var runtime = world.GetObjectResource<GiRuntime>(GiRuntime.Resource);
             if (runtime is null) return;
             var cfg = GiResources.Read(world);
-            var enabled = GiResources.ReadBool(cfg, "enabled", false);
-            runtime.Enabled = enabled;
-            runtime.DebugProbeRadius = GiResources.ReadFloat(cfg, "debugProbeRadius", 0.15f);
-            if (!enabled) return;
+            runtime.Enabled = cfg.Enabled;
+            runtime.DebugProbeRadius = cfg.DebugProbeRadius;
+            if (!cfg.Enabled) return;
 
-            var preset = GiPresets.Parse(cfg.TryGetValue("preset", out var pn) ? pn as string : null);
+            var preset = cfg.Preset;
             var spec = GiPresets.Of(preset);
-            var overrideRadii = cfg.TryGetValue("cascadeRadii", out var cr) && cr is float[] fa ? fa : [];
-            var radii = GiPresets.ResolveRadii(preset, overrideRadii);
+            var radii = GiPresets.ResolveRadii(preset, cfg.CascadeRadii);
             var init = runtime.EnsureInitialized(preset, radii);
             if (init is not { } pair) return;
 
@@ -86,12 +84,12 @@ public static class GiPlugin
             {
                 CameraPos = camPos,
                 CameraForward = camFwd,
-                GiIntensity = GiResources.ReadFloat(cfg, "giIntensity", 1f),
-                Hysteresis = GiResources.ReadFloat(cfg, "hysteresis", 0.98f),
-                NormalBias = GiResources.ReadFloat(cfg, "normalBias", 0.2f),
-                ViewBias = GiResources.ReadFloat(cfg, "viewBias", 0.1f),
-                BounceIntensity = GiResources.ReadFloat(cfg, "bounceIntensity", 1f),
-                RelocationEnabled = GiResources.ReadBool(cfg, "relocationEnabled", true),
+                GiIntensity = cfg.GiIntensity,
+                Hysteresis = cfg.Hysteresis,
+                NormalBias = cfg.NormalBias,
+                ViewBias = cfg.ViewBias,
+                BounceIntensity = cfg.BounceIntensity,
+                RelocationEnabled = cfg.RelocationEnabled,
             });
             views?.NeedsFramesToConverge(pair.Ddgi.FramesToConverge);
         });
@@ -111,7 +109,7 @@ public static class GiPlugin
             var meshSdf = ReadMeshSdfStats(world.GetObjectResource<AssetResidency>(AssetResidency.Resource));
             var s = runtime is not null
                 ? runtime.Stats() with { MeshSdf = meshSdf }
-                : DefaultStats(cfg, GiResources.ReadBool(cfg, "enabled", false), meshSdf);
+                : DefaultStats(cfg, cfg.Enabled, meshSdf);
             var dimsArr = new JsonArray();
             foreach (var d in s.ProbeDims) dimsArr.Add((JsonNode?)JsonValue.Create(d));
             return new JsonObject
@@ -183,7 +181,7 @@ public static class GiPlugin
                 var cfg = GiResources.Read(world);
                 runtime = new GiRuntime(
                     giFeature,
-                    GiResources.ReadBool(cfg, "enabled", false),
+                    cfg.Enabled,
                     (preset, radii) =>
                     {
                         if (residency is null || fp is null || extract is null) return null;

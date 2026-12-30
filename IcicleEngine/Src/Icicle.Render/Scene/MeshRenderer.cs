@@ -75,30 +75,48 @@ public sealed class MeshExtractTarget(
         outlineReach?.Invoke(materialSlot);
 }
 
+[IcicleComponent("icicle.MeshRenderer", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct MeshRenderer
+{
+    [IcicleField(AssetKind = "icicle.mesh")]
+    public AssetHandle Mesh;
+
+    [IcicleField(AssetKind = "icicle.material")]
+    public AssetHandle Material;
+
+    [IcicleField(AsNumber = true)]
+    public bool ReceivesDecals = true;
+}
+
+[InlineArray(MeshRendererComponents.MaxOverrides)]
+public struct MaterialOverrideSlots
+{
+    private AssetHandle _first;
+}
+
+[IcicleComponent("icicle.MaterialOverrides", Track = true)]
+public partial struct MaterialOverrides
+{
+    [IcicleField(AssetKind = "icicle.material")]
+    public MaterialOverrideSlots From;
+
+    [IcicleField(AssetKind = "icicle.material")]
+    public MaterialOverrideSlots To;
+}
+
+[IcicleComponent("icicle.Deformed", Track = true)]
+public partial struct Deformed;
+
 /// <summary><c>icicle.MeshRenderer</c>, <c>icicle.MaterialOverrides</c>, <c>icicle.Deformed</c>, and <c>icicle.MeshExtract</c>.</summary>
 public static class MeshRendererComponents
 {
     public const int MaxOverrides = 8;
 
-    public static ComponentDefinition MeshRenderer { get; } = ComponentDefinition.Define(
-        "icicle.MeshRenderer",
-        ComponentSchema.Create(
-            ("mesh", FieldSchema.AssetRef("icicle.mesh")),
-            ("material", FieldSchema.AssetRef("icicle.material")),
-            ("receivesDecals", FieldSchema.U32.Default(1u).Bounds(0, 1))),
-        track: true,
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<MeshRenderer> MeshRenderer => global::Icicle.Render.MeshRenderer.Definition;
 
-    public static ComponentDefinition MaterialOverrides { get; } = ComponentDefinition.Define(
-        "icicle.MaterialOverrides",
-        ComponentSchema.Create(
-            ("from", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), MaxOverrides)),
-            ("to", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), MaxOverrides))),
-        track: true);
+    public static ComponentDefinition<MaterialOverrides> MaterialOverrides => global::Icicle.Render.MaterialOverrides.Definition;
 
-    public static ComponentDefinition Deformed { get; } = ComponentDefinition.DefineTag(
-        "icicle.Deformed",
-        track: true);
+    public static ComponentDefinition<Deformed> Deformed => global::Icicle.Render.Deformed.Definition;
 
     public static ResourceDefinition MeshExtract { get; } =
         ResourceDefinition.DefineObject<MeshExtractTarget>("icicle.MeshExtract", state: false);

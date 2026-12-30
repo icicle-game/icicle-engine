@@ -41,6 +41,8 @@ public readonly unsafe struct ColumnView
         StrideWords = component.Schema.StrideWords;
     }
 
+    internal static ColumnView Tag(ComponentDefinition component) => new(null, 0, component);
+
     public ComponentDefinition Component { get; }
     public int StrideWords { get; }
     public bool IsValid => _ptr is not null;
@@ -50,6 +52,14 @@ public readonly unsafe struct ColumnView
     public Span<int> Ints => new(_ptr, _capacity * StrideWords);
     internal float* FloatPointer => (float*)_ptr;
     internal uint* WordPointer => (uint*)_ptr;
+
+    /// <summary>The words of one row.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<uint> RowWords(int row)
+    {
+        if ((uint)row >= (uint)_capacity) throw new ArgumentOutOfRangeException(nameof(row));
+        return new((uint*)_ptr + (nint)row * StrideWords, StrideWords);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T Get<T>(int row) where T : unmanaged
@@ -336,7 +346,7 @@ public sealed class Archetype
 }
 
 /// <summary>Live storage of Entities, aligned SoA Chunks, Hierarchy links, Resources, and Messages.</summary>
-public sealed unsafe class World : IHierarchy, IDisposable
+public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<World>
 {
     private struct EntityLocation
     {
@@ -1407,13 +1417,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
         Observe?.Invoke(StructuralChangeKind.Reorder, entity, [CoreComponents.ChildOf]);
     }
 
-    public Entity? FirstChild(Entity parent)
+    public override Entity? FirstChild(Entity parent)
     {
         LocateOrThrow(parent);
         return AtLink(_locations[parent.Index].FirstChild);
     }
 
-    public Entity? NextSibling(Entity entity)
+    public override Entity? NextSibling(Entity entity)
     {
         LocateOrThrow(entity);
         return AtLink(_locations[entity.Index].NextSibling);
@@ -1432,7 +1442,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
         return result;
     }
 
-    public IReadOnlyList<Entity> Children(Entity parent)
+    public override IReadOnlyList<Entity> Children(Entity parent)
     {
         if (!Alive(parent)) return [];
         var result = new List<Entity>();
@@ -1444,9 +1454,9 @@ public sealed unsafe class World : IHierarchy, IDisposable
         return result;
     }
 
-    public bool HasChildren(Entity parent) => Alive(parent) && _locations[parent.Index].FirstChild != 0;
+    public override bool HasChildren(Entity parent) => Alive(parent) && _locations[parent.Index].FirstChild != 0;
 
-    public void ForEachChild(Entity parent, Action<Entity> visitor)
+    public override void ForEachChild(Entity parent, Action<Entity> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
         if (!Alive(parent)) return;
@@ -1572,28 +1582,30 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
     public T GetResource<T>(ResourceDefinition<T> resource) where T : unmanaged
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(resource);
-        var dense = DenseOf(resource);
-        var words = new ReadOnlySpan<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
-        return resource.Schema.ReadBlittable<T>(words, 0);
+        return resource.Of(this);
     }
 
     public void SetResource<T>(ResourceDefinition<T> resource, in T value) where T : unmanaged
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(resource);
-        var dense = DenseOf(resource);
-        var words = new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+        resource.Put(this, value);
+    }
+
+    internal T ReadResource<T>(ResourceDefinition resource, RowCodec<T> codec) where T : unmanaged => codec.Read(GetResourceWords(resource), 0);
+
+    internal void WriteResource<T>(ResourceDefinition resource, RowCodec<T> codec, in T value) where T : unmanaged
+    {
+        var words = GetResourceWords(resource);
         words.Clear();
-        resource.Schema.WriteBlittable(words, 0, in value);
+        codec.Write(words, 0, in value);
         Revision++;
     }
 
-    public T? GetObjectResource<T>(ObjectResourceDefinition<T> resource) where T : class =>
+    public T? GetObjectResource<T>(ResourceDefinition<T> resource) where T : class =>
         GetObjectResource<T>((ResourceDefinition)resource);
 
-    public void InsertObjectResource<T>(ObjectResourceDefinition<T> resource, T value) where T : class =>
+    public void InsertObjectResource<T>(ResourceDefinition<T> resource, T value) where T : class =>
         InsertObjectResource<T>((ResourceDefinition)resource, value);
 
     internal object? GetRawResource(ResourceDefinition resource) =>

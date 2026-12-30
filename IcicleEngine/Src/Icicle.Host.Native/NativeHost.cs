@@ -24,7 +24,7 @@ public sealed record NativeHostOptions
     public bool AssignIds { get; init; }
     public IHostInput? Input { get; init; }
     public IHostAudio? Audio { get; init; }
-    public IHostStorage? Storage { get; init; }
+    public HostStorage? Storage { get; init; }
     public Func<double>? Clock { get; init; }
     public double? TimeOrigin { get; init; }
     public Func<Task<IGpuDevice>>? GpuDevice { get; init; }
@@ -85,7 +85,7 @@ public sealed class NativeHost : IRenderHost
     public bool AssignIds { get; }
     public IHostInput? Input { get; }
     public IHostAudio? Audio { get; }
-    public IHostStorage? Storage { get; }
+    public HostStorage? Storage { get; }
     public Func<Task<IGpuDevice>>? GpuDevice { get; }
     public Func<Task<IGpuDevice>>? SharedDeviceFactory => GpuDevice;
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; }

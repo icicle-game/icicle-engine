@@ -54,7 +54,7 @@ public sealed class MobileHostTests : IDisposable
             Assert.Equal("parallel", game.App.ExecutorKind);
             Assert.Equal(Math.Max(1, Environment.ProcessorCount - 2), game.App.Threads);
             Assert.Equal("old", Encoding.UTF8.GetString(await game.App.Host.Files!.ReadAsync("Assets/msg.txt")));
-            await new EcsSettings(ExecutorMode.Single).SaveAsync(game.App.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!);
+            await new EcsSettings(ExecutorMode.Single).SaveAsync(game.App.World.GetObjectResource<HostStorage>(CoreResources.Storage)!);
             Assert.Equal("parallel", game.App.ExecutorKind);
         }
         await using (var next = new MobileGame())

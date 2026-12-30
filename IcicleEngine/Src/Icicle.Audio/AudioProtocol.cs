@@ -112,9 +112,10 @@ public static class AudioInspectionMethods
             : throw new ArgumentException($"expected {AudioAssets.AssetKindId}, got {kind}");
     }
 
-    private static AudioSourceData SourceOf(World world, Entity entity) =>
-        AudioSourceData.FromRecord(world.Get(entity, AudioComponents.AudioSource)
-            ?? throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {entity.Raw} has no AudioSource."));
+    private static AudioSource SourceOf(World world, Entity entity) =>
+        world.TryGet<AudioSource>(entity, out var source)
+            ? source
+            : throw new IcicleError(IcicleErrorCodes.UnknownName, $"Entity {entity.Raw} has no AudioSource.");
 
     public static InspectionMethodDefinition Status { get; } = InspectionMethodDefinition.DefineSync(
         "audio.status",
@@ -126,7 +127,7 @@ public static class AudioInspectionMethods
         {
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
-            var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
+            var mixer = world.Resource<AudioMixer>();
             return runtime.Status(world, ctx.App.Assets, in mixer).ToJson();
         });
 
@@ -146,18 +147,18 @@ public static class AudioInspectionMethods
         static (p, ctx) =>
         {
             var world = ctx.App.World;
-            var bus = p.String("bus");
-            var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
-            var bit = (uint)AudioBuses.MaskOf(bus);
+            var bus = AudioBuses.Parse(p.String("bus"));
+            var mixer = world.Resource<AudioMixer>();
+            var bit = AudioBuses.MaskOf(bus);
             var muted = p.BoolOrNull("muted") switch { true => mixer.Muted | bit, false => mixer.Muted & ~bit, null => mixer.Muted };
             var next = mixer.WithBusGain(bus, p.FloatOrNull("gain") ?? mixer.GainOf(bus)) with { Muted = muted };
-            world.InsertResource(AudioResources.AudioMixer, next.ToRecord());
+            world.SetResource(next);
 
-            var updated = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
+            var updated = world.Resource<AudioMixer>();
             return new AudioBusStatus(
-                bus,
+                bus.ToWireName(),
                 updated.GainOf(bus),
-                (updated.Muted & bit) != 0u,
+                (updated.Muted & bit) != 0,
                 AudioMath.BusGainOf(in updated, bus)).ToJson();
         });
 
@@ -181,13 +182,13 @@ public static class AudioInspectionMethods
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
             var store = ctx.App.Assets;
-            var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
+            var mixer = world.Resource<AudioMixer>();
 
             if (!p.Has("entity") && !p.Has("clip"))
                 throw p.Invalid("entity", "provide at least one of entity or clip");
 
             uint? clip = p.Has("clip") ? p.Parsed("clip", text => LoadClip(store, text)) : null;
-            var bus = p.StringOrNull("bus");
+            AudioBus? bus = p.StringOrNull("bus") is { } busName ? AudioBuses.Parse(busName) : null;
             var gain = p.FloatOrNull("gain");
             var pitch = p.FloatOrNull("pitch");
             var loop = p.BoolOrNull("loop");
@@ -201,18 +202,18 @@ public static class AudioInspectionMethods
                 {
                     Clip = nextClip,
                     Bus = bus ?? prev.Bus,
-                    State = "playing",
+                    State = AudioPlayState.Playing,
                     Time = offset,
                     Gain = gain ?? prev.Gain,
                     Pitch = pitch ?? prev.Pitch,
                     Flags = loop switch
                     {
-                        true => prev.Flags | (uint)AudioSourceFlags.Loop,
-                        false => prev.Flags & ~(uint)AudioSourceFlags.Loop,
+                        true => prev.Flags | AudioSourceFlags.Loop,
+                        false => prev.Flags & ~AudioSourceFlags.Loop,
                         null => prev.Flags,
                     },
                 };
-                world.Insert(e, AudioComponents.AudioSource, next.ToRecord());
+                world.Set(e, next);
 
                 return new JsonObject
                 {
@@ -227,7 +228,7 @@ public static class AudioInspectionMethods
                 store,
                 mixer,
                 clip!.Value,
-                bus ?? AudioBuses.Sfx,
+                bus ?? AudioBus.Sfx,
                 gain ?? 1f,
                 MathF.Max(0.01f, pitch ?? 1f),
                 loop ?? false,
@@ -262,7 +263,7 @@ public static class AudioInspectionMethods
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
             var e = p.Entity(world, "entity");
-            world.Insert(e, AudioComponents.AudioSource, (SourceOf(world, e) with { State = "paused" }).ToRecord());
+            world.Set(e, SourceOf(world, e) with { State = AudioPlayState.Paused });
             runtime.PauseEntityVoice(e);
             return new JsonObject
             {
@@ -292,8 +293,8 @@ public static class AudioInspectionMethods
                 return new JsonObject { ["state"] = state };
 
             var prev = SourceOf(world, e);
-            if (prev.State == "paused")
-                world.Insert(e, AudioComponents.AudioSource, (prev with { State = "playing" }).ToRecord());
+            if (prev.State == AudioPlayState.Paused)
+                world.Set(e, prev with { State = AudioPlayState.Playing });
 
             return new JsonObject
             {
@@ -317,7 +318,7 @@ public static class AudioInspectionMethods
         {
             var world = ctx.App.World;
             var runtime = RequireRuntime(world);
-            var filter = new AudioStopFilter(p.EntityOrNull(world, "entity"), p.IntegerOrNull("voiceId"), p.StringOrNull("bus"));
+            var filter = new AudioStopFilter(p.EntityOrNull(world, "entity"), p.IntegerOrNull("voiceId"), p.StringOrNull("bus") is { } bus ? AudioBuses.Parse(bus) : null);
             var stopped = runtime.StopMatching(world, in filter);
             return new JsonObject { ["stopped"] = stopped };
         });

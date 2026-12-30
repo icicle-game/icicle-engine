@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -47,7 +48,7 @@ public sealed class AnimationSlotsTests
     private static uint[] LayersRow() => new uint[AnimationComponents.AnimationLayers.Schema.StrideWords];
 
     private static MessageWriter Collect(MessageDefinition message, List<IReadOnlyDictionary<string, object?>> into) =>
-        new((_, value) => into.Add(value!), message);
+        new((_, words) => into.Add(message.Schema.ReadRecord(words, 0)), message);
 
     /// <summary>
     /// Every read here initialises the animation types' static fields, so each case loads its own copy of the engine
@@ -136,14 +137,15 @@ public sealed class AnimationSlotsTests
         Assert.True(app.World.TryGet(hero, AnimationComponents.AnimationPlayer, out var p));
         app.World.Set(bare, AnimationComponents.AnimationPlayer, p);
         Assert.True(app.World.TryGet(bare, AnimationComponents.AnimationPlayer, out var copy));
-        Assert.Equal(p, copy);
+        Assert.True(MemoryMarshal.AsBytes(new ReadOnlySpan<AnimationPlayer>(in p)).SequenceEqual(MemoryMarshal.AsBytes(new ReadOnlySpan<AnimationPlayer>(in copy))));
         var client = new ProtocolClient(app.Inspection.CreateHandler());
+        static System.Numerics.Vector4 Four(PerSlot<float> of) => new(of[0], of[1], of[2], of[3]);
         async Task<IEnumerable<string>> Layers(Entity entity) =>
             (await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(entity) }))!["layers"]!
                 .AsArray().Select(static l => l!.ToJsonString());
         return
         [
-            FormattableString.Invariant($"clips {p.Clip0} {p.Clip1} {p.Clip2} {p.Clip3}, time {p.Time}, speed {p.Speed}, weight {p.Weight}, rate {p.WeightRate}, modes {p.Mode0} {p.Mode1} {p.Mode2} {p.Mode3}"),
+            FormattableString.Invariant($"clips {p.Clip[0].Value} {p.Clip[1].Value} {p.Clip[2].Value} {p.Clip[3].Value}, time {Four(p.Time)}, speed {Four(p.Speed)}, weight {Four(p.Weight)}, rate {Four(p.WeightRate)}, modes {(uint)p.Mode[0]} {(uint)p.Mode[1]} {(uint)p.Mode[2]} {(uint)p.Mode[3]}"),
             .. await Layers(hero),
             (await Layers(bare)).First(),
         ];

@@ -77,7 +77,7 @@ public static class PhysicsPlugin
             var state = ctx.World.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState);
             if (state is { OwnsWorld: true })
             {
-                ctx.World.GetObjectResource<IPhysicsWorld>(PhysicsResources.World)?.Dispose();
+                ctx.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World)?.Dispose();
                 state.OwnsWorld = false;
             }
         });

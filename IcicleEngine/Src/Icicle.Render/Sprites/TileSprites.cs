@@ -12,7 +12,7 @@ public sealed class TileSprites(World world, float cellSize = 1f, Vector2 origin
     {
         foreach (var (x, y, id) in chunk.Cells())
         {
-            var sprite = SpriteRow.Default;
+            var sprite = new Sprite();
             sprite.Size = new Vector2(CellSize);
             if (set.Tiles.TryGetValue(id, out var tile))
             {

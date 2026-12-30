@@ -57,7 +57,7 @@ public sealed class PhysicsQueryAndDeterminismTests
             PhysicsComponents.Collider2D.Init(("shape", "box"), ("halfExtents", Vec2(0.5f, 1f)), ("layers", 1u)));
 
         app.Step(1.0 / 60.0);
-        var q = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var q = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
 
         var nearest = q.Raycast(Vector3.Zero, Vector3.UnitX, 20f);
         Assert.NotNull(nearest);
@@ -108,7 +108,7 @@ public sealed class PhysicsQueryAndDeterminismTests
             PhysicsComponents.Collider.Init(("shape", "cylinder"), ("radius", 0.5f), ("halfHeight", 1f)));
 
         app.Step(1.0 / 60.0);
-        var q = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var q = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
 
         // Narrow-phase OverlapPoint: inside sphere & cylinder; (0.9,0.9,0) is only inside cyl; (-0.9,0.9,0) is in sphere AABB corner but outside both!
         var atCenter = q.OverlapPoint(new Vector3(0.25f, 0f, 0f));
@@ -222,7 +222,7 @@ public sealed class PhysicsQueryAndDeterminismTests
 
         for (var i = 0; i < 60; i++) app.Step(1.0 / 60.0);
 
-        var stats = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!.GetStats();
+        var stats = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!.GetStats();
         Assert.Equal("multithread", stats.Build);
         Assert.Equal(2, stats.WorkerThreads);
         Assert.Equal(2, stats.Bodies);
@@ -245,7 +245,7 @@ public sealed class PhysicsQueryAndDeterminismTests
             PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f)), ("layers", 2u)));
         app.Step(1.0 / 60.0);
 
-        var q = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        var q = w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
         var box = QueryShape.Box(5f, 2f, 2f);
         var pose = QueryPose.Identity;
         var expected = q.OverlapShape(in box, in pose);
@@ -478,7 +478,7 @@ public sealed class PhysicsQueryAndDeterminismTests
                 run: ctx =>
                 {
                     if (!Volatile.Read(ref ready)) return;
-                    if (!ctx.TryResource<IPhysicsQueries>("queries", out var q)) return;
+                    if (!ctx.TryResource<PhysicsQueries>("queries", out var q)) return;
                     observedThreads[Environment.CurrentManagedThreadId] = 1;
 
                     var localList = new List<Entity>(16);
@@ -846,7 +846,7 @@ public sealed class PhysicsQueryAndDeterminismTests
     [Fact]
     public void PhysicsQueries_DefaultBatchImplementations_FallbackToSingleQueries()
     {
-        IPhysicsQueries queries = new StubPhysicsQueries();
+        PhysicsQueries queries = new StubPhysicsQueries();
 
         var rayReqs = new[]
         {
@@ -956,34 +956,34 @@ public sealed class PhysicsQueryAndDeterminismTests
         Assert.Empty(world.OverlapPoint(new Vector3(2f, 0f, 0f), noSensors));
     }
 
-    private sealed class StubPhysicsQueries : IPhysicsQueries
+    private sealed class StubPhysicsQueries : PhysicsQueries
     {
-        public QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+        public override QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
         {
             if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return null;
             var id = (filter?.IncludeSensors ?? true) ? 11u : 111u;
             return new QueryHit(new Entity(id), 1f, Vector3.UnitX, -Vector3.UnitX);
         }
-        public QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
-        public QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+        public override QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
+        public override QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
         {
             if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return null;
             var id = (filter?.IncludeSensors ?? true) ? 22u : 122u;
             return new QueryHit(new Entity(id), 2f, Vector3.UnitX, -Vector3.UnitX);
         }
-        public Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
+        public override Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
         {
             if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return [];
             return (filter?.IncludeSensors ?? true) ? [new Entity(3u), new Entity(4u)] : [new Entity(4u)];
         }
-        public Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null) => [];
-        public QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
-        public QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
-        public QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
-        public Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null) => [];
-        public Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null) => [];
-        public PhysicsBodyInfo? GetBody(Entity entity) => null;
-        public PhysicsBodyInfo[] GetBodies() => [];
-        public PhysicsStats GetStats() => default;
+        public override Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null) => [];
+        public override QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
+        public override QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
+        public override QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
+        public override Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null) => [];
+        public override Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null) => [];
+        public override PhysicsBodyInfo? GetBody(Entity entity) => null;
+        public override PhysicsBodyInfo[] GetBodies() => [];
+        public override PhysicsStats GetStats() => default;
     }
 }

@@ -161,7 +161,7 @@ public sealed class AssetResidency : IDisposable
     }
 
     /// <summary>Processes asset lifecycle events from the current Step.</summary>
-    public void BeginFrame(IReadOnlyList<AssetResidencyEvent> events, ISystemLogger? log = null)
+    public void BeginFrame(IReadOnlyList<AssetResidencyEvent> events, SystemLogger? log = null)
     {
         if (events.Count == 0) return;
 
@@ -261,7 +261,7 @@ public sealed class AssetResidency : IDisposable
         if (ready.Count > 0) BeginFrame(ready);
     }
 
-    private void ApplyEvent(uint handle, string ev, Dictionary<uint, MeshData> prepared, ISystemLogger? log)
+    private void ApplyEvent(uint handle, string ev, Dictionary<uint, MeshData> prepared, SystemLogger? log)
     {
         var info = _assets.GetInfo(handle);
         if (info is null)

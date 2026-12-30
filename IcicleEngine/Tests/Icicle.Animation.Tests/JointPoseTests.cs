@@ -75,10 +75,10 @@ public sealed class JointPoseTests
         return [q.X, q.Y, q.Z, q.W];
     }
 
-    private static Vector4 Quat(Vector3 axis, float radians)
+    private static Quaternion Quat(Vector3 axis, float radians)
     {
         var r = AxisAngle(axis, radians);
-        return new Vector4(r[0], r[1], r[2], r[3]);
+        return new Quaternion(r[0], r[1], r[2], r[3]);
     }
 
     [Fact]

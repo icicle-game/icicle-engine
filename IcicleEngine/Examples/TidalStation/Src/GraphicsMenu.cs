@@ -33,7 +33,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private readonly UiTree _tree;
     private readonly Effect _defaults;
     private readonly SaveStore<JsonObject> _store;
-    private readonly IHostStorage _storage;
+    private readonly HostStorage _storage;
     private static readonly EcsSettings[] ThreadOptions =
     [
         new(), new(ExecutorMode.Single), new(ExecutorMode.Parallel, 2),
@@ -65,7 +65,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Effects = _defaults;
         _hasThreads = world.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource)?.EcsPreference == true;
-        _storage = world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage();
+        _storage = world.GetObjectResource<HostStorage>(CoreResources.Storage) ?? new MemoryStorage();
         var player = new PlayerStorage(_storage);
         _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
     }
@@ -176,7 +176,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         }
         if ((Open || Touch.Active) && _ui.WindowSurface("main") is null)
         {
-            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
+            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(new Transform())]);
             _ui.SetWindowUi("main", _tree);
         }
         else if (toggle && !Open && !Touch.Active)

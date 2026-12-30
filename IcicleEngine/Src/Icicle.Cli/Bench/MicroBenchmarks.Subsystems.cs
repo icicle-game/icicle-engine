@@ -196,7 +196,7 @@ public static partial class MicroBenchmarkRegistry
             MaxContactConstraints: 65_536,
             WorkerThreads: workerThreads);
 
-    private static void Populate3dPile(IPhysicsWorld world, int count, RigidBodyFlags flags)
+    private static void Populate3dPile(PhysicsWorld world, int count, RigidBodyFlags flags)
     {
         world.SetGravity(new Vector3(0f, -9.81f, 0f));
         var floor = new RigidBodyDesc(

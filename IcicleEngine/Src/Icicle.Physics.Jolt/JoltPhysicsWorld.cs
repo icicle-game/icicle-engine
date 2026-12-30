@@ -6,7 +6,7 @@ using Icicle.Core;
 namespace Icicle.Physics.Jolt;
 
 /// <summary>Simulation world backed by Jolt Physics via <see cref="IJoltBridge"/> (native or browser WASM).</summary>
-public sealed class JoltPhysicsWorld : IPhysicsWorld
+public sealed class JoltPhysicsWorld : PhysicsWorld
 {
     private readonly record struct JointStructuralKey(
         PhysicsJointKind Kind,
@@ -127,22 +127,23 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         }
     }
 
-    public string BackendId => JoltPhysicsPlugin.Name;
-    public string Build { get; }
-    public int WorkerThreads { get; }
-    public int JointBuildCount { get; private set; }
+    public override string BackendId => JoltPhysicsPlugin.Name;
+    public override string Build { get; }
+    public override int WorkerThreads { get; }
+    private int _jointBuildCount;
+    public override int JointBuildCount => _jointBuildCount;
 
-    public Entity? EntityOf(uint handle) =>
+    public override Entity? EntityOf(uint handle) =>
         _entityByHandle.TryGetValue(handle, out var entity) ? entity : null;
 
-    public void SetGravity(Vector3 gravity)
+    public override void SetGravity(Vector3 gravity)
     {
         ThrowIfDisposed();
         if (!IsFinite(gravity)) return;
         _bridge.WorldSetGravity(_world, gravity.X, gravity.Y, gravity.Z);
     }
 
-    public uint CreateBody(Entity entity, in RigidBodyDesc desc)
+    public override uint CreateBody(Entity entity, in RigidBodyDesc desc)
     {
         ThrowIfDisposed();
         if (_bodies.ContainsKey(entity)) DestroyBody(entity);
@@ -210,7 +211,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return handle;
     }
 
-    public void DestroyBody(Entity entity)
+    public override void DestroyBody(Entity entity)
     {
         if (_disposed || !_bodies.Remove(entity, out var handle)) return;
         _entityByHandle.Remove(handle);
@@ -232,7 +233,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.BodyDestroy(_world, handle);
     }
 
-    public bool HasBody(Entity entity, out uint handle)
+    public override bool HasBody(Entity entity, out uint handle)
     {
         if (_bodies.TryGetValue(entity, out handle))
             return true;
@@ -240,7 +241,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return false;
     }
 
-    public void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate)
+    public override void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle) || !IsFinite(position)) return;
@@ -248,14 +249,14 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.BodySetPose(_world, handle, position.X, position.Y, position.Z, q.X, q.Y, q.Z, q.W, activate ? 1u : 0u);
     }
 
-    public void SetBodyVelocity(Entity entity, Vector3 linear, Vector3 angular, bool activate = true)
+    public override void SetBodyVelocity(Entity entity, Vector3 linear, Vector3 angular, bool activate = true)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle) || !IsFinite(linear) || !IsFinite(angular)) return;
         _bridge.BodySetVelocity(_world, handle, linear.X, linear.Y, linear.Z, angular.X, angular.Y, angular.Z, activate ? 1u : 0u);
     }
 
-    public void MoveKinematic(Entity entity, Vector3 targetPosition, Quaternion targetRotation, float dt)
+    public override void MoveKinematic(Entity entity, Vector3 targetPosition, Quaternion targetRotation, float dt)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle) || !IsFinite(targetPosition) || !float.IsFinite(dt) || dt <= 0f) return;
@@ -263,21 +264,21 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.BodyMoveKinematic(_world, handle, targetPosition.X, targetPosition.Y, targetPosition.Z, q.X, q.Y, q.Z, q.W, dt);
     }
 
-    public void AddForce(Entity entity, Vector3 force, Vector3 torque)
+    public override void AddForce(Entity entity, Vector3 force, Vector3 torque)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle) || !IsFinite(force) || !IsFinite(torque)) return;
         _bridge.BodyAddForce(_world, handle, force.X, force.Y, force.Z, torque.X, torque.Y, torque.Z);
     }
 
-    public void AddImpulse(Entity entity, Vector3 linearImpulse, Vector3 angularImpulse)
+    public override void AddImpulse(Entity entity, Vector3 linearImpulse, Vector3 angularImpulse)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle) || !IsFinite(linearImpulse) || !IsFinite(angularImpulse)) return;
         _bridge.BodyAddImpulse(_world, handle, linearImpulse.X, linearImpulse.Y, linearImpulse.Z, angularImpulse.X, angularImpulse.Y, angularImpulse.Z);
     }
 
-    public void SetBodyDynamicProperties(Entity entity, in BodyDynamicProperties properties)
+    public override void SetBodyDynamicProperties(Entity entity, in BodyDynamicProperties properties)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle)) return;
@@ -285,7 +286,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.BodySetDynamicProps(_world, handle, in props);
     }
 
-    public bool UpsertJoint(Entity jointEntity, in JointDesc desc)
+    public override bool UpsertJoint(Entity jointEntity, in JointDesc desc)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(desc.BodyB, out var handleB))
@@ -371,17 +372,17 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             return false;
 
         _joints[jointEntity] = new JointEntry(jh, bodyA, desc.BodyB, key, desc.MotorTarget, desc.MotorMaxForce, desc.MotorPositionMode);
-        JointBuildCount++;
+        _jointBuildCount++;
         return true;
     }
 
-    public void RemoveJoint(Entity jointEntity)
+    public override void RemoveJoint(Entity jointEntity)
     {
         if (_disposed || !_joints.Remove(jointEntity, out var entry)) return;
         _bridge.JointDestroy(_world, entry.Handle);
     }
 
-    public void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition)
+    public override void UpsertCharacter(Entity entity, in CharacterDesc desc, Vector3 initialPosition)
     {
         ThrowIfDisposed();
         var key = new CharacterStructuralKey(
@@ -423,13 +424,13 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _characters[entity] = new CharacterEntry(ch, desc.IsPlanar, key);
     }
 
-    public void RemoveCharacter(Entity entity)
+    public override void RemoveCharacter(Entity entity)
     {
         if (_disposed || !_characters.Remove(entity, out var entry)) return;
         _bridge.CharacterDestroy(_world, entry.Handle);
     }
 
-    public void PrepareCharacter(Entity entity, in CharacterStepInput input)
+    public override void PrepareCharacter(Entity entity, in CharacterStepInput input)
     {
         ThrowIfDisposed();
         if (!_characters.TryGetValue(entity, out var entry)) return;
@@ -455,7 +456,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.CharacterPrepare(_world, entry.Handle, in ijInput);
     }
 
-    public void Step(float dt, int collisionSteps = 1)
+    public override void Step(float dt, int collisionSteps = 1)
     {
         ThrowIfDisposed();
         if (!float.IsFinite(dt) || dt <= 0f) return;
@@ -463,7 +464,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         _bridge.WorldStep(_world, dt, steps);
     }
 
-    public void CopyActiveBodyStates(List<BodyStateSnapshot> destination)
+    public override void CopyActiveBodyStates(List<BodyStateSnapshot> destination)
     {
         ThrowIfDisposed();
         var count = (int)_bridge.WorldCopyActiveStates(_world, _bodyStateBuf);
@@ -489,7 +490,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         }
     }
 
-    public void CopyCharacterResults(List<CharacterStepResult> destination)
+    public override void CopyCharacterResults(List<CharacterStepResult> destination)
     {
         ThrowIfDisposed();
         if (_characters.Count == 0) return;
@@ -518,7 +519,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         }
     }
 
-    public void DrainEvents(List<ContactEvent> started, List<ContactEndEvent> ended)
+    public override void DrainEvents(List<ContactEvent> started, List<ContactEndEvent> ended)
     {
         ThrowIfDisposed();
         _bridge.WorldGetEventCounts(_world, out var startedCount, out var endedCount);
@@ -558,14 +559,14 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         }
     }
 
-    public PhysicsBodyInfo? GetBody(Entity entity)
+    public override PhysicsBodyInfo? GetBody(Entity entity)
     {
         ThrowIfDisposed();
         if (!_bodies.TryGetValue(entity, out var handle)) return null;
         return _bridge.BodyGetInfo(_world, handle, out var s) ? ToBodyInfo(in s) : null;
     }
 
-    public PhysicsBodyInfo[] GetBodies()
+    public override PhysicsBodyInfo[] GetBodies()
     {
         ThrowIfDisposed();
         if (_bodies.Count == 0) return [];
@@ -583,7 +584,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return result;
     }
 
-    public PhysicsStats GetStats()
+    public override PhysicsStats GetStats()
     {
         ThrowIfDisposed();
         _bridge.WorldGetStats(_world, out var st);
@@ -599,19 +600,19 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             Joints: (int)st.Joints);
     }
 
-    public QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         return RaycastCore(origin, direction, maxDistance, planar: false, filter);
     }
 
-    public QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         return RaycastAllCore(origin, direction, maxDistance, planar: false, filter);
     }
 
-    public QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         if (!IsValidRay(pose.Translation, direction, maxDistance, planar: false)) return null;
@@ -651,14 +652,14 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return _bridge.QueryShapeCast(_world, in q, hullVerts, hullCount, exclude, out var hit) ? ToQueryHit(in hit) : null;
     }
 
-    public Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
+    public override Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         var scratch = Scratch;
         return CopyEntities(scratch, OverlapShapeCore(in shape, in pose, filter, scratch));
     }
 
-    public int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
+    public override int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
     {
         ArgumentNullException.ThrowIfNull(destination);
         ThrowIfDisposed();
@@ -713,13 +714,13 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return Math.Min(count, scratch.Entities.Length);
     }
 
-    public Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null)
+    public override Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         return OverlapPointCore(point, planar: false, filter);
     }
 
-    public int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
+    public override int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
     {
         ThrowIfDisposed();
         var n = requests.Length;
@@ -785,7 +786,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return hitTotal;
     }
 
-    public int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
+    public override int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
     {
         ThrowIfDisposed();
         var n = requests.Length;
@@ -874,7 +875,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return hitTotal;
     }
 
-    public int OverlapShapeBatch(
+    public override int OverlapShapeBatch(
         ReadOnlySpan<OverlapShapeRequest> requests,
         Span<Entity> entities,
         Span<int> offsets = default,
@@ -1078,14 +1079,14 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return total;
     }
 
-    public QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         var hit = RaycastCore(new Vector3(origin.X, origin.Y, 0f), new Vector3(direction.X, direction.Y, 0f), maxDistance, planar: true, filter);
         return hit.HasValue ? ToHit2D(hit.Value) : null;
     }
 
-    public QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         var hits = RaycastAllCore(new Vector3(origin.X, origin.Y, 0f), new Vector3(direction.X, direction.Y, 0f), maxDistance, planar: true, filter);
@@ -1095,7 +1096,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return result;
     }
 
-    public QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+    public override QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         var pos3 = new Vector3(pose.Translation.X, pose.Translation.Y, 0f);
@@ -1137,7 +1138,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return _bridge.QueryShapeCast(_world, in q, hullVerts, hullCount, exclude, out var hit) ? ToHit2D(ToQueryHit(in hit)) : null;
     }
 
-    public Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null)
+    public override Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         if (!float.IsFinite(pose.Translation.X) || !float.IsFinite(pose.Translation.Y)) return [];
@@ -1179,13 +1180,13 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return CopyEntities(scratch, count);
     }
 
-    public Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null)
+    public override Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         return OverlapPointCore(new Vector3(point.X, point.Y, 0f), planar: true, filter);
     }
 
-    public void Dispose()
+    public override void Dispose()
     {
         if (_disposed) return;
         _disposed = true;

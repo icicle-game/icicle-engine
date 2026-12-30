@@ -214,7 +214,7 @@ public sealed class RenderGpuTests
             app.Step(1.0 / 60.0);
             Icicle.Text.TextEngine.RegisterDefaultBackendFactory(
                 static () => Task.FromException<Icicle.Text.ITextRasterBackend>(new InvalidOperationException("no text backend")));
-            app.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!.Print("hello");
+            app.World.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)!.Print("hello");
             var state = Renderer.StateOf(app);
 
             await Task.Run(() => state.ScreenOverlay!.ReadyAsync());

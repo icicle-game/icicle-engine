@@ -123,6 +123,8 @@ public sealed class SystemParam
     public static SystemParam Query(IReadOnlyList<QueryTerm> terms, QueryFilter? filter = null) =>
         new(SystemParamKind.Query, querySpec: new QuerySpec(terms, filter));
 
+    internal static SystemParam Query(QuerySpec spec) => new(SystemParamKind.Query, querySpec: spec);
+
     public static SystemParam ParallelQuery(
         IReadOnlyList<QueryTerm> terms,
         QueryFilter? filter = null,
@@ -225,8 +227,11 @@ public sealed record SystemAccess(
 }
 
 /// <summary>Bound per-run or per-slice execution context passed into a System's callback.</summary>
-public sealed class SystemContext
+public sealed class SystemContext : ISystemParam<SystemContext>
 {
+    static SystemParam? ISystemParam<SystemContext>.Declare() => null;
+    static SystemContext ISystemParam<SystemContext>.Bind(SystemContext context, string name) => context;
+
     private readonly World _world;
     private readonly Dictionary<string, Query> _queries;
     private readonly Dictionary<string, ResourceDefinition> _resources;
@@ -235,8 +240,8 @@ public sealed class SystemContext
     private readonly Dictionary<string, MessageWriter> _writers;
     private readonly Dictionary<string, Commands> _commands;
     private readonly Commands? _defaultCommands;
-    private readonly ISystemLogger? _logger;
-    private readonly IScreenPrinter? _screen;
+    private readonly SystemLogger? _logger;
+    private readonly ScreenPrinter? _screen;
     private readonly bool _hasWorld;
     private readonly bool _hasHierarchy;
 
@@ -250,8 +255,8 @@ public sealed class SystemContext
         Dictionary<string, MessageWriter> writers,
         Dictionary<string, Commands> commands,
         Commands? defaultCommands,
-        ISystemLogger? logger,
-        IScreenPrinter? screen,
+        SystemLogger? logger,
+        ScreenPrinter? screen,
         bool hasWorld,
         bool hasHierarchy,
         QuerySlice? slice,
@@ -292,7 +297,7 @@ public sealed class SystemContext
         ? _world
         : throw new InvalidOperationException("System did not declare a World parameter.");
 
-    public IHierarchy Hierarchy => _hasHierarchy || _hasWorld
+    public Hierarchy Hierarchy => _hasHierarchy || _hasWorld
         ? _world
         : throw new InvalidOperationException("System did not declare a Hierarchy parameter.");
 
@@ -305,7 +310,8 @@ public sealed class SystemContext
     public T Resource<T>(string name)
     {
         var def = _resources[name];
-        if (def is IResourceOf<T> typed) return typed.Of(_world);
+        if (def is ResourceDefinition<T> typed)
+            return typed.Of(_world) ?? throw new InvalidOperationException($"Resource \"{def.Id}\" has not been inserted.");
         if (!def.IsObject) throw new InvalidOperationException($"Resource \"{def.Id}\" does not hold a {typeof(T).Name}.");
         var val = _world.GetObjectResource<T>(def);
         if (val is null)
@@ -345,15 +351,15 @@ public sealed class SystemContext
 
     public MessageWriter MessagesWriter(string name) => _writers[name];
 
-    public ISystemLogger Logger => _logger
+    public SystemLogger Logger => _logger
         ?? throw new InvalidOperationException("System did not declare a Log parameter.");
 
-    public IScreenPrinter Screen => _screen
+    public ScreenPrinter Screen => _screen
         ?? throw new InvalidOperationException("System did not declare a Screen parameter.");
 }
 
 /// <summary>An executable ECS System with declared parameter access and optional Schedule placement.</summary>
-public sealed class SystemDefinition : IDefinedEntry
+public sealed partial class SystemDefinition : IDefinedEntry
 {
     public static RegistryKind<SystemDefinition> Kind { get; } = new(
         "icicle.system",

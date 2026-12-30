@@ -349,7 +349,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     /// (evicting LRU non-root leaf pages if over budget), tops up async chunk loads, and logs
     /// load failures recorded since the last call to <paramref name="log"/>.
     /// </summary>
-    public void Tick(ISystemLogger? log = null)
+    public void Tick(SystemLogger? log = null)
     {
         bool notifyReady;
         List<StreamedPageEntry>? toLoad;

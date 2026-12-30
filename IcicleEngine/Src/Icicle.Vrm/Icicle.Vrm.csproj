@@ -3,6 +3,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Icicle.Animation.Tests" />
+    <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.Animation/Icicle.Animation.csproj" />
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />

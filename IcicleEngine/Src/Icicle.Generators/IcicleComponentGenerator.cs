@@ -2,56 +2,35 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Linq;
 using System.Text;
+using System.Xml.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.CodeAnalysis.Text;
 
 namespace Icicle.Generators;
 
 /// <summary>
-/// Incremental source generator emitting <c>ComponentDefinition&lt;TSelf&gt; Definition</c>
-/// and zero-boxing XOR-mask-aware <c>ReadRow</c>/<c>WriteRow</c> helpers for <c>[IcicleComponent]</c> partial structs.
+/// Makes a Component, Resource or Message of a partial struct with <c>[IcicleComponent]</c>, <c>[IcicleResource]</c> or
+/// <c>[IcicleMessage]</c>: its schema, its <c>Definition</c>, and the methods between its fields and the words of a row.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class IcicleComponentGenerator : IIncrementalGenerator
 {
-    private const string ComponentAttrFqn = "Icicle.Core.IcicleComponentAttribute";
-    private const string FieldAttrFqn = "Icicle.Core.IcicleFieldAttribute";
+    private const string Core = "global::Icicle.Core.";
+    private const string FieldAttribute = "Icicle.Core.IcicleFieldAttribute";
 
-    private static readonly DiagnosticDescriptor MustBePartial = new(
-        id: "ICICLE001",
-        title: "Component struct must be partial",
-        messageFormat: "Type '{0}' marked with [IcicleComponent] must be declared partial",
-        category: "Icicle.Generators",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+    private static readonly DiagnosticDescriptor MustBePartial = Error("ICICLE001", "Struct must be partial", "'{0}' has to be declared partial, so that its Definition can be added to it");
+    private static readonly DiagnosticDescriptor UnsupportedFieldType = Error("ICICLE002", "Unsupported field type", "Field '{0}' of '{1}' has type '{2}', which a schema cannot hold");
+    private static readonly DiagnosticDescriptor NotAField = Error("ICICLE006", "Data outside a field", "'{0}' of '{1}' keeps data outside a declared field, so it would be lost: declare a field");
+    private static readonly DiagnosticDescriptor WrongEnum = Error("ICICLE007", "Enum is not numbered from 0", "Field '{0}' of '{1}' has the enum '{2}', whose members have to be numbered 0, 1, 2 and on, or be marked [Flags]");
 
-    private static readonly DiagnosticDescriptor UnsupportedFieldType = new(
-        id: "ICICLE002",
-        title: "Unsupported component field type",
-        messageFormat: "Field '{0}' on [IcicleComponent] '{1}' has unsupported type '{2}'",
-        category: "Icicle.Generators",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
+    private static DiagnosticDescriptor Error(string id, string title, string message) =>
+        new(id, title, message, "Icicle.Generators", DiagnosticSeverity.Error, isEnabledByDefault: true);
 
-    private static readonly DiagnosticDescriptor NotAField = new(
-        id: "ICICLE006",
-        title: "Component data outside a field",
-        messageFormat: "'{0}' on [IcicleComponent] '{1}' stores data outside a declared field, so the component would lose it: declare a field",
-        category: "Icicle.Generators",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    private static readonly DiagnosticDescriptor WrongDefault = new(
-        id: "ICICLE007",
-        title: "Default does not fit the component field",
-        messageFormat: "Default of field '{0}' on [IcicleComponent] '{1}' must be {2}",
-        category: "Icicle.Generators",
-        defaultSeverity: DiagnosticSeverity.Error,
-        isEnabledByDefault: true);
-
-    private enum GenFieldKind : byte
+    private enum Kind : byte
     {
         Float,
         Double,
@@ -59,6 +38,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         UInt,
         Bool,
         Byte,
+        Enum,
+        Flags,
         Entity,
         AssetHandle,
         Vector2,
@@ -66,850 +47,429 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         Vector4,
         Quaternion,
         Matrix4x4,
+        Text,
     }
 
-    private sealed class FieldModel : IEquatable<FieldModel>
+    private enum Entry
     {
-        public readonly string MemberName;
-        public readonly string SchemaName;
-        public readonly GenFieldKind Kind;
-        public readonly int WordOffset;
-        public readonly int WordCount;
-        public readonly string? DefaultExpr;
-        public readonly double Min;
-        public readonly double Max;
-        public readonly string AssetKind;
-        public readonly bool Animatable;
-        public readonly bool Rotation;
+        Component,
+        Resource,
+        Message,
+    }
 
-        public FieldModel(
-            string memberName,
-            string schemaName,
-            GenFieldKind kind,
-            int wordOffset,
-            int wordCount,
-            string? defaultExpr,
-            double min,
-            double max,
-            string assetKind,
-            bool animatable,
-            bool rotation)
+    /// <summary>What a type takes in the words of a schema, and in the struct itself.</summary>
+    private readonly struct Shape
+    {
+        public readonly Kind Kind;
+        public readonly int Align;
+        public readonly int Size;
+        public readonly int StructAlign;
+        public readonly bool Blittable;
+
+        public Shape(Kind kind, int align, int size, int structAlign, bool blittable = true)
         {
-            MemberName = memberName;
-            SchemaName = schemaName;
             Kind = kind;
-            WordOffset = wordOffset;
-            WordCount = wordCount;
-            DefaultExpr = defaultExpr;
-            Min = min;
-            Max = max;
-            AssetKind = assetKind;
-            Animatable = animatable;
-            Rotation = rotation;
-        }
-
-        public bool HasDefault => DefaultExpr is not null;
-
-        public bool Equals(FieldModel? other) =>
-            other is not null &&
-            MemberName == other.MemberName &&
-            SchemaName == other.SchemaName &&
-            Kind == other.Kind &&
-            WordOffset == other.WordOffset &&
-            WordCount == other.WordCount &&
-            DefaultExpr == other.DefaultExpr &&
-            BitConverter.DoubleToInt64Bits(Min) == BitConverter.DoubleToInt64Bits(other.Min) &&
-            BitConverter.DoubleToInt64Bits(Max) == BitConverter.DoubleToInt64Bits(other.Max) &&
-            AssetKind == other.AssetKind &&
-            Animatable == other.Animatable &&
-            Rotation == other.Rotation;
-
-        public override bool Equals(object? obj) => Equals(obj as FieldModel);
-
-        public override int GetHashCode()
-        {
-            unchecked
-            {
-                var h = StringComparer.Ordinal.GetHashCode(MemberName);
-                h = (h * 397) ^ StringComparer.Ordinal.GetHashCode(SchemaName);
-                h = (h * 397) ^ (int)Kind;
-                h = (h * 397) ^ WordOffset;
-                return h;
-            }
+            Align = align;
+            Size = size;
+            StructAlign = structAlign;
+            Blittable = blittable;
         }
     }
 
-    private sealed class DiagModel : IEquatable<DiagModel>
+    private sealed class Field
     {
-        public readonly string Id;
-        public readonly string Arg0;
-        public readonly string Arg1;
-        public readonly string Arg2;
+        public string Member = "";
+        public string Name = "";
+        public string Type = "";
+        public Kind Kind;
+        public int Index;
+        public int Offset;
+        public int Words;
 
-        public DiagModel(string id, string arg0, string arg1 = "", string arg2 = "")
-        {
-            Id = id;
-            Arg0 = arg0;
-            Arg1 = arg1;
-            Arg2 = arg2;
-        }
+        /// <summary>Of an inline array: how many elements, and the words from one to the next. 0 for a single value.</summary>
+        public int Length;
+        public int Step;
+        public bool HasDefault;
 
-        public bool Equals(DiagModel? other) =>
-            other is not null && Id == other.Id && Arg0 == other.Arg0 && Arg1 == other.Arg1 && Arg2 == other.Arg2;
-
-        public override bool Equals(object? obj) => Equals(obj as DiagModel);
-        public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(Id) ^ StringComparer.Ordinal.GetHashCode(Arg0);
+        /// <summary>Whether the schema holds the bool as the number 0 or 1.</summary>
+        public bool AsNumber;
+        public string[] Names = [];
+        public string Schema = "";
     }
 
-    private sealed class ComponentModel : IEquatable<ComponentModel>
+    /// <summary>What one struct becomes. Its text is its identity, so an edit elsewhere produces nothing new.</summary>
+    private sealed class Output : IEquatable<Output>
     {
         public readonly string HintName;
-        public readonly string Namespace;
-        public readonly ImmutableArray<string> EnclosingHeaders;
-        public readonly string Accessibility;
-        public readonly string TypeName;
-        public readonly string ComponentId;
-        public readonly int Version;
-        public readonly bool Derived;
-        public readonly bool SceneInstance;
-        public readonly bool Track;
-        public readonly bool IsDirectBlittable;
-        public readonly ImmutableArray<FieldModel> Fields;
-        public readonly ImmutableArray<DiagModel> Diagnostics;
+        public readonly string Source;
+        public readonly ImmutableArray<(DiagnosticDescriptor Rule, string Path, TextSpan Span, LinePositionSpan Lines, string Args)> Problems;
 
-        public ComponentModel(
-            string hintName,
-            string ns,
-            ImmutableArray<string> enclosingHeaders,
-            string accessibility,
-            string typeName,
-            string componentId,
-            int version,
-            bool derived,
-            bool sceneInstance,
-            bool track,
-            bool isDirectBlittable,
-            ImmutableArray<FieldModel> fields,
-            ImmutableArray<DiagModel> diagnostics)
+        public Output(string hintName, string source, ImmutableArray<(DiagnosticDescriptor, string, TextSpan, LinePositionSpan, string)> problems)
         {
             HintName = hintName;
-            Namespace = ns;
-            EnclosingHeaders = enclosingHeaders;
-            Accessibility = accessibility;
-            TypeName = typeName;
-            ComponentId = componentId;
-            Version = version;
-            Derived = derived;
-            SceneInstance = sceneInstance;
-            Track = track;
-            IsDirectBlittable = isDirectBlittable;
-            Fields = fields;
-            Diagnostics = diagnostics;
+            Source = source;
+            Problems = problems;
         }
 
-        public bool Equals(ComponentModel? other)
-        {
-            if (other is null) return false;
-            if (HintName != other.HintName ||
-                Namespace != other.Namespace ||
-                Accessibility != other.Accessibility ||
-                TypeName != other.TypeName ||
-                ComponentId != other.ComponentId ||
-                Version != other.Version ||
-                Derived != other.Derived ||
-                SceneInstance != other.SceneInstance ||
-                Track != other.Track ||
-                IsDirectBlittable != other.IsDirectBlittable ||
-                EnclosingHeaders.Length != other.EnclosingHeaders.Length ||
-                Fields.Length != other.Fields.Length ||
-                Diagnostics.Length != other.Diagnostics.Length)
-            {
-                return false;
-            }
-            for (var i = 0; i < EnclosingHeaders.Length; i++)
-                if (EnclosingHeaders[i] != other.EnclosingHeaders[i]) return false;
-            for (var i = 0; i < Fields.Length; i++)
-                if (!Fields[i].Equals(other.Fields[i])) return false;
-            for (var i = 0; i < Diagnostics.Length; i++)
-                if (!Diagnostics[i].Equals(other.Diagnostics[i])) return false;
-            return true;
-        }
-
-        public override bool Equals(object? obj) => Equals(obj as ComponentModel);
+        public bool Equals(Output? other) => other is not null && HintName == other.HintName && Source == other.Source && Problems.SequenceEqual(other.Problems);
+        public override bool Equals(object? obj) => Equals(obj as Output);
         public override int GetHashCode() => StringComparer.Ordinal.GetHashCode(HintName);
     }
 
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
-        var components = context.SyntaxProvider.ForAttributeWithMetadataName(
-            ComponentAttrFqn,
-            predicate: static (node, _) => node is StructDeclarationSyntax,
-            transform: static (ctx, _) => Transform(ctx))
-            .Where(static m => m is not null)!;
-
-        context.RegisterSourceOutput(components, static (spc, model) => Emit(spc, model!));
+        Register(context, "Icicle.Core.IcicleComponentAttribute", Entry.Component);
+        Register(context, "Icicle.Core.IcicleResourceAttribute", Entry.Resource);
+        Register(context, "Icicle.Core.IcicleMessageAttribute", Entry.Message);
     }
 
-    private static ComponentModel? Transform(GeneratorAttributeSyntaxContext ctx)
-    {
-        if (ctx.TargetSymbol is not INamedTypeSymbol symbol || ctx.TargetNode is not StructDeclarationSyntax decl)
-            return null;
-        if (ctx.Attributes.Length == 0) return null;
-
-        var attr = ctx.Attributes[0];
-        var compId = attr.ConstructorArguments.Length > 0 && attr.ConstructorArguments[0].Value is string s && s.Length > 0
-            ? s
-            : symbol.ToDisplayString();
-
-        var version = 1;
-        var derived = false;
-        var sceneInstance = false;
-        var track = false;
-        foreach (var kv in attr.NamedArguments)
-        {
-            switch (kv.Key)
+    private static void Register(IncrementalGeneratorInitializationContext context, string attribute, Entry entry) =>
+        context.RegisterSourceOutput(
+            context.SyntaxProvider.ForAttributeWithMetadataName(attribute, static (node, _) => node is TypeDeclarationSyntax, (found, _) => Transform(found, entry)),
+            static (output, result) =>
             {
-                case "Version" when kv.Value.Value is int v: version = v; break;
-                case "Derived" when kv.Value.Value is bool b: derived = b; break;
-                case "SceneInstance" when kv.Value.Value is bool b: sceneInstance = b; break;
-                case "Track" when kv.Value.Value is bool b: track = b; break;
-            }
-        }
+                foreach (var (rule, path, span, lines, args) in result.Problems)
+                    output.ReportDiagnostic(Diagnostic.Create(rule, Location.Create(path, span, lines), args.Split('\n')));
+                if (result.Problems.IsEmpty) output.AddSource(result.HintName, result.Source);
+            });
 
-        var diags = ImmutableArray.CreateBuilder<DiagModel>();
-        if (!decl.Modifiers.Any(SyntaxKind.PartialKeyword))
+    private static Output Transform(GeneratorAttributeSyntaxContext found, Entry entry)
+    {
+        var symbol = (INamedTypeSymbol)found.TargetSymbol;
+        var problems = ImmutableArray.CreateBuilder<(DiagnosticDescriptor, string, TextSpan, LinePositionSpan, string)>();
+        void Report(DiagnosticDescriptor rule, ISymbol at, params string[] args)
         {
-            diags.Add(new DiagModel("ICICLE001", symbol.Name));
+            var location = at.Locations.FirstOrDefault(static l => l.IsInSource) ?? found.TargetNode.GetLocation();
+            problems.Add((rule, location.SourceTree?.FilePath ?? "", location.SourceSpan, location.GetLineSpan().Span, string.Join("\n", args)));
         }
 
-        var fields = ImmutableArray.CreateBuilder<FieldModel>();
-        var wgslEnd = 0;
-        var csEnd = 0;
-        var csMaxAlign = 1;
-        var wgslMaxAlign = 4;
-        // The offset calculation below assumes the default sequential CLR layout.
-        var directBlittable = !symbol.GetAttributes().Any(static a =>
+        if (!((TypeDeclarationSyntax)found.TargetNode).Modifiers.Any(SyntaxKind.PartialKeyword)) Report(MustBePartial, symbol, symbol.Name);
+
+        List<Field> fields = [];
+        var (end, structEnd, align, structAlign) = (0, 0, 4, 1);
+        // The offsets below assume the default sequential layout of the CLR.
+        var direct = !symbol.GetAttributes().Any(static a =>
             a.AttributeClass?.ToDisplayString() == "System.Runtime.InteropServices.StructLayoutAttribute" &&
             (a.ConstructorArguments.Length != 1 ||
              a.ConstructorArguments[0].Value is not (int)System.Runtime.InteropServices.LayoutKind.Sequential ||
              a.NamedArguments.Any(static p => p.Key == "Pack" && p.Value.Value is not 0)));
-
         foreach (var member in symbol.GetMembers())
         {
-            if (member is not IFieldSymbol f || f.IsStatic || f.IsConst)
-                continue;
-            if (f.IsImplicitlyDeclared)
+            if (member is not IFieldSymbol declared || declared.IsStatic || declared.IsConst) continue;
+            if (declared.IsImplicitlyDeclared)
             {
-                diags.Add(new DiagModel("ICICLE006", (f.AssociatedSymbol ?? f).Name, symbol.Name));
-                continue;
-            }
-
-            if (!TryClassify(f.Type, out var kind, out var wgslAlign, out var wgslSize, out var csAlign, out var csSize, out var blittableKind))
-            {
-                diags.Add(new DiagModel("ICICLE002", f.Name, symbol.Name, f.Type.ToDisplayString()));
+                Report(NotAField, declared.AssociatedSymbol ?? declared, (declared.AssociatedSymbol ?? declared).Name, symbol.Name);
                 continue;
             }
 
-            var schemaName = ToCamelCase(f.Name);
-            string? defaultExpr = null;
-            var min = double.NaN;
-            var max = double.NaN;
-            var assetKind = "icicle.asset";
-            var animatable = false;
-            var rotation = false;
-
-            foreach (var fa in f.GetAttributes())
+            var (type, length) = (declared.Type, 0);
+            if (InlineArrayLength(type) is { } count)
             {
-                if (fa.AttributeClass?.ToDisplayString() != FieldAttrFqn) continue;
-                foreach (var kv in fa.NamedArguments)
+                (type, length) = (type.GetMembers().OfType<IFieldSymbol>().First(static f => !f.IsStatic).Type, count);
+                if (type.SpecialType == SpecialType.System_Byte && count % 4 != 0) type = declared.Type;
+            }
+            if (ShapeOf(type) is not { } shape || (length > 0 && type.SpecialType == SpecialType.System_Byte && length % 4 != 0))
+            {
+                Report(UnsupportedFieldType, declared, declared.Name, symbol.Name, declared.Type.ToDisplayString());
+                continue;
+            }
+            string[] names = [];
+            if (shape.Kind == Kind.Enum)
+            {
+                var members = type.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue).ToArray();
+                names = [.. members.Select(static f => CamelCase(f.Name))];
+                if (names.Length == 0 || members.Where((f, i) => Convert.ToDecimal(f.ConstantValue, CultureInfo.InvariantCulture) != i).Any())
                 {
-                    switch (kv.Key)
-                    {
-                        case "Name" when kv.Value.Value is string custom && custom.Length > 0:
-                            schemaName = custom;
-                            break;
-                        case "Default":
-                            defaultExpr = FormatDefault(kind, kv.Value);
-                            if (defaultExpr is null && !kv.Value.IsNull)
-                                diags.Add(new DiagModel("ICICLE007", f.Name, symbol.Name, DefaultForm(kind)));
-                            break;
-                        case "Min" when kv.Value.Value is double d:
-                            min = d;
-                            break;
-                        case "Max" when kv.Value.Value is double d:
-                            max = d;
-                            break;
-                        case "AssetKind" when kv.Value.Value is string ak && ak.Length > 0:
-                            assetKind = ak;
-                            break;
-                        case "Animatable" when kv.Value.Value is bool a:
-                            animatable = a;
-                            break;
-                        case "Rotation" when kv.Value.Value is bool r:
-                            rotation = r;
-                            break;
-                    }
+                    Report(WrongEnum, declared, declared.Name, symbol.Name, type.ToDisplayString());
+                    continue;
                 }
             }
+            if (length > 0) shape = type.SpecialType == SpecialType.System_Byte ? new(Kind.Text, 4, length, 1, blittable: false) : new(shape.Kind, shape.Align, shape.Size, shape.StructAlign, blittable: false);
 
-            var wgslOff = RoundUp(wgslAlign, wgslEnd);
-            var csOff = RoundUp(csAlign, csEnd);
-            if (!blittableKind || defaultExpr is not null || wgslOff != csOff)
+            var field = new Field
             {
-                directBlittable = false;
-            }
-
-            fields.Add(new FieldModel(
-                f.Name,
-                schemaName,
-                kind,
-                wgslOff / 4,
-                wgslSize / 4,
-                defaultExpr,
-                min,
-                max,
-                assetKind,
-                animatable,
-                rotation));
-
-            wgslEnd = wgslOff + wgslSize;
-            wgslMaxAlign = Math.Max(wgslMaxAlign, wgslAlign);
-            csEnd = csOff + csSize;
-            csMaxAlign = Math.Max(csMaxAlign, csAlign);
+                Member = declared.Name,
+                Type = type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
+                Kind = shape.Kind,
+                Index = fields.Count,
+                Words = shape.Size / 4,
+                Length = shape.Kind == Kind.Text ? 0 : length,
+                Step = RoundUp(shape.Align, shape.Size) / 4,
+                HasDefault = declared.DeclaringSyntaxReferences.Any(static r => r.GetSyntax() is VariableDeclaratorSyntax { Initializer: not null }),
+                Names = names,
+            };
+            var size = field.Length > 0 ? field.Length * field.Step * 4 : shape.Size;
+            var at = RoundUp(shape.Align, end);
+            var structAt = RoundUp(shape.StructAlign, structEnd);
+            direct &= shape.Blittable && !field.HasDefault && at == structAt;
+            field.Offset = at / 4;
+            Describe(field, declared, shape.Size);
+            fields.Add(field);
+            (end, align) = (at + size, Math.Max(align, shape.Align));
+            (structEnd, structAlign) = (structAt + shape.Size, Math.Max(structAlign, shape.StructAlign));
         }
+        direct &= fields.Count > 0 && RoundUp(align, end) == RoundUp(structAlign, structEnd);
 
-        if (fields.Count == 0 || RoundUp(wgslMaxAlign, wgslEnd) != RoundUp(csMaxAlign, csEnd))
-        {
-            directBlittable = false;
-        }
-
-        var enclosing = ImmutableArray.CreateBuilder<string>();
-        var parent = symbol.ContainingType;
-        var parentStack = new Stack<INamedTypeSymbol>();
-        while (parent is not null)
-        {
-            parentStack.Push(parent);
-            parent = parent.ContainingType;
-        }
-        while (parentStack.Count > 0)
-        {
-            var p = parentStack.Pop();
-            var kw = p.IsRecord
-                ? (p.IsValueType ? "partial record struct" : "partial record class")
-                : (p.IsValueType ? "partial struct" : "partial class");
-            enclosing.Add($"{kw} {p.Name}");
-        }
-
-        var ns = symbol.ContainingNamespace is { IsGlobalNamespace: false } n ? n.ToDisplayString() : string.Empty;
-        var hintRaw = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
-            .Replace("global::", string.Empty)
-            .Replace('<', '_')
-            .Replace('>', '_');
-
-        return new ComponentModel(
-            hintName: $"{hintRaw}.IcicleComponent.g.cs",
-            ns: ns,
-            enclosingHeaders: enclosing.ToImmutable(),
-            accessibility: SyntaxFacts.GetText(symbol.DeclaredAccessibility),
-            typeName: symbol.Name,
-            componentId: compId,
-            version: version,
-            derived: derived,
-            sceneInstance: sceneInstance,
-            track: track,
-            isDirectBlittable: directBlittable,
-            fields: fields.ToImmutable(),
-            diagnostics: diags.ToImmutable());
+        var hint = symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat).Replace("global::", "").Replace('<', '_').Replace('>', '_');
+        return new Output($"{hint}.Icicle{entry}.g.cs", Emit(symbol, found.Attributes[0], entry, fields, direct), problems.ToImmutable());
     }
 
-    private static bool TryClassify(
-        ITypeSymbol type,
-        out GenFieldKind kind,
-        out int wgslAlign,
-        out int wgslSize,
-        out int csAlign,
-        out int csSize,
-        out bool blittableKind)
-    {
-        switch (type.SpecialType)
-        {
-            case SpecialType.System_Single:
-                kind = GenFieldKind.Float; wgslAlign = 4; wgslSize = 4; csAlign = 4; csSize = 4; blittableKind = true; return true;
-            case SpecialType.System_Double:
-                kind = GenFieldKind.Double; wgslAlign = 8; wgslSize = 8; csAlign = 8; csSize = 8; blittableKind = true; return true;
-            case SpecialType.System_Int32:
-                kind = GenFieldKind.Int; wgslAlign = 4; wgslSize = 4; csAlign = 4; csSize = 4; blittableKind = true; return true;
-            case SpecialType.System_UInt32:
-                kind = GenFieldKind.UInt; wgslAlign = 4; wgslSize = 4; csAlign = 4; csSize = 4; blittableKind = true; return true;
-            case SpecialType.System_Boolean:
-                kind = GenFieldKind.Bool; wgslAlign = 4; wgslSize = 4; csAlign = 1; csSize = 1; blittableKind = false; return true;
-            case SpecialType.System_Byte:
-                kind = GenFieldKind.Byte; wgslAlign = 4; wgslSize = 4; csAlign = 1; csSize = 1; blittableKind = false; return true;
-        }
+    private static int? InlineArrayLength(ITypeSymbol type) =>
+        type.GetAttributes().FirstOrDefault(static a => a.AttributeClass?.ToDisplayString() == "System.Runtime.CompilerServices.InlineArrayAttribute") is { } attribute
+            ? (int?)attribute.ConstructorArguments[0].Value
+            : null;
 
-        switch (type.ToDisplayString())
-        {
-            case "Icicle.Core.Entity":
-                kind = GenFieldKind.Entity; wgslAlign = 8; wgslSize = 8; csAlign = 8; csSize = 8; blittableKind = true; return true;
-            case "Icicle.Core.AssetHandle":
-                kind = GenFieldKind.AssetHandle; wgslAlign = 4; wgslSize = 4; csAlign = 4; csSize = 4; blittableKind = true; return true;
-            case "System.Numerics.Vector2":
-                kind = GenFieldKind.Vector2; wgslAlign = 8; wgslSize = 8; csAlign = 4; csSize = 8; blittableKind = true; return true;
-            case "System.Numerics.Vector3":
-                kind = GenFieldKind.Vector3; wgslAlign = 16; wgslSize = 12; csAlign = 4; csSize = 12; blittableKind = false; return true;
-            case "System.Numerics.Vector4":
-                kind = GenFieldKind.Vector4; wgslAlign = 16; wgslSize = 16; csAlign = 4; csSize = 16; blittableKind = true; return true;
-            case "System.Numerics.Quaternion":
-                kind = GenFieldKind.Quaternion; wgslAlign = 16; wgslSize = 16; csAlign = 4; csSize = 16; blittableKind = true; return true;
-            case "System.Numerics.Matrix4x4":
-                kind = GenFieldKind.Matrix4x4; wgslAlign = 16; wgslSize = 64; csAlign = 4; csSize = 64; blittableKind = true; return true;
-            default:
-                kind = default; wgslAlign = 0; wgslSize = 0; csAlign = 0; csSize = 0; blittableKind = false; return false;
-        }
-    }
-
-    // Null when the value is not of the form DefaultForm names.
-    private static string? FormatDefault(GenFieldKind kind, TypedConstant tc)
+    private static Shape? ShapeOf(ITypeSymbol type)
     {
-        if (VectorLength(kind) is { } length)
+        if (type is INamedTypeSymbol { TypeKind: TypeKind.Enum, EnumUnderlyingType: { } underlying })
         {
-            if (tc.Kind != TypedConstantKind.Array || tc.IsNull || tc.Values.Length != length || !tc.Values.All(static v => IsNumber(v.Value))) return null;
-            return $"new float[] {{ {string.Join(", ", tc.Values.Select(static v => FormatFloat(Convert.ToSingle(v.Value, CultureInfo.InvariantCulture))))} }}";
+            var flags = type.GetAttributes().Any(static a => a.AttributeClass?.ToDisplayString() == "System.FlagsAttribute");
+            return underlying.SpecialType switch
+            {
+                SpecialType.System_Int32 or SpecialType.System_UInt32 => new(flags ? Kind.Flags : Kind.Enum, 4, 4, 4),
+                SpecialType.System_Byte or SpecialType.System_SByte or SpecialType.System_Int16 or SpecialType.System_UInt16 => new(flags ? Kind.Flags : Kind.Enum, 4, 4, 1, blittable: false),
+                _ => null,
+            };
         }
-        if (tc.Kind == TypedConstantKind.Array) return null;
-        return kind switch
+        return type.SpecialType switch
         {
-            GenFieldKind.Float when IsNumber(tc.Value) => FormatFloat(Convert.ToSingle(tc.Value, CultureInfo.InvariantCulture)),
-            GenFieldKind.Double when IsNumber(tc.Value) => FormatDouble(Convert.ToDouble(tc.Value, CultureInfo.InvariantCulture)),
-            GenFieldKind.Bool when tc.Value is bool b => b ? "true" : "false",
-            GenFieldKind.Int => Integer(tc.Value, int.MinValue, int.MaxValue),
-            GenFieldKind.Byte => Integer(tc.Value, 0, byte.MaxValue, "u"),
-            GenFieldKind.UInt or GenFieldKind.AssetHandle => Integer(tc.Value, 0, uint.MaxValue, "u"),
-            GenFieldKind.Entity when Integer(tc.Value, 0, ulong.MaxValue) is { } raw => $"new global::Icicle.Core.Entity({raw}UL)",
-            _ => null,
+            SpecialType.System_Single => new(Kind.Float, 4, 4, 4),
+            SpecialType.System_Double => new(Kind.Double, 8, 8, 8),
+            SpecialType.System_Int32 => new(Kind.Int, 4, 4, 4),
+            SpecialType.System_UInt32 => new(Kind.UInt, 4, 4, 4),
+            SpecialType.System_Boolean => new(Kind.Bool, 4, 4, 1, blittable: false),
+            SpecialType.System_Byte => new(Kind.Byte, 4, 4, 1, blittable: false),
+            _ => type.ToDisplayString() switch
+            {
+                "Icicle.Core.Entity" => new(Kind.Entity, 8, 8, 8),
+                "Icicle.Core.AssetHandle" => new(Kind.AssetHandle, 4, 4, 4),
+                "System.Numerics.Vector2" => new(Kind.Vector2, 8, 8, 4),
+                "System.Numerics.Vector3" => new(Kind.Vector3, 16, 12, 4, blittable: false),
+                "System.Numerics.Vector4" => new(Kind.Vector4, 16, 16, 4),
+                "System.Numerics.Quaternion" => new(Kind.Quaternion, 16, 16, 4),
+                "System.Numerics.Matrix4x4" => new(Kind.Matrix4x4, 16, 64, 4),
+                _ => null,
+            },
         };
     }
 
-    private static string DefaultForm(GenFieldKind kind) => kind switch
+    /// <summary>Works out the name of the field and the expression of its schema.</summary>
+    private static void Describe(Field field, IFieldSymbol declared, int size)
     {
-        _ when VectorLength(kind) is { } length => $"an array of {length} numbers",
-        GenFieldKind.Float or GenFieldKind.Double => "a number",
-        GenFieldKind.Bool => "true or false",
-        GenFieldKind.Int => "a whole number in the range of int",
-        GenFieldKind.Byte => "a whole number from 0 to 255",
-        _ => "a whole number of 0 or more, in the range of the field",
+        field.Name = CamelCase(declared.Name);
+        var given = declared.GetAttributes().Where(static a => a.AttributeClass?.ToDisplayString() == FieldAttribute)
+            .SelectMany(static a => a.NamedArguments).ToDictionary(static p => p.Key, static p => p.Value);
+        T? Of<T>(string key) where T : class => given.TryGetValue(key, out var value) && value.Kind != TypedConstantKind.Array ? value.Value as T : null;
+        bool Is(string key) => given.TryGetValue(key, out var value) && value.Value is true;
+        string? Number(string key) => given.TryGetValue(key, out var value) && value.Value is double number && !double.IsNaN(number) ? Literal(number) : null;
+
+        if (Of<string>("Name") is { Length: > 0 } name) field.Name = name;
+        field.AsNumber = field.Kind == Kind.Bool && Is("AsNumber");
+        var kind = Of<string>("AssetKind");
+        var schema = Core + "FieldSchema." + field.Kind switch
+        {
+            Kind.Float => "F32",
+            Kind.Double => "F64",
+            Kind.Int => "I32",
+            Kind.UInt or Kind.Byte or Kind.Flags => "U32",
+            Kind.Bool => field.AsNumber ? "U32" : "Bool",
+            Kind.Enum => $"EnumOf(__icicleNames_{field.Index})",
+            Kind.Entity => "EntityRef",
+            Kind.AssetHandle => $"AssetRef({Literal(kind is { Length: > 0 } ? kind : "icicle.asset")})",
+            Kind.Vector2 => "Vec2f",
+            Kind.Vector3 => "Vec3f",
+            Kind.Vector4 or Kind.Quaternion => "Vec4f",
+            Kind.Matrix4x4 => "Mat4x4f",
+            _ => kind is { Length: > 0 } ? $"LazyAssetRef({Literal(kind)}, {size})" : $"FixedString({size})",
+        };
+        if (field.Length > 0) schema = $"{Core}FieldSchema.Array({schema}, {field.Length})";
+        var (min, max) = (Number("Min"), Number("Max"));
+        if (field.AsNumber) (min, max) = ("0d", "1d");
+        if (field.Kind == Kind.Byte) (min, max) = (min ?? "0d", max ?? "255d");
+        if (min is not null || max is not null) schema += $".Bounds({min ?? "null"}, {max ?? "null"})";
+        if (given.TryGetValue("Slider", out var slider) && slider.Kind == TypedConstantKind.Array && !slider.IsNull)
+            schema += $".Slider({string.Join(", ", slider.Values.Select(static v => Literal((double)v.Value!)))})";
+        if (Is("Color")) schema += Is("Premultiplied") ? ".Color(premultiplied: true)" : ".Color()";
+        if (Of<string>("Unit") is { } unit) schema += $".Unit({Literal(unit)})";
+        if (Of<string>("Label") is { } label) schema += $".Label({Literal(label)})";
+        schema += Description(declared.DeclaringSyntaxReferences.Select(static r => r.GetSyntax().FirstAncestorOrSelf<MemberDeclarationSyntax>()));
+        if (field.HasDefault)
+        {
+            var value = "__icicleDefaults." + field.Member;
+            schema += field.Length == 0
+                ? $".Default({Boxed(field, value)})"
+                : $".Default(new object[] {{ {string.Join(", ", Enumerable.Range(0, field.Length).Select(i => Boxed(field, $"{value}[{i}]")))} }})";
+        }
+        if (Is("Rotation")) schema += ".Animatable(asRotation: true)";
+        else if (Is("Discrete")) schema += ".Animatable(discrete: true)";
+        else if (Is("Animatable")) schema += ".Animatable()";
+        field.Schema = schema;
+    }
+
+    /// <summary>The call that gives a schema the text of the <c>summary</c> above a declaration.</summary>
+    private static string Description(IEnumerable<SyntaxNode?> declarations)
+    {
+        // Without an XML file as output the compiler takes "///" for plain comments, so the lines are read here.
+        foreach (var declaration in declarations)
+        {
+            var lines = declaration!.GetLeadingTrivia().ToFullString().Split('\n').Select(static line => line.Trim()).Where(static line => line.StartsWith("///", StringComparison.Ordinal));
+            XElement? summary;
+            try
+            {
+                summary = XElement.Parse($"<doc>{string.Join("\n", lines.Select(static line => line.Substring(3)))}</doc>").Element("summary");
+            }
+            catch (System.Xml.XmlException)
+            {
+                continue; // The compiler reports it, once it writes the XML file.
+            }
+            if (summary is null) continue;
+            foreach (var reference in summary.Descendants().Where(static e => e.IsEmpty).ToArray())
+                if ((reference.Attribute("cref") ?? reference.Attribute("name") ?? reference.Attribute("langword"))?.Value is { } target)
+                    reference.Value = target.Split('(')[0].Split('.').Last().Replace('{', '<').Replace('}', '>');
+            var text = string.Join(" ", summary.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            if (text.Length > 0) return $".Describe({Core}ComponentSchema.KeepsDescriptions ? {Literal(text)} : null)";
+        }
+        return "";
+    }
+
+    /// <summary>The value as the schema takes it.</summary>
+    private static string Boxed(Field field, string value) => field.Kind switch
+    {
+        Kind.Bool when field.AsNumber => $"({value} ? 1u : 0u)",
+        Kind.Byte or Kind.Flags => $"unchecked((uint){value})",
+        Kind.Enum => $"__icicleNames_{field.Index}[(int){value}]",
+        Kind.AssetHandle => value + ".Value",
+        Kind.Text => value + ".ToString()",
+        Kind.Vector2 or Kind.Vector3 or Kind.Vector4 or Kind.Quaternion or Kind.Matrix4x4 => $"new float[] {{ {string.Join(", ", Parts(field.Kind).Select(p => $"{value}.{p}"))} }}",
+        _ => value,
     };
 
-    private static int? VectorLength(GenFieldKind kind) => kind switch
+    private static string[] Parts(Kind kind) => kind switch
     {
-        GenFieldKind.Vector2 => 2,
-        GenFieldKind.Vector3 => 3,
-        GenFieldKind.Vector4 or GenFieldKind.Quaternion => 4,
-        GenFieldKind.Matrix4x4 => 16,
-        _ => null,
+        Kind.Vector2 => ["X", "Y"],
+        Kind.Vector3 => ["X", "Y", "Z"],
+        Kind.Matrix4x4 => ["M11", "M12", "M13", "M14", "M21", "M22", "M23", "M24", "M31", "M32", "M33", "M34", "M41", "M42", "M43", "M44"],
+        _ => ["X", "Y", "Z", "W"],
     };
 
-    private static bool IsNumber(object? value) => value is float or double or byte or sbyte or short or ushort or int or uint or long or ulong;
-
-    private static string? Integer(object? value, decimal min, decimal max, string suffix = "")
+    private static string Emit(INamedTypeSymbol symbol, AttributeData attribute, Entry entry, List<Field> fields, bool direct)
     {
-        if (!IsNumber(value) || value is float or double) return null;
-        var number = Convert.ToDecimal(value, CultureInfo.InvariantCulture);
-        return number < min || number > max ? null : number.ToString(CultureInfo.InvariantCulture) + suffix;
+        var description = Description(symbol.DeclaringSyntaxReferences.Select(static r => r.GetSyntax()));
+        var type = symbol.Name;
+        var id = attribute.ConstructorArguments.Length > 0 && attribute.ConstructorArguments[0].Value is string { Length: > 0 } given ? given : symbol.ToDisplayString();
+        var options = new StringBuilder();
+        foreach (var option in attribute.NamedArguments)
+        {
+            var name = char.ToLowerInvariant(option.Key[0]) + option.Key.Substring(1);
+            if (option.Value.Kind == TypedConstantKind.Array)
+                options.Append($", {name}: [{string.Join(", ", option.Value.Values.Select(static v => ((ITypeSymbol)v.Value!).ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) + ".Definition"))}]");
+            else
+                options.Append($", {name}: {option.Value.ToCSharpString()}");
+        }
+        if (entry == Entry.Component) options.Append(direct ? ", isDirectBlittable: true" : ", isDirectBlittable: false");
+
+        var text = new StringBuilder("// <auto-generated/>\n#nullable enable\n#pragma warning disable CS1591\n\n");
+        if (symbol.ContainingNamespace is { IsGlobalNamespace: false } space) text.Append($"namespace {space.ToDisplayString()};\n\n");
+        var outer = new Stack<INamedTypeSymbol>();
+        for (var parent = symbol.ContainingType; parent is not null; parent = parent.ContainingType) outer.Push(parent);
+        foreach (var parent in outer) text.Append($"partial {(parent.IsRecord ? "record " : "")}{(parent.IsValueType ? "struct" : "class")} {parent.Name}\n{{\n");
+
+        text.Append($"partial {(symbol.IsRecord ? "record " : "")}struct {type} : {Core}I{entry}<{type}>\n{{\n");
+        var defaults = fields.Any(static f => f.HasDefault);
+        // A zeroed Entity is the first one of a World, so a field nobody set has to say None.
+        var none = string.Concat(fields.Where(static f => f.Kind == Kind.Entity && !f.HasDefault).Select(static f => f.Length == 0
+            ? $" {f.Member} = {Core}Entity.None;"
+            : string.Concat(Enumerable.Range(0, f.Length).Select(i => $" {f.Member}[{i}] = {Core}Entity.None;"))));
+        if ((defaults || none.Length > 0) && !symbol.InstanceConstructors.Any(static c => c.Parameters.Length == 0 && !c.IsImplicitlyDeclared))
+            text.Append($"    /// <summary>With the initial value of every field that has one, and no Entity in the others.</summary>\n    public {type}() {{{none} }}\n\n");
+        // In a class of its own, so that it is there when an initializer in the struct, such as that of a System, asks for the Definition.
+        text.Append("    private static class __Icicle\n    {\n");
+        if (defaults) text.Append($"    private static readonly {type} __icicleDefaults = new {type}();\n");
+        foreach (var field in fields.Where(static f => f.Kind == Kind.Enum))
+            text.Append($"    private static readonly string[] __icicleNames_{field.Index} = [{string.Join(", ", field.Names.Select(Literal))}];\n");
+        text.Append($"    private static readonly {Core}ComponentSchema __icicleSchema = {(fields.Count == 0 ? Core + "ComponentSchema.Empty" : $"{Core}ComponentSchema.Create(\n        {string.Join(",\n        ", fields.Select(static f => $"({Literal(f.Name)}, {f.Schema})"))})")}{description};\n");
+        foreach (var field in fields.Where(static f => f.HasDefault))
+        {
+            var mask = $"__icicleSchema.Fields[{field.Index}].Field.Mask!";
+            if (field.Length > 0 || field.Kind == Kind.Text) text.Append($"    public static readonly uint[] __icicleMask_{field.Index} = {mask};\n");
+            else for (var word = 0; word < field.Words; word++) text.Append($"    public static readonly uint __icicleMask_{field.Index}_{word} = {mask}[{word}];\n");
+        }
+
+        text.Append($"    public static readonly {Core}{entry}Definition<{type}> Definition = {Core}{entry}Definition.Define<{type}>({Literal(id)}, __icicleSchema, readRow: ReadRow, writeRow: WriteRow{options});\n    }}\n");
+        text.Append($"\n    /// <summary>What an App registers.</summary>\n    public static {Core}{entry}Definition<{type}> Definition => __Icicle.Definition;\n");
+        if (entry == Entry.Component)
+            text.Append($"\n    public static implicit operator {Core}ComponentInit(in {type} value) => Definition.Init(in value);\n");
+
+        const string inline = "    [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]\n";
+        text.Append($"\n{inline}    public static {type} ReadRow(global::System.ReadOnlySpan<uint> words, int baseWord)\n    {{\n        {type} value = default;\n");
+        foreach (var field in fields) text.Append(Read(field));
+        text.Append($"        return value;\n    }}\n\n{inline}    public static void WriteRow(global::System.Span<uint> words, int baseWord, in {type} value)\n    {{\n");
+        foreach (var field in fields) text.Append(Write(field));
+        text.Append("    }\n}\n");
+        foreach (var _ in outer) text.Append("}\n");
+        return text.ToString();
     }
 
-    private static string FormatFloat(float f)
+    private static string Slot(Field field, int word) =>
+        field.Length > 0 ? $"words[baseWord + {field.Offset + word} + i * {field.Step}]" : $"words[baseWord + {field.Offset + word}]";
+
+    /// <summary>The bits a word is masked with, so that a field left alone reads as its default.</summary>
+    private static string Mask(Field field, int word) =>
+        !field.HasDefault ? "" : field.Length > 0 ? $" ^ __Icicle.__icicleMask_{field.Index}[i * {field.Step} + {word}]" : $" ^ __Icicle.__icicleMask_{field.Index}_{word}";
+
+    private static string Read(Field field)
     {
-        if (float.IsNaN(f)) return "float.NaN";
-        if (float.IsPositiveInfinity(f)) return "float.PositiveInfinity";
-        if (float.IsNegativeInfinity(f)) return "float.NegativeInfinity";
-        return f.ToString("R", CultureInfo.InvariantCulture) + "f";
+        string Word(int word) => $"({Slot(field, word)}{Mask(field, word)})";
+        string Float(int word) => $"global::System.BitConverter.UInt32BitsToSingle({Word(word)})";
+        var text = $"global::System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>((global::System.Span<byte>)value.{field.Member})";
+        if (field.Kind == Kind.Text)
+            return $"        for (var i = 0; i < {field.Words}; i++) {text}[i] = words[baseWord + {field.Offset} + i]{(field.HasDefault ? $" ^ __Icicle.__icicleMask_{field.Index}[i]" : "")};\n";
+        var value = field.Kind switch
+        {
+            Kind.Float => Float(0),
+            Kind.Double => $"global::System.BitConverter.UInt64BitsToDouble({Word(0)} | ((ulong){Word(1)} << 32))",
+            Kind.Int => $"unchecked((int){Word(0)})",
+            Kind.UInt => Word(0),
+            Kind.Bool => $"{Word(0)} != 0u",
+            Kind.Byte or Kind.Enum or Kind.Flags => $"unchecked(({field.Type}){Word(0)})",
+            Kind.Entity => $"new {Core}Entity({Word(0)} | ((ulong){Word(1)} << 32))",
+            Kind.AssetHandle => $"new {Core}AssetHandle({Word(0)})",
+            _ => $"new global::System.Numerics.{field.Kind}({string.Join(", ", Enumerable.Range(0, field.Words).Select(Float))})",
+        };
+        return field.Length > 0
+            ? $"        for (var i = 0; i < {field.Length}; i++) value.{field.Member}[i] = {value};\n"
+            : $"        value.{field.Member} = {value};\n";
     }
 
-    private static string FormatDouble(double d)
+    private static string Write(Field field)
     {
-        if (double.IsNaN(d)) return "double.NaN";
-        if (double.IsPositiveInfinity(d)) return "double.PositiveInfinity";
-        if (double.IsNegativeInfinity(d)) return "double.NegativeInfinity";
-        return d.ToString("R", CultureInfo.InvariantCulture) + "d";
+        var value = field.Length > 0 ? $"value.{field.Member}[i]" : $"value.{field.Member}";
+        var text = $"global::System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>((global::System.ReadOnlySpan<byte>)value.{field.Member})";
+        if (field.Kind == Kind.Text)
+            return $"        for (var i = 0; i < {field.Words}; i++) words[baseWord + {field.Offset} + i] = {text}[i]{(field.HasDefault ? $" ^ __Icicle.__icicleMask_{field.Index}[i]" : "")};\n";
+        string[] bits = field.Kind switch
+        {
+            Kind.Float => [Bits(value)],
+            Kind.Double => [$"unchecked((uint){Core}FieldSchema.DoubleToCanonicalBits({value}))", $"(uint)({Core}FieldSchema.DoubleToCanonicalBits({value}) >> 32)"],
+            Kind.Bool => [$"({value} ? 1u : 0u)"],
+            Kind.UInt => [value],
+            Kind.Entity => [$"unchecked((uint){value}.Raw)", $"(uint)({value}.Raw >> 32)"],
+            Kind.AssetHandle => [value + ".Value"],
+            Kind.Int or Kind.Byte or Kind.Enum or Kind.Flags => [$"unchecked((uint){value})"],
+            _ => [.. Parts(field.Kind).Select(p => Bits($"{value}.{p}"))],
+        };
+        var body = string.Concat(bits.Select((bit, word) => $"{Slot(field, word)} = {bit}{Mask(field, word)}; "));
+        return field.Length > 0 ? $"        for (var i = 0; i < {field.Length}; i++) {{ {body}}}\n" : $"        {body.TrimEnd()}\n";
     }
 
-    private static string ToCamelCase(string name)
-    {
-        if (string.IsNullOrEmpty(name) || !char.IsUpper(name[0])) return name;
-        return char.ToLowerInvariant(name[0]) + name.Substring(1);
-    }
+    private static string Bits(string number) => $"{Core}FieldSchema.FloatToCanonicalBits({number})";
+
+    private static string Literal(string text) => SymbolDisplay.FormatLiteral(text, true);
+
+    private static string Literal(double number) =>
+        double.IsPositiveInfinity(number) ? "double.PositiveInfinity" : double.IsNegativeInfinity(number) ? "double.NegativeInfinity" : number.ToString("R", CultureInfo.InvariantCulture) + "d";
+
+    private static string CamelCase(string name) => name.Length == 0 || !char.IsUpper(name[0]) ? name : char.ToLowerInvariant(name[0]) + name.Substring(1);
 
     private static int RoundUp(int align, int n) => ((n + align - 1) / align) * align;
-
-    private static void Emit(SourceProductionContext spc, ComponentModel model)
-    {
-        if (model.Diagnostics.Length > 0)
-        {
-            foreach (var d in model.Diagnostics)
-            {
-                var desc = d.Id switch
-                {
-                    "ICICLE001" => MustBePartial,
-                    "ICICLE006" => NotAField,
-                    "ICICLE007" => WrongDefault,
-                    _ => UnsupportedFieldType,
-                };
-                spc.ReportDiagnostic(Diagnostic.Create(desc, Location.None, d.Arg0, d.Arg1, d.Arg2));
-            }
-            return;
-        }
-
-        var sb = new StringBuilder(1024);
-        sb.AppendLine("// <auto-generated/>");
-        sb.AppendLine("#nullable enable");
-        sb.AppendLine();
-
-        var indent = 0;
-        void Indent()
-        {
-            for (var i = 0; i < indent; i++) sb.Append("    ");
-        }
-
-        if (model.Namespace.Length > 0)
-        {
-            sb.Append("namespace ").Append(model.Namespace).AppendLine(";");
-            sb.AppendLine();
-        }
-
-        foreach (var header in model.EnclosingHeaders)
-        {
-            Indent();
-            sb.Append(header).AppendLine();
-            Indent();
-            sb.AppendLine("{");
-            indent++;
-        }
-
-        Indent();
-        if (model.Accessibility.Length > 0) sb.Append(model.Accessibility).Append(' ');
-        sb.Append("partial struct ").AppendLine(model.TypeName);
-        Indent();
-        sb.AppendLine("{");
-        indent++;
-
-        // Schema creation.
-        Indent();
-        if (model.Fields.Length == 0)
-        {
-            sb.AppendLine("private static readonly global::Icicle.Core.ComponentSchema __icicleSchema = global::Icicle.Core.ComponentSchema.Empty;");
-        }
-        else
-        {
-            sb.AppendLine("private static readonly global::Icicle.Core.ComponentSchema __icicleSchema = global::Icicle.Core.ComponentSchema.Create(");
-            indent++;
-            for (var i = 0; i < model.Fields.Length; i++)
-            {
-                var f = model.Fields[i];
-                Indent();
-                sb.Append('(').Append(SymbolDisplay.FormatLiteral(f.SchemaName, true)).Append(", ");
-                sb.Append(BaseSchemaExpr(f));
-                if (f.Kind == GenFieldKind.Byte && double.IsNaN(f.Min) && double.IsNaN(f.Max))
-                {
-                    sb.Append(".Bounds(0d, 255d)");
-                }
-                else if (!double.IsNaN(f.Min) || !double.IsNaN(f.Max))
-                {
-                    var minArg = !double.IsNaN(f.Min) ? FormatDouble(f.Min) : (f.Kind == GenFieldKind.Byte ? "0d" : "null");
-                    var maxArg = !double.IsNaN(f.Max) ? FormatDouble(f.Max) : (f.Kind == GenFieldKind.Byte ? "255d" : "null");
-                    sb.Append(".Bounds(").Append(minArg).Append(", ").Append(maxArg).Append(')');
-                }
-                if (f.DefaultExpr is not null)
-                {
-                    sb.Append(".Default(").Append(f.DefaultExpr).Append(')');
-                }
-                if (f.Rotation)
-                {
-                    sb.Append(".Animatable(asRotation: true)");
-                }
-                else if (f.Animatable)
-                {
-                    sb.Append(".Animatable()");
-                }
-                sb.Append(')');
-                sb.AppendLine(i + 1 < model.Fields.Length ? "," : ");");
-            }
-            indent--;
-        }
-
-        // Static cached per-word XOR masks for fields with defaults.
-        for (var i = 0; i < model.Fields.Length; i++)
-        {
-            var f = model.Fields[i];
-            if (!f.HasDefault) continue;
-            for (var w = 0; w < f.WordCount; w++)
-            {
-                Indent();
-                sb.Append("private static readonly uint __icicleMask_").Append(i).Append('_').Append(w)
-                    .Append(" = __icicleSchema.Fields[").Append(i).Append("].Field.Mask is { } __m_").Append(i).Append('_').Append(w)
-                    .Append(" ? __m_").Append(i).Append('_').Append(w).Append('[').Append(w).AppendLine("] : 0u;");
-            }
-        }
-
-        // Definition field.
-        sb.AppendLine();
-        Indent();
-        sb.Append("public static readonly global::Icicle.Core.ComponentDefinition<").Append(model.TypeName).Append("> Definition = ")
-            .Append("global::Icicle.Core.ComponentDefinition.Define<").Append(model.TypeName).AppendLine(">(");
-        indent++;
-        Indent();
-        sb.Append(SymbolDisplay.FormatLiteral(model.ComponentId, true)).AppendLine(",");
-        Indent();
-        sb.AppendLine("__icicleSchema,");
-        Indent();
-        sb.AppendLine("readRow: ReadRow,");
-        Indent();
-        sb.AppendLine("writeRow: WriteRow,");
-        Indent();
-        sb.Append("isDirectBlittable: ").Append(model.IsDirectBlittable ? "true" : "false").AppendLine(",");
-        Indent();
-        sb.Append("version: ").Append(model.Version.ToString(CultureInfo.InvariantCulture)).AppendLine(",");
-        Indent();
-        sb.Append("derived: ").Append(model.Derived ? "true" : "false").AppendLine(",");
-        Indent();
-        sb.Append("sceneInstance: ").Append(model.SceneInstance ? "true" : "false").AppendLine(",");
-        Indent();
-        sb.Append("track: ").Append(model.Track ? "true" : "false").AppendLine(");");
-        indent--;
-
-        // ReadRow.
-        sb.AppendLine();
-        Indent();
-        sb.AppendLine("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        Indent();
-        sb.Append("public static ").Append(model.TypeName).AppendLine(" ReadRow(global::System.ReadOnlySpan<uint> words, int baseWord)");
-        Indent();
-        sb.AppendLine("{");
-        indent++;
-        Indent();
-        sb.Append(model.TypeName).AppendLine(" value = default;");
-        for (var i = 0; i < model.Fields.Length; i++)
-        {
-            EmitReadField(sb, indent, i, model.Fields[i]);
-        }
-        Indent();
-        sb.AppendLine("return value;");
-        indent--;
-        Indent();
-        sb.AppendLine("}");
-
-        // WriteRow.
-        sb.AppendLine();
-        Indent();
-        sb.AppendLine("[global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
-        Indent();
-        sb.Append("public static void WriteRow(global::System.Span<uint> words, int baseWord, in ").Append(model.TypeName).AppendLine(" value)");
-        Indent();
-        sb.AppendLine("{");
-        indent++;
-        for (var i = 0; i < model.Fields.Length; i++)
-        {
-            EmitWriteField(sb, indent, i, model.Fields[i]);
-        }
-        indent--;
-        Indent();
-        sb.AppendLine("}");
-
-        indent--;
-        Indent();
-        sb.AppendLine("}");
-
-        for (var e = 0; e < model.EnclosingHeaders.Length; e++)
-        {
-            indent--;
-            Indent();
-            sb.AppendLine("}");
-        }
-
-        spc.AddSource(model.HintName, sb.ToString());
-    }
-
-    private static string BaseSchemaExpr(FieldModel f) => f.Kind switch
-    {
-        GenFieldKind.Float => "global::Icicle.Core.FieldSchema.F32",
-        GenFieldKind.Double => "global::Icicle.Core.FieldSchema.F64",
-        GenFieldKind.Int => "global::Icicle.Core.FieldSchema.I32",
-        GenFieldKind.UInt or GenFieldKind.Byte => "global::Icicle.Core.FieldSchema.U32",
-        GenFieldKind.Bool => "global::Icicle.Core.FieldSchema.Bool",
-        GenFieldKind.Entity => "global::Icicle.Core.FieldSchema.EntityRef",
-        GenFieldKind.AssetHandle => $"global::Icicle.Core.FieldSchema.AssetRef({SymbolDisplay.FormatLiteral(f.AssetKind, true)})",
-        GenFieldKind.Vector2 => "global::Icicle.Core.FieldSchema.Vec2f",
-        GenFieldKind.Vector3 => "global::Icicle.Core.FieldSchema.Vec3f",
-        GenFieldKind.Vector4 or GenFieldKind.Quaternion => "global::Icicle.Core.FieldSchema.Vec4f",
-        GenFieldKind.Matrix4x4 => "global::Icicle.Core.FieldSchema.Mat4x4f",
-        _ => "global::Icicle.Core.FieldSchema.U32",
-    };
-
-    private static string ReadWord(int fieldIdx, FieldModel f, int w)
-    {
-        var idx = f.WordOffset + w;
-        var raw = idx == 0 ? "words[baseWord]" : $"words[baseWord + {idx.ToString(CultureInfo.InvariantCulture)}]";
-        return f.HasDefault ? $"({raw} ^ __icicleMask_{fieldIdx}_{w})" : raw;
-    }
-
-    private static string ReadFloat(int fieldIdx, FieldModel f, int w) =>
-        $"global::System.BitConverter.UInt32BitsToSingle({ReadWord(fieldIdx, f, w)})";
-
-    private static string MaskSuffix(int fieldIdx, FieldModel f, int w) =>
-        f.HasDefault ? $" ^ __icicleMask_{fieldIdx}_{w}" : string.Empty;
-
-    private static string WordSlot(FieldModel f, int w)
-    {
-        var idx = f.WordOffset + w;
-        return idx == 0 ? "words[baseWord]" : $"words[baseWord + {idx.ToString(CultureInfo.InvariantCulture)}]";
-    }
-
-    private static void EmitIndent(StringBuilder sb, int indent)
-    {
-        for (var i = 0; i < indent; i++) sb.Append("    ");
-    }
-
-    private static void EmitReadField(StringBuilder sb, int indent, int i, FieldModel f)
-    {
-        EmitIndent(sb, indent);
-        sb.Append("value.").Append(f.MemberName).Append(" = ");
-        switch (f.Kind)
-        {
-            case GenFieldKind.Float:
-                sb.Append(ReadFloat(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Double:
-                sb.Append("global::System.BitConverter.UInt64BitsToDouble(")
-                    .Append(ReadWord(i, f, 0)).Append(" | ((ulong)").Append(ReadWord(i, f, 1)).AppendLine(" << 32));");
-                break;
-            case GenFieldKind.Int:
-                sb.Append("unchecked((int)").Append(ReadWord(i, f, 0)).AppendLine(");");
-                break;
-            case GenFieldKind.UInt:
-                sb.Append(ReadWord(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Bool:
-                sb.Append(ReadWord(i, f, 0)).AppendLine(" != 0u;");
-                break;
-            case GenFieldKind.Byte:
-                sb.Append("unchecked((byte)").Append(ReadWord(i, f, 0)).AppendLine(");");
-                break;
-            case GenFieldKind.Entity:
-                sb.Append("new global::Icicle.Core.Entity(")
-                    .Append(ReadWord(i, f, 0)).Append(" | ((ulong)").Append(ReadWord(i, f, 1)).AppendLine(" << 32));");
-                break;
-            case GenFieldKind.AssetHandle:
-                sb.Append("new global::Icicle.Core.AssetHandle(").Append(ReadWord(i, f, 0)).AppendLine(");");
-                break;
-            case GenFieldKind.Vector2:
-                sb.Append("new global::System.Numerics.Vector2(")
-                    .Append(ReadFloat(i, f, 0)).Append(", ").Append(ReadFloat(i, f, 1)).AppendLine(");");
-                break;
-            case GenFieldKind.Vector3:
-                sb.Append("new global::System.Numerics.Vector3(")
-                    .Append(ReadFloat(i, f, 0)).Append(", ").Append(ReadFloat(i, f, 1)).Append(", ").Append(ReadFloat(i, f, 2)).AppendLine(");");
-                break;
-            case GenFieldKind.Vector4:
-                sb.Append("new global::System.Numerics.Vector4(")
-                    .Append(ReadFloat(i, f, 0)).Append(", ").Append(ReadFloat(i, f, 1)).Append(", ")
-                    .Append(ReadFloat(i, f, 2)).Append(", ").Append(ReadFloat(i, f, 3)).AppendLine(");");
-                break;
-            case GenFieldKind.Quaternion:
-                sb.Append("new global::System.Numerics.Quaternion(")
-                    .Append(ReadFloat(i, f, 0)).Append(", ").Append(ReadFloat(i, f, 1)).Append(", ")
-                    .Append(ReadFloat(i, f, 2)).Append(", ").Append(ReadFloat(i, f, 3)).AppendLine(");");
-                break;
-            case GenFieldKind.Matrix4x4:
-                sb.Append("new global::System.Numerics.Matrix4x4(");
-                for (var w = 0; w < 16; w++)
-                {
-                    if (w > 0) sb.Append(", ");
-                    sb.Append(ReadFloat(i, f, w));
-                }
-                sb.AppendLine(");");
-                break;
-        }
-    }
-
-    private static readonly string[] MatrixMembers =
-    {
-        "M11", "M12", "M13", "M14",
-        "M21", "M22", "M23", "M24",
-        "M31", "M32", "M33", "M34",
-        "M41", "M42", "M43", "M44",
-    };
-
-    private static void EmitWriteFloat(StringBuilder sb, int indent, int i, FieldModel f, int w, string expr)
-    {
-        EmitIndent(sb, indent);
-        sb.Append(WordSlot(f, w)).Append(" = global::Icicle.Core.FieldSchema.FloatToCanonicalBits(")
-            .Append(expr).Append(')').Append(MaskSuffix(i, f, w)).AppendLine(";");
-    }
-
-    private static void EmitWriteField(StringBuilder sb, int indent, int i, FieldModel f)
-    {
-        var m = $"value.{f.MemberName}";
-        switch (f.Kind)
-        {
-            case GenFieldKind.Float:
-                EmitWriteFloat(sb, indent, i, f, 0, m);
-                break;
-            case GenFieldKind.Double:
-                EmitIndent(sb, indent);
-                sb.Append("var __d").Append(i).Append(" = global::Icicle.Core.FieldSchema.DoubleToCanonicalBits(").Append(m).AppendLine(");");
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = (uint)(__d").Append(i).Append(" & 0xFFFF_FFFFUL)").Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 1)).Append(" = (uint)(__d").Append(i).Append(" >> 32)").Append(MaskSuffix(i, f, 1)).AppendLine(";");
-                break;
-            case GenFieldKind.Int:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = unchecked((uint)").Append(m).Append(')').Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.UInt:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = ").Append(m).Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Bool:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = (").Append(m).Append(" ? 1u : 0u)").Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Byte:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = (uint)").Append(m).Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Entity:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = (uint)(").Append(m).Append(".Raw & 0xFFFF_FFFFUL)").Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 1)).Append(" = (uint)(").Append(m).Append(".Raw >> 32)").Append(MaskSuffix(i, f, 1)).AppendLine(";");
-                break;
-            case GenFieldKind.AssetHandle:
-                EmitIndent(sb, indent);
-                sb.Append(WordSlot(f, 0)).Append(" = ").Append(m).Append(".Value").Append(MaskSuffix(i, f, 0)).AppendLine(";");
-                break;
-            case GenFieldKind.Vector2:
-                EmitWriteFloat(sb, indent, i, f, 0, $"{m}.X");
-                EmitWriteFloat(sb, indent, i, f, 1, $"{m}.Y");
-                break;
-            case GenFieldKind.Vector3:
-                EmitWriteFloat(sb, indent, i, f, 0, $"{m}.X");
-                EmitWriteFloat(sb, indent, i, f, 1, $"{m}.Y");
-                EmitWriteFloat(sb, indent, i, f, 2, $"{m}.Z");
-                break;
-            case GenFieldKind.Vector4:
-            case GenFieldKind.Quaternion:
-                EmitWriteFloat(sb, indent, i, f, 0, $"{m}.X");
-                EmitWriteFloat(sb, indent, i, f, 1, $"{m}.Y");
-                EmitWriteFloat(sb, indent, i, f, 2, $"{m}.Z");
-                EmitWriteFloat(sb, indent, i, f, 3, $"{m}.W");
-                break;
-            case GenFieldKind.Matrix4x4:
-                for (var w = 0; w < 16; w++)
-                {
-                    EmitWriteFloat(sb, indent, i, f, w, $"{m}.{MatrixMembers[w]}");
-                }
-                break;
-        }
-    }
 }

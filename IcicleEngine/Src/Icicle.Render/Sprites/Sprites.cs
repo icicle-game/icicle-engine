@@ -10,25 +10,36 @@ using Icicle.Render.Sprites;
 
 namespace Icicle.Render;
 
-/// <summary>Strongly-typed unmanaged <c>icicle.Sprite</c> component row value.</summary>
-public struct SpriteRow
+/// <summary>Whether a <see cref="Sprite"/> shows a texture Asset or an image the Game made.</summary>
+public enum SpriteSource
 {
-    public uint Source;
-    public uint Texture;
-    public uint Image;
-    public Vector4 Rect;
-    public Vector4 Color;
-    public Vector2 Size;
-    public Vector2 Anchor;
-    public uint Flags;
-    public uint Material;
+    Texture,
+    Image,
+}
 
-    public static SpriteRow Default => new()
-    {
-        Rect = new Vector4(0f, 0f, 1f, 1f),
-        Color = Vector4.One,
-        Anchor = new Vector2(0.5f, 0.5f),
-    };
+/// <summary>Strongly-typed unmanaged <c>icicle.Sprite</c> component.</summary>
+[IcicleComponent("icicle.Sprite", Track = true, Requires = [typeof(Transform), typeof(Sorting), typeof(InheritedVisibility)])]
+public partial struct Sprite
+{
+    public SpriteSource Source;
+
+    [IcicleField(AssetKind = "icicle.texture")]
+    public AssetHandle Texture;
+
+    public uint Image;
+
+    [IcicleField(Discrete = true)]
+    public Vector4 Rect = new(0f, 0f, 1f, 1f);
+
+    [IcicleField(Color = true)]
+    public Vector4 Color = new(1f, 1f, 1f, 1f);
+
+    public Vector2 Size;
+    public Vector2 Anchor = new(0.5f, 0.5f);
+    public uint Flags;
+
+    [IcicleField(AssetKind = "icicle.material")]
+    public AssetHandle Material;
 }
 
 /// <summary>A named Sorting Layer and its Sort Axis: the direction along which positions draw later.</summary>
@@ -60,8 +71,10 @@ public sealed record SpriteData
 /// <c>size</c> (vec2f, words 20..21), <c>anchor</c> (vec2f, words 22..23), <c>texture</c> (u32, word 24),
 /// <c>material</c> (u32, word 25), <c>flags</c> (u32, word 26), <c>_pad</c> (u32, word 27).
 /// </summary>
-public sealed class SpritePool : IDisposable
+public sealed class SpritePool : IDisposable, IResource<SpritePool>
 {
+    static ResourceDefinition<SpritePool> IResource<SpritePool>.Definition => Resource;
+
     public const int RecordBytes = 112;
     public const int RecordWords = RecordBytes / 4; // 28
 
@@ -74,7 +87,7 @@ public sealed class SpritePool : IDisposable
     public const int WordMaterial = 25;
     public const int WordFlags = 26;
 
-    public static ResourceDefinition Resource { get; } =
+    public static ResourceDefinition<SpritePool> Resource { get; } =
         ResourceDefinition.DefineObject<SpritePool>("icicle.SpritePool", state: false);
 
     public SortedSprites Sorted { get; } = new();
@@ -392,71 +405,40 @@ public sealed class SpritePool : IDisposable
     }
 }
 
+[IcicleComponent("icicle.SortKey", Derived = true)]
+public partial struct SortKey
+{
+    public uint Hi;
+    public uint Lo;
+}
+
+[IcicleComponent("icicle.Sorting", Requires = [typeof(SortKey)])]
+public partial struct Sorting
+{
+    public uint Layer;
+    public int Order;
+}
+
 /// <summary>2D Sprite components (<c>icicle.SortKey</c>, <c>icicle.Sorting</c>, <c>icicle.Sprite</c>) and <c>icicle.SortingLayers</c>.</summary>
 public static class SpriteComponents
 {
     private static readonly float[] DefaultAxis = [0f, 0f, 1f];
 
-    public static ComponentDefinition SortKey { get; } = ComponentDefinition.Define(
-        "icicle.SortKey",
-        ComponentSchema.Create(("hi", FieldSchema.U32), ("lo", FieldSchema.U32)),
-        derived: true);
+    public static ComponentDefinition<SortKey> SortKey => global::Icicle.Render.SortKey.Definition;
 
-    public static ComponentDefinition Sorting { get; } = ComponentDefinition.Define(
-        "icicle.Sorting",
-        ComponentSchema.Create(("layer", FieldSchema.U32), ("order", FieldSchema.I32)),
-        requires: [SortKey]);
+    public static ComponentDefinition<Sorting> Sorting => global::Icicle.Render.Sorting.Definition;
 
-    private static readonly ComponentSchema SpriteSchema = ComponentSchema.Create(
-        ("source", FieldSchema.EnumOf("texture", "image")),
-        ("texture", FieldSchema.AssetRef("icicle.texture")),
-        ("image", FieldSchema.U32),
-        ("rect", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f }).Animatable(discrete: true)),
-        ("color", FieldSchema.Vec4f.Default(new[] { 1f, 1f, 1f, 1f }).Color()),
-        ("size", FieldSchema.Vec2f),
-        ("anchor", FieldSchema.Vec2f.Default(new[] { 0.5f, 0.5f })),
-        ("flags", FieldSchema.U32),
-        ("material", FieldSchema.AssetRef("icicle.material")));
+    internal static readonly ColumnField<uint> SpriteSource = global::Icicle.Render.Sprite.Definition.Schema.Column<uint>("source");
+    internal static readonly ColumnField<uint> SpriteTexture = global::Icicle.Render.Sprite.Definition.Schema.Column<uint>("texture");
+    internal static readonly ColumnField<uint> SpriteImage = global::Icicle.Render.Sprite.Definition.Schema.Column<uint>("image");
+    internal static readonly ColumnField<Vector4> SpriteRect = global::Icicle.Render.Sprite.Definition.Schema.Column<Vector4>("rect");
+    internal static readonly ColumnField<Vector4> SpriteColor = global::Icicle.Render.Sprite.Definition.Schema.Column<Vector4>("color");
+    internal static readonly ColumnField<Vector2> SpriteSize = global::Icicle.Render.Sprite.Definition.Schema.Column<Vector2>("size");
+    internal static readonly ColumnField<Vector2> SpriteAnchor = global::Icicle.Render.Sprite.Definition.Schema.Column<Vector2>("anchor");
+    internal static readonly ColumnField<uint> SpriteFlags = global::Icicle.Render.Sprite.Definition.Schema.Column<uint>("flags");
+    internal static readonly ColumnField<uint> SpriteMaterial = global::Icicle.Render.Sprite.Definition.Schema.Column<uint>("material");
 
-    internal static readonly ColumnField<uint> SpriteSource = SpriteSchema.Column<uint>("source");
-    internal static readonly ColumnField<uint> SpriteTexture = SpriteSchema.Column<uint>("texture");
-    internal static readonly ColumnField<uint> SpriteImage = SpriteSchema.Column<uint>("image");
-    internal static readonly ColumnField<Vector4> SpriteRect = SpriteSchema.Column<Vector4>("rect");
-    internal static readonly ColumnField<Vector4> SpriteColor = SpriteSchema.Column<Vector4>("color");
-    internal static readonly ColumnField<Vector2> SpriteSize = SpriteSchema.Column<Vector2>("size");
-    internal static readonly ColumnField<Vector2> SpriteAnchor = SpriteSchema.Column<Vector2>("anchor");
-    internal static readonly ColumnField<uint> SpriteFlags = SpriteSchema.Column<uint>("flags");
-    internal static readonly ColumnField<uint> SpriteMaterial = SpriteSchema.Column<uint>("material");
-
-    public static ComponentDefinition<SpriteRow> Sprite { get; } = ComponentDefinition.Define(
-        "icicle.Sprite",
-        SpriteSchema,
-        readRow: static (words, row) => new SpriteRow
-        {
-            Source = SpriteSource.Read(words, row),
-            Texture = SpriteTexture.Read(words, row),
-            Image = SpriteImage.Read(words, row),
-            Rect = SpriteRect.Read(words, row),
-            Color = SpriteColor.Read(words, row),
-            Size = SpriteSize.Read(words, row),
-            Anchor = SpriteAnchor.Read(words, row),
-            Flags = SpriteFlags.Read(words, row),
-            Material = SpriteMaterial.Read(words, row),
-        },
-        writeRow: static (Span<uint> words, int row, in SpriteRow v) =>
-        {
-            SpriteSource.Write(words, row, v.Source);
-            SpriteTexture.Write(words, row, v.Texture);
-            SpriteImage.Write(words, row, v.Image);
-            SpriteRect.Write(words, row, v.Rect);
-            SpriteColor.Write(words, row, v.Color);
-            SpriteSize.Write(words, row, v.Size);
-            SpriteAnchor.Write(words, row, v.Anchor);
-            SpriteFlags.Write(words, row, v.Flags);
-            SpriteMaterial.Write(words, row, v.Material);
-        },
-        track: true,
-        requires: [CoreComponents.Transform, Sorting, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<Sprite> Sprite => global::Icicle.Render.Sprite.Definition;
 
     private sealed class SortingLayersSerializer : IValueSerializer
     {

@@ -1222,7 +1222,7 @@ public static class AnimationGraphRuntime
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    var ctrl = cCol.Get<AnimationControllerData>(row);
+                    var ctrl = cCol.Get<AnimationController>(row);
                     if (ctrl.Graph == 0u) continue;
                     var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
                     if (graph is { OverlayLayers.Count: > 0 })
@@ -1267,8 +1267,8 @@ public static class AnimationGraphRuntime
 
                 for (var row = from; row < to; row++)
                 {
-                    var ctrl = cCol.Get<AnimationControllerData>(row);
-                    if (ctrl.Enabled == 0u || ctrl.Graph == 0u) continue;
+                    var ctrl = cCol.Get<AnimationController>(row);
+                    if (!ctrl.Enabled || ctrl.Graph.IsNone) continue;
 
                     var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
                     if (graph is null || graph.States.Count == 0) continue;
@@ -1323,16 +1323,22 @@ public static class AnimationGraphRuntime
                         }
                     }
 
-                    var next = new AnimationControllerData(
-                        ctrl.Graph,
-                        ctrl.Enabled,
-                        stateIdx,
-                        nextStateIdx,
-                        stateTime,
-                        transTime,
-                        transDur,
-                        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
-                        ctrl.SetParams);
+                    var next = ctrl with
+                    {
+                        StateIndex = stateIdx,
+                        NextStateIndex = nextStateIdx,
+                        StateTime = stateTime,
+                        TransitionTime = transTime,
+                        TransitionDuration = transDur,
+                        Param0 = p[0],
+                        Param1 = p[1],
+                        Param2 = p[2],
+                        Param3 = p[3],
+                        Param4 = p[4],
+                        Param5 = p[5],
+                        Param6 = p[6],
+                        Param7 = p[7],
+                    };
                     cCol.Set(row, in next);
                 }
             });
@@ -1964,7 +1970,7 @@ public static class AnimationGraphRuntime
                 ["entity"] = ValueCodec.EncodeEntityId(e),
                 ["graph"] = graphRef is not null ? JsonValue.Create(graphRef) : null,
                 ["ready"] = graph is not null,
-                ["enabled"] = ctrl.Enabled != 0u,
+                ["enabled"] = ctrl.Enabled,
                 ["state"] = stateName is not null ? JsonValue.Create(stateName) : null,
                 ["stateIndex"] = ctrl.StateIndex,
                 ["stateTime"] = (double)ctrl.StateTime,

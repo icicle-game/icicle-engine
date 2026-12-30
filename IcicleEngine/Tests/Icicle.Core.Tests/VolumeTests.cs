@@ -49,7 +49,7 @@ public sealed class VolumeTests
     [Fact]
     public async Task VolumeSdfWeightAabbAndPriorityOrderingHandleRotationAndNonUniformScale()
     {
-        var box = new VolumeData("box", new Vector3(2f, 1f, 3f), 1f, 1f, 0, 2f, 1f, 0xFFu, (uint)VolumeFlags.Enabled);
+        var box = new Volume { HalfExtents = new(2f, 1f, 3f), BlendRadius = 2f, Channel = 0xFFu };
         var id = IdentityMatrix();
         Assert.Equal(-1.0, VolumeMath.EvaluateVolumeSdf(Vector3.Zero, id, box), 5);
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeSdf(new Vector3(2f, 0f, 0f), id, box), 5);
@@ -61,36 +61,36 @@ public sealed class VolumeTests
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeWeight(new Vector3(4.1f, 0f, 0f), id, box), 5);
 
         // Disabled & unbound flags.
-        var disabled = box with { Flags = 0u };
+        var disabled = box with { Flags = VolumeFlags.None };
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeWeight(Vector3.Zero, id, disabled), 5);
-        var unbound = box with { Flags = (uint)(VolumeFlags.Enabled | VolumeFlags.Unbound) };
+        var unbound = box with { Flags = VolumeFlags.Enabled | VolumeFlags.Unbound };
         Assert.Equal(1.0, VolumeMath.EvaluateVolumeWeight(new Vector3(1000f, -500f, 200f), id, unbound), 5);
 
         // 90-degree Y rotation swaps local X and Z; non-uniform scale (2, 1, 1) stretches local X.
         var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI * 0.5f);
-        var rotScale = TransformMath.GlobalMatrix(new TransformData(
+        var rotScale = TransformMath.GlobalMatrix(new Transform(
             new Vector3(10f, 0f, 0f),
-            new Vector4(q.X, q.Y, q.Z, q.W),
+            q,
             new Vector3(2f, 1f, 1f)));
-        var rotatedBox = new VolumeData("box", new Vector3(1f, 1f, 0.5f), 1f, 1f, 0, 0f, 1f, 1u, (uint)VolumeFlags.Enabled);
+        var rotatedBox = new Volume { HalfExtents = new(1f, 1f, 0.5f) };
         // Local +X maps to world -Z with scale 2 => half-extent along world Z is 2.
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeSdf(new Vector3(10f, 0f, -2f), rotScale, rotatedBox), 4);
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeSdf(new Vector3(10.5f, 0f, 0f), rotScale, rotatedBox), 4);
 
         // Non-uniform sphere (ellipsoid approximation) & capsule along Y axis.
-        var sphere = new VolumeData("sphere", Vector3.One, 1f, 1f, 0, 0f, 1f, 1u, (uint)VolumeFlags.Enabled);
-        var stretched = TransformMath.GlobalMatrix(new TransformData(Vector3.Zero, new Vector4(0, 0, 0, 1), new Vector3(2f, 1f, 1f)));
+        var sphere = new Volume { Shape = VolumeShape.Sphere };
+        var stretched = TransformMath.GlobalMatrix(new Transform(Vector3.Zero, Quaternion.Identity, new Vector3(2f, 1f, 1f)));
         Assert.True(VolumeMath.EvaluateVolumeSdf(new Vector3(1.5f, 0f, 0f), stretched, sphere) < 0.0);
         Assert.True(VolumeMath.EvaluateVolumeSdf(new Vector3(2.5f, 0f, 0f), stretched, sphere) > 0.0);
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeSdf(new Vector3(2f, 0f, 0f), stretched, sphere), 3);
 
-        var capsule = new VolumeData("capsule", Vector3.One, 0.5f, 1.5f, 0, 0f, 1f, 1u, (uint)VolumeFlags.Enabled);
+        var capsule = new Volume { Shape = VolumeShape.Capsule, Radius = 0.5f, HalfHeight = 1.5f };
         Assert.Equal(-0.5, VolumeMath.EvaluateVolumeSdf(new Vector3(0f, 1.5f, 0f), id, capsule), 5);
         Assert.Equal(0.0, VolumeMath.EvaluateVolumeSdf(new Vector3(0f, 2.0f, 0f), id, capsule), 5);
         Assert.Equal(1.0, VolumeMath.EvaluateVolumeSdf(new Vector3(1.5f, 0.5f, 0f), id, capsule), 5);
 
         // Degenerate zero scale => +Infinity SDF.
-        var zeroScale = TransformMath.GlobalMatrix(new TransformData(Vector3.Zero, new Vector4(0, 0, 0, 1), new Vector3(0f, 1f, 1f)));
+        var zeroScale = TransformMath.GlobalMatrix(new Transform(Vector3.Zero, Quaternion.Identity, new Vector3(0f, 1f, 1f)));
         Assert.True(double.IsPositiveInfinity(VolumeMath.EvaluateVolumeSdf(Vector3.Zero, zeroScale, box)));
 
         // Tight world AABB encloses the bounded shape.

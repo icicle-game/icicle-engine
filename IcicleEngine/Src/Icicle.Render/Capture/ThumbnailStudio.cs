@@ -437,13 +437,13 @@ public static class ThumbnailStudio
         return res;
     }
 
-    private static TransformData ParseTransform(JsonObject? obj)
+    private static Transform ParseTransform(JsonObject? obj)
     {
-        if (obj is null) return TransformData.Identity;
+        if (obj is null) return new Transform();
         var t = ReadFloats(obj["translation"], [0f, 0f, 0f]);
         var r = ReadFloats(obj["rotation"], [0f, 0f, 0f, 1f]);
         var s = ReadFloats(obj["scale"], [1f, 1f, 1f]);
-        return new TransformData(new Vector3(t[0], t[1], t[2]), new Vector4(r[0], r[1], r[2], r[3]), new Vector3(s[0], s[1], s[2]));
+        return new Transform(new Vector3(t[0], t[1], t[2]), new Quaternion(r[0], r[1], r[2], r[3]), new Vector3(s[0], s[1], s[2]));
     }
 
     public static ThumbnailerEntry SceneThumbnailer { get; } = new(

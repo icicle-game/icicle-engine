@@ -11,8 +11,8 @@ namespace Icicle.Core;
 /// from the <see cref="ComponentSchema"/> and keep it; reading and writing allocate nothing.
 /// </summary>
 /// <typeparam name="T">
-/// <c>float</c>, <c>int</c>, <c>uint</c>, <c>bool</c>, <see cref="Entity"/>, <see cref="Vector2"/>, <see cref="Vector3"/> or
-/// <see cref="Vector4"/>. A <c>uint</c> also holds an asset handle, or the index of an enum field's name; a vector also
+/// <c>float</c>, <c>int</c>, <c>uint</c>, <c>bool</c>, <see cref="Entity"/>, <see cref="Vector2"/>, <see cref="Vector3"/>,
+/// <see cref="Vector4"/> or <see cref="Quaternion"/>. A <c>uint</c> also holds an asset handle, or the index of an enum field's name; a vector also
 /// holds an array of that many floats.
 /// </typeparam>
 public readonly struct ColumnField<T> where T : unmanaged
@@ -28,7 +28,7 @@ public readonly struct ColumnField<T> where T : unmanaged
             typeof(T) == typeof(uint) ? field.Kind is FieldKind.U32 or FieldKind.Enum or FieldKind.Asset :
             typeof(T) == typeof(bool) ? field.Kind == FieldKind.Bool :
             typeof(T) == typeof(Entity) ? field.IsEntity :
-            (typeof(T) == typeof(Vector2) || typeof(T) == typeof(Vector3) || typeof(T) == typeof(Vector4)) &&
+            (typeof(T) == typeof(Vector2) || typeof(T) == typeof(Vector3) || typeof(T) == typeof(Vector4) || typeof(T) == typeof(Quaternion)) &&
             field is { Kind: FieldKind.Vector or FieldKind.Array, Element.Kind: FieldKind.F32 } && field.Size == Unsafe.SizeOf<T>();
         if (!holds) throw new ArgumentException($"Field \"{name}\" is {field.Size / 4} words of {field.Element?.Kind ?? field.Kind}, not a {typeof(T).Name}.", nameof(name));
         _offset = wordOffset;

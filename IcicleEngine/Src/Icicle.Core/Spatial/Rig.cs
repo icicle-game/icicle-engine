@@ -1,4 +1,41 @@
+using System.Runtime.CompilerServices;
 namespace Icicle.Core;
+
+[IcicleComponent("icicle.Skeleton")]
+public partial struct Skeleton;
+
+[IcicleComponent("icicle.Joint", Requires = [typeof(Transform)])]
+public partial struct Joint
+{
+    public Entity Skeleton;
+    public uint Index;
+}
+
+[IcicleComponent("icicle.SkinnedMesh")]
+public partial struct SkinnedMesh
+{
+    public Entity Skeleton;
+}
+
+[InlineArray(RigComponents.MaxMorphWeights)]
+public struct MorphWeightValues
+{
+    private float _first;
+}
+
+[IcicleComponent("icicle.MorphWeights")]
+public partial struct MorphWeights
+{
+    [IcicleField(Animatable = true)]
+    public MorphWeightValues Weights;
+}
+
+[IcicleComponent("icicle.AnimationTarget")]
+public partial struct AnimationTarget
+{
+    public Entity Player = Entity.None;
+    public uint Id;
+}
 
 /// <summary>
 /// What a Model brings with its geometry: Skeletons, skinning, morph weights and the ids Animation Clips find Entities by.
@@ -8,29 +45,15 @@ public static class RigComponents
 {
     public const int MaxMorphWeights = 128;
 
-    public static ComponentDefinition Skeleton { get; } = ComponentDefinition.DefineTag("icicle.Skeleton");
+    public static ComponentDefinition<Skeleton> Skeleton => global::Icicle.Core.Skeleton.Definition;
 
-    public static ComponentDefinition Joint { get; } = ComponentDefinition.Define(
-        "icicle.Joint",
-        ComponentSchema.Create(
-            ("skeleton", FieldSchema.EntityRef),
-            ("index", FieldSchema.U32)),
-        requires: [CoreComponents.Transform]);
+    public static ComponentDefinition<Joint> Joint => global::Icicle.Core.Joint.Definition;
 
-    public static ComponentDefinition SkinnedMesh { get; } = ComponentDefinition.Define(
-        "icicle.SkinnedMesh",
-        ComponentSchema.Create(("skeleton", FieldSchema.EntityRef)));
+    public static ComponentDefinition<SkinnedMesh> SkinnedMesh => global::Icicle.Core.SkinnedMesh.Definition;
 
-    public static ComponentDefinition MorphWeights { get; } = ComponentDefinition.Define(
-        "icicle.MorphWeights",
-        ComponentSchema.Create(
-            ("weights", FieldSchema.Array(FieldSchema.F32, MaxMorphWeights).Animatable())));
+    public static ComponentDefinition<MorphWeights> MorphWeights => global::Icicle.Core.MorphWeights.Definition;
 
-    public static ComponentDefinition AnimationTarget { get; } = ComponentDefinition.Define(
-        "icicle.AnimationTarget",
-        ComponentSchema.Create(
-            ("player", FieldSchema.EntityRef.Default(Entity.None)),
-            ("id", FieldSchema.U32)));
+    public static ComponentDefinition<AnimationTarget> AnimationTarget => global::Icicle.Core.AnimationTarget.Definition;
 }
 
 /// <summary>Registers <see cref="RigComponents"/>.</summary>

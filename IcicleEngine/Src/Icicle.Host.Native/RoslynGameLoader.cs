@@ -481,7 +481,8 @@ public static class RoslynGameLoader
         }
         catch (Exception ex) when (ex is not IcicleError)
         {
-            var cause = ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+            var cause = ex;
+            while (cause is TargetInvocationException or TypeInitializationException && cause.InnerException is { } inner) cause = inner;
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"Cannot load the Game \"{source.EntryScript}\": {cause.Message}",

@@ -547,7 +547,7 @@ public static partial class GltfImporter
             {
                 var lookAtRest = new JsonObject
                 {
-                    ["head"] = Vec4Json(ModelRotation(doc, headIdx)),
+                    ["head"] = RotationJson(ModelRotation(doc, headIdx)),
                 };
                 if (BuildEyeRest(doc, vrm, ids, "leftEye") is JsonObject leftEye)
                     lookAtRest["leftEye"] = leftEye;
@@ -868,8 +868,8 @@ public static partial class GltfImporter
             var tr = new JsonObject();
             if (node.Translation != Vector3.Zero)
                 tr["translation"] = ShortestVec3(node.Translation);
-            if (node.Rotation != new Vector4(0f, 0f, 0f, 1f))
-                tr["rotation"] = ShortestVec4(node.Rotation);
+            if (node.Rotation != Quaternion.Identity)
+                tr["rotation"] = ShortestRotation(node.Rotation);
             if (node.Scale != Vector3.One)
                 tr["scale"] = ShortestVec3(node.Scale);
             comps["icicle.Transform"] = tr;
@@ -1399,9 +1399,9 @@ public static partial class GltfImporter
         return (uint)MipmapGenerator.JsRound(clamped * 255.0);
     }
 
-    private static Vector4 ModelRotation(GltfDocument doc, int? nodeIdx)
+    private static Quaternion ModelRotation(GltfDocument doc, int? nodeIdx)
     {
-        var rotation = new Vector4(0f, 0f, 0f, 1f);
+        var rotation = Quaternion.Identity;
         for (int? ni = nodeIdx; ni is int i; ni = doc.Nodes[i].Parent)
             rotation = TransformMath.MultiplyRotations(doc.Nodes[i].Rotation, in rotation);
         return rotation;
@@ -1414,18 +1414,18 @@ public static partial class GltfImporter
         var eye = doc.Nodes[eyeIdx];
         return new JsonObject
         {
-            ["local"] = Vec4Json(eye.Rotation),
-            ["parent"] = Vec4Json(ModelRotation(doc, eye.Parent)),
+            ["local"] = RotationJson(eye.Rotation),
+            ["parent"] = RotationJson(ModelRotation(doc, eye.Parent)),
         };
     }
 
-    private static JsonArray Vec4Json(Vector4 v) =>
+    private static JsonArray RotationJson(Quaternion v) =>
         new((double)v.X, (double)v.Y, (double)v.Z, (double)v.W);
 
     private static JsonArray ShortestVec3(Vector3 v) =>
         new(ValueCodec.ShortestF32(v.X), ValueCodec.ShortestF32(v.Y), ValueCodec.ShortestF32(v.Z));
 
-    private static JsonArray ShortestVec4(Vector4 v) =>
+    private static JsonArray ShortestRotation(Quaternion v) =>
         new(ValueCodec.ShortestF32(v.X), ValueCodec.ShortestF32(v.Y), ValueCodec.ShortestF32(v.Z), ValueCodec.ShortestF32(v.W));
 
     private static bool TryGetInt(JsonNode? node, out int value)

@@ -117,7 +117,7 @@ public sealed class AudioRuntimeAndProtocolTests
         app.World.GetObjectResource(DevConsole.Resource)!.Run("audio.master 0.25");
         app.Step(0.01);
         Assert.Equal(0.25f, fake.Updated[^1].Update.Gain, 4);
-        Assert.Equal(1f, app.World.GetResource(AudioResources.AudioMixer)["master"]);
+        Assert.Equal(1f, app.World.Resource<AudioMixer>().Master);
 
         // A bit per bus: this one is the music.
         Assert.Equal("audio.muted = 2", app.World.GetObjectResource(DevConsole.Resource)!.Run("audio.muted 2")[0].Text);
@@ -199,14 +199,14 @@ public sealed class AudioRuntimeAndProtocolTests
             await app.Assets.SettledAsync();
             app.Step(0.25);
 
-            var mid = AudioSourceData.FromRecord(app.World.Get(emitter, AudioComponents.AudioSource)!);
-            Assert.Equal("playing", mid.State);
+            var mid = app.World.Get<AudioSource>(emitter);
+            Assert.Equal(AudioPlayState.Playing, mid.State);
             Assert.Equal(0.25f, mid.Time, 4);
 
             // Step past 0.5 s duration: stops and emits AudioFinished.
             app.Step(0.3);
-            var end = AudioSourceData.FromRecord(app.World.Get(emitter, AudioComponents.AudioSource)!);
-            Assert.Equal("stopped", end.State);
+            var end = app.World.Get<AudioSource>(emitter);
+            Assert.Equal(AudioPlayState.Stopped, end.State);
             Assert.Equal(0f, end.Time);
             Assert.Equal([emitter], finishedEntities);
 
@@ -257,7 +257,7 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal(0.5, bus["gain"]!.GetValue<double>(), 5);
         Assert.False(bus["muted"]!.GetValue<bool>());
         Assert.Equal(0.5, bus["effectiveGain"]!.GetValue<double>(), 5);
-        Assert.Equal(0.5f, AudioMixerData.FromRecord(app.World.GetResource(AudioResources.AudioMixer)).Music, 5);
+        Assert.Equal(0.5f, app.World.Resource<AudioMixer>().Music, 5);
 
         var play = (await client.CallAsync("audio.play", new JsonObject
         {
@@ -438,21 +438,21 @@ public sealed class AudioRuntimeAndProtocolTests
         var paused = (await client.CallAsync("audio.pause", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
         Assert.Equal(speaker.Raw, paused["entity"]!.GetValue<ulong>());
         Assert.Equal("paused", paused["state"]!.GetValue<string>());
-        var pausedTime = AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time;
+        var pausedTime = app.World.Get<AudioSource>(speaker).Time;
         app.Step(0.2);
-        Assert.Equal(pausedTime, AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time, 5);
+        Assert.Equal(pausedTime, app.World.Get<AudioSource>(speaker).Time, 5);
 
         // Resume restores playing state and advances time again.
         var resumedEntity = (await client.CallAsync("audio.resume", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
         Assert.Equal("running", resumedEntity["state"]!.GetValue<string>());
         Assert.Equal(speaker.Raw, resumedEntity["entity"]!.GetValue<ulong>());
         app.Step(0.2);
-        Assert.True(AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).Time > pausedTime + 0.1f);
+        Assert.True(app.World.Get<AudioSource>(speaker).Time > pausedTime + 0.1f);
 
         // Stop by SceneId string.
         var stopped = (await client.CallAsync("audio.stop", new JsonObject { ["entity"] = "speaker-1" }))!.AsObject();
         Assert.Equal(1, stopped["stopped"]!.GetValue<int>());
-        Assert.Equal("stopped", AudioSourceData.FromRecord(app.World.Get(speaker, AudioComponents.AudioSource)!).State);
+        Assert.Equal(AudioPlayState.Stopped, app.World.Get<AudioSource>(speaker).State);
     }
 
     [Fact]
@@ -485,7 +485,7 @@ public sealed class AudioRuntimeAndProtocolTests
 
         // Step 0.35s at pitch 2.0 => 0.7s mod 0.5s = 0.2s (loop wraps cleanly, no duplicate clip load).
         app.Step(0.35);
-        Assert.Equal(0.2f, AudioSourceData.FromRecord(app.World.Get(src, AudioComponents.AudioSource)!).Time, 4);
+        Assert.Equal(0.2f, app.World.Get<AudioSource>(src).Time, 4);
         Assert.Single(fake.LoadClipCalls);
 
         // Muted source flag sends gain 0 while remaining active.
@@ -811,8 +811,8 @@ public sealed class AudioRuntimeAndProtocolTests
         var failed = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", bad), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
         var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
         Assert.Contains("bad.wav", error.ToString(), StringComparison.Ordinal);
-        var failedSrc = AudioSourceData.FromRecord(app.World.Get(failed, AudioComponents.AudioSource)!);
-        Assert.Equal("stopped", failedSrc.State);
+        var failedSrc = app.World.Get<AudioSource>(failed);
+        Assert.Equal(AudioPlayState.Stopped, failedSrc.State);
         Assert.Equal(0f, failedSrc.Time);
         app.Step(0.1);
         Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
@@ -824,7 +824,7 @@ public sealed class AudioRuntimeAndProtocolTests
         error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
         Assert.Contains("a.wav", error.ToString(), StringComparison.Ordinal);
         Assert.Contains(voice, fake.Stopped);
-        Assert.Equal("stopped", AudioSourceData.FromRecord(app.World.Get(released, AudioComponents.AudioSource)!).State);
+        Assert.Equal(AudioPlayState.Stopped, app.World.Get<AudioSource>(released).State);
         app.Step(0.1);
         Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
     }
@@ -887,7 +887,7 @@ public sealed class AudioRuntimeAndProtocolTests
             ("clip", clip),
             ("flags", (uint)AudioSourceFlags.Autoplay)));
         editApp.Step(0.25);
-        Assert.Equal("stopped", AudioSourceData.FromRecord(editApp.World.Get(e, AudioComponents.AudioSource)!).State);
+        Assert.Equal(AudioPlayState.Stopped, editApp.World.Get<AudioSource>(e).State);
         Assert.Empty(editBackend.Played);
     }
 

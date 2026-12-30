@@ -7,8 +7,10 @@ public readonly record struct WindowFocus(bool Focused, bool Background = false,
     bool RegainedFocus = false, bool EnteredBackground = false);
 
 /// <summary>Per-Step shared Host Input intake with priority consumption marks.</summary>
-public sealed class InputFrameStore(IHostInput? hostInput = null)
+public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<InputFrameStore>
 {
+    static ResourceDefinition<InputFrameStore> IResource<InputFrameStore>.Definition => HostInputPlugin.InputFrame;
+
     private readonly List<HostInputEvent> _queued = [];
     private HostInputEvent[] _current = [];
     private readonly HashSet<int> _consumed = [];
@@ -80,7 +82,7 @@ public static class HostInputPlugin
     public const string ConsumeFirstSetId = "icicle.input.consume_first";
     public const string DrainSystemId = "icicle.input.drain";
 
-    public static ResourceDefinition InputFrame { get; } =
+    public static ResourceDefinition<InputFrameStore> InputFrame { get; } =
         ResourceDefinition.DefineObject<InputFrameStore>("icicle.InputFrame", state: false);
 
     public static SystemSetDefinition ConsumeSet { get; } = new(ConsumeSetId);
@@ -128,8 +130,10 @@ public sealed record GamepadSnapshot(int GamepadId, GamepadButton Buttons, float
 public sealed record TouchPoint(int TouchId, double X, double Y);
 
 /// <summary>Runtime action and 2D axis binding registry.</summary>
-public sealed class InputActionsStore
+public sealed class InputActionsStore : IResource<InputActionsStore>
 {
+    static ResourceDefinition<InputActionsStore> IResource<InputActionsStore>.Definition => InputPlugin.InputActions;
+
     private readonly Dictionary<string, List<InputBinding>> _actions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Axis2dBinding> _axes2d = new(StringComparer.Ordinal);
 
@@ -235,8 +239,10 @@ public readonly record struct InputActionTransition(string Action, bool Pressed)
 /// Held controls reflect the latest input. Edges and deltas cover this Step, or inside
 /// FixedUpdate all input since the preceding fixed update, shared by every reader.
 /// </summary>
-public sealed class InputStateStore
+public sealed class InputStateStore : IResource<InputStateStore>
 {
+    static ResourceDefinition<InputStateStore> IResource<InputStateStore>.Definition => InputPlugin.InputState;
+
     public const double DefaultDeadzone = 0.15;
     public const double MaxDeadzone = 0.95;
 
@@ -607,10 +613,10 @@ public static class InputPlugin
 {
     public const string StepSystemId = "icicle.input.step";
 
-    public static ResourceDefinition InputActions { get; } =
+    public static ResourceDefinition<InputActionsStore> InputActions { get; } =
         ResourceDefinition.DefineObject<InputActionsStore>("icicle.InputActions", state: false);
 
-    public static ResourceDefinition InputState { get; } =
+    public static ResourceDefinition<InputStateStore> InputState { get; } =
         ResourceDefinition.DefineObject<InputStateStore>("icicle.InputState", state: false);
 
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(

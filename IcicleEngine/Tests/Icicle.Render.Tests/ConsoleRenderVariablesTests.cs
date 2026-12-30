@@ -98,8 +98,8 @@ public sealed class ConsoleRenderVariablesTests
         Assert.StartsWith("gi.enabled = false", Run(app, "gi.enabled"), StringComparison.Ordinal);
         Run(app, "gi.enabled on; gi.preset high; gi.bounceIntensity 0.25");
         var used = GiResources.Read(app.World);
-        Assert.Equal((true, "high", 0.25f), (used["enabled"], used["preset"], used["bounceIntensity"]));
-        Assert.Equal(false, app.World.GetResource(GiResources.GlobalIllumination)["enabled"]);
+        Assert.Equal((true, GiPreset.High, 0.25f), (used.Enabled, used.Preset, used.BounceIntensity));
+        Assert.False(app.World.Resource<GlobalIllumination>().Enabled);
     }
 
     [Fact]

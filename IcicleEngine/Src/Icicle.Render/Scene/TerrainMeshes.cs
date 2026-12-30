@@ -58,11 +58,11 @@ public sealed class TerrainMeshes
         });
         try
         {
-            entities.Add(_world.Spawn(SceneComponents.Generated.Init(), CoreComponents.Transform.Init(TransformData.Identity),
+            entities.Add(_world.Spawn(SceneComponents.Generated.Init(), CoreComponents.Transform.Init(new Transform()),
                 MeshRendererComponents.MeshRenderer.Init(("mesh", handle), ("material", _material))));
             if (_vegetation != 0)
                 foreach (var p in patch.Vegetation)
-                    entities.Add(_world.Spawn(SceneComponents.Generated.Init(), CoreComponents.Transform.Init(TransformData.Identity with { Translation = p }),
+                    entities.Add(_world.Spawn(SceneComponents.Generated.Init(), CoreComponents.Transform.Init(new Transform { Translation = p }),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", _vegetation))));
             return lease;
         }

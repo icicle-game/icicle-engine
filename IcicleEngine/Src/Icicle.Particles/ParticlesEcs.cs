@@ -4,18 +4,44 @@ using Icicle.Render;
 
 namespace Icicle.Particles;
 
-/// <summary>Strongly-typed <c>icicle.ParticleForceField</c> component row value.</summary>
-public struct ParticleForceFieldData
+public enum ForceFieldKind
 {
-    public uint Kind;
-    public uint Shape;
-    public float Strength;
-    public float Radius;
-    public float Falloff;
-    public Vector3 Direction;
-    public Vector3 HalfExtents;
-    public float Frequency;
-    public uint Enabled;
+    Wind,
+    Attractor,
+    Repulsor,
+    Vortex,
+    Turbulence,
+}
+
+public enum ForceFieldShape
+{
+    Global,
+    Sphere,
+    Box,
+}
+
+/// <summary>Strongly-typed <c>icicle.ParticleForceField</c> component.</summary>
+[IcicleComponent("icicle.ParticleForceField", Requires = [typeof(Transform)])]
+public partial struct ParticleForceField
+{
+    public ForceFieldKind Kind;
+    public ForceFieldShape Shape;
+    public float Strength = 5f;
+
+    [IcicleField(Min = 0.001, Max = 10000)]
+    public float Radius = 5f;
+
+    [IcicleField(Min = 0, Max = 4)]
+    public float Falloff = 1f;
+
+    public Vector3 Direction = new(1f, 0f, 0f);
+    public Vector3 HalfExtents = Vector3.One;
+
+    [IcicleField(Min = 0.001, Max = 100)]
+    public float Frequency = 1f;
+
+    [IcicleField(AsNumber = true)]
+    public bool Enabled = true;
 }
 
 /// <summary>One entity's deterministic time advance recorded by the <c>Update</c> step system for <c>Extract</c>.</summary>
@@ -33,8 +59,10 @@ public struct ParticleStepCommand
 public readonly record struct PendingParticleBurst(Entity Entity, object? Emitter, int Count);
 
 /// <summary>Reusable per-step deterministic command and burst buffer shared between <c>Update</c> and <c>Extract</c>.</summary>
-public sealed class ParticleStepBuffer
+public sealed class ParticleStepBuffer : IResource<ParticleStepBuffer>
 {
+    static ResourceDefinition<ParticleStepBuffer> IResource<ParticleStepBuffer>.Definition => ParticleEcsPlugin.ParticleStepState;
+
     private readonly List<ParticleStepCommand> _commands = [];
     private readonly List<PendingParticleBurst> _pendingBursts = [];
 
@@ -71,78 +99,49 @@ public sealed class ParticleStepBuffer
     }
 }
 
+/// <summary>Whether a <see cref="ParticleSystem"/> starts over at its end; Asset leaves it to the effect.</summary>
+public enum ParticleLoop
+{
+    Asset,
+    On,
+    Off,
+}
+
+[IcicleComponent("icicle.ParticleSystem", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct ParticleSystem
+{
+    [IcicleField(AssetKind = "icicle.vfx")]
+    public AssetHandle Effect;
+
+    [IcicleField(AsNumber = true)]
+    public bool Playing = true;
+
+    public ParticleLoop Loop;
+
+    [IcicleField(Min = 0, Max = 10)]
+    public float PlaybackSpeed = 1f;
+
+    public uint Seed;
+
+    [IcicleField(Min = 0, Max = 100)]
+    public float EmissionScale = 1f;
+
+    public float Time;
+    public uint StepCount;
+    public uint ResetNonce;
+}
+
 /// <summary>
 /// Registers <c>icicle.ParticleSystem</c>, <c>icicle.ParticleForceField</c>, <c>icicle.ParticleStepState</c>,
 /// and the deterministic <c>icicle.particles.step</c> update system.
 /// </summary>
 public static class ParticleEcsPlugin
 {
-    public static ComponentDefinition ParticleSystem { get; } = ComponentDefinition.Define(
-        "icicle.ParticleSystem",
-        ComponentSchema.Create(
-            ("effect", FieldSchema.AssetRef("icicle.vfx")),
-            ("playing", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-            ("loop", FieldSchema.EnumOf("asset", "on", "off")),
-            ("playbackSpeed", FieldSchema.F32.Default(1f).Bounds(0, 10)),
-            ("seed", FieldSchema.U32.Default(0u)),
-            ("emissionScale", FieldSchema.F32.Default(1f).Bounds(0, 100)),
-            ("time", FieldSchema.F32.Default(0f)),
-            ("stepCount", FieldSchema.U32.Default(0u)),
-            ("resetNonce", FieldSchema.U32.Default(0u))),
-        track: true,
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<ParticleSystem> ParticleSystem => global::Icicle.Particles.ParticleSystem.Definition;
 
-    private static readonly ComponentSchema ForceFieldSchema = ComponentSchema.Create(
-        ("kind", FieldSchema.EnumOf("wind", "attractor", "repulsor", "vortex", "turbulence")),
-        ("shape", FieldSchema.EnumOf("global", "sphere", "box")),
-        ("strength", FieldSchema.F32.Default(5f)),
-        ("radius", FieldSchema.F32.Default(5f).Bounds(0.001, 10000)),
-        ("falloff", FieldSchema.F32.Default(1f).Bounds(0, 4)),
-        ("direction", FieldSchema.Vec3f.Default(new[] { 1f, 0f, 0f })),
-        ("halfExtents", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f })),
-        ("frequency", FieldSchema.F32.Default(1f).Bounds(0.001, 100)),
-        ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)));
+    public static ComponentDefinition<ParticleForceField> ParticleForceField => global::Icicle.Particles.ParticleForceField.Definition;
 
-    private static readonly ColumnField<uint> FfKind = ForceFieldSchema.Column<uint>("kind");
-    private static readonly ColumnField<uint> FfShape = ForceFieldSchema.Column<uint>("shape");
-    private static readonly ColumnField<float> FfStrength = ForceFieldSchema.Column<float>("strength");
-    private static readonly ColumnField<float> FfRadius = ForceFieldSchema.Column<float>("radius");
-    private static readonly ColumnField<float> FfFalloff = ForceFieldSchema.Column<float>("falloff");
-    private static readonly ColumnField<Vector3> FfDirection = ForceFieldSchema.Column<Vector3>("direction");
-    private static readonly ColumnField<Vector3> FfHalfExtents = ForceFieldSchema.Column<Vector3>("halfExtents");
-    private static readonly ColumnField<float> FfFrequency = ForceFieldSchema.Column<float>("frequency");
-    private static readonly ColumnField<uint> FfEnabled = ForceFieldSchema.Column<uint>("enabled");
-
-    public static ComponentDefinition<ParticleForceFieldData> ParticleForceField { get; } = ComponentDefinition.Define(
-        "icicle.ParticleForceField",
-        ForceFieldSchema,
-        readRow: static (words, row) => new ParticleForceFieldData
-        {
-            Kind = FfKind.Read(words, row),
-            Shape = FfShape.Read(words, row),
-            Strength = FfStrength.Read(words, row),
-            Radius = FfRadius.Read(words, row),
-            Falloff = FfFalloff.Read(words, row),
-            Direction = FfDirection.Read(words, row),
-            HalfExtents = FfHalfExtents.Read(words, row),
-            Frequency = FfFrequency.Read(words, row),
-            Enabled = FfEnabled.Read(words, row),
-        },
-        writeRow: static (Span<uint> words, int row, in ParticleForceFieldData v) =>
-        {
-            FfKind.Write(words, row, v.Kind);
-            FfShape.Write(words, row, v.Shape);
-            FfStrength.Write(words, row, v.Strength);
-            FfRadius.Write(words, row, v.Radius);
-            FfFalloff.Write(words, row, v.Falloff);
-            FfDirection.Write(words, row, v.Direction);
-            FfHalfExtents.Write(words, row, v.HalfExtents);
-            FfFrequency.Write(words, row, v.Frequency);
-            FfEnabled.Write(words, row, v.Enabled);
-        },
-        requires: [CoreComponents.Transform]);
-
-    public static ResourceDefinition ParticleStepState { get; } =
+    public static ResourceDefinition<ParticleStepBuffer> ParticleStepState { get; } =
         ResourceDefinition.DefineObject<ParticleStepBuffer>("icicle.ParticleStepState", state: false);
 
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(

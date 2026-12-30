@@ -205,7 +205,7 @@ public sealed class BrowserHostTests
     public async Task BrowserStorageCommitsThroughOneBridgeCallAndKeepsPrimaryOnQuotaFailure()
     {
         var bridge = new FakeBrowserBridge();
-        IHostStorage storage = new BrowserStorage(bridge);
+        HostStorage storage = new BrowserStorage(bridge);
         await storage.SetAsync("slot", "old");
         Assert.True(await storage.TryReplaceAsync("slot", "old", "new", "previous"));
         Assert.False(await storage.TryReplaceAsync("slot", "old", "stale", "previous"));
@@ -810,7 +810,7 @@ public sealed class BrowserHostTests
         // A Web Game reads no saved ECS settings; this page is not cross-origin isolated, so it runs Single.
         Assert.Equal(new LaunchPolicy(EcsPreference: false, ExecutorMode.Single, Workers: 1, Baked: true),
             app.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
-        await app.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!.SetAsync("slot", "1");
+        await app.World.GetObjectResource<HostStorage>(CoreResources.Storage)!.SetAsync("slot", "1");
         Assert.Equal("1", bridge.Store[$"project/{storageId}/slot"]);
     }
 

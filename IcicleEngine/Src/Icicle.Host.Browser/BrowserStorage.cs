@@ -4,11 +4,11 @@ using Icicle.Core;
 namespace Icicle.Host.Browser;
 
 /// <summary>
-/// <see cref="IHostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix); a Dedicated Worker
+/// <see cref="HostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix); a Dedicated Worker
 /// reaches the page's <c>localStorage</c> through the page. Any storage failure (blocked, unavailable, quota
 /// exceeded) surfaces as an <see cref="IOException"/>.
 /// </summary>
-public sealed class BrowserStorage : IHostStorage
+public sealed class BrowserStorage : HostStorage
 {
     public const string KeyPrefix = "icicle.save:";
 
@@ -20,9 +20,9 @@ public sealed class BrowserStorage : IHostStorage
         _bridge = bridge;
     }
 
-    public string Backend => "localStorage";
+    public override string Backend => "localStorage";
 
-    public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    public override async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -35,7 +35,7 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
-    public async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
+    public override async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
         string? backupKey = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -49,7 +49,7 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
-    public async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -62,7 +62,7 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
-    public async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    public override async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -75,7 +75,7 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
-    public async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    public override async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string json;

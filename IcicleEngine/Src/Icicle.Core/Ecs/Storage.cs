@@ -4,12 +4,14 @@ using System.Text.Json.Nodes;
 namespace Icicle.Core;
 
 /// <summary>Host-provided key-value persistence for save data and player settings.</summary>
-public interface IHostStorage
+public abstract class HostStorage : IResource<HostStorage>
 {
-    string Backend { get; }
+    static ResourceDefinition<HostStorage> IResource<HostStorage>.Definition => StoragePlugin.Resource;
+
+    public abstract string Backend { get; }
 
     /// <summary>Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.</summary>
-    async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
+    public virtual async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
     {
         if (await GetAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
         if (backupKey is not null && expected is not null)
@@ -18,26 +20,26 @@ public interface IHostStorage
         return true;
     }
 
-    ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default);
-    ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default);
-    ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default);
-    ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default);
+    public abstract ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default);
+    public abstract ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default);
+    public abstract ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default);
+    public abstract ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default);
 }
 
-/// <summary>Deterministic in-memory <see cref="IHostStorage"/> implementation.</summary>
-public sealed class MemoryStorage : IHostStorage
+/// <summary>Deterministic in-memory <see cref="HostStorage"/> implementation.</summary>
+public sealed class MemoryStorage : HostStorage
 {
     private readonly Dictionary<string, string> _map = new(StringComparer.Ordinal);
 
-    public string Backend => "memory";
+    public override string Backend => "memory";
 
-    public ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) return ValueTask.FromResult(_map.GetValueOrDefault(key));
     }
 
-    public ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
+    public override ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map)
@@ -49,21 +51,21 @@ public sealed class MemoryStorage : IHostStorage
         }
     }
 
-    public ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    public override ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) _map[key] = value;
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) _map.Remove(key);
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map)
@@ -86,10 +88,10 @@ public sealed class SaveSlotException(string slot, SaveFailure failure, string m
     public SaveFailure Failure { get; } = failure;
 }
 
-/// <summary>AOT-safe versioned, namespaced JSON save slot wrapper over <see cref="IHostStorage"/>.</summary>
+/// <summary>AOT-safe versioned, namespaced JSON save slot wrapper over <see cref="HostStorage"/>.</summary>
 public sealed class SaveStore<T>
 {
-    private readonly IHostStorage _storage;
+    private readonly HostStorage _storage;
     private readonly string _prefix;
     private readonly int _version;
     private readonly Func<T, JsonNode?> _serialize;
@@ -98,7 +100,7 @@ public sealed class SaveStore<T>
     private readonly Func<double> _now;
 
     public SaveStore(
-        IHostStorage storage,
+        HostStorage storage,
         string @namespace,
         int version,
         Func<T, JsonNode?> serialize,
@@ -178,7 +180,7 @@ public sealed class SaveStore<T>
     }
 
     /// <summary>Copy a verified legacy slot only if the destination is still empty. The source remains intact.</summary>
-    public async ValueTask<bool> ImportAsync(IHostStorage source, string slot, CancellationToken cancellationToken = default)
+    public async ValueTask<bool> ImportAsync(HostStorage source, string slot, CancellationToken cancellationToken = default)
     {
         var key = _prefix + slot;
         if (await _storage.GetAsync(key, cancellationToken).ConfigureAwait(false) is not null) return false;
@@ -228,8 +230,8 @@ public sealed class SaveStore<T>
 /// <summary>Registers <c>icicle.Storage</c> backed by <see cref="IHost.Storage"/> or <see cref="MemoryStorage"/>.</summary>
 public static class StoragePlugin
 {
-    public static ResourceDefinition Resource { get; } =
-        ResourceDefinition.DefineObject<IHostStorage>("icicle.Storage", state: false);
+    public static ResourceDefinition<HostStorage> Resource { get; } =
+        ResourceDefinition.DefineObject<HostStorage>("icicle.Storage", state: false);
 
     /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>
     public static PluginDefinition Instance { get; } = Create(static storage => storage);
@@ -237,7 +239,7 @@ public static class StoragePlugin
     /// <summary>The Project's keys in a host storage shared by every Project (<see cref="PlayerStorage.ForProject"/>).</summary>
     public static PluginDefinition ForProject(string storageId) => Create(storage => PlayerStorage.ForProject(storage, storageId));
 
-    private static PluginDefinition Create(Func<IHostStorage, IHostStorage> scope) => new(
+    private static PluginDefinition Create(Func<HostStorage, HostStorage> scope) => new(
         "icicle.storage",
         register: [Resource],
         startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, scope(ctx.Host.Storage ?? new MemoryStorage())));

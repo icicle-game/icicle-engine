@@ -21,11 +21,18 @@ public sealed class AnimationEventTests
         return App.Create(new AppOptions(Plugins: plugins, Mode: mode));
     }
 
-    private static List<Dictionary<string, object?>> DrainEvents(World world, ref long cursor)
+    private static AnimationPlayer Player(uint clip, float time, float speed, AnimationWrap mode = AnimationWrap.Loop)
+    {
+        var player = new AnimationPlayer();
+        (player.Clip[0], player.Time[0], player.Speed[0], player.Weight[0], player.Mode[0]) = (clip, time, speed, 1f, mode);
+        return player;
+    }
+
+    private static AnimationEvent[] DrainEvents(World world, ref long cursor)
     {
         var (first, end) = world.Messages.Live(AnimationComponents.AnimationEvent);
         var from = Math.Max(first, cursor);
-        var list = world.Messages.Read(AnimationComponents.AnimationEvent, from, end).ToList();
+        var list = world.Messages.Read(AnimationComponents.AnimationEvent, from, end).ToArray();
         cursor = end;
         return list;
     }
@@ -151,32 +158,31 @@ public sealed class AnimationEventTests
         AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 1f);
         app.Step(0.5);
         var e1 = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["start"], e1.Select(m => (string)m["name"]!));
-        Assert.Equal(root, (Entity)e1[0]["player"]!);
-        Assert.Equal(h, (uint)e1[0]["clip"]!);
-        Assert.Equal(0u, (uint)e1[0]["slot"]!);
-        Assert.Equal(0u, (uint)e1[0]["layer"]!);
-        Assert.Equal("s0", (string)e1[0]["payload"]!);
-        Assert.Equal(1f, (float)e1[0]["value"]!, 4);
+        Assert.Equal(["start"], e1.Select(m => m.Name.ToString()));
+        Assert.Equal(root, e1[0].Player);
+        Assert.Equal(h, e1[0].Clip.Value);
+        Assert.Equal(0u, e1[0].Slot);
+        Assert.Equal(0u, e1[0].Layer);
+        Assert.Equal("s0", e1[0].Payload.ToString());
+        Assert.Equal(1f, e1[0].Value, 4);
 
         app.Step(0.5);
         var e2 = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["mid", "end"], e2.Select(m => (string)m["name"]!));
+        Assert.Equal(["mid", "end"], e2.Select(m => m.Name.ToString()));
 
         // Additional steps past end must NEVER double-fire "end".
         app.Step(0.5);
         Assert.Empty(DrainEvents(app.World, ref cursor));
 
         // Reverse once from t=1.0: 1.0 -> 0.5 -> 0.0 -> -0.5 (clamped).
-        app.World.Insert(root, AnimationComponents.AnimationPlayer.Init(
-            new AnimationPlayerData(h, 0u, 0u, 0u, new(1f, 0f, 0f, 0f), new(-1f, 1f, 1f, 1f), new(1f, 0f, 0f, 0f), default, 1u, 0u, 0u, 0u)));
+        app.World.Insert(root, Player(h, time: 1f, speed: -1f, AnimationWrap.Once));
         app.Step(0.5);
         var r1 = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["end"], r1.Select(m => (string)m["name"]!));
+        Assert.Equal(["end"], r1.Select(m => m.Name.ToString()));
 
         app.Step(0.5);
         var r2 = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["mid", "start"], r2.Select(m => (string)m["name"]!));
+        Assert.Equal(["mid", "start"], r2.Select(m => m.Name.ToString()));
 
         // Additional steps at 0 must NEVER double-fire "start".
         app.Step(0.5);
@@ -221,34 +227,33 @@ public sealed class AnimationEventTests
         // Forward single steps crossing boundary 0.0 -> 0.5 -> 1.0(wrap to 0.0) -> 0.5.
         AnimationCodec.Play(app.World, root, h, slot: 0, mode: "loop", speed: 1f, weight: 1f);
         app.Step(0.5);
-        Assert.Equal(["zero"], DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!));
+        Assert.Equal(["zero"], DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()));
 
         app.Step(0.5);
-        Assert.Equal(["half", "full"], DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!));
+        Assert.Equal(["half", "full"], DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()));
 
         app.Step(0.5);
-        Assert.Equal(["zero"], DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!));
+        Assert.Equal(["zero"], DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()));
 
         // Multi-wrap forward: curT = 0.5, dt = 2.2 -> rawNext = 2.7 (2 wraps, endT = 0.7).
         // Crosses: [0.5,1.0)+full -> [0,1.0)+full -> [0,0.7)
         // Expected sequence: half, full, zero, half, full, zero, half!
         app.Step(2.2);
         var mw = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["half", "full", "zero", "half", "full", "zero", "half"], mw.Select(m => (string)m["name"]!));
+        Assert.Equal(["half", "full", "zero", "half", "full", "zero", "half"], mw.Select(m => m.Name.ToString()));
 
         // Next step from 0.7 -> 1.2 (wrap to 0.2): crosses full, zero (NOT half).
         app.Step(0.5);
-        Assert.Equal(["full", "zero"], DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!));
+        Assert.Equal(["full", "zero"], DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()));
 
         // Multi-wrap reverse from curT = 0.2, speed = -1, dt = 1.9 -> rawNext = -1.7 (2 wraps, endT = 0.3).
         // Seg 1: (0, 0.2] + zero -> zero
         // Full cycle: (0, 1.0] + zero -> full, half, zero
         // Tail: (0.3, 1.0] -> full, half
-        app.World.Insert(root, AnimationComponents.AnimationPlayer.Init(
-            new AnimationPlayerData(h, 0u, 0u, 0u, new(0.2f, 0f, 0f, 0f), new(-1f, 1f, 1f, 1f), new(1f, 0f, 0f, 0f), default, 0u, 0u, 0u, 0u)));
+        app.World.Insert(root, Player(h, time: 0.2f, speed: -1f));
         app.Step(1.9);
         var mwr = DrainEvents(app.World, ref cursor);
-        Assert.Equal(["zero", "full", "half", "zero", "full", "half"], mwr.Select(m => (string)m["name"]!));
+        Assert.Equal(["zero", "full", "half", "zero", "full", "half"], mwr.Select(m => m.Name.ToString()));
     }
 
     [Fact]
@@ -338,11 +343,11 @@ public sealed class AnimationEventTests
         app.Step(0.5);
         var evs = DrainEvents(app.World, ref cursor);
         Assert.Single(evs);
-        Assert.Equal("slash.hit", (string)evs[0]["name"]!);
-        Assert.Equal("sword", (string)evs[0]["payload"]!);
-        Assert.Equal(10f, (float)evs[0]["value"]!, 4);
-        Assert.Equal(1u, (uint)evs[0]["layer"]!);
-        Assert.Equal(1u, (uint)evs[0]["slot"]!);
+        Assert.Equal("slash.hit", evs[0].Name.ToString());
+        Assert.Equal("sword", evs[0].Payload.ToString());
+        Assert.Equal(10f, evs[0].Value, 4);
+        Assert.Equal(1u, evs[0].Layer);
+        Assert.Equal(1u, evs[0].Slot);
     }
 
     [Fact]
@@ -373,15 +378,14 @@ public sealed class AnimationEventTests
 
         var root = app.World.Spawn(
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationPlayer.Init(
-                new AnimationPlayerData(h, 0u, 0u, 0u, default, new(-1f, 1f, 1f, 1f), new(1f, 0f, 0f, 0f), default, 0u, 0u, 0u, 0u)));
+            Player(h, time: 0f, speed: -1f));
 
         long cursor = 0;
 
         // Tiny reverse step from t=0: rawNext = -1e-8f wraps to dur - 1e-8f.
         // Must NOT burst interior events (q3/half/q1), and next time must remain strictly inside [0, dur).
         app.Step(1e-8);
-        var step1 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        var step1 = DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()).ToList();
         Assert.DoesNotContain("q1", step1);
         Assert.DoesNotContain("half", step1);
         Assert.DoesNotContain("q3", step1);
@@ -391,12 +395,12 @@ public sealed class AnimationEventTests
 
         // Second tiny reverse step must NOT double-fire any boundary event.
         app.Step(1e-8);
-        var step2 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        var step2 = DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()).ToList();
         Assert.Empty(step2);
 
         // Follow-up reverse step across second half of clip fires q3 and half, never duplicating full or zero.
         app.Step(0.5);
-        var step3 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        var step3 = DrainEvents(app.World, ref cursor).Select(m => m.Name.ToString()).ToList();
         Assert.Equal(["q3", "half"], step3);
 
         // Combined across the half-cycle: zero and full each fired exactly once!
@@ -441,14 +445,14 @@ public sealed class AnimationEventTests
         app.Step(1.0 / 60.0);
         var evs1 = DrainEvents(app.World, ref evCursor);
         var (fFirst1, fEnd1) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
-        var fin1 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst1, finCursor), fEnd1).ToList();
+        var fin1 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst1, finCursor), fEnd1).ToArray();
         finCursor = fEnd1;
 
         Assert.Single(evs1);
-        Assert.Equal("pose.snap", (string)evs1[0]["name"]!);
+        Assert.Equal("pose.snap", evs1[0].Name.ToString());
         Assert.Single(fin1);
-        Assert.Equal(root, (Entity)fin1[0]["player"]!);
-        Assert.Equal(0u, (uint)fin1[0]["slot"]!);
+        Assert.Equal(root, fin1[0].Player);
+        Assert.Equal(0u, fin1[0].Slot);
 
         // Target pose still samples cleanly at t=0.
         var pos = AnimationCodec.ToFloatArray(app.World.Get(part, CoreComponents.Transform)!["translation"]!);
@@ -460,7 +464,7 @@ public sealed class AnimationEventTests
         app.Step(1.0 / 60.0);
         var evs2 = DrainEvents(app.World, ref evCursor);
         var (fFirst2, fEnd2) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
-        var fin2 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst2, finCursor), fEnd2).ToList();
+        var fin2 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst2, finCursor), fEnd2).ToArray();
         finCursor = fEnd2;
 
         Assert.Empty(evs2);
@@ -505,7 +509,7 @@ public sealed class AnimationEventTests
 
         Assert.Empty(DrainEvents(app.World, ref evCursor));
         var (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
-        Assert.Empty(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
+        Assert.Empty(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd).ToArray());
         finCursor = fEnd;
         Assert.Equal(0f, AnimationSlots.Player(app.World, root).Time(0));
 
@@ -521,7 +525,7 @@ public sealed class AnimationEventTests
         app.Step(1.0 / 60.0);
         Assert.Single(DrainEvents(app.World, ref evCursor));
         (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
-        Assert.Single(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
+        Assert.Single(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd).ToArray());
     }
 
     [Fact]

@@ -73,7 +73,7 @@ public sealed class BrowserHost : IHost, IDisposable
     public IHostFiles? Files { get; }
     public IHostInput? Input => BrowserInput;
     public IHostAudio? Audio => BrowserAudio;
-    public IHostStorage? Storage => BrowserStorage;
+    public HostStorage? Storage => BrowserStorage;
 
     public BrowserInput BrowserInput { get; }
     public BrowserAudio BrowserAudio { get; }
@@ -139,7 +139,7 @@ public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
     public IHostFiles? Files => _inner.Files;
     public IHostInput? Input => _inner.Input;
     public IHostAudio? Audio => _inner.Audio;
-    public IHostStorage? Storage => _inner.Storage;
+    public HostStorage? Storage => _inner.Storage;
     public IGpu? Gpu => _inner.Gpu;
     public string GpuBackend => "webgpu";
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.InterfaceTargets;

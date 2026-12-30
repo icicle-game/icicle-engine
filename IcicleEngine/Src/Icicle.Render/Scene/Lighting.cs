@@ -17,6 +17,297 @@ namespace Icicle.Render;
 /// <param name="FromScene">A light or sky Entity set this, not only the base Lighting.</param>
 public sealed record SceneIllumination(Lighting Lighting, bool FromScene, SkySettings? Sky, IReadOnlyList<SceneLight> Lights);
 
+[IcicleComponent("icicle.DirectionalLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct DirectionalLight
+{
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 Color = Vector3.One;
+
+    [IcicleField(Min = 0, Max = 1000, Animatable = true)]
+    public float Intensity = 3f;
+
+    [IcicleField(AsNumber = true)]
+    public bool CastShadows = true;
+
+    [IcicleField(Min = 1, Max = 1000, Unit = "m")]
+    public float ShadowDistance = 100f;
+
+    [IcicleField(Min = 1, Max = SunCascades.Most)]
+    public uint ShadowCascades = (uint)SunCascades.Most;
+
+    [IcicleField(AsNumber = true)]
+    public bool VirtualShadows;
+
+    [IcicleField(Min = 0, Max = 0.5, Unit = "rad", Animatable = true)]
+    public float SourceAngle = 0.0093f;
+}
+
+[IcicleComponent("icicle.PointLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct PointLight
+{
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 Color = Vector3.One;
+
+    [IcicleField(Min = 0, Max = 10000, Animatable = true)]
+    public float Intensity = 10f;
+
+    [IcicleField(Min = 0.01, Max = 1000, Animatable = true)]
+    public float Range = 10f;
+
+    [IcicleField(AsNumber = true)]
+    public bool CastShadows;
+
+    [IcicleField(Min = 0, Max = 0.1)]
+    public float ShadowBias = 0.002f;
+
+    [IcicleField(Min = 0, Max = 10, Unit = "m", Animatable = true)]
+    public float SourceRadius;
+}
+
+[IcicleComponent("icicle.SpotLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct SpotLight
+{
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 Color = Vector3.One;
+
+    [IcicleField(Min = 0, Max = 10000, Animatable = true)]
+    public float Intensity = 20f;
+
+    [IcicleField(Min = 0.01, Max = 1000, Animatable = true)]
+    public float Range = 15f;
+
+    [IcicleField(Min = 0, Max = 1.55, Animatable = true)]
+    public float InnerAngle = 0.35f;
+
+    [IcicleField(Min = 0.01, Max = 1.56, Animatable = true)]
+    public float OuterAngle = 0.55f;
+
+    [IcicleField(AsNumber = true)]
+    public bool CastShadows;
+
+    [IcicleField(Min = 0, Max = 0.1)]
+    public float ShadowBias = 0.002f;
+
+    [IcicleField(Min = 0, Max = 10, Unit = "m", Animatable = true)]
+    public float SourceRadius;
+}
+
+[IcicleComponent("icicle.SkyEnvironment", Requires = [typeof(InheritedVisibility)])]
+public partial struct SkyEnvironment
+{
+    public SkyMode Mode;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 ZenithColor = new(0.16f, 0.34f, 0.72f);
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 HorizonColor = new(0.62f, 0.76f, 0.92f);
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 GroundColor = new(0.14f, 0.12f, 0.10f);
+
+    [IcicleField(Min = 0, Max = 0.5, Animatable = true)]
+    public float SunDiscSize = 0.02f;
+
+    [IcicleField(Min = 0, Max = 200, Animatable = true)]
+    public float SunDiscIntensity = 20f;
+
+    [IcicleField(Min = 0, Max = 10, Animatable = true)]
+    public float AmbientIntensity = 1f;
+
+    [IcicleField(AssetKind = "icicle.envMap")]
+    public AssetHandle EnvMap;
+
+    [IcicleField(Min = -6.2831855, Max = 6.2831855, Animatable = true)]
+    public float EnvRotation;
+}
+
+[IcicleComponent("icicle.PostProcess", Requires = [typeof(InheritedVisibility)])]
+public partial struct PostProcess
+{
+    public TonemapOperator Tonemap;
+
+    [IcicleField(Min = -10, Max = 10, Animatable = true)]
+    public float Exposure;
+
+    [IcicleField(AsNumber = true)]
+    public bool BloomEnabled;
+
+    [IcicleField(Min = 0, Max = 10, Animatable = true)]
+    public float BloomThreshold = 1f;
+
+    [IcicleField(Min = 0, Max = 4, Animatable = true)]
+    public float BloomIntensity = 0.35f;
+
+    [IcicleField(Min = 0, Max = 1)]
+    public float BloomKnee = 0.5f;
+
+    public FogMode FogMode;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 FogColor = new(0.62f, 0.74f, 0.88f);
+
+    [IcicleField(Min = 0, Max = 5000)]
+    public float FogStart = 20f;
+
+    [IcicleField(Min = 0.1, Max = 10000)]
+    public float FogEnd = 120f;
+
+    [IcicleField(Min = 0, Max = 1)]
+    public float FogDensity = 0.015f;
+
+    [IcicleField(Min = -10000, Max = 10000, Animatable = true)]
+    public float FogHeight;
+
+    [IcicleField(Min = 0, Max = 10)]
+    public float FogHeightFalloff = 0.2f;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float FogMaxOpacity = 1f;
+
+    [IcicleField(Min = 0, Max = 10, Animatable = true)]
+    public float FogScattering = 1f;
+
+    [IcicleField(Min = -0.9, Max = 0.9)]
+    public float FogAnisotropy = 0.2f;
+
+    [IcicleField(AsNumber = true)]
+    public bool VolumetricFog;
+
+    [IcicleField(Min = 1, Max = 1000)]
+    public float VolumetricFogDistance = 64f;
+
+    [IcicleField(Min = -100, Max = 100, Animatable = true)]
+    public float GradeTemperature;
+
+    [IcicleField(Min = -100, Max = 100, Animatable = true)]
+    public float GradeTint;
+
+    [IcicleField(Min = 0, Max = 4, Animatable = true)]
+    public float GradeContrast = 1f;
+
+    [IcicleField(Min = 0, Max = 4, Animatable = true)]
+    public float GradeSaturation = 1f;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 GradeShadows = Vector3.One;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 GradeMidtones = Vector3.One;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 GradeHighlights = Vector3.One;
+
+    [IcicleField(AssetKind = "icicle.colorLut")]
+    public AssetHandle GradeLut;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float GradeLutIntensity = 1f;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float VignetteIntensity;
+
+    [IcicleField(Min = 0.01, Max = 1)]
+    public float VignetteSmoothness = 0.5f;
+
+    [IcicleField(AsNumber = true)]
+    public bool AutoExposure;
+
+    [IcicleField(Min = -12, Max = 12, Animatable = true)]
+    public float AutoExposureMinEv = -4f;
+
+    [IcicleField(Min = -12, Max = 16, Animatable = true)]
+    public float AutoExposureMaxEv = 6f;
+
+    [IcicleField(Min = 0.01, Max = 20, Animatable = true)]
+    public float AutoExposureSpeedUp = 3f;
+
+    [IcicleField(Min = 0.01, Max = 20, Animatable = true)]
+    public float AutoExposureSpeedDown = 1.5f;
+
+    [IcicleField(AsNumber = true)]
+    public bool AoEnabled;
+
+    [IcicleField(Min = 0.05, Max = 10, Animatable = true)]
+    public float AoRadius = 0.75f;
+
+    [IcicleField(Min = 0, Max = 4, Animatable = true)]
+    public float AoIntensity = 1f;
+
+    [IcicleField(Min = 0.25, Max = 8, Animatable = true)]
+    public float AoPower = 1.5f;
+
+    [IcicleField(AsNumber = true)]
+    public bool SsilEnabled;
+
+    [IcicleField(Min = 0, Max = 8, Animatable = true)]
+    public float SsilIntensity = 1f;
+
+    [IcicleField(Min = 0.05, Max = 50, Animatable = true)]
+    public float SsilRadius = 3f;
+
+    [IcicleField(AsNumber = true)]
+    public bool SsrEnabled;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float SsrIntensity = 1f;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float SsrMaxRoughness = 0.6f;
+
+    [IcicleField(Min = 0.001, Max = 10)]
+    public float SsrThickness = 0.25f;
+
+    [IcicleField(AsNumber = true)]
+    public bool DofEnabled;
+
+    [IcicleField(Min = 0.01, Max = 100000, Animatable = true)]
+    public float DofFocusDistance = 10f;
+
+    [IcicleField(Min = 0.5, Max = 64, Animatable = true)]
+    public float DofAperture = 2.8f;
+
+    [IcicleField(Min = 0, Max = 16, Animatable = true)]
+    public float DofBlurScale = 1f;
+
+    [IcicleField(AsNumber = true)]
+    public bool MotionBlurEnabled;
+
+    [IcicleField(Min = 0, Max = 0.1, Animatable = true)]
+    public float MotionBlurShutter = 1f / 120f;
+}
+
+[IcicleComponent("icicle.ReflectionProbe", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct ReflectionProbe
+{
+    [IcicleField(AssetKind = "icicle.envMap")]
+    public AssetHandle EnvMap;
+
+    public Vector3 HalfExtents = new(5f, 5f, 5f);
+
+    [IcicleField(Min = 0, Max = 100)]
+    public float BlendDistance = 1f;
+
+    [IcicleField(AsNumber = true)]
+    public bool BoxProjection = true;
+
+    [IcicleField(Min = 0, Max = 10, Animatable = true)]
+    public float Intensity = 1f;
+
+    public int Priority;
+    public Vector3 CaptureOffset;
+}
+
+[IcicleComponent("icicle.FogVolume", Requires = [typeof(Volume), typeof(InheritedVisibility)])]
+public partial struct FogVolume
+{
+    [IcicleField(Min = -10, Max = 10, Animatable = true)]
+    public float Density = 0.1f;
+
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 Color = Vector3.One;
+}
+
 /// <summary>Light, sky, and post-processing ECS components plus deterministic extraction with <see cref="VolumeMath"/> blending.</summary>
 public static class LightingComponents
 {
@@ -28,130 +319,19 @@ public static class LightingComponents
     [ThreadStatic]
     private static byte[]? t_lightScratch;
 
-    public static ComponentDefinition DirectionalLight { get; } = ComponentDefinition.Define(
-        "icicle.DirectionalLight",
-        ComponentSchema.Create(
-            ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("intensity", FieldSchema.F32.Default(3f).Bounds(0, 1000).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-            ("shadowDistance", FieldSchema.F32.Default(100f).Unit("m").Bounds(1, 1000)),
-            ("shadowCascades", FieldSchema.U32.Default((uint)SunCascades.Most).Bounds(1, SunCascades.Most)),
-            ("virtualShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("sourceAngle", FieldSchema.F32.Default(0.0093f).Unit("rad").Bounds(0, 0.5).Animatable())),
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<DirectionalLight> DirectionalLight => global::Icicle.Render.DirectionalLight.Definition;
 
-    public static ComponentDefinition PointLight { get; } = ComponentDefinition.Define(
-        "icicle.PointLight",
-        ComponentSchema.Create(
-            ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("intensity", FieldSchema.F32.Default(10f).Bounds(0, 10000).Animatable()),
-            ("range", FieldSchema.F32.Default(10f).Bounds(0.01, 1000).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
-            ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<PointLight> PointLight => global::Icicle.Render.PointLight.Definition;
 
-    public static ComponentDefinition SpotLight { get; } = ComponentDefinition.Define(
-        "icicle.SpotLight",
-        ComponentSchema.Create(
-            ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("intensity", FieldSchema.F32.Default(20f).Bounds(0, 10000).Animatable()),
-            ("range", FieldSchema.F32.Default(15f).Bounds(0.01, 1000).Animatable()),
-            ("innerAngle", FieldSchema.F32.Default(0.35f).Bounds(0, 1.55).Animatable()),
-            ("outerAngle", FieldSchema.F32.Default(0.55f).Bounds(0.01, 1.56).Animatable()),
-            ("castShadows", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1)),
-            ("sourceRadius", FieldSchema.F32.Default(0f).Unit("m").Bounds(0, 10).Animatable())),
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<SpotLight> SpotLight => global::Icicle.Render.SpotLight.Definition;
 
-    public static ComponentDefinition SkyEnvironment { get; } = ComponentDefinition.Define(
-        "icicle.SkyEnvironment",
-        ComponentSchema.Create(
-            ("mode", FieldSchema.EnumOf("procedural", "gradient", "solid", "hdri")),
-            ("zenithColor", FieldSchema.Vec3f.Color().Default(new[] { 0.16f, 0.34f, 0.72f }).Animatable()),
-            ("horizonColor", FieldSchema.Vec3f.Color().Default(new[] { 0.62f, 0.76f, 0.92f }).Animatable()),
-            ("groundColor", FieldSchema.Vec3f.Color().Default(new[] { 0.14f, 0.12f, 0.10f }).Animatable()),
-            ("sunDiscSize", FieldSchema.F32.Default(0.02f).Bounds(0, 0.5).Animatable()),
-            ("sunDiscIntensity", FieldSchema.F32.Default(20f).Bounds(0, 200).Animatable()),
-            ("ambientIntensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
-            ("envMap", FieldSchema.AssetRef("icicle.envMap")),
-            ("envRotation", FieldSchema.F32.Default(0f).Bounds(-6.2831855, 6.2831855).Animatable())),
-        requires: [VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<SkyEnvironment> SkyEnvironment => global::Icicle.Render.SkyEnvironment.Definition;
 
-    public static ComponentDefinition PostProcess { get; } = ComponentDefinition.Define(
-        "icicle.PostProcess",
-        ComponentSchema.Create(
-            ("tonemap", FieldSchema.EnumOf("pbrNeutral", "aces", "agx", "reinhard", "none")),
-            ("exposure", FieldSchema.F32.Default(0f).Bounds(-10, 10).Animatable()),
-            ("bloomEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("bloomThreshold", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
-            ("bloomIntensity", FieldSchema.F32.Default(0.35f).Bounds(0, 4).Animatable()),
-            ("bloomKnee", FieldSchema.F32.Default(0.5f).Bounds(0, 1)),
-            ("fogMode", FieldSchema.EnumOf("none", "linear", "exp2", "height")),
-            ("fogColor", FieldSchema.Vec3f.Color().Default(new[] { 0.62f, 0.74f, 0.88f }).Animatable()),
-            ("fogStart", FieldSchema.F32.Default(20f).Bounds(0, 5000)),
-            ("fogEnd", FieldSchema.F32.Default(120f).Bounds(0.1, 10000)),
-            ("fogDensity", FieldSchema.F32.Default(0.015f).Bounds(0, 1)),
-            ("fogHeight", FieldSchema.F32.Default(0f).Bounds(-10000, 10000).Animatable()),
-            ("fogHeightFalloff", FieldSchema.F32.Default(0.2f).Bounds(0, 10)),
-            ("fogMaxOpacity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
-            ("fogScattering", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
-            ("fogAnisotropy", FieldSchema.F32.Default(0.2f).Bounds(-0.9, 0.9)),
-            ("volumetricFog", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("volumetricFogDistance", FieldSchema.F32.Default(64f).Bounds(1, 1000)),
-            ("gradeTemperature", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
-            ("gradeTint", FieldSchema.F32.Default(0f).Bounds(-100, 100).Animatable()),
-            ("gradeContrast", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
-            ("gradeSaturation", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
-            ("gradeShadows", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("gradeMidtones", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("gradeHighlights", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
-            ("gradeLut", FieldSchema.AssetRef("icicle.colorLut")),
-            ("gradeLutIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
-            ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
-            ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1)),
-            ("autoExposure", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("autoExposureMinEv", FieldSchema.F32.Default(-4f).Bounds(-12, 12).Animatable()),
-            ("autoExposureMaxEv", FieldSchema.F32.Default(6f).Bounds(-12, 16).Animatable()),
-            ("autoExposureSpeedUp", FieldSchema.F32.Default(3f).Bounds(0.01, 20).Animatable()),
-            ("autoExposureSpeedDown", FieldSchema.F32.Default(1.5f).Bounds(0.01, 20).Animatable()),
-            ("aoEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("aoRadius", FieldSchema.F32.Default(0.75f).Bounds(0.05, 10).Animatable()),
-            ("aoIntensity", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
-            ("aoPower", FieldSchema.F32.Default(1.5f).Bounds(0.25, 8).Animatable()),
-            ("ssilEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("ssilIntensity", FieldSchema.F32.Default(1f).Bounds(0, 8).Animatable()),
-            ("ssilRadius", FieldSchema.F32.Default(3f).Bounds(0.05, 50).Animatable()),
-            ("ssrEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("ssrIntensity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
-            ("ssrMaxRoughness", FieldSchema.F32.Default(0.6f).Bounds(0, 1).Animatable()),
-            ("ssrThickness", FieldSchema.F32.Default(0.25f).Bounds(0.001, 10)),
-            ("dofEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("dofFocusDistance", FieldSchema.F32.Default(10f).Bounds(0.01, 100000).Animatable()),
-            ("dofAperture", FieldSchema.F32.Default(2.8f).Bounds(0.5, 64).Animatable()),
-            ("dofBlurScale", FieldSchema.F32.Default(1f).Bounds(0, 16).Animatable()),
-            ("motionBlurEnabled", FieldSchema.U32.Default(0u).Bounds(0, 1)),
-            ("motionBlurShutter", FieldSchema.F32.Default(1f / 120f).Bounds(0, 0.1).Animatable())),
-        requires: [VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<PostProcess> PostProcess => global::Icicle.Render.PostProcess.Definition;
 
-    public static ComponentDefinition ReflectionProbe { get; } = ComponentDefinition.Define(
-        "icicle.ReflectionProbe",
-        ComponentSchema.Create(
-            ("envMap", FieldSchema.AssetRef("icicle.envMap")),
-            ("halfExtents", FieldSchema.Vec3f.Default(new[] { 5f, 5f, 5f })),
-            ("blendDistance", FieldSchema.F32.Default(1f).Bounds(0, 100)),
-            ("boxProjection", FieldSchema.U32.Default(1u).Bounds(0, 1)),
-            ("intensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
-            ("priority", FieldSchema.I32.Default(0)),
-            ("captureOffset", FieldSchema.Vec3f.Default(new[] { 0f, 0f, 0f }))),
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<ReflectionProbe> ReflectionProbe => global::Icicle.Render.ReflectionProbe.Definition;
 
-    public static ComponentDefinition FogVolume { get; } = ComponentDefinition.Define(
-        "icicle.FogVolume",
-        ComponentSchema.Create(
-            ("density", FieldSchema.F32.Default(0.1f).Bounds(-10, 10).Animatable()),
-            ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable())),
-        requires: [VolumeComponents.Volume, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<FogVolume> FogVolume => global::Icicle.Render.FogVolume.Definition;
 
     private static readonly QuerySpec DirectionalLightQuerySpec = new(
     [

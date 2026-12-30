@@ -83,7 +83,7 @@ public sealed class GltfNode
     public int? Skin { get; init; }
     public float[]? Weights { get; init; }
     public Vector3 Translation { get; init; }
-    public Vector4 Rotation { get; init; }
+    public Quaternion Rotation { get; init; }
     public Vector3 Scale { get; init; }
     public float[]? Matrix { get; init; }
 }
@@ -860,7 +860,7 @@ public sealed class GltfDocument
             float[]? weights = TryGetArray(obj, "weights", out JsonElement wArr) ? ReadFloatArray(wArr) : null;
 
             Vector3 translation = Vector3.Zero;
-            Vector4 rotation = new(0f, 0f, 0f, 1f);
+            var rotation = Quaternion.Identity;
             Vector3 scale = Vector3.One;
             float[]? matrix = null;
 
@@ -881,7 +881,7 @@ public sealed class GltfDocument
                 if (TryGetArray(obj, "rotation", out JsonElement rArr))
                 {
                     if (rArr.GetArrayLength() != 4) throw new InvalidDataException($"nodes[{i}].rotation must have 4 numbers.");
-                    rotation = new Vector4(ReadFloat(rArr[0]), ReadFloat(rArr[1]), ReadFloat(rArr[2]), ReadFloat(rArr[3]));
+                    rotation = new Quaternion(ReadFloat(rArr[0]), ReadFloat(rArr[1]), ReadFloat(rArr[2]), ReadFloat(rArr[3]));
                 }
                 if (TryGetArray(obj, "scale", out JsonElement sArr))
                 {
@@ -1954,7 +1954,7 @@ public sealed class GltfDocument
         _ => throw new InvalidDataException($"Unsupported integer componentType {(int)ct}."),
     };
 
-    private static (Vector3 Translation, Vector4 Rotation, Vector3 Scale) DecomposeColumnMajorMatrix(float[] m)
+    private static (Vector3 Translation, Quaternion Rotation, Vector3 Scale) DecomposeColumnMajorMatrix(float[] m)
     {
         var translation = new Vector3(m[12], m[13], m[14]);
         double c0x = m[0], c0y = m[1], c0z = m[2];
@@ -1974,7 +1974,7 @@ public sealed class GltfDocument
 
         var scale = new Vector3((float)sx, (float)sy, (float)sz);
         if (Math.Abs(sx) < 1e-12 || Math.Abs(sy) < 1e-12 || Math.Abs(sz) < 1e-12)
-            return (translation, new Vector4(0f, 0f, 0f, 1f), scale);
+            return (translation, Quaternion.Identity, scale);
 
         double r00 = c0x / sx, r10 = c0y / sx, r20 = c0z / sx;
         double r01 = c1x / sy, r11 = c1y / sy, r21 = c1z / sy;
@@ -2018,8 +2018,8 @@ public sealed class GltfDocument
 
         double qLen = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
         var rotation = qLen > 1e-12
-            ? new Vector4((float)(qx / qLen), (float)(qy / qLen), (float)(qz / qLen), (float)(qw / qLen))
-            : new Vector4(0f, 0f, 0f, 1f);
+            ? new Quaternion((float)(qx / qLen), (float)(qy / qLen), (float)(qz / qLen), (float)(qw / qLen))
+            : Quaternion.Identity;
         return (translation, rotation, scale);
     }
 

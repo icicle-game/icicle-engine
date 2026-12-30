@@ -74,7 +74,7 @@ public static class Game
     private static ComponentDefinition<VisitorComponent> Visitor => VisitorComponent.Definition;
     private static ComponentDefinition<SpinComponent> Spin => SpinComponent.Definition;
     private static ComponentDefinition<SwingComponent> Swing => SwingComponent.Definition;
-    private static ComponentDefinition<TransformData> Transform => CoreComponents.Transform;
+    private static ComponentDefinition<Transform> Transform => CoreComponents.Transform;
 
     private static readonly SystemDefinition VisitSystem = SystemDefinition.Define(
         "cloister.visit",
@@ -168,17 +168,17 @@ public static class Game
     private static ScreenPrintOptions Line(string key, ScreenColor? color = null) =>
         new() { Key = key, Duration = Optional<double?>.Some(0.0), Color = color };
 
-    private static Quaternion Turn(in TransformData at) => at.Rotation.AsQuaternion();
+    private static Quaternion Turn(in Transform at) => at.Rotation.AsQuaternion();
 
-    private static (Entity Entity, TransformData At) TheSun(World world)
+    private static (Entity Entity, Transform At) TheSun(World world)
     {
-        (Entity, TransformData) sun = default;
+        (Entity, Transform) sun = default;
         world.Query(new QuerySpec([QueryTerm.Read(Transform)], new QueryFilter(With: [Sun]))).ForEach((entity, row) => sun = (entity, row.Get(Transform)));
         return sun;
     }
 
     /// <summary>Degrees above the horizon. The light travels along -Z of its Entity.</summary>
-    private static float Height(in TransformData sun) => MathF.Asin(Vector3.Transform(Vector3.UnitZ, Turn(sun)).Y) * 180f / MathF.PI;
+    private static float Height(in Transform sun) => MathF.Asin(Vector3.Transform(Vector3.UnitZ, Turn(sun)).Y) * 180f / MathF.PI;
 
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "cloister",

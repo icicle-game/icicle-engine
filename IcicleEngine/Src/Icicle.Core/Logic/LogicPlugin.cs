@@ -1,12 +1,22 @@
 namespace Icicle.Core;
 
+[IcicleComponent("icicle.Logic")]
+public partial struct LogicRules
+{
+    [IcicleField(AssetKind = "icicle.logicGraph")]
+    public AssetHandle Graph;
+
+    public bool Inside;
+    public bool Previous;
+    public int Score;
+    public bool Open;
+}
+
 /// <summary>An opt-in game rule per Entity. Gameplay sets inside before evaluation, and reads score/open afterwards.</summary>
 public static class LogicPlugin
 {
     public const string EvaluateId = "icicle.logic.evaluate";
-    public static ComponentDefinition State { get; } = ComponentDefinition.Define("icicle.Logic",
-        ComponentSchema.Create(("graph", FieldSchema.AssetRef(LogicGraph.Kind.Id)), ("inside", FieldSchema.Bool),
-            ("previous", FieldSchema.Bool), ("score", FieldSchema.I32), ("open", FieldSchema.Bool)));
+    public static ComponentDefinition<LogicRules> State => LogicRules.Definition;
 
     private static readonly SystemDefinition Evaluate = SystemDefinition.Define(EvaluateId, on: CoreSchedules.Update,
         paramsMap: new()

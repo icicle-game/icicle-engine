@@ -35,6 +35,38 @@ public sealed class ExamplesAndTemplatesTests
         return root;
     }
 
+    [Theory]
+    [InlineData("Empty")]
+    [InlineData("ThirdPerson")]
+    public async Task ANewScriptCompilesBesideTheGameOfATemplateAndDoesWhatItSays(string template)
+    {
+        var folder = Directory.CreateTempSubdirectory("icicle-new-script").FullName;
+        try
+        {
+            foreach (var file in Directory.GetFiles(Path.Combine(RepoRoot(), "Templates", template, "Src"))) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+            await File.WriteAllTextAsync(Path.Combine(folder, "Balloon.cs"), Icicle.Editor.Assets.ScriptTemplate.Generate("balloon"));
+            await File.WriteAllTextAsync(Path.Combine(folder, "Try.cs"), """
+                using Icicle.Core;
+
+                public static class Try
+                {
+                    public static IPlugin CreatePlugin() => new PluginDefinition("game", requires: [TransformPlugin.Instance], register: [Balloon.Definition, Balloon.Lift]);
+                }
+                """);
+            using var loaded = RoslynGameLoader.Load(new GameSource(folder, Path.Combine(folder, "Try.cs")), revision: 1);
+            await using var app = Icicle.Core.App.Create(new Icicle.Core.AppOptions([Icicle.Core.PluginRef.From(loaded.Plugin)]));
+            await app.StartAsync();
+            var balloon = Assert.Single(app.Registry.GetEntries(Icicle.Core.ComponentDefinition.Kind), static e => e.Value.Id == "game.Balloon").Value;
+            var entity = app.World.Spawn(balloon.Init(), new Icicle.Core.Transform());
+            app.Step(0.5);
+            Assert.Equal(0.5f, app.World.Get<Icicle.Core.Transform>(entity).Translation.Y);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task LanternTrailHashLocatesFirstDivergentInputAcrossExecutors()
     {

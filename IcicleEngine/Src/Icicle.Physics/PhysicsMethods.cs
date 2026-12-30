@@ -69,13 +69,13 @@ public static class PhysicsMethods
         },
         required: ["entity", "handle", "sleeping", "mass", "translation", "rotation", "linear", "angular"]);
 
-    private static IPhysicsQueries QueriesOf(App app)
+    private static PhysicsQueries QueriesOf(App app)
     {
         if (app.Mode == AppMode.Edit)
         {
             throw new IcicleError(IcicleErrorCodes.BadState, "Physics methods do not run in Edit Mode.");
         }
-        var pq = app.World.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries);
+        var pq = app.World.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries);
         if (pq is null)
         {
             throw new IcicleError(
@@ -412,7 +412,7 @@ public static class PhysicsMethods
         static (_, ctx) =>
         {
             var pq = QueriesOf(ctx.App);
-            var pw = ctx.App.World.GetObjectResource<IPhysicsWorld>(PhysicsResources.World);
+            var pw = ctx.App.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World);
             var st = pq.GetStats();
             return new JsonObject
             {

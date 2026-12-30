@@ -12,10 +12,9 @@ public sealed class TileColliders(World world, float cellSize = 1f, Vector2 orig
     {
         foreach (var r in chunk.SolidRuns(set))
         {
-            float[] half = [r.Width * CellSize * .5f, r.Height * CellSize * .5f];
-            yield return World.Spawn(SceneComponents.Generated.Init(), At(r.X + r.Width * .5f, r.Y + r.Height * .5f),
-                PhysicsComponents.RigidBody2D.Init(("kind", "static")),
-                PhysicsComponents.Collider2D.Init(("shape", "box"), ("halfExtents", half)));
+            yield return World.Spawn(new Generated(), At(r.X + r.Width * .5f, r.Y + r.Height * .5f),
+                new RigidBody2D(),
+                new Collider2D { Shape = ColliderShape2DKind.Box, HalfExtents = new Vector2(r.Width, r.Height) * CellSize * .5f });
         }
     }
 }

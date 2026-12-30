@@ -19,9 +19,9 @@ public sealed class TerrainColliders : IDisposable
             if (patch.Vertices.All(v => v.Position.Y == origin.Y))
             {
                 float r = TerrainPatch.Size / 2f;
-                _entities.Add(world.Spawn(SceneComponents.Generated.Init(), At(origin + new Vector3(r, -.5f, r)),
-                    PhysicsComponents.RigidBody.Init(("kind", "static")),
-                    PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", new[] { r, .5f, r }))));
+                _entities.Add(world.Spawn(new Generated(), new Transform(origin + new Vector3(r, -.5f, r)),
+                    new RigidBody(),
+                    new Collider { HalfExtents = new(r, .5f, r) }));
                 return;
             }
             for (int i = 0; i < patch.Indices.Count; i += 3)
@@ -34,8 +34,8 @@ public sealed class TerrainColliders : IDisposable
                 b -= center;
                 c -= center;
                 Vector3[] vertices = [a, b, c, a - Vector3.UnitY, b - Vector3.UnitY, c - Vector3.UnitY];
-                _entities.Add(world.Spawn(SceneComponents.Generated.Init(), At(center), PhysicsComponents.RigidBody.Init(("kind", "static")),
-                    PhysicsComponents.Collider.Init(("shape", "convexHull")),
+                _entities.Add(world.Spawn(new Generated(), new Transform(center), new RigidBody(),
+                    new Collider { Shape = ColliderShapeKind.ConvexHull },
                     PhysicsComponents.ConvexHull.Init(vertices)));
             }
         }
@@ -45,9 +45,6 @@ public sealed class TerrainColliders : IDisposable
             throw;
         }
     }
-
-    private static ComponentInit At(Vector3 position) =>
-        CoreComponents.Transform.Init(TransformData.Identity with { Translation = position });
 
     public void Dispose()
     {

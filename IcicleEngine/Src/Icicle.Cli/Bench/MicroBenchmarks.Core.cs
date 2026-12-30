@@ -707,9 +707,9 @@ public static partial class MicroBenchmarkRegistry
             for (var r = 0; r < rootCount && spawned < nodeCount; r++)
             {
                 var e = world.Spawn(rootInits);
-                world.Set(e, CoreComponents.Transform, new TransformData(
+                world.Set(e, CoreComponents.Transform, new Transform(
                     new Vector3(r * 2f, 0f, 0f),
-                    new Vector4(0f, 0f, 0f, 1f),
+                    new Quaternion(0f, 0f, 0f, 1f),
                     Vector3.One));
                 roots.Add(e);
                 queue.Enqueue((e, 0));
@@ -729,9 +729,9 @@ public static partial class MicroBenchmarkRegistry
                 for (var b = 0; b < branching && spawned < nodeCount; b++)
                 {
                     var c = world.Spawn(childInits);
-                    world.Set(c, CoreComponents.Transform, new TransformData(
+                    world.Set(c, CoreComponents.Transform, new Transform(
                         new Vector3(0.5f * (b - 1.5f), 0.75f, 0.25f * childDepth),
-                        new Vector4(0f, 0f, 0f, 1f),
+                        new Quaternion(0f, 0f, 0f, 1f),
                         Vector3.One));
                     if (childDepth == 2 && (b & 1) == 0)
                         midNodes.Add(c);
@@ -761,18 +761,18 @@ public static partial class MicroBenchmarkRegistry
                     var half = angle * 0.5f;
                     var sin = MathF.Sin(half);
                     var cos = MathF.Cos(half);
-                    var rot = new Vector4(0f, sin, 0f, cos);
+                    var rot = new Quaternion(0f, sin, 0f, cos);
                     for (var i = 0; i < rootArr.Length; i++)
                     {
-                        world.Set(rootArr[i], CoreComponents.Transform, new TransformData(
+                        world.Set(rootArr[i], CoreComponents.Transform, new Transform(
                             new Vector3(i * 2f + sin, cos * 0.25f, 0f),
                             rot,
                             Vector3.One));
                     }
-                    var midRot = new Vector4(sin, 0f, 0f, cos);
+                    var midRot = new Quaternion(sin, 0f, 0f, cos);
                     for (var i = 0; i < midArr.Length; i++)
                     {
-                        world.Set(midArr[i], CoreComponents.Transform, new TransformData(
+                        world.Set(midArr[i], CoreComponents.Transform, new Transform(
                             new Vector3(0.5f, 0.75f + sin * 0.1f, 0.5f),
                             midRot,
                             Vector3.One));

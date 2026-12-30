@@ -69,7 +69,7 @@ public static class GeometryLoad
         public float CitadelRadius = 22f;
     }
 
-    private static readonly ObjectResourceDefinition<State> StateRes =
+    private static readonly ResourceDefinition<State> StateRes =
         ResourceDefinition.DefineObject<State>("stress.geometry.State", state: false);
 
     private static Vector4 LookAtQuat(double ex, double ey, double ez, double tx, double ty, double tz)
@@ -212,7 +212,7 @@ public static class GeometryLoad
             w.Spawn(
                 Spawned.Init(),
                 MeshRendererComponents.MeshRenderer.Init(("mesh", box), ("material", mats[0])),
-                CoreComponents.Transform.Init(TransformData.Identity with
+                CoreComponents.Transform.Init(new Transform() with
                 {
                     Translation = new Vector3(0f, -0.35f, 0f),
                     Scale = new Vector3(footprint * 2.2f, 0.7f, footprint * 2.2f),
@@ -228,7 +228,7 @@ public static class GeometryLoad
                 w.Spawn(
                     Spawned.Init(),
                     MeshRendererComponents.MeshRenderer.Init(("mesh", box), ("material", mats[1])),
-                    CoreComponents.Transform.Init(new TransformData(
+                    CoreComponents.Transform.Init(new Transform(
                         new Vector3(MathF.Cos(angle) * radius, 3.2f + ring * 1.4f, MathF.Sin(angle) * radius),
                         new Vector4(q.X, q.Y, q.Z, q.W),
                         new Vector3(1.1f, 6.4f + ring * 2.8f, 5.2f + ring * 1.6f))));
@@ -251,7 +251,7 @@ public static class GeometryLoad
 
                 var pivot = w.Spawn(
                     Spawned.Init(),
-                    CoreComponents.Transform.Init(TransformData.Identity with
+                    CoreComponents.Transform.Init(new Transform() with
                     {
                         Translation = new Vector3(MathF.Cos(cAngle) * cRadius, cY, MathF.Sin(cAngle) * cRadius),
                     }),
@@ -286,7 +286,7 @@ public static class GeometryLoad
                     w.Spawn(
                         CoreComponents.ChildOf.Init(("parent", pivot)),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", mat)),
-                        CoreComponents.Transform.Init(new TransformData(
+                        CoreComponents.Transform.Init(new Transform(
                             new Vector3(MathF.Cos(a) * localR, localY, MathF.Sin(a) * localR),
                             new Vector4(q.X, q.Y, q.Z, q.W),
                             new Vector3(scale))),
@@ -303,7 +303,7 @@ public static class GeometryLoad
             // 4. Dynamic PointLight (75%) + SpotLight (25%) ring pivot
             var lightPivot = w.Spawn(
                 Spawned.Init(),
-                CoreComponents.Transform.Init(TransformData.Identity),
+                CoreComponents.Transform.Init(new Transform()),
                 Spin.Init(new SpinComponent { Speed = -0.18f }));
 
             for (var i = 0; i < totalLights; i++)
@@ -321,7 +321,7 @@ public static class GeometryLoad
                     var q = LookAtQuat(pos.X, pos.Y, pos.Z, pos.X * 0.5, 0.0, pos.Z * 0.5);
                     w.Spawn(
                         CoreComponents.ChildOf.Init(("parent", lightPivot)),
-                        CoreComponents.Transform.Init(new TransformData(pos, q, Vector3.One)),
+                        CoreComponents.Transform.Init(new Transform(pos, q, Vector3.One)),
                         LightingComponents.SpotLight.Init(
                             ("color", color),
                             ("intensity", 48f),
@@ -333,7 +333,7 @@ public static class GeometryLoad
                 {
                     w.Spawn(
                         CoreComponents.ChildOf.Init(("parent", lightPivot)),
-                        CoreComponents.Transform.Init(TransformData.Identity with { Translation = pos }),
+                        CoreComponents.Transform.Init(new Transform { Translation = pos }),
                         LightingComponents.PointLight.Init(
                             ("color", color),
                             ("intensity", 24f),
@@ -367,7 +367,7 @@ public static class GeometryLoad
                 for (var i = from; i < to; i++)
                 {
                     var s = spinCol.Get<SpinComponent>(i);
-                    var tx = txCol.Get<TransformData>(i);
+                    var tx = txCol.Get<Transform>(i);
                     var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, s.Phase + s.Speed * elapsed);
                     var q = s.Tilt != 0f
                         ? Quaternion.CreateFromAxisAngle(Vector3.UnitX, s.Tilt) * yaw
@@ -403,7 +403,7 @@ public static class GeometryLoad
                 for (var i = from; i < to; i++)
                 {
                     var cam = camCol.Get<OrbitCameraComponent>(i);
-                    var tx = txCol.Get<TransformData>(i);
+                    var tx = txCol.Get<Transform>(i);
                     var angle = elapsed * cam.OrbitSpeed;
                     var zoom = 0.5 - 0.5 * Math.Cos(elapsed * cam.ZoomSpeed);
                     var radius = minR + (maxR - minR) * zoom;

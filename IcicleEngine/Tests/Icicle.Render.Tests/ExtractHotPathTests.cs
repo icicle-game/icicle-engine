@@ -685,10 +685,10 @@ public sealed class ExtractHotPathTests
                     refPool.Free(e);
                     continue;
                 }
-                var sp = spCol.Get<SpriteRow>(r);
+                var sp = spCol.Get<Sprite>(r);
                 var data = new SpriteData
                 {
-                    Source = sp.Source == 1u ? "image" : "texture",
+                    Source = sp.Source == SpriteSource.Image ? "image" : "texture",
                     Texture = sp.Texture,
                     Image = sp.Image,
                     Rect = [sp.Rect.X, sp.Rect.Y, sp.Rect.Z, sp.Rect.W],

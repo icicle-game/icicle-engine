@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Animation;
@@ -31,8 +32,8 @@ public sealed record VrmLookAtConfig(
     VrmRangeMap VerticalDown,
     VrmRangeMap VerticalUp);
 
-public sealed record VrmEyeRest(Vector4 Local, Vector4 Parent);
-public sealed record VrmLookAtRest(Vector4 Head, VrmEyeRest? LeftEye = null, VrmEyeRest? RightEye = null);
+public sealed record VrmEyeRest(Quaternion Local, Quaternion Parent);
+public sealed record VrmLookAtRest(Quaternion Head, VrmEyeRest? LeftEye = null, VrmEyeRest? RightEye = null);
 
 public sealed record VrmSpringColliderDesc(uint? Node, string Shape, Vector3 Offset, Vector3 Tail, float Radius);
 public sealed record VrmSpringJointDesc(uint? Node, float Stiffness, float GravityPower, Vector3 GravityDir, float DragForce, float HitRadius);
@@ -51,6 +52,111 @@ public sealed record VrmModelData(
     VrmLookAtRest? LookAtRest = null,
     VrmSpringBoneData? SpringBone = null);
 
+public enum VrmLookAtMode
+{
+    Off,
+    Entity,
+    Point,
+}
+
+public enum VrmSpringSpace
+{
+    World,
+    Center,
+}
+
+public enum VrmSpringStatus
+{
+    Active,
+    Duplicate,
+    Nested,
+    Invalid,
+}
+
+public enum VrmSpringColliderShape
+{
+    Sphere,
+    Capsule,
+}
+
+[InlineArray(VrmComponents.MaxExpressions)]
+public struct VrmExpressionWeights
+{
+    private float _first;
+}
+
+[IcicleComponent("icicle.vrm.Expressions")]
+public partial struct VrmExpressions
+{
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1], Animatable = true)]
+    public VrmExpressionWeights Weights;
+}
+
+[IcicleComponent("icicle.vrm.Model", Requires = [typeof(VrmExpressions)])]
+public partial struct VrmModel
+{
+    [IcicleField(AssetKind = "icicle.vrm")]
+    public AssetHandle Vrm;
+}
+
+[IcicleComponent("icicle.vrm.ExpressionPreview", Derived = true)]
+public partial struct VrmExpressionPreview
+{
+    public VrmExpressionWeights Weights;
+}
+
+[IcicleComponent("icicle.vrm.LookAt")]
+public partial struct VrmLookAt
+{
+    public VrmLookAtMode Mode;
+    public Entity Target;
+    public Vector3 Point;
+}
+
+[IcicleComponent("icicle.vrm.SpringJoint")]
+public partial struct VrmSpringJoint
+{
+    public Entity Next;
+    public float Stiffness;
+    public float GravityPower;
+    public Vector3 GravityDir = new(0f, -1f, 0f);
+    public float DragForce;
+    public float HitRadius;
+    public Vector3 Tail;
+    public Vector3 PrevTail;
+    public Quaternion Rest;
+}
+
+[IcicleComponent("icicle.vrm.SpringChain")]
+public partial struct VrmSpringChain
+{
+    public Entity Root;
+    public Entity Model;
+    public VrmSpringSpace Space;
+    public Entity Center;
+    public uint ColliderGroups;
+    public VrmSpringStatus Status;
+}
+
+[IcicleComponent("icicle.vrm.SpringColliderWorld", Derived = true)]
+public partial struct VrmSpringColliderWorld
+{
+    public Vector3 From;
+    public Vector3 To;
+    public float Radius;
+}
+
+[IcicleComponent("icicle.vrm.SpringCollider", Requires = [typeof(VrmSpringColliderWorld)])]
+public partial struct VrmSpringCollider
+{
+    public Entity Model;
+    public uint Groups;
+    public VrmSpringColliderShape Shape;
+    public Vector3 Offset;
+    public Vector3 Tail;
+    public float Radius;
+}
+
 /// <summary>VRM 1.0 components including expressions, lookAt, and SpringBone simulation.</summary>
 public static class VrmComponents
 {
@@ -65,69 +171,21 @@ public static class VrmComponents
         "neutral",
     ];
 
-    public static ComponentDefinition Expressions { get; } = ComponentDefinition.Define(
-        "icicle.vrm.Expressions",
-        ComponentSchema.Create(
-            ("weights", FieldSchema.Array(FieldSchema.F32.Bounds(0, 1).Slider(0, 1), MaxExpressions).Animatable())));
+    public static ComponentDefinition<VrmExpressions> Expressions => VrmExpressions.Definition;
 
-    public static ComponentDefinition Model { get; } = ComponentDefinition.Define(
-        "icicle.vrm.Model",
-        ComponentSchema.Create(("vrm", FieldSchema.AssetRef("icicle.vrm"))),
-        requires: [Expressions]);
+    public static ComponentDefinition<VrmModel> Model => VrmModel.Definition;
 
-    public static ComponentDefinition ExpressionPreview { get; } = ComponentDefinition.Define(
-        "icicle.vrm.ExpressionPreview",
-        ComponentSchema.Create(("weights", FieldSchema.Array(FieldSchema.F32, MaxExpressions))),
-        derived: true);
+    public static ComponentDefinition<VrmExpressionPreview> ExpressionPreview => VrmExpressionPreview.Definition;
 
-    public static ComponentDefinition LookAt { get; } = ComponentDefinition.Define(
-        "icicle.vrm.LookAt",
-        ComponentSchema.Create(
-            ("mode", FieldSchema.EnumOf("off", "entity", "point")),
-            ("target", FieldSchema.EntityRef),
-            ("point", FieldSchema.Vec3f)));
+    public static ComponentDefinition<VrmLookAt> LookAt => VrmLookAt.Definition;
 
-    public static ComponentDefinition SpringJoint { get; } = ComponentDefinition.Define(
-        "icicle.vrm.SpringJoint",
-        ComponentSchema.Create(
-            ("next", FieldSchema.EntityRef),
-            ("stiffness", FieldSchema.F32),
-            ("gravityPower", FieldSchema.F32),
-            ("gravityDir", FieldSchema.Vec3f.Default(new[] { 0f, -1f, 0f })),
-            ("dragForce", FieldSchema.F32),
-            ("hitRadius", FieldSchema.F32),
-            ("tail", FieldSchema.Vec3f),
-            ("prevTail", FieldSchema.Vec3f),
-            ("rest", FieldSchema.Vec4f)));
+    public static ComponentDefinition<VrmSpringJoint> SpringJoint => VrmSpringJoint.Definition;
 
-    public static ComponentDefinition SpringChain { get; } = ComponentDefinition.Define(
-        "icicle.vrm.SpringChain",
-        ComponentSchema.Create(
-            ("root", FieldSchema.EntityRef),
-            ("model", FieldSchema.EntityRef),
-            ("space", FieldSchema.EnumOf("world", "center")),
-            ("center", FieldSchema.EntityRef),
-            ("colliderGroups", FieldSchema.U32),
-            ("status", FieldSchema.EnumOf("active", "duplicate", "nested", "invalid"))));
+    public static ComponentDefinition<VrmSpringChain> SpringChain => VrmSpringChain.Definition;
 
-    public static ComponentDefinition SpringColliderWorld { get; } = ComponentDefinition.Define(
-        "icicle.vrm.SpringColliderWorld",
-        ComponentSchema.Create(
-            ("from", FieldSchema.Vec3f),
-            ("to", FieldSchema.Vec3f),
-            ("radius", FieldSchema.F32)),
-        derived: true);
+    public static ComponentDefinition<VrmSpringColliderWorld> SpringColliderWorld => VrmSpringColliderWorld.Definition;
 
-    public static ComponentDefinition SpringCollider { get; } = ComponentDefinition.Define(
-        "icicle.vrm.SpringCollider",
-        ComponentSchema.Create(
-            ("model", FieldSchema.EntityRef),
-            ("groups", FieldSchema.U32),
-            ("shape", FieldSchema.EnumOf("sphere", "capsule")),
-            ("offset", FieldSchema.Vec3f),
-            ("tail", FieldSchema.Vec3f),
-            ("radius", FieldSchema.F32)),
-        requires: [SpringColliderWorld]);
+    public static ComponentDefinition<VrmSpringCollider> SpringCollider => VrmSpringCollider.Definition;
 }
 
 /// <summary>VRM 1.0 asset decoding, expression evaluation, look-at, and Verlet SpringBone solver.</summary>
@@ -176,7 +234,7 @@ public static class VrmPlugin
     private static readonly ColumnField<float> JointHitRadius = VrmComponents.SpringJoint.Schema.Column<float>("hitRadius");
     private static readonly ColumnField<Vector3> JointTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("tail");
     private static readonly ColumnField<Vector3> JointPrevTail = VrmComponents.SpringJoint.Schema.Column<Vector3>("prevTail");
-    private static readonly ColumnField<Vector4> JointRest = VrmComponents.SpringJoint.Schema.Column<Vector4>("rest");
+    private static readonly ColumnField<Quaternion> JointRest = VrmComponents.SpringJoint.Schema.Column<Quaternion>("rest");
     private static readonly string[] ChainStatusNames = ["active", "duplicate", "nested", "invalid"];
 
     private const uint LookAtModeEntity = 1u;
@@ -352,10 +410,10 @@ public static class VrmPlugin
             ParseRange(lookObj?["rangeMapVerticalUp"]));
 
         VrmLookAtRest? lookAtRest = null;
-        if (raw["lookAtRest"] is JsonObject lrObj && TryReadVec4(lrObj["head"], out var headRest))
+        if (raw["lookAtRest"] is JsonObject lrObj && TryReadRotation(lrObj["head"], out var headRest))
         {
             VrmEyeRest? ReadEye(JsonNode? en) =>
-                en is JsonObject eo && TryReadVec4(eo["local"], out var loc) && TryReadVec4(eo["parent"], out var par)
+                en is JsonObject eo && TryReadRotation(eo["local"], out var loc) && TryReadRotation(eo["parent"], out var par)
                     ? new VrmEyeRest(loc, par)
                     : null;
             lookAtRest = new VrmLookAtRest(headRest, ReadEye(lrObj["leftEye"]), ReadEye(lrObj["rightEye"]));
@@ -540,15 +598,15 @@ public static class VrmPlugin
         return (float)((Math.Min(Math.Abs(angleDeg), max) / max) * range.OutputScale);
     }
 
-    private static Vector4 YawPitch(double yawDeg, double pitchDeg)
+    private static Quaternion YawPitch(double yawDeg, double pitchDeg)
     {
         var y = yawDeg * Math.PI / 360.0;
         var p = pitchDeg * Math.PI / 360.0;
         double sy = Math.Sin(y), cy = Math.Cos(y), sp = Math.Sin(p), cp = Math.Cos(p);
-        return new Vector4((float)(cy * sp), (float)(sy * cp), (float)(-sy * sp), (float)(cy * cp));
+        return new Quaternion((float)(cy * sp), (float)(sy * cp), (float)(-sy * sp), (float)(cy * cp));
     }
 
-    private static Vector4 InverseUnitQuat(Vector4 q) => new(-q.X, -q.Y, -q.Z, q.W);
+    private static Quaternion InverseUnitQuat(Quaternion q) => new(-q.X, -q.Y, -q.Z, q.W);
 
     private static Vector3 ApplyMatrix(ReadOnlySpan<float> m, Vector3 v) => new(
         m[0] * v.X + m[1] * v.Y + m[2] * v.Z + m[3],
@@ -575,18 +633,18 @@ public static class VrmPlugin
         return len > 1e-12f ? v / len : Vector3.Zero;
     }
 
-    private static Vector4 FromTo(Vector3 a, Vector3 b)
+    private static Quaternion FromTo(Vector3 a, Vector3 b)
     {
         var d = Vector3.Dot(a, b);
         if (d < -1f + 1e-6f)
         {
             var perp = SafeNormalize(MathF.Abs(a.X) < 0.9f ? new Vector3(0f, a.Z, -a.Y) : new Vector3(a.Z, 0f, -a.X));
-            return new Vector4(perp.X, perp.Y, perp.Z, 0f);
+            return new Quaternion(perp.X, perp.Y, perp.Z, 0f);
         }
         var c = Vector3.Cross(a, b);
         var q = new Vector4(c.X, c.Y, c.Z, 1f + d);
         var len = q.Length();
-        return len > 1e-12f ? q / len : new Vector4(0f, 0f, 0f, 1f);
+        return len > 1e-12f ? (q / len).AsQuaternion() : Quaternion.Identity;
     }
 
     private sealed record Segment(Entity Head, Entity Tail, List<Entity> Between);
@@ -784,9 +842,9 @@ public static class VrmPlugin
                         JointPose.RequireFinite(LookAtName, entities[row], "target position", point);
                     }
 
-                    var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
+                    var headRest = data.LookAtRest?.Head ?? Quaternion.Identity;
                     var eyeFrame = TransformMath.GlobalMatrix(
-                        new TransformData(data.LookAt.OffsetFromHeadBone, InverseUnitQuat(headRest), Vector3.One),
+                        new Transform(data.LookAt.OffsetFromHeadBone, InverseUnitQuat(headRest), Vector3.One),
                         headMat);
 
                     double a = eyeFrame[0], b = eyeFrame[1], c = eyeFrame[2], tx = eyeFrame[3];
@@ -823,7 +881,7 @@ public static class VrmPlugin
                             var hRange = (isLeft ? yaw > 0 : yaw < 0) ? data.LookAt.HorizontalOuter : data.LookAt.HorizontalInner;
                             var yawOut = Math.Sign(yaw) * MapRange(yaw, hRange);
                             var delta = YawPitch(yawOut, pitchOut);
-                            Vector4 rot;
+                            Quaternion rot;
                             if (eyeRest is not null)
                             {
                                 var parentInv = InverseUnitQuat(eyeRest.Parent);
@@ -950,7 +1008,7 @@ public static class VrmPlugin
             }
         });
 
-    private static void RequireFiniteTransform(Entity entity, in TransformData t) =>
+    private static void RequireFiniteTransform(Entity entity, in Transform t) =>
         JointPose.RequireFinite(
             SpringBoneName, entity, "Transform",
             t.Translation.X, t.Translation.Y, t.Translation.Z,
@@ -968,11 +1026,11 @@ public static class VrmPlugin
         public Vector3 Translation;
         public Vector3 Scale;
         public Vector3 Axis;
-        public required List<TransformData> Intermediates;
-        public Vector4 Rest;
+        public required List<Transform> Intermediates;
+        public Quaternion Rest;
         public Vector3? Tail;
         public Vector3? Prev;
-        public Vector4 Rotation;
+        public Quaternion Rotation;
     }
 
     public static SystemDefinition SpringBoneSystem { get; } = SystemDefinition.Define(
@@ -1085,26 +1143,26 @@ public static class VrmPlugin
 
                         var target = tTfCol.Get(LocalTranslation, tLoc.Row);
                         JointPose.RequireFinite(SpringBoneName, seg.Tail, "Transform.translation", target);
-                        var intermediates = new List<TransformData>(seg.Between.Count);
+                        var intermediates = new List<Transform>(seg.Between.Count);
                         float[]? tailParent = null;
                         foreach (var mid in seg.Between)
                         {
                             if (!nodes.Locate(mid, ref mLoc) || mLoc.Chunk is null ||
                                 !mLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var mTfCol))
                                 break;
-                            var td = mTfCol.Get<TransformData>(mLoc.Row);
+                            var td = mTfCol.Get<Transform>(mLoc.Row);
                             RequireFiniteTransform(mid, td);
                             intermediates.Add(td);
                             tailParent = TransformMath.GlobalMatrix(td, tailParent ?? ReadOnlySpan<float>.Empty);
                         }
                         if (intermediates.Count != seg.Between.Count) break;
 
-                        var headTf = hTfCol.Get<TransformData>(hLoc.Row);
+                        var headTf = hTfCol.Get<Transform>(hLoc.Row);
                         RequireFiniteTransform(seg.Head, headTf);
                         var jRow = jLoc.Row;
                         var rest = jCol.Get(JointRest, jRow);
                         JointPose.RequireFinite(SpringBoneName, seg.Head, "rest", rest.X, rest.Y, rest.Z, rest.W);
-                        var fresh = rest == Vector4.Zero;
+                        var fresh = rest == Quaternion.Zero;
                         if (fresh) rest = headTf.Rotation;
 
                         Vector3? tailState = null;
@@ -1149,7 +1207,7 @@ public static class VrmPlugin
                         ReadOnlySpan<float> above = hasTop ? topMat : ReadOnlySpan<float>.Empty;
                         foreach (var x in work)
                         {
-                            var restMat = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rest, x.Scale), above);
+                            var restMat = TransformMath.GlobalMatrix(new Transform(x.Translation, x.Rest, x.Scale), above);
                             var headPos = new Vector3(restMat[3], restMat[7], restMat[11]);
                             var restTail = ApplyMatrix(restMat, x.Axis);
                             var boneLen = (restTail - headPos).Length();
@@ -1179,7 +1237,7 @@ public static class VrmPlugin
                                 x.Rest,
                                 FromTo(SafeNormalize(x.Axis), SafeNormalize(ApplyInverseMatrix(restMat, next))));
 
-                            var nextAbove = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rotation, x.Scale), above);
+                            var nextAbove = TransformMath.GlobalMatrix(new Transform(x.Translation, x.Rotation, x.Scale), above);
                             foreach (var mid in x.Intermediates)
                                 nextAbove = TransformMath.GlobalMatrix(mid, nextAbove);
                             above = nextAbove;
@@ -1405,7 +1463,7 @@ public static class VrmPlugin
 
     private static void IndexTargetsInto(
         Entity e,
-        IHierarchy hierarchy,
+        Hierarchy hierarchy,
         Query targets,
         ref RowLocation loc,
         Dictionary<uint, Entity> map)
@@ -1419,7 +1477,7 @@ public static class VrmPlugin
             IndexTargetsInto(c, hierarchy, targets, ref loc, map);
     }
 
-    private static Dictionary<uint, Entity> IndexTargets(Entity root, IHierarchy hierarchy, Query targets)
+    private static Dictionary<uint, Entity> IndexTargets(Entity root, Hierarchy hierarchy, Query targets)
     {
         var map = new Dictionary<uint, Entity>();
         var loc = default(RowLocation);
@@ -1436,7 +1494,7 @@ public static class VrmPlugin
             JsonSchemaValidator.TryGetDouble(arr[2], out var z) ? (float)z : fallback.Z);
     }
 
-    private static bool TryReadVec4(JsonNode? node, out Vector4 result)
+    private static bool TryReadRotation(JsonNode? node, out Quaternion result)
     {
         if (node is JsonArray arr && arr.Count == 4 &&
             JsonSchemaValidator.TryGetDouble(arr[0], out var x) &&
@@ -1444,7 +1502,7 @@ public static class VrmPlugin
             JsonSchemaValidator.TryGetDouble(arr[2], out var z) &&
             JsonSchemaValidator.TryGetDouble(arr[3], out var w))
         {
-            result = new Vector4((float)x, (float)y, (float)z, (float)w);
+            result = new Quaternion((float)x, (float)y, (float)z, (float)w);
             return true;
         }
         result = default;

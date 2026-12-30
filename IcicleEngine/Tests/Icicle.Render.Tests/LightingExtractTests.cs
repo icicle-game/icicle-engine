@@ -237,7 +237,7 @@ public sealed class LightingExtractTests
         await using var app = CreateApp();
         await app.StartAsync();
         var world = app.World;
-        var component = settings == "sky" ? LightingComponents.SkyEnvironment : LightingComponents.PostProcess;
+        ComponentDefinition component = settings == "sky" ? LightingComponents.SkyEnvironment : LightingComponents.PostProcess;
         var envMap = app.Assets.Create(settings == "sky" ? "icicle.envMap:other" : "icicle.colorLut:other", new object());
         var everywhere = world.Spawn();
         var volume = world.Spawn();

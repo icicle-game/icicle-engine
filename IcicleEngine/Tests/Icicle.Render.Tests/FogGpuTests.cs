@@ -401,7 +401,7 @@ public sealed class FogGpuTests
     }
 
     /// <summary>A Volume of fog and where it is, with its fields as the CPU reads them.</summary>
-    private static (Entity Entity, VolumeData Volume, float[] Matrix) FogVolume(
+    private static (Entity Entity, Volume Volume, float[] Matrix) FogVolume(
         Stage stage, Vector3 at, Quaternion rotation, Vector3 scale, float density, float[] color, params (string Name, object? Value)[] volume)
     {
         var entity = stage.App.World.Spawn(
@@ -412,7 +412,7 @@ public sealed class FogGpuTests
             VolumeComponents.Volume.Init(volume),
             LightingComponents.FogVolume.Init(("density", density), ("color", color)));
         var m = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(at);
-        return (entity, VolumeData.FromRecord(stage.App.World.Get(entity, VolumeComponents.Volume)!),
+        return (entity, stage.App.World.Get<Volume>(entity),
             [m.M11, m.M21, m.M31, m.M41, m.M12, m.M22, m.M32, m.M42, m.M13, m.M23, m.M33, m.M43]);
     }
 

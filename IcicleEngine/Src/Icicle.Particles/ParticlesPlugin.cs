@@ -42,9 +42,11 @@ public sealed class VfxPreviewState
 }
 
 /// <summary>Render-side GPU particle runtime owned by the active <see cref="GpuSession"/>.</summary>
-public sealed class ParticleRuntime : IDisposable
+public sealed class ParticleRuntime : IDisposable, IResource<ParticleRuntime>
 {
-    public static ResourceDefinition Resource { get; } =
+    static ResourceDefinition<ParticleRuntime> IResource<ParticleRuntime>.Definition => Resource;
+
+    public static ResourceDefinition<ParticleRuntime> Resource { get; } =
         ResourceDefinition.DefineObject<ParticleRuntime>("icicle.ParticleRuntime", state: false);
 
     public ParticleSimulator Simulator { get; }

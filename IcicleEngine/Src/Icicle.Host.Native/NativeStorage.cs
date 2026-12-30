@@ -9,13 +9,13 @@ using Icicle.Core;
 namespace Icicle.Host.Native;
 
 /// <summary>
-/// Atomic disk-backed <see cref="IHostStorage"/>. Keys up to 64 UTF-8 bytes map to lowercase-hex
+/// Atomic disk-backed <see cref="HostStorage"/>. Keys up to 64 UTF-8 bytes map to lowercase-hex
 /// <c>&lt;utf8-hex&gt;.json</c> files holding the raw value; longer keys map to <c>_&lt;sha256-hex&gt;.json</c>
 /// files holding <c>&lt;key length&gt;:&lt;key&gt;&lt;value&gt;</c>. Names never differ only by case and stay short.
 /// Files named by the earlier <c>&lt;base64url&gt;.json</c> encoding are not read: a lookup that would have found one,
 /// and any listing that meets one, throws <see cref="InvalidDataException"/> naming it.
 /// </summary>
-public sealed partial class NativeStorage : IHostStorage
+public sealed partial class NativeStorage : HostStorage
 {
     // 128 hex chars + ".json" + the 41-char atomic temp suffix stays under the 255-byte file name limit.
     private const int MaxHexKeyBytes = 64;
@@ -28,7 +28,7 @@ public sealed partial class NativeStorage : IHostStorage
         _root = Path.GetFullPath(directory ?? DefaultStorageDir(appName));
     }
 
-    public string Backend => "native-fs";
+    public override string Backend => "native-fs";
     public string Root => _root;
 
     [GeneratedRegex(@"[^a-zA-Z0-9._-]")]
@@ -61,7 +61,7 @@ public sealed partial class NativeStorage : IHostStorage
         return Path.Combine(linuxBase, "icicle", safe);
     }
 
-    public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    public override async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         var name = FileNameOf(key);
@@ -85,7 +85,7 @@ public sealed partial class NativeStorage : IHostStorage
             : throw new InvalidDataException($"Storage file '{name}' holds a different key with the same SHA-256 hash.");
     }
 
-    public async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(value);
@@ -95,7 +95,7 @@ public sealed partial class NativeStorage : IHostStorage
         await AtomicFile.WriteWholeAsync(Path.Combine(_root, name), Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
+    public override async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
         string? backupKey = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -121,7 +121,7 @@ public sealed partial class NativeStorage : IHostStorage
         }
     }
 
-    public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         cancellationToken.ThrowIfCancellationRequested();
@@ -138,7 +138,7 @@ public sealed partial class NativeStorage : IHostStorage
         return ValueTask.CompletedTask;
     }
 
-    public ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(prefix);
         cancellationToken.ThrowIfCancellationRequested();

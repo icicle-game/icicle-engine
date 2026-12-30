@@ -7,19 +7,19 @@ public sealed class PackageGraphTests
 {
     private static readonly Dictionary<string, string[]> AllowedEdges = new(StringComparer.Ordinal)
     {
-        ["Icicle.Core"] = [],
+        ["Icicle.Core"] = ["Icicle.Generators"],
         ["Icicle.Generators"] = [],
-        ["Icicle.Animation"] = ["Icicle.Core"],
-        ["Icicle.Audio"] = ["Icicle.Core"],
+        ["Icicle.Animation"] = ["Icicle.Core", "Icicle.Generators"],
+        ["Icicle.Audio"] = ["Icicle.Core", "Icicle.Generators"],
         ["Icicle.Gpu"] = [],
         ["Icicle.Text"] = ["Icicle.Core"],
         ["Icicle.Text.Fonts"] = ["Icicle.Text"],
-        ["Icicle.Render"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
-        ["Icicle.Particles"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render"],
-        ["Icicle.Vrm"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Render"],
+        ["Icicle.Render"] = ["Icicle.Core", "Icicle.Generators", "Icicle.Gpu", "Icicle.Text"],
+        ["Icicle.Particles"] = ["Icicle.Core", "Icicle.Generators", "Icicle.Gpu", "Icicle.Render"],
+        ["Icicle.Vrm"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Render"],
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
         ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Gpu", "Icicle.Text", "Icicle.UI"],
-        ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation"],
+        ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators"],
         ["Icicle.Physics.Jolt"] = ["Icicle.Core", "Icicle.Physics"],
         ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Gpu", "Icicle.Render"],
         ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],
@@ -61,7 +61,7 @@ public sealed class PackageGraphTests
     /// <summary>Loops that a benchmark showed to be slower with a typed column field.</summary>
     private static readonly string[] MeasuredRowLoops =
     [
-        "Src/Icicle.Core/Ecs/CoreComponents.cs", // the TransformData row
+        "Src/Icicle.Core/Ecs/CoreComponents.cs", // the Transform row
         "Src/Icicle.Core/Spatial/Transform.cs", // Transform propagation
         "Src/Icicle.Animation/AnimationSlots.cs", // the slots of Animation Players and Layers
     ];

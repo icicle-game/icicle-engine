@@ -4,8 +4,10 @@ using System.Runtime.CompilerServices;
 namespace Icicle.Core;
 
 /// <summary>Per-App game time controls. Changes take effect at the next Step boundary.</summary>
-public sealed class GameClock
+public sealed class GameClock : IResource<GameClock>
 {
+    static ResourceDefinition<GameClock> IResource<GameClock>.Definition => CoreResources.Clock;
+
     private double _scale = 1;
     public double Scale
     {
@@ -35,10 +37,16 @@ public sealed class GameClock
 }
 
 /// <summary>The value of <c>icicle.Time</c>: the delta of the running schedule and the elapsed time, in seconds, and how many Play Steps have ended.</summary>
-public readonly record struct TimeData(float Dt, float Elapsed, uint Frame);
+public readonly record struct TimeData(float Dt, float Elapsed, uint Frame) : IResource<TimeData>
+{
+    static ResourceDefinition<TimeData> IResource<TimeData>.Definition => CoreResources.Time;
+}
 
 /// <summary>The value of <c>icicle.FixedTime</c>: the timestep and what is left over for the next Step, in seconds, and the most FixedUpdate runs in one Step.</summary>
-public readonly record struct FixedTimeData(float Step, float Accumulator, uint MaxSteps);
+public readonly record struct FixedTimeData(float Step, float Accumulator, uint MaxSteps) : IResource<FixedTimeData>
+{
+    static ResourceDefinition<FixedTimeData> IResource<FixedTimeData>.Definition => CoreResources.FixedTime;
+}
 
 /// <summary>Core built-in ECS Resource definitions.</summary>
 public static class CoreResources
@@ -69,11 +77,11 @@ public static class CoreResources
             ("s", FieldSchema.Array(FieldSchema.U32, 8))),
         state: true);
 
-    public static ResourceDefinition Clock { get; } = ResourceDefinition.DefineObject<GameClock>("icicle.GameClock", state: false);
+    public static ResourceDefinition<GameClock> Clock { get; } = ResourceDefinition.DefineObject<GameClock>("icicle.GameClock", state: false);
     public static ResourceDefinition StepNumber => Core.StepNumber.Resource;
-    public static ResourceDefinition Assets => AssetStore.Resource;
-    public static ResourceDefinition ScreenMessages => ScreenState.Resource;
-    public static ResourceDefinition Storage => StoragePlugin.Resource;
+    public static ResourceDefinition<AssetStore> Assets => AssetStore.Resource;
+    public static ResourceDefinition<ScreenState> ScreenMessages => ScreenState.Resource;
+    public static ResourceDefinition<HostStorage> Storage => StoragePlugin.Resource;
     public static ResourceDefinition InputFrame => HostInputPlugin.InputFrame;
     public static ResourceDefinition InputActions => InputPlugin.InputActions;
     public static ResourceDefinition InputState => InputPlugin.InputState;

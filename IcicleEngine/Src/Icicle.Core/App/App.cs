@@ -319,7 +319,7 @@ public sealed class App : IAsyncDisposable
                     if (created is { Stepping: false })
                         world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
                 });
-            world.InsertObjectResource<IScreenMessages>(CoreResources.ScreenMessages, screen);
+            world.InsertObjectResource<ScreenState>(CoreResources.ScreenMessages, screen);
 
             world.InsertObjectResource(ConsoleValues.Resource, new ConsoleValues());
 

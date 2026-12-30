@@ -310,8 +310,8 @@ public sealed class NativeHostTests : IDisposable
     public async Task NativeStorage_OnlyOneConditionalWriterWinsAcrossInstances()
     {
         var dir = MakeDir("storage-race");
-        IHostStorage first = new NativeStorage(dir);
-        IHostStorage second = new NativeStorage(dir);
+        HostStorage first = new NativeStorage(dir);
+        HostStorage second = new NativeStorage(dir);
         await first.SetAsync("slot", "original");
         var writes = Enumerable.Range(0, 12)
             .Select(i => (i % 2 == 0 ? first : second).TryReplaceAsync("slot", "original", $"new{i}", "previous").AsTask());
@@ -937,8 +937,7 @@ public sealed class NativeHostTests : IDisposable
             [IcicleComponent("game.Unit")]
             public partial struct DemoUnit
             {
-                [IcicleField(Default = 3.5f)]
-                public float Speed;
+                public float Speed = 3.5f;
                 public Vector3 Heading;
             }
 
@@ -955,19 +954,15 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("game.roslyn_gen", rev1.Plugin.Name);
         Assert.Equal("game.roslyn_gen", rev2.Plugin.Name);
         await using var app = App.Create(new AppOptions([PluginRef.From(rev2.Plugin)]));
-        Assert.Contains(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit");
+        var unit = Assert.Single(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit").Value;
+        Assert.Equal(3.5, unit.Schema.ToJsonSchema("game.Unit")["properties"]!["speed"]!["default"]!.GetValue<double>());
     }
 
     [Theory]
     [InlineData("public float Speed { get; set; }", "ICICLE006", "Speed")]
     [InlineData("public float Speed; public int Level { get; init; }", "ICICLE006", "Level")]
-    [InlineData("[IcicleField(Default = 1f)] public Vector3 Heading;", "ICICLE007", "Heading")]
-    [InlineData("[IcicleField(Default = new float[] { 1f, 2f })] public Vector3 Heading;", "ICICLE007", "Heading")]
-    [InlineData("[IcicleField(Default = new float[] { 1f })] public float Speed;", "ICICLE007", "Speed")]
-    [InlineData("[IcicleField(Default = \"fast\")] public float Speed;", "ICICLE007", "Speed")]
-    [InlineData("[IcicleField(Default = 1.5)] public int Level;", "ICICLE007", "Level")]
-    [InlineData("[IcicleField(Default = -1)] public uint Level;", "ICICLE007", "Level")]
-    [InlineData("[IcicleField(Default = 1)] public bool On;", "ICICLE007", "On")]
+    [InlineData("public Gait Gait; public enum Gait { Walk = 1, Run = 2 }", "ICICLE007", "Gait")]
+    [InlineData("public string Name;", "ICICLE002", "Name")]
     public void RoslynGameLoader_ReportsWhatAComponentStructCannotDeclare(string member, string id, string name)
     {
         var dir = MakeDir("component-diagnostics");
@@ -989,6 +984,26 @@ public sealed class NativeHostTests : IDisposable
 
         Assert.Contains(id, error.Message);
         Assert.Contains($"'{name}'", error.Message);
+    }
+
+    [Fact]
+    public void RoslynGameLoader_SaysWhyAStaticFieldOfTheGameFailed()
+    {
+        var file = Path.Combine(MakeDir("static-failure"), "Game.cs");
+        File.WriteAllText(file, """
+            using Icicle.Core;
+
+            public static class Game
+            {
+                private static readonly float Speed = float.Parse("fast");
+
+                public static IPlugin CreatePlugin() => new PluginDefinition("game" + Speed);
+            }
+            """);
+
+        var error = Assert.Throws<IcicleError>(() => RoslynGameLoader.Load(GameSource.OfFile(file), revision: 1));
+
+        Assert.EndsWith("The input string 'fast' was not in a correct format.", error.Message);
     }
 
     [Fact]
@@ -1151,7 +1166,7 @@ public sealed class NativeHostTests : IDisposable
             Paused = true,
             RequestFrame = _ => { },
         });
-        IHostStorage Storage() => host.TryGetApp("main")!.World.GetObjectResource<IHostStorage>(CoreResources.Storage)!;
+        HostStorage Storage() => host.TryGetApp("main")!.World.GetObjectResource<HostStorage>(CoreResources.Storage)!;
         await Storage().SetAsync("test", "one");
         await host.OpenProjectAsync(second);
         Assert.Null(await Storage().GetAsync("test"));

@@ -9,16 +9,16 @@ using Icicle.Render;
 
 /// <summary>Walks and jumps where its camera looks; the figure below it turns that way and moves its limbs.</summary>
 [IcicleComponent("game.Player")]
-public partial struct PlayerComponent
+public partial struct Player
 {
     /// <summary>Meters per second.</summary>
-    [IcicleField(Default = 4.5f)] public float Speed;
+    public float Speed = 4.5f;
 
     /// <summary>Meters per second upward.</summary>
-    [IcicleField(Default = 5f)] public float Jump;
+    public float Jump = 5f;
 
     /// <summary>Radians per pixel of the mouse.</summary>
-    [IcicleField(Default = 0.003f)] public float Look;
+    public float Look = 0.003f;
     public Entity Figure;
     public Entity Camera;
     public float Yaw;
@@ -38,96 +38,73 @@ public static class Game
     private const int SpeedParam = 0;
     private const int InAirParam = 1;
 
-    private static ComponentDefinition<PlayerComponent> Player => PlayerComponent.Definition;
-
     private static SystemDefinition LookSystem(FollowCamera follow) => SystemDefinition.Define(
         "game.look",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: (InputStateStore input, InputFrameStore frame, TimeData time, ScreenPrinter screen, Query<Mut<Player>> players) =>
         {
-            ["input"] = SystemParam.Res(InputPlugin.InputState),
-            ["frame"] = SystemParam.Res(HostInputPlugin.InputFrame),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["players"] = SystemParam.Query([QueryTerm.Write(Player)]),
-            ["screen"] = SystemParam.Screen(),
-        },
-        run: ctx =>
-        {
-            var (input, time) = (ctx.Resource<InputStateStore>("input"), ctx.Resource<TimeData>("time"));
             var (stickX, stickY) = input.Axis2d("look");
-            ctx.Query("players").ForEach((entity, row) =>
+            foreach (var (entity, row) in players)
             {
-                var before = row.Get(Player);
-                var player = before;
+                var player = row.Value;
+                var looking = player.Looking;
                 // The mouse turns the view from the first click on, until Escape.
                 if (input.IsMouseJustPressed(0)) player.Looking = true;
                 if (input.IsKeyJustPressed("Escape")) player.Looking = false;
-                if (player.Looking != before.Looking) ctx.Resource<InputFrameStore>("frame").HostInput?.SetPointerLock("main", player.Looking);
-                var (dx, dy) = before.Looking ? input.MouseDelta : default;
+                if (player.Looking != looking) frame.HostInput?.SetPointerLock("main", player.Looking);
+                var (dx, dy) = looking ? input.MouseDelta : default;
                 player.Yaw -= (float)dx * player.Look + (float)stickX * StickSpeed * time.Dt;
                 player.Pitch = Math.Clamp(player.Pitch - (float)dy * player.Look - (float)stickY * StickSpeed * time.Dt, -1.2f, 0.6f);
-                row.Set(Player, player);
+                row.Value = player;
                 follow.Follow(player.Camera, entity, new CameraOrbit(Distance: 4.2f, player.Yaw, -player.Pitch, Pivot: new Vector3(0f, 0.7f, 0f), HalfLife: 0.04f));
-            });
+            }
             if (time.Frame == 0)
-                ctx.Screen.Print("WASD: walk | Space: jump | Click: turn the camera | Esc: free the mouse", new ScreenPrintOptions { Key = "game.keys", Duration = Optional<double?>.Some(8.0) });
+                screen.Print("WASD: walk | Space: jump | Click: turn the camera | Esc: free the mouse", new ScreenPrintOptions { Key = "game.keys", Duration = Optional<double?>.Some(8.0) });
         });
 
     private static readonly SystemDefinition WalkSystem = SystemDefinition.Define(
         "game.walk",
         on: CoreSchedules.FixedUpdate,
         before: [PhysicsPlugin.PhysicsSetId],
-        paramsMap: new()
+        run: static (InputStateStore input, Query<Player, CharacterState, Mut<CharacterMove>> players) =>
         {
-            ["input"] = SystemParam.Res(InputPlugin.InputState),
-            ["players"] = SystemParam.Query([QueryTerm.Read(Player), QueryTerm.Read(PhysicsComponents.CharacterState), QueryTerm.Write(PhysicsComponents.CharacterMove)]),
-        },
-        run: static ctx =>
-        {
-            var input = ctx.Resource<InputStateStore>("input");
             var (x, z) = input.Axis2d("walk");
-            ctx.Query("players").ForEach((_, row) =>
+            foreach (var (player, state, move) in players)
             {
-                var player = row.Get(Player);
-                var jump = input.JustPressed("jump") && OnGround(row);
+                var jump = input.JustPressed("jump") && state.GroundState == CharacterGroundState.OnGround;
                 var velocity = Vector3.Transform(new Vector3((float)x, 0f, (float)z) * player.Speed, Quaternion.CreateFromAxisAngle(Vector3.UnitY, player.Yaw));
-                row.SetField(PhysicsComponents.CharacterMove, "velocity", new[] { velocity.X, jump ? player.Jump : 0f, velocity.Z });
-                row.SetField(PhysicsComponents.CharacterMove, "flags", (uint)(jump ? CharacterMoveFlags.Jump : CharacterMoveFlags.None));
-            });
+                move.Value = new CharacterMove
+                {
+                    Velocity = velocity with { Y = jump ? player.Jump : 0f },
+                    Flags = jump ? CharacterMoveFlags.Jump : CharacterMoveFlags.None,
+                };
+            }
         });
 
     private static readonly SystemDefinition AnimateSystem = SystemDefinition.Define(
         "game.animate",
         on: CoreSchedules.Update,
         after: ["game.look"],
-        paramsMap: new()
+        run: static (TimeData time, Query<Mut<Player>, CharacterState> players, Query<Mut<Transform>, Mut<AnimationController>> figures) =>
         {
-            ["world"] = SystemParam.World(),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["players"] = SystemParam.Query([QueryTerm.Write(Player), QueryTerm.Read(PhysicsComponents.CharacterState)]),
-        },
-        run: static ctx =>
-        {
-            var (world, dt) = (ctx.World, ctx.Resource<TimeData>("time").Dt);
-            ctx.Query("players").ForEach((_, row) =>
+            foreach (var (row, state) in players)
             {
-                var player = row.Get(Player);
-                var velocity = new Vector3(row.GetField<float[]>(PhysicsComponents.CharacterState, "velocity")) with { Y = 0f };
-                var soon = 1f - MathF.Exp(-12f * dt);
+                var player = row.Value;
+                var velocity = state.Velocity with { Y = 0f };
+                var soon = 1f - MathF.Exp(-12f * time.Dt);
                 player.Stride = float.Lerp(player.Stride, velocity.Length(), soon);
-                row.Set(Player, player);
-                if (!world.TryGet(player.Figure, CoreComponents.Transform, out var at) ||
-                    !world.TryGet(player.Figure, AnimationComponents.AnimationController, out var graph)) return;
+                row.Value = player;
+                if (!figures.TryGet(player.Figure, out var figure)) continue;
+                var (at, graph) = figure;
                 if (velocity.Length() > 0.1f)
                 {
                     var ahead = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(-velocity.X, -velocity.Z));
-                    world.Set(player.Figure, CoreComponents.Transform, at with { Rotation = Quaternion.Slerp(at.Rotation.AsQuaternion(), ahead, soon).AsVector4() });
+                    at.Value = at.Value with { Rotation = Quaternion.Slerp(at.Value.Rotation, ahead, soon) };
                 }
-                world.Set(player.Figure, AnimationComponents.AnimationController, graph.WithParam(SpeedParam, player.Stride).WithParam(InAirParam, OnGround(row) ? 0f : 1f));
-            });
+                var inAir = state.GroundState != CharacterGroundState.OnGround;
+                graph.Value = graph.Value.WithParam(SpeedParam, player.Stride).WithParam(InAirParam, inAir ? 1f : 0f);
+            }
         });
-
-    private static bool OnGround(in RowCursor row) => row.GetField<string>(PhysicsComponents.CharacterState, "groundState") == "onGround";
 
     public static IPlugin CreatePlugin()
     {
@@ -139,10 +116,10 @@ public static class Game
                 RenderPlugin.Plugin, RenderPlugins.Default, InputPlugin.Instance,
                 PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 0 }),
             ],
-            register: [Player, LookSystem(follow), WalkSystem, AnimateSystem, follow.System("game.camera")],
+            register: [Player.Definition, LookSystem(follow), WalkSystem, AnimateSystem, follow.System("game.camera")],
             startSync: static (ctx, _) =>
             {
-                var actions = ctx.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)!;
+                var actions = ctx.World.Resource<InputActionsStore>();
                 actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
                 actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("ArrowDown"), new KeyBinding("KeyW", -1), new KeyBinding("ArrowUp", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
                 actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));

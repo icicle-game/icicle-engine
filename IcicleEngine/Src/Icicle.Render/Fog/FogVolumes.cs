@@ -111,8 +111,8 @@ fn fog_volume_density(v: FogVolume, world: vec3f) -> f32 {
         var radius = MathF.Max(volume.Radius, 1e-4f);
         var (shape, half) = volume.Shape switch
         {
-            "box" => (0u, Vector3.Max(volume.HalfExtents, Vector3.Zero) * scale),
-            "sphere" => (1u, radius * scale),
+            VolumeShape.Box => (0u, Vector3.Max(volume.HalfExtents, Vector3.Zero) * scale),
+            VolumeShape.Sphere => (1u, radius * scale),
             _ => (2u, new Vector3(radius * MathF.Max(scale.X, scale.Z), MathF.Max(volume.HalfHeight, 0f) * scale.Y, 0f)),
         };
         var blend = MathF.Max(volume.BlendRadius, 0f);

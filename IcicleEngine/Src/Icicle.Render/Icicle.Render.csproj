@@ -5,6 +5,7 @@
     <InternalsVisibleTo Include="Icicle.Render.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />

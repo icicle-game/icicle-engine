@@ -28,12 +28,12 @@ public sealed class ViewportAndGamePanelTests
     {
         var hy = yaw * 0.5;
         var hp = pitch * 0.5;
-        var rot = new Vector4(
+        var rot = new Quaternion(
             (float)(Math.Cos(hy) * Math.Sin(hp)),
             (float)(Math.Sin(hy) * Math.Cos(hp)),
             (float)(-Math.Sin(hy) * Math.Sin(hp)),
             (float)(Math.Cos(hy) * Math.Cos(hp)));
-        var mat = TransformMath.GlobalMatrix(new TransformData(translation, rot, scale ?? Vector3.One));
+        var mat = TransformMath.GlobalMatrix(new Transform(translation, rot, scale ?? Vector3.One));
         return mat.Select(static v => (double)v).ToArray();
     }
 

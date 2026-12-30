@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Text;
 
 namespace Icicle.Editor.Assets;
 
@@ -8,84 +7,40 @@ public static class ScriptTemplate
 {
     public const string Extension = ".cs";
 
-    private static readonly FrozenSet<string> ReservedNames =
-        new[]
-        {
-            "ComponentDefinition",
-            "ComponentSchema",
-            "CoreComponents",
-            "CoreResources",
-            "CoreSchedules",
-            "FieldSchema",
-            "QueryTerm",
-            "SystemDefinition",
-            "SystemParam",
-            "Time",
-            "Transform",
-            "Update",
-        }.ToFrozenSet(StringComparer.Ordinal);
+    // What the script itself names, and the class every Game has.
+    private static readonly FrozenSet<string> TakenNames =
+        new[] { "CoreSchedules", "Game", "Mut", "Query", "SystemDefinition", "TimeData", "Transform", "Vector3" }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>Returns starter C# source for a script located at <paramref name="stem"/> (path without extension).</summary>
     public static string Generate(string stem)
     {
         ArgumentNullException.ThrowIfNull(stem);
-        var words = Paths.BaseName(stem).Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries);
-        var sb = new StringBuilder();
-        foreach (var w in words)
-        {
-            if (w.Length == 0) continue;
-            sb.Append(char.ToUpperInvariant(w[0]));
-            if (w.Length > 1) sb.Append(w.AsSpan(1));
-        }
-        var raw = sb.Length > 0 ? sb.ToString() : "Script";
-        var pascal = ReservedNames.Contains(raw) ? $"{raw}Component" : raw;
-        var componentType = pascal.EndsWith("Component", StringComparison.Ordinal) ? $"{pascal}Data" : $"{pascal}Component";
-        var camel = char.ToLowerInvariant(pascal[0]) + pascal[1..];
+        var name = string.Concat(Paths.BaseName(stem).Split(['-', '_'], StringSplitOptions.RemoveEmptyEntries).Select(static word => char.ToUpperInvariant(word[0]) + word[1..]));
+        if (name.Length == 0) name = "Script";
+        if (TakenNames.Contains(name)) name += "Component";
 
         return $$"""
-            using System;
             using System.Numerics;
             using Icicle.Core;
 
-            namespace Game;
-
-            /// <summary>Component data for <see cref="{{pascal}}"/>.</summary>
-            [IcicleComponent("game.{{pascal}}")]
-            public partial struct {{componentType}}
+            /// <summary>Lifts its Entity. Add <c>{{name}}.Definition</c> and <c>{{name}}.Lift</c> to what the Plugin of the Game registers.</summary>
+            [IcicleComponent("game.{{name}}")]
+            public partial struct {{name}}
             {
-                public float Speed;
-            }
+                /// <summary>Meters per second.</summary>
+                public float Speed = 1f;
 
-            /// <summary>Register <see cref="Component"/> and <see cref="System"/> in your game plugin.</summary>
-            public static class {{pascal}}
-            {
-                public static ComponentDefinition<{{componentType}}> Component => {{componentType}}.Definition;
-
-                public static SystemDefinition System { get; } = SystemDefinition.Define(
-                    "game.{{camel}}",
+                public static SystemDefinition Lift { get; } = SystemDefinition.Define(
+                    "game.{{char.ToLowerInvariant(name[0]) + name[1..]}}.lift",
                     on: CoreSchedules.Update,
-                    paramsMap: new()
+                    run: static (TimeData time, Query<{{name}}, Mut<Transform>> rows) =>
                     {
-                        ["q"] = SystemParam.Query([QueryTerm.Read(Component), QueryTerm.Write(CoreComponents.Transform)]),
-                        ["time"] = SystemParam.Res(CoreResources.Time),
-                    },
-                    run: static ctx =>
-                    {
-                        var dt = ctx.Resource<TimeData>("time").Dt;
-                        ctx.Query("q").ForEachChunk((chunk, from, to) =>
+                        foreach (var (lift, transform) in rows)
                         {
-                            if (!chunk.TryGetColumn(Component, out var col) ||
-                                !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
-                            {
-                                return;
-                            }
-                            var items = col.AsSpan<{{componentType}}>();
-                            for (var i = from; i < to; i++)
-                            {
-                                var tx = txCol.Get<TransformData>(i);
-                                txCol.Set(i, tx with { Translation = tx.Translation + new Vector3(0f, items[i].Speed * dt, 0f) });
-                            }
-                        });
+                            var at = transform.Value;
+                            at.Translation.Y += lift.Speed * time.Dt;
+                            transform.Value = at;
+                        }
                     });
             }
             """.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";

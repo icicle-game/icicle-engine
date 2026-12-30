@@ -13,7 +13,7 @@ namespace Icicle.Animation;
 /// <param name="globals">Reads GlobalTransform.</param>
 /// <param name="parents">Reads ChildOf.</param>
 /// <param name="hierarchy">The System's Hierarchy.</param>
-public readonly struct JointPose(Query nodes, Query globals, Query parents, IHierarchy hierarchy)
+public readonly struct JointPose(Query nodes, Query globals, Query parents, Hierarchy hierarchy)
 {
     private static readonly ColumnField<Vector4> LocalRotation = CoreComponents.Transform.Schema.Column<Vector4>("rotation");
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
@@ -80,7 +80,7 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
         ParentOf(parents, entity) is { } parent && TryGetGlobal(globals, parent, matrix);
 
     /// <summary>Reads <paramref name="joint"/>'s local Transform; like a write, this marks its chunk changed.</summary>
-    public bool TryGetLocal(Entity joint, out TransformData local)
+    public bool TryGetLocal(Entity joint, out Transform local)
     {
         var loc = new RowLocation();
         if (!nodes.Locate(joint, ref loc) || loc.Chunk is null ||
@@ -89,23 +89,23 @@ public readonly struct JointPose(Query nodes, Query globals, Query parents, IHie
             local = default;
             return false;
         }
-        local = col.Get<TransformData>(loc.Row);
+        local = col.Get<Transform>(loc.Row);
         return true;
     }
 
     /// <summary>Writes <paramref name="joint"/>'s local rotation without re-placing anything.</summary>
-    public bool SetRotation(Entity joint, in Vector4 rotation)
+    public bool SetRotation(Entity joint, in Quaternion rotation)
     {
         var loc = new RowLocation();
         if (!nodes.Locate(joint, ref loc) || loc.Chunk is null ||
             !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var col))
             return false;
-        col.Set(LocalRotation, loc.Row, rotation);
+        col.Set(LocalRotation, loc.Row, rotation.AsVector4());
         return true;
     }
 
     /// <summary>Writes <paramref name="joint"/>'s local rotation and re-places its subtree.</summary>
-    public bool Rotate(Entity joint, in Vector4 rotation)
+    public bool Rotate(Entity joint, in Quaternion rotation)
     {
         if (!SetRotation(joint, rotation)) return false;
         Place(joint);

@@ -41,7 +41,7 @@ public sealed record EcsSettings
     public static EcsSettings? PlatformFixed { get; } =
         OperatingSystem.IsIOS() ? new(ExecutorMode.Single) : OperatingSystem.IsBrowser() ? new() : null;
 
-    public ValueTask SaveAsync(IHostStorage storage, CancellationToken ct = default)
+    public ValueTask SaveAsync(HostStorage storage, CancellationToken ct = default)
     {
         var settings = new PlayerStorage(storage).Settings;
         if (Mode == ExecutorMode.Auto && Workers == null)
@@ -51,7 +51,7 @@ public sealed record EcsSettings
         return settings.SetAsync(Key, text, ct);
     }
 
-    public static async ValueTask<EcsSettings> LoadAsync(IHostStorage storage, CancellationToken ct = default)
+    public static async ValueTask<EcsSettings> LoadAsync(HostStorage storage, CancellationToken ct = default)
     {
         var text = await new PlayerStorage(storage).Settings.GetAsync(Key, ct).ConfigureAwait(false);
         return text == null ? new() : Parse(text);
@@ -85,8 +85,10 @@ public sealed record EcsSettings
 /// <see cref="EcsSettings"/> when no launch flag or <c>runtime.toml</c> names one (set by the Host's launch path), the
 /// Executor (Single or Parallel) and Workers the App built, and whether all of its assets come from Content Packs.
 /// </summary>
-public sealed record LaunchPolicy(bool EcsPreference, ExecutorMode Executor, int Workers, bool Baked)
+public sealed record LaunchPolicy(bool EcsPreference, ExecutorMode Executor, int Workers, bool Baked) : IResource<LaunchPolicy>
 {
-    public static ResourceDefinition Resource { get; } =
+    static ResourceDefinition<LaunchPolicy> IResource<LaunchPolicy>.Definition => Resource;
+
+    public static ResourceDefinition<LaunchPolicy> Resource { get; } =
         ResourceDefinition.DefineObject<LaunchPolicy>("icicle.LaunchPolicy", state: false);
 }

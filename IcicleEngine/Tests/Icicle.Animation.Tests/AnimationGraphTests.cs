@@ -1707,7 +1707,7 @@ public sealed class AnimationGraphTests
         }
 
         var (first, end) = app.World.Messages.Live(AnimationComponents.AnimationEvent);
-        var fired = app.World.Messages.Read(AnimationComponents.AnimationEvent, Math.Max(first, evCursor), end).ToList();
+        var fired = app.World.Messages.Read(AnimationComponents.AnimationEvent, Math.Max(first, evCursor), end).ToArray();
         Assert.Empty(fired);
     }
 
@@ -1805,9 +1805,9 @@ public sealed class AnimationGraphTests
 
         // Each entity must emit "step" ONCE, never twice!
         var (first, end) = app.World.Messages.Live(AnimationComponents.AnimationEvent);
-        var msgs = app.World.Messages.Read(AnimationComponents.AnimationEvent, first, end).ToList();
-        Assert.Equal(1, msgs.Count(m => (Entity)m["player"]! == e1 && (string)m["name"]! == "step"));
-        Assert.Equal(1, msgs.Count(m => (Entity)m["player"]! == e2 && (string)m["name"]! == "step"));
+        var msgs = app.World.Messages.Read(AnimationComponents.AnimationEvent, first, end).ToArray();
+        Assert.Equal(1, msgs.Count(m => m.Player == e1 && m.Name.ToString() == "step"));
+        Assert.Equal(1, msgs.Count(m => m.Player == e2 && m.Name.ToString() == "step"));
     }
 
     [Fact]
@@ -1975,14 +1975,12 @@ public sealed class AnimationGraphTests
         await app.Assets.SettledAsync();
 
         // A NaN slot weight next to a valid slot.
+        var player = new AnimationPlayer();
+        (player.Clip[0], player.Time[0], player.Weight[0]) = (baseHandle, 0.5f, float.NaN);
+        (player.Clip[1], player.Time[1], player.Weight[1]) = (baseHandle, 0.5f, 1f);
         var root = app.World.Spawn(
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationPlayer.Init(
-                new AnimationPlayerData(baseHandle, baseHandle, 0u, 0u,
-                    new(0.5f, 0.5f, 0f, 0f),
-                    new(1f, 1f, 1f, 1f),
-                    new(float.NaN, 1f, 0f, 0f),
-                    default, 0u, 0u, 0u, 0u)));
+            player);
         var arm = app.World.Spawn(
             CoreComponents.ChildOf.Init(("parent", root)),
             CoreComponents.Transform.Init(),
@@ -2075,7 +2073,7 @@ public sealed class AnimationGraphTests
         var hero = app.World.Spawn(
             CoreComponents.SceneId.Init("hero"),
             CoreComponents.Transform.Init(),
-            AnimationComponents.AnimationController.Init((AnimationControllerData.Default with { Graph = two }).WithParam(0, 0f)));
+            AnimationComponents.AnimationController.Init((new AnimationController() with { Graph = two }).WithParam(0, 0f)));
         Assert.Equal((0.0, 0.25), await Parameters());
         app.Step(0.1);
         Assert.Equal((0.0, 0.25), await Parameters());
@@ -2089,7 +2087,7 @@ public sealed class AnimationGraphTests
         Assert.Equal(before, await Parameters());
 
         // Setting one parameter leaves the others at their defaults.
-        app.World.Insert(hero, AnimationComponents.AnimationController.Init(AnimationControllerData.Default with { Graph = one }));
+        app.World.Insert(hero, AnimationComponents.AnimationController.Init(new AnimationController() with { Graph = one }));
         await client.CallAsync("animation.controller_set_param", new JsonObject { ["entity"] = "hero", ["name"] = "lean", ["value"] = 0 });
         Assert.Equal((0.5, 0.0), await Parameters());
         app.Step(0.1);

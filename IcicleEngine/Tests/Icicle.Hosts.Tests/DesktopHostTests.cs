@@ -829,7 +829,7 @@ public sealed class DesktopHostTests
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
         string? root = null;
         var game = new PluginDefinition("test.store", startSync: (ctx, _) =>
-            root = ((NativeStorage)ctx.World.GetObjectResource<IHostStorage>(StoragePlugin.Resource)!).Root);
+            root = ((NativeStorage)ctx.World.GetObjectResource<HostStorage>(StoragePlugin.Resource)!).Root);
         var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
             Host = new DesktopAppHostOptions

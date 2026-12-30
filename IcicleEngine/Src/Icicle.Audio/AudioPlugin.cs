@@ -48,7 +48,7 @@ public static class AudioPlugin
             var runtime = ctx.Resource<AudioRuntime>("runtime");
             var store = ctx.Resource<AssetStore>("assets");
             var dt = ctx.Resource<TimeData>("time").Dt;
-            var mixer = AudioRuntime.ReadMixer(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")));
+            var mixer = AudioMixer.ReadRow(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")), 0);
 
             runtime.SyncStepDirect(
                 dt,

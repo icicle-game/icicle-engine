@@ -5,7 +5,7 @@ namespace Icicle.Core.Tests;
 
 public sealed class SaveStoreTests
 {
-    private static SaveStore<int> Store(IHostStorage storage, int version = 1, Func<int, JsonNode?, int>? migrate = null) =>
+    private static SaveStore<int> Store(HostStorage storage, int version = 1, Func<int, JsonNode?, int>? migrate = null) =>
         new(storage, "demo", version, value => JsonValue.Create(value), node => node!.GetValue<int>(), migrate);
 
     [Theory]

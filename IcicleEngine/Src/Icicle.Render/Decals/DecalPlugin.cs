@@ -11,18 +11,26 @@ public readonly record struct PlacedDecal(Matrix4x4 WorldFromBox, uint Material,
 /// <summary>The visible Decals of a World, in the order they lie over each other.</summary>
 public sealed record PlacedDecals(IReadOnlyList<PlacedDecal> All);
 
+/// <summary>The box is 1 m wide and scales with the Transform. It throws the Material along its -Z, with +Y up.</summary>
+[IcicleComponent("icicle.Decal", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+public partial struct Decal
+{
+    [IcicleField(AssetKind = "icicle.material")]
+    public AssetHandle Material;
+
+    [IcicleField(Min = 0, Max = 1, Animatable = true)]
+    public float Opacity = 1f;
+
+    [IcicleField(Min = 0, Max = Math.PI)]
+    public float MaxAngle = MathF.PI / 2f;
+
+    public int SortOrder;
+}
+
 /// <summary><c>icicle.Decal</c>: lays a Material over the opaque surfaces in a box.</summary>
 public static class DecalPlugin
 {
-    /// <summary>The box is 1 m wide and scales with the Transform. It throws the Material along its -Z, with +Y up.</summary>
-    public static ComponentDefinition Decal { get; } = ComponentDefinition.Define(
-        "icicle.Decal",
-        ComponentSchema.Create(
-            ("material", FieldSchema.AssetRef("icicle.material")),
-            ("opacity", FieldSchema.F32.Default(1f).Bounds(0, 1).Animatable()),
-            ("maxAngle", FieldSchema.F32.Default(MathF.PI / 2f).Bounds(0, Math.PI)),
-            ("sortOrder", FieldSchema.I32.Default(0))),
-        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
+    public static ComponentDefinition<Decal> Decal => global::Icicle.Render.Decals.Decal.Definition;
 
     public static ResourceDefinition Extracted { get; } = ResourceDefinition.DefineObject<PlacedDecals>("icicle.ExtractedDecals", state: false);
 

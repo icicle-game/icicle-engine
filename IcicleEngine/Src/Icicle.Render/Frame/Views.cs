@@ -15,9 +15,11 @@ public sealed record WindowSummary(int Width, int Height, bool Enabled, bool Pre
 /// Manages extracted <see cref="CameraView"/>s, per-Window <see cref="ResolvedViewOverride"/>s,
 /// per-Window/per-Camera <see cref="ViewMode"/>s, Ground Grids, upscaling settings, and temporal history.
 /// </summary>
-public sealed class RenderViews
+public sealed class RenderViews : IResource<RenderViews>
 {
-    public static ResourceDefinition Resource { get; } =
+    static ResourceDefinition<RenderViews> IResource<RenderViews>.Definition => Resource;
+
+    public static ResourceDefinition<RenderViews> Resource { get; } =
         ResourceDefinition.DefineObject<RenderViews>("icicle.RenderViews", state: false);
 
     private sealed record RenderedView(
@@ -479,9 +481,9 @@ public sealed class RenderViews
             Scaling = "fixedHeight",
         }, width, height);
         var tr = ov.Transform;
-        var world = TransformMath.GlobalMatrix(new TransformData(
+        var world = TransformMath.GlobalMatrix(new Transform(
             new Vector3(tr.Translation[0], tr.Translation[1], tr.Translation[2]),
-            new Vector4(tr.Rotation[0], tr.Rotation[1], tr.Rotation[2], tr.Rotation[3]),
+            new Quaternion(tr.Rotation[0], tr.Rotation[1], tr.Rotation[2], tr.Rotation[3]),
             Vector3.One));
         return view with { Transform = world, Projection = proj };
     }

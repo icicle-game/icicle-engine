@@ -55,7 +55,7 @@ public static class Game
             world.InsertResource(Player);
             await session.StartAsync();
             session.PublishState();
-            world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
+            world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(new Transform())]);
             world.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.SetWindowUi("main", session.Hud);
         },
         dispose: (ctx, _) => Session(ctx.World).DisposeAsync());
@@ -114,7 +114,7 @@ internal sealed partial class Trail
         _frame = world.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
         _assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
         _catalog = _assets.Load("icicle.locale:tk3a3b4c5d");
-        _player = new PlayerStorage(world.GetObjectResource<IHostStorage>(CoreResources.Storage) ?? new MemoryStorage());
+        _player = new PlayerStorage(world.GetObjectResource<HostStorage>(CoreResources.Storage) ?? new MemoryStorage());
         _saves = new(_player.Saves, "trail", 1, p => p.Encode(), Checkpoint.Decode);
         _settings = new(_player.Settings, "trail", 1, value => value, n => n!.GetValue<bool>());
         Hud = new UiTree(Build, 960, 540);
