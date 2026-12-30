@@ -37,7 +37,7 @@ public sealed record LightmapBakeInstance
     public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
     public IReadOnlyList<LightmapBakeMaterial>? SectionMaterials { get; init; }
     public bool CastShadow { get; init; } = true;
-    /// <summary>Whether it gets a lightmap; without one it only blocks and reflects light for the others.</summary>
+    /// <summary>Whether it gets a lightmap, if its mesh has a second UV set; without one it only blocks and reflects light for the others.</summary>
     public bool ReceiveLightmap { get; init; } = true;
     public float Scale { get; init; } = 1f;
 }
@@ -922,9 +922,7 @@ public static class LightmapBaker
             var (indices, triSections) = BuildSectionIndices(mesh);
             if (indices.Length < 3) continue;
             var vertCount = mesh.Positions.Length / 3;
-            var uv1 = mesh.Uv1 is { } existingUv1 && existingUv1.Length >= vertCount * 2
-                ? existingUv1
-                : LightmapUv.GenerateBoxChartUv1(mesh.Positions, mesh.Normals, indices);
+            var uv1 = mesh.Uv1 ?? new float[vertCount * 2];
             var nStride = mesh.Normals.Length >= vertCount * 7 ? 7 : 3;
             var attrs = mesh.Attributes;
             var hasUv0 = attrs.Length >= vertCount * 3;
@@ -1038,7 +1036,7 @@ public static class LightmapBaker
                     minX, minY, minZ, maxX, maxY, maxZ,
                     (p0x + p1x + p2x) / 3.0, (p0y + p1y + p2y) / 3.0, (p0z + p1z + p2z) / 3.0);
                 allTris.Add(tri);
-                if (inst.ReceiveLightmap) bucket.Add(tri);
+                if (inst.ReceiveLightmap && mesh.Uv1 is not null) bucket.Add(tri);
             }
 
             if (bucket.Count > 0)

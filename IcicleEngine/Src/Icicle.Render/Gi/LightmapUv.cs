@@ -152,7 +152,7 @@ public static class LightmapUv
         };
     }
 
-    /// <summary>Deterministic 6-axis box-projection <c>uv1</c> generator (3x2 padded grid) for meshes without authored <c>uv1</c>.</summary>
+    /// <summary>Deterministic 6-axis box-projection <c>uv1</c> generator (3x2 padded grid) for meshes without authored <c>uv1</c>. Sides that face the same way share a cell, so those of a hollow shape can lie on top of each other.</summary>
     public static float[] GenerateBoxChartUv1(
         ReadOnlySpan<float> positions,
         ReadOnlySpan<float> normals,

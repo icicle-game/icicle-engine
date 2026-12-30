@@ -41,34 +41,24 @@ public sealed record LightmapStatus(
     int AtlasCount,
     int AtlasSize,
     int BakedEntities,
-    int ProbeCount,
-    int TotalTriangles,
-    int BakedTexels,
-    double AverageIrradiance);
+    int ProbeCount);
 
-/// <summary>Non-state GPU residency store for baked RGBM lightmap atlases and volumetric probes.</summary>
+/// <summary>The baked lightmaps that meshes show now, on the GPU, each under its name in <see cref="BakedLighting"/>.</summary>
 public sealed class LightmapRuntimeStore : IDisposable
 {
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<LightmapRuntimeStore>("icicle.LightmapRuntime", state: false);
 
     private Renderer? _renderer;
-    private readonly List<TexturePlacement> _placements = [];
+    private readonly Dictionary<uint, TexturePlacement> _placements = [];
+    private readonly HashSet<uint> _shown = [];
 
-    public IReadOnlyList<BakedLightmapAtlas> Atlases { get; private set; } = [];
-    public IReadOnlyList<LightmapProbeGrid> Probes { get; private set; } = [];
-    public LightmapBakeStats? LastStats { get; private set; }
-    public int Version { get; private set; }
+    internal StaleBakeWarning Stale { get; } = new("lightmaps and Light Probes");
 
-    public uint HandleOf(int atlasIndex) =>
-        (uint)atlasIndex < (uint)_placements.Count ? _placements[atlasIndex].Handle : 0u;
+    /// <summary>The Texture Handle of the lightmap <paramref name="name"/>; 0 while no mesh shows it.</summary>
+    public uint HandleOf(uint name) => _placements.TryGetValue(name, out var placement) ? placement.Handle : 0u;
 
-    public void AttachRenderer(Renderer renderer)
-    {
-        _renderer = renderer;
-        UploadTo(renderer);
-        Version++;
-    }
+    public void AttachRenderer(Renderer renderer) => _renderer = renderer;
 
     /// <summary>Forgets the placements when their GPU Session ends; the session's pages go with them.</summary>
     public void DetachRenderer()
@@ -77,54 +67,38 @@ public sealed class LightmapRuntimeStore : IDisposable
         _placements.Clear();
     }
 
-    public void SetBaked(IReadOnlyList<BakedLightmapAtlas> atlases, IReadOnlyList<LightmapProbeGrid> probes, LightmapBakeStats stats)
+    /// <summary>The Texture Handle of <paramref name="page"/>, which goes to the GPU when it is not there; 0 when there is no room for it.</summary>
+    internal uint Show(uint name, LightmapPage page, SystemLogger log)
     {
-        ReleaseGpu();
-        Atlases = atlases;
-        Probes = probes;
-        LastStats = stats;
-        if (_renderer is not null) UploadTo(_renderer);
-        Version++;
+        _shown.Add(name);
+        if (_renderer is null) return 0u;
+        if (!_placements.TryGetValue(name, out var placement))
+        {
+            _placements[name] = placement = new TexturePlacement(_renderer.Pages, _renderer.Textures, $"icicle.lightmap:{name:x8}");
+            var placed = placement.Replace(page.Texture);
+            if (placed.Placed) _renderer.Textures.Upload(_renderer.Session);
+            else log.Error($"A baked lightmap is not shown: {placed.Reason}");
+        }
+        return placement.Handle;
     }
 
-    public bool Clear()
+    /// <summary>Takes the lightmaps off the GPU that no mesh has shown since the last call.</summary>
+    internal void ReleaseUnused()
     {
-        var had = Atlases.Count > 0 || Probes.Count > 0 || LastStats is not null;
-        ReleaseGpu();
-        Atlases = [];
-        Probes = [];
-        LastStats = null;
-        Version++;
-        return had;
+        foreach (var (name, placement) in _placements)
+        {
+            if (_shown.Contains(name)) continue;
+            placement.Release(TexturePlaceholder.White);
+            _placements.Remove(name);
+        }
+        _shown.Clear();
     }
 
     public void Dispose()
     {
-        ReleaseGpu();
+        _shown.Clear();
+        ReleaseUnused();
         _renderer = null;
-        Atlases = [];
-        Probes = [];
-        LastStats = null;
-    }
-
-    private void ReleaseGpu()
-    {
-        foreach (var placement in _placements) placement.Release(TexturePlaceholder.White);
-        _placements.Clear();
-    }
-
-    private void UploadTo(Renderer renderer)
-    {
-        for (var i = 0; i < Atlases.Count; i++)
-        {
-            var placement = new TexturePlacement(renderer.Pages, renderer.Textures, $"icicle.lightmap:atlas-{i}");
-            var placed = placement.Replace(Atlases[i].Texture);
-            if (!placed.Placed)
-                throw new ArgumentOutOfRangeException(null, placed.Reason);
-            _placements.Add(placement);
-        }
-        if (_placements.Count > 0)
-            renderer.Textures.Upload(renderer.Session);
     }
 }
 
@@ -180,6 +154,13 @@ public partial struct LightmapGI
     /// <summary>The brightest light a bake keeps; what is brighter is cut off. A larger value keeps bright spots and shows dark places in coarser steps.</summary>
     [IcicleField(Min = 1, Max = 64)]
     public float MaxRange = LightmapUv.DefaultRgbMMax;
+
+    /// <summary>The file with the baked Light Probes. The lightmap bake writes it.</summary>
+    [IcicleField(AssetKind = "icicle.bakedLighting")]
+    public AssetHandle Lighting;
+
+    /// <summary>The name of the Light Probes in that file; 0 without any. The lightmap bake writes it.</summary>
+    public uint Probes;
 }
 
 /// <summary>Takes a mesh that does not move into the lightmap bake.</summary>
@@ -199,11 +180,14 @@ public partial struct LightmapStatic
     public bool ReceiveLightmap = true;
 }
 
-/// <summary>Where the baked light of an Entity is in the atlases. The lightmap bake writes it.</summary>
+/// <summary>Where the baked light of an Entity is. The lightmap bake writes it.</summary>
 [IcicleComponent("icicle.BakedLightmap", Track = true)]
 public partial struct BakedLightmap
 {
-    /// <summary>Index of the atlas that holds the light.</summary>
+    /// <summary>The file that holds the light.</summary>
+    [IcicleField(AssetKind = "icicle.bakedLighting")]
+    public AssetHandle Lighting;
+    /// <summary>The name of the atlas in that file. When the file has none of this name, it is from another bake and the Entity shows no baked light.</summary>
     public uint Atlas;
     /// <summary>The part of the atlas that belongs to the Entity: x and y scale its second texture coordinates, z and w move them.</summary>
     public Vector4 St = new(1f, 1f, 0f, 0f);
@@ -355,28 +339,43 @@ public static class LightmapPlugin
         };
     }
 
+    /// <summary>The lightmap settings, and how much baked light the Scene shows from its file.</summary>
     public static LightmapStatus CurrentStats(World world)
     {
         var cfg = world.Resource<LightmapGI>();
-        var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
-        var s = store?.LastStats;
+        var assets = AssetStore.Of(world);
+        var shown = new List<(uint, uint)>();
+        foreach (BakedLightmap lm in Query<BakedLightmap>.In(world))
+        {
+            if (PartOf<LightmapPage>(assets, lm.Lighting, lm.Atlas) is not null) shown.Add((lm.Lighting, lm.Atlas));
+        }
         return new LightmapStatus(
             Enabled: cfg.Enabled,
             Mode: cfg.Mode.ToString().ToLowerInvariant(),
-            BakeDirect: s?.BakeDirect ?? cfg.BakeDirect,
+            BakeDirect: cfg.BakeDirect,
             Bounces: (int)cfg.Bounces,
             Samples: (int)cfg.Samples,
             TexelsPerUnit: cfg.TexelsPerUnit,
             Intensity: cfg.Intensity,
             ProbeSpacing: cfg.ProbeSpacing,
             MaxRange: cfg.MaxRange,
-            AtlasCount: s?.AtlasCount ?? 0,
-            AtlasSize: s?.AtlasSize ?? (int)cfg.AtlasSize,
-            BakedEntities: s?.BakedEntities ?? 0,
-            ProbeCount: s?.ProbeCount ?? 0,
-            TotalTriangles: s?.TotalTriangles ?? 0,
-            BakedTexels: s?.BakedTexels ?? 0,
-            AverageIrradiance: s?.AverageIrradiance ?? 0.0);
+            AtlasCount: shown.Distinct().Count(),
+            AtlasSize: (int)cfg.AtlasSize,
+            BakedEntities: shown.Count,
+            ProbeCount: ProbesOf(world).Sum(static grid => grid.Irradiance.Length / 3));
+    }
+
+    private static T? PartOf<T>(AssetStore? assets, uint lighting, uint name) where T : class =>
+        lighting != 0u && assets?.GetData(lighting) is BakedLighting baked ? baked.Find<T>(name) : null;
+
+    /// <summary>Whether light that a Scene names, and that was not found, is not there at all; a file that still loads or that failed to is another matter.</summary>
+    private static bool IsStale(AssetStore? assets, uint lighting, bool named) =>
+        named && (lighting == 0u || assets?.GetData(lighting) is BakedLighting);
+
+    private static LightmapProbeGrid[] ProbesOf(World world)
+    {
+        var cfg = world.Resource<LightmapGI>();
+        return PartOf<LightmapProbeGrid[]>(AssetStore.Of(world), cfg.Lighting, cfg.Probes) ?? [];
     }
 
     private static JsonObject SerializeStats(LightmapStatus s) => new()
@@ -394,86 +393,119 @@ public static class LightmapPlugin
         ["atlasSize"] = s.AtlasSize,
         ["bakedEntities"] = s.BakedEntities,
         ["probeCount"] = s.ProbeCount,
-        ["totalTriangles"] = s.TotalTriangles,
-        ["bakedTexels"] = s.BakedTexels,
-        ["averageIrradiance"] = s.AverageIrradiance,
     };
 
-    /// <summary>Bakes Lightmap GI atlases and volumetric probes from eligible static <c>MeshRenderer</c> entities.</summary>
-    public static LightmapStatus Bake(App app, LightmapBakeOverrides? overrides = null)
+    /// <summary>
+    /// Bakes lightmaps and Light Probes from the Scene, which shows them from the next Step on. They last as long as the
+    /// App; <c>lightmap.bake</c> with the path of the Scene also keeps them in a file.
+    /// </summary>
+    public static LightmapBakeStats Bake(App app, LightmapBakeOverrides? overrides = null)
     {
-        overrides ??= new LightmapBakeOverrides();
-        var world = app.World;
-        var cfg = world.Resource<LightmapGI>();
-        var bakeDirect = overrides.BakeDirect ?? cfg.BakeDirect;
-        var bounces = overrides.Bounces ?? (int)cfg.Bounces;
-        var samples = overrides.Samples ?? (int)cfg.Samples;
-        var texelsPerUnit = overrides.TexelsPerUnit ?? cfg.TexelsPerUnit;
-        var atlasSize = overrides.AtlasSize ?? (int)cfg.AtlasSize;
-        var intensity = overrides.Intensity ?? cfg.Intensity;
-        var probeSpacing = overrides.ProbeSpacing ?? cfg.ProbeSpacing;
-        var maxRange = cfg.MaxRange > 0f ? cfg.MaxRange : LightmapUv.DefaultRgbMMax;
+        var (result, settings) = Compute(app, overrides ?? new LightmapBakeOverrides());
+        Show(app, result, settings, SceneLightingFile.InMemory(app.Assets, PartsOf(result)));
+        return result.Stats;
+    }
 
-        if (overrides.BakeDirect is not null || overrides.Bounces is not null || overrides.Samples is not null ||
-            overrides.TexelsPerUnit is not null || overrides.AtlasSize is not null ||
-            overrides.Intensity is not null || overrides.ProbeSpacing is not null)
+    private static IEnumerable<object> PartsOf(LightmapBakeResult result)
+    {
+        IEnumerable<object> pages = result.Atlases.Select(static atlas => new LightmapPage(atlas.Texture, atlas.MaxRange));
+        return result.Probes.Count > 0 ? pages.Append(result.Probes.ToArray()) : pages;
+    }
+
+    private static (LightmapBakeResult Result, LightmapGI Settings) Compute(App app, LightmapBakeOverrides overrides)
+    {
+        var cfg = app.World.Resource<LightmapGI>();
+        var settings = cfg with
         {
-            world.SetResource(cfg with
-            {
-                BakeDirect = bakeDirect,
-                Bounces = (uint)Math.Clamp(bounces, 0, 6),
-                Samples = (uint)Math.Clamp(samples, 1, 512),
-                TexelsPerUnit = Math.Clamp(texelsPerUnit, 0.25f, 64f),
-                AtlasSize = (uint)Math.Clamp(atlasSize, 16, 2048),
-                Intensity = Math.Clamp(intensity, 0f, 16f),
-                ProbeSpacing = Math.Clamp(probeSpacing, 0.25f, 64f),
-                MaxRange = Math.Clamp(maxRange, 1f, 64f),
-            });
-        }
-
-        var result = LightmapBaker.Bake(ReadScene(app, overrides.IncludeAllStatic) with
+            BakeDirect = overrides.BakeDirect ?? cfg.BakeDirect,
+            Bounces = (uint)Math.Clamp(overrides.Bounces ?? (int)cfg.Bounces, 0, 6),
+            Samples = (uint)Math.Clamp(overrides.Samples ?? (int)cfg.Samples, 1, 512),
+            TexelsPerUnit = Math.Clamp(overrides.TexelsPerUnit ?? cfg.TexelsPerUnit, 0.25f, 64f),
+            AtlasSize = (uint)Math.Clamp(overrides.AtlasSize ?? (int)cfg.AtlasSize, 16, 2048),
+            Intensity = Math.Clamp(overrides.Intensity ?? cfg.Intensity, 0f, 16f),
+            ProbeSpacing = Math.Clamp(overrides.ProbeSpacing ?? cfg.ProbeSpacing, 0.25f, 64f),
+            MaxRange = Math.Clamp(cfg.MaxRange > 0f ? cfg.MaxRange : LightmapUv.DefaultRgbMMax, 1f, 64f),
+        };
+        var scene = ReadScene(app, overrides.IncludeAllStatic);
+        var without = scene.Instances
+            .Where(static instance => instance.ReceiveLightmap && instance.Mesh.Uv1 is null)
+            .Select(instance => app.Assets.GetInfo(app.World.Get<MeshRenderer>(new Entity(instance.Id)).Mesh)!.Path.Split('#')[0])
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (without.Length > 0)
+            app.Log.Write(LogLevel.Warn, "lightmap.bake", $"Meshes without a second UV set got no lightmap: {string.Join(", ", without)}. Add \"lightmapUvs = true\" to the .import file of the model, or make the UV set where the model is made.");
+        var result = LightmapBaker.Bake(scene with
         {
             Settings = new LightmapBakeSettings
             {
-                AtlasSize = atlasSize,
-                TexelsPerUnit = texelsPerUnit,
-                Samples = samples,
-                Bounces = bounces,
-                BakeDirect = bakeDirect,
-                ProbeSpacing = probeSpacing,
-                MaxRange = maxRange,
+                AtlasSize = (int)settings.AtlasSize,
+                TexelsPerUnit = settings.TexelsPerUnit,
+                Samples = (int)settings.Samples,
+                Bounces = (int)settings.Bounces,
+                BakeDirect = settings.BakeDirect,
+                ProbeSpacing = settings.ProbeSpacing,
+                MaxRange = settings.MaxRange,
                 Denoise = overrides.Denoise ?? true,
             },
         });
-
-        var stale = new List<Entity>();
-        world.Query(new QuerySpec([QueryTerm.Read(BakedLightmap)])).ForEach((e, _) =>
-        {
-            if (!result.Allocations.ContainsKey(e.Raw)) stale.Add(e);
-        });
-        foreach (var e in stale) world.Remove(e, BakedLightmap);
-
-        var flags = bakeDirect ? BakedLightmapFlags.IncludesDirect : 0u;
-        foreach (var (rawId, alloc) in result.Allocations)
-        {
-            var e = new Entity(rawId);
-            if (!world.Alive(e)) continue;
-            world.Insert(e, BakedLightmap.Init(
-                ("atlas", (uint)alloc.Atlas),
-                ("st", new[] { alloc.St.ScaleU, alloc.St.ScaleV, alloc.St.OffsetU, alloc.St.OffsetV }),
-                ("intensity", 1f),
-                ("flags", flags)));
-        }
-
-        var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
-        if (store is null)
-        {
-            store = new LightmapRuntimeStore();
-            world.InsertObjectResource(RuntimeResource, store);
-        }
-        store.SetBaked(result.Atlases, result.Probes, result.Stats);
-        return CurrentStats(world);
+        return (result, settings);
     }
+
+    /// <summary>Makes the Scene show <paramref name="result"/>, kept in <paramref name="lighting"/>, and nothing of an earlier bake. Answers the ops that undo it.</summary>
+    private static JsonNode Show(App app, LightmapBakeResult result, LightmapGI settings, AssetHandle lighting)
+    {
+        var world = app.World;
+        var file = app.Assets.GetInfo(lighting)!.Ref;
+        var names = result.Atlases.Select(static atlas => BakedLighting.NameOf(new LightmapPage(atlas.Texture, atlas.MaxRange))).ToArray();
+        var ops = RemoveStale(world, result.Allocations.ContainsKey);
+        foreach (var (id, at) in result.Allocations.OrderBy(static pair => pair.Key))
+        {
+            if (!world.Alive(new Entity(id))) continue;
+            ops.Add((JsonNode)new JsonObject
+            {
+                ["op"] = "insert",
+                ["entity"] = ValueCodec.EncodeEntityId(new Entity(id)),
+                ["components"] = new JsonObject
+                {
+                    [BakedLightmap.Id] = new JsonObject
+                    {
+                        ["lighting"] = file,
+                        ["atlas"] = names[at.Atlas],
+                        ["st"] = RenderJson.Floats([at.St.ScaleU, at.St.ScaleV, at.St.OffsetU, at.St.OffsetV]),
+                        ["flags"] = settings.BakeDirect ? BakedLightmapFlags.IncludesDirect : 0u,
+                    },
+                },
+            });
+        }
+        ops.Add((JsonNode)SetSettings(new JsonObject
+        {
+            ["bakeDirect"] = settings.BakeDirect ? 1 : 0,
+            ["bounces"] = settings.Bounces,
+            ["samples"] = settings.Samples,
+            ["texelsPerUnit"] = settings.TexelsPerUnit,
+            ["atlasSize"] = settings.AtlasSize,
+            ["intensity"] = settings.Intensity,
+            ["probeSpacing"] = settings.ProbeSpacing,
+            ["maxRange"] = settings.MaxRange,
+            ["lighting"] = file,
+            ["probes"] = result.Probes.Count > 0 ? BakedLighting.NameOf(result.Probes.ToArray()) : 0u,
+        }));
+        return WorldOpBatch.Apply(world, ops)["inverse"]!.DeepClone();
+    }
+
+    private static JsonArray RemoveStale(World world, Func<ulong, bool> kept)
+    {
+        var ops = new JsonArray();
+        foreach (var (entity, _) in Query<BakedLightmap>.In(world))
+        {
+            if (kept(entity.Raw)) continue;
+            ops.Add((JsonNode)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = RenderJson.Strings(BakedLightmap.Id) });
+        }
+        return ops;
+    }
+
+    // With "restore" the settings that are left out stay as they are.
+    private static JsonObject SetSettings(JsonObject value) =>
+        new() { ["op"] = "set_resource", ["resource"] = LightmapGI.Id, ["value"] = value, ["restore"] = true };
 
     private sealed class PoolState
     {
@@ -484,6 +516,7 @@ public static class LightmapPlugin
     private static readonly ColumnField<uint> GiEnabled = LightmapGI.Schema.Column<uint>("enabled");
     private static readonly ColumnField<uint> GiMode = LightmapGI.Schema.Column<uint>("mode");
     private static readonly ColumnField<float> GiIntensity = LightmapGI.Schema.Column<float>("intensity");
+    private static readonly ColumnField<uint> LmLighting = BakedLightmap.Schema.Column<uint>("lighting");
     private static readonly ColumnField<uint> LmAtlas = BakedLightmap.Schema.Column<uint>("atlas");
     private static readonly ColumnField<Vector4> LmSt = BakedLightmap.Schema.Column<Vector4>("st");
     private static readonly ColumnField<float> LmIntensity = BakedLightmap.Schema.Column<float>("intensity");
@@ -498,6 +531,7 @@ public static class LightmapPlugin
         paramsMap: new()
         {
             ["world"] = SystemParam.World(),
+            ["log"] = SystemParam.Log(),
             ["renderers"] = SystemParam.Query([QueryTerm.Read(MeshRendererComponents.MeshRenderer)]),
         },
         run: static ctx =>
@@ -510,12 +544,17 @@ public static class LightmapPlugin
             var enabled = GiEnabled.Read(cfgWords, 0) != 0u;
             var mode = GiMode.Read(cfgWords, 0);
             var active = enabled && mode != 2u;
-            var probes = store.Probes;
+            var assets = AssetStore.Of(world);
+            var cfg = world.Resource<LightmapGI>();
+            var probes = ProbesOf(world);
             var instances = target.Instances;
             var state = PoolStates.GetOrCreateValue(instances);
 
-            if (!active || (store.Atlases.Count == 0 && probes.Count == 0))
+            var lightmaps = Query<BakedLightmap>.In(world).Any();
+            if (!active || (probes.Length == 0 && !lightmaps))
             {
+                store.Stale.Check(active && IsStale(assets, cfg.Lighting, cfg.Probes != 0u), ctx.Logger);
+                if (!lightmaps) store.ReleaseUnused();
                 if (!state.HasNonZero) return;
                 var clearedDirty = false;
                 ctx.Query("renderers").ForEachChunk((chunk, from, to) =>
@@ -537,6 +576,9 @@ public static class LightmapPlugin
             var globalIntensity = MathF.Max(0f, GiIntensity.Read(cfgWords, 0));
             var dirty = false;
             var wroteNonZero = false;
+            var stale = probes.Length == 0 && IsStale(assets, cfg.Lighting, cfg.Probes != 0u);
+            // Most meshes share an atlas with the one before.
+            var last = (Lighting: 0u, Atlas: 0u, Handle: 0u, MaxRange: 0f);
 
             ctx.Query("renderers").ForEachChunk((chunk, from, to) =>
             {
@@ -552,24 +594,29 @@ public static class LightmapPlugin
 
                     if (hasLm)
                     {
-                        var atlas = (int)lmCol.Get(LmAtlas, r);
-                        var handle = store.HandleOf(atlas);
-                        if (handle != 0u)
+                        var (lighting, atlas) = (lmCol.Get(LmLighting, r), lmCol.Get(LmAtlas, r));
+                        if (last.Lighting != lighting || last.Atlas != atlas || last.Handle == 0u)
+                        {
+                            var page = PartOf<LightmapPage>(assets, lighting, atlas);
+                            stale |= page is null && IsStale(assets, lighting, true);
+                            last = (lighting, atlas, page is null ? 0u : store.Show(atlas, page, ctx.Logger), page?.MaxRange ?? 0f);
+                        }
+                        if (last.Handle != 0u)
                         {
                             var st = lmCol.Get(LmSt, r);
                             var p = PackLightmapParams(
-                                lmCol.Get(LmIntensity, r) * globalIntensity * store.Atlases[atlas].MaxRange,
+                                lmCol.Get(LmIntensity, r) * globalIntensity * last.MaxRange,
                                 hasProbe: false,
                                 hybrid: hybrid,
                                 bakedDirect: (lmCol.Get(LmFlags, r) & BakedLightmapFlags.IncludesDirect) != 0u);
-                            if (instances.WriteLightmap(sl.First, sl.Count, handle, p, st.X, st.Y, st.Z, st.W))
+                            if (instances.WriteLightmap(sl.First, sl.Count, last.Handle, p, st.X, st.Y, st.Z, st.W))
                                 dirty = true;
                             wroteNonZero = true;
                             continue;
                         }
                     }
 
-                    if (probes.Count > 0)
+                    if (probes.Length > 0)
                     {
                         var m = TransformMath.CurrentGlobalMatrix(world, e, gtCol.Floats.Slice(r * gtCol.StrideWords + GtMatrixOff, 12));
                         var sample = LightmapBaker.SampleProbes(probes, (m[3], m[7], m[11]));
@@ -585,19 +632,29 @@ public static class LightmapPlugin
                 }
             });
 
+            store.ReleaseUnused();
+            store.Stale.Check(stale, ctx.Logger);
             state.HasNonZero = wroteNonZero;
             if (dirty) instances.Upload(target.Session);
         });
 
-    public static InspectionMethodDefinition BakeMethod { get; } = InspectionMethodDefinition.DefineSync(
+    // A bake replaces all lightmaps and Light Probes; of the reflections it leaves those that a probe still shows.
+    private static Func<uint, object, bool> KeptByLightmaps(World world)
+    {
+        var shown = ReflectionProbeBaker.ShownMaps(world, static _ => false);
+        return (name, part) => part is BakedEnvMap && shown.Contains(name);
+    }
+
+    public static InspectionMethodDefinition BakeMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "lightmap.bake",
-        "Deterministically raytraces multi-bounce RGBM Lightmap GI atlases and a 3D volumetric probe grid on the CPU, writes BakedLightmap components, and uploads pages into existing TexturePages.",
+        "Deterministically raytraces multi-bounce RGBM Lightmap GI atlases and a 3D volumetric probe grid on the CPU, writes them with scene to the .lighting file beside it, and refers to them in BakedLightmap components and icicle.LightmapGI. They show from the next Step on. Returns inverse ops, which undo it in the World, but not in the file.",
         InspectionEffect.Write,
         new JsonObject
         {
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
+                ["scene"] = SceneLightingFile.BakedSceneParam,
                 ["bounces"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 6 },
                 ["samples"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 512 },
                 ["texelsPerUnit"] = new JsonObject { ["type"] = "number", ["minimum"] = 0.25, ["maximum"] = 64 },
@@ -611,8 +668,10 @@ public static class LightmapPlugin
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static (args, ctx) =>
+        static async (args, ctx) =>
         {
+            var app = ctx.App;
+            var path = SceneLightingFile.PathFor(args);
             var ov = new LightmapBakeOverrides
             {
                 Bounces = args.IntegerOrNull("bounces"),
@@ -625,35 +684,59 @@ public static class LightmapPlugin
                 Denoise = args.BoolOrNull("denoise"),
                 IncludeAllStatic = args.Bool("includeAllStatic"),
             };
-            return SerializeStats(Bake(ctx.App, ov));
+            var (result, settings) = Compute(app, ov);
+            BakedLighting? written = null;
+            if (path is not null)
+                written = await SceneLightingFile.WriteAsync(app.Assets, path, PartsOf(result), KeptByLightmaps(app.World), ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return ctx.BetweenSteps(() =>
+            {
+                var lighting = written is null
+                    ? SceneLightingFile.InMemory(app.Assets, PartsOf(result))
+                    : SceneLightingFile.Written(app.Assets, path!, written);
+                var inverse = Show(app, result, settings, lighting);
+                var s = result.Stats;
+                var answer = SerializeStats(CurrentStats(app.World) with { AtlasCount = s.AtlasCount, BakedEntities = s.BakedEntities, ProbeCount = s.ProbeCount });
+                answer["totalTriangles"] = s.TotalTriangles;
+                answer["bakedTexels"] = s.BakedTexels;
+                answer["averageIrradiance"] = s.AverageIrradiance;
+                if (path is not null) answer["path"] = path;
+                answer["inverse"] = inverse;
+                return answer;
+            });
         });
 
     public static InspectionMethodDefinition StatsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "lightmap.stats",
-        "Current Lightmap GI settings, baked atlas counts, probe count, and mean irradiance.",
+        "Current Lightmap GI settings, and how many atlases, Entities and Light Probes with baked light the Scene finds in its lighting file.",
         InspectionEffect.Read,
         new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
         new JsonObject { ["type"] = "object" },
         static (_, ctx) => SerializeStats(CurrentStats(ctx.App.World)));
 
-    public static InspectionMethodDefinition ClearMethod { get; } = InspectionMethodDefinition.DefineSync(
+    public static InspectionMethodDefinition ClearMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "lightmap.clear",
-        "Removes BakedLightmap components, clears baked volumetric probes, and frees uploaded atlas pages.",
+        "Removes BakedLightmap components and the reference to baked Light Probes, and with scene takes both out of the .lighting file beside it. Returns inverse ops, which undo it in the World, but not in the file.",
         InspectionEffect.Write,
-        new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject { ["scene"] = SceneLightingFile.ClearedSceneParam },
+            ["additionalProperties"] = false,
+        },
         new JsonObject { ["type"] = "object" },
-        static (_, ctx) =>
+        static async (args, ctx) =>
         {
             var world = ctx.App.World;
-            var victims = new List<Entity>();
-            world.Query(new QuerySpec([QueryTerm.Read(BakedLightmap)])).ForEach((e, _) => victims.Add(e));
-            foreach (var e in victims) world.Remove(e, BakedLightmap);
-            var hadStore = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Clear() ?? false;
-            return new JsonObject
+            if (SceneLightingFile.PathFor(args) is { } path)
+                await SceneLightingFile.WriteAsync(ctx.App.Assets, path, [], KeptByLightmaps(world), ctx.Connection.CancellationToken).ConfigureAwait(false);
+            return ctx.BetweenSteps(() =>
             {
-                ["cleared"] = hadStore || victims.Count > 0,
-                ["clearedEntities"] = victims.Count,
-            };
+                var ops = RemoveStale(world, static _ => false);
+                var entities = ops.Count;
+                var cleared = entities > 0 || world.Resource<LightmapGI>().Probes != 0u;
+                ops.Add((JsonNode)SetSettings(new JsonObject { ["lighting"] = null, ["probes"] = 0u }));
+                return new JsonObject { ["cleared"] = cleared, ["clearedEntities"] = entities, ["inverse"] = WorldOpBatch.Apply(world, ops)["inverse"]!.DeepClone() };
+            });
         });
 
     public static InspectionMethodDefinition SampleProbeMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -680,8 +763,8 @@ public static class LightmapPlugin
         static (args, ctx) =>
         {
             var at = args.Floats("position", 3);
-            var probes = ctx.App.World.GetObjectResource<LightmapRuntimeStore>(RuntimeResource)?.Probes ?? [];
-            if (probes.Count == 0)
+            var probes = ProbesOf(ctx.App.World);
+            if (probes.Length == 0)
             {
                 return new JsonObject
                 {

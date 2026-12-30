@@ -188,10 +188,11 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### lightmap.bake
 
-*write* Deterministically raytraces multi-bounce RGBM Lightmap GI atlases and a 3D volumetric probe grid on the CPU, writes BakedLightmap components, and uploads pages into existing TexturePages.
+*write* Deterministically raytraces multi-bounce RGBM Lightmap GI atlases and a 3D volumetric probe grid on the CPU, writes them with scene to the .lighting file beside it, and refers to them in BakedLightmap components and icicle.LightmapGI. They show from the next Step on. Returns inverse ops, which undo it in the World, but not in the file.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
+| `scene` | text |  | The Asset Path of the Scene's file. With it the baked light is kept in the .lighting file beside it, which the Scene refers to once it is saved; without it the light is gone with the App. |
 | `bounces` | whole number, 0 to 6 |  |  |
 | `samples` | whole number, 1 to 512 |  |  |
 | `texelsPerUnit` | number, 0.25 to 64 |  |  |
@@ -204,7 +205,11 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### lightmap.clear
 
-*write* Removes BakedLightmap components, clears baked volumetric probes, and frees uploaded atlas pages.
+*write* Removes BakedLightmap components and the reference to baked Light Probes, and with scene takes both out of the .lighting file beside it. Returns inverse ops, which undo it in the World, but not in the file.
+
+| Parameter | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `scene` | text |  | The Asset Path of the Scene's file. With it the light is also taken out of the .lighting file beside it. |
 
 ### lightmap.sample_probe
 
@@ -216,7 +221,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### lightmap.stats
 
-*read* Current Lightmap GI settings, baked atlas counts, probe count, and mean irradiance.
+*read* Current Lightmap GI settings, and how many atlases, Entities and Light Probes with baked light the Scene finds in its lighting file.
 
 ## nav
 
@@ -381,10 +386,11 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.bake_reflection_probes
 
-*control* Captures 6 HDR cubemap faces for local icicle.ReflectionProbe entities (or a single entity) and prefilters them into GPU TexturePages.
+*write* Captures 6 HDR cubemap faces for local icicle.ReflectionProbe entities (or a single entity) and prefilters them into Environment Maps. With scene it keeps them in the .lighting file beside it and refers to them in BakedReflection components; it then returns inverse ops, which undo that in the World, but not in the file.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
+| `scene` | text |  | The Asset Path of the Scene's file. With it the baked light is kept in the .lighting file beside it, which the Scene refers to once it is saved; without it the light is gone with the App. |
 | `entity` | Entity |  |  |
 | `faceSize` | whole number, 16 to 1024 | `128` |  |
 
@@ -398,10 +404,11 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.clear_reflection_probes
 
-*control* Clears scene-baked local reflection probe maps (all or a single entity) and releases their GPU page slots.
+*write* Clears what was baked for local reflection probes (all or a single entity), with their BakedReflection components, and with scene takes it out of the .lighting file beside it. Returns inverse ops, which undo it in the World, but not in the file.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
+| `scene` | text |  | The Asset Path of the Scene's file. With it the light is also taken out of the .lighting file beside it. |
 | `entity` | Entity |  |  |
 
 ### render.cluster_stats

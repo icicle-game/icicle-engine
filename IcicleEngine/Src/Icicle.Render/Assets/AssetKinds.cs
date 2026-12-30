@@ -67,6 +67,12 @@ public static class RenderAssets
         bakedVersion: 1,
         encode: static env => BakedEnvMapCodec.Encode(env));
 
+    public static AssetKindDefinition BakedLighting { get; } = AssetKindDefinition.DefineSync<BakedLighting>(
+        "icicle.bakedLighting",
+        decode: static (bytes, _) => Gi.BakedLighting.Decode(bytes),
+        look: new AssetLook("Baked Lighting", "light-point", "texture"),
+        bakedVersion: 1);
+
     public static AssetKindDefinition ColorLut { get; } = AssetKindDefinition.DefineSync<ColorLut>(
         "icicle.colorLut",
         decode: static (bytes, _) => Features.ColorLut.Decode(bytes),
@@ -133,6 +139,7 @@ public static class RenderAssetsPlugin
             RenderAssets.Mesh,
             RenderAssets.Texture,
             RenderAssets.EnvMap,
+            RenderAssets.BakedLighting,
             RenderAssets.ColorLut,
             RenderAssets.Material,
             Thumbnailers.TextureThumbnailer,

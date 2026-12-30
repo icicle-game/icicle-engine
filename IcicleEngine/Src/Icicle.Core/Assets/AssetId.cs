@@ -21,6 +21,9 @@ public static class AssetSuffixes
     public const string TileSet = ".tileset";
     public const string AnimGraph = ".animgraph";
 
+    /// <summary>The baked light of the Scene of the same name beside it.</summary>
+    public const string Lighting = ".lighting";
+
     public static IReadOnlyList<string> Sidecars { get; } = [Import, Uid];
 }
 

@@ -81,6 +81,8 @@ How lightmaps and Light Probes are baked, and how what was baked shows.
 | `intensity` | number, 0 to 16 | `1` | Multiplies all baked light, without a new bake. |
 | `probeSpacing` | number, 0.25 to 64, in m | `2` | Distance between the baked Light Probes, which light what has no lightmap. A Lightmap Importance Volume can ask for another one. |
 | `maxRange` | number, 1 to 64 | `16` | The brightest light a bake keeps; what is brighter is cut off. A larger value keeps bright spots and shows dark places in coarser steps. |
+| `lighting` | `icicle.bakedLighting` Asset |  | The file with the baked Light Probes. The lightmap bake writes it. |
+| `probes` | whole number, at least 0 |  | The name of the Light Probes in that file; 0 without any. The lightmap bake writes it. |
 
 #### icicle.LightmapRuntime
 

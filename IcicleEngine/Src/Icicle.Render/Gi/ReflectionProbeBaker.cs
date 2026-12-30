@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
@@ -11,7 +12,8 @@ using Icicle.Render.Textures;
 namespace Icicle.Render.Gi;
 
 /// <summary>
-/// Per-world runtime store for local <c>icicle.ReflectionProbe</c> baked environment maps and their
+/// Per-world runtime store for the environment maps of local <c>icicle.ReflectionProbe</c>s that were baked for this App
+/// only, and of all that are shown their
 /// GPU <see cref="TexturePages"/> (<c>wrap/rgba8unorm/256</c>) slots. CPU baked data survives GPU device loss
 /// (<c>state: false</c>); the slots go with their session (<see cref="DetachSession"/>) and re-upload on the next one.
 /// </summary>
@@ -33,6 +35,8 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     private int _cachedBakedVersion = -1;
     private byte[]? _cachedPacked;
     private int _cachedActiveCount;
+
+    internal StaleBakeWarning Stale { get; } = new("Reflection Probes");
 
     public ReflectionProbeRuntimeStore()
     {
@@ -174,16 +178,14 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
                 return (null, 0);
             }
 
-            // Pick up to 16 probes that have a resolved BakedEnvMap (asset override or scene-baked) and positive intensity.
+            // Pick up to 16 probes that have a resolved BakedEnvMap (assigned, baked for this App or kept in a file) and positive intensity.
             var activeProbes = new List<(ExtractedReflectionProbe Probe, BakedEnvMap Env)>(Math.Min(probes.Count, DdgiBinding.MaxReflectionProbes));
             HashSet<BakedEnvMap>? needed = null;
             for (var i = 0; i < probes.Count && activeProbes.Count < DdgiBinding.MaxReflectionProbes; i++)
             {
                 var p = probes[i];
                 if (p.Intensity <= 0f) continue;
-                var env = p.AssetEnvMap;
-                if (env is null && _bakedByEntity.TryGetValue(p.Entity, out var baked))
-                    env = baked;
+                var env = p.EnvMapHandle == 0u && _bakedByEntity.TryGetValue(p.Entity, out var baked) ? baked : p.AssetEnvMap;
                 if (env is null) continue;
                 activeProbes.Add((p, env));
                 needed ??= new HashSet<BakedEnvMap>(ReferenceEqualityComparer.Instance);
@@ -451,20 +453,13 @@ public static class ReflectionProbeBaker
 
     /// <summary>
     /// Captures 6 offscreen 90-degree <c>Rgba16Float</c> cubemap faces for matching local reflection probes
-    /// (suppressing reflection probes during capture to avoid self-feedback), bakes each into a <see cref="BakedEnvMap"/>,
-    /// and stores them in <see cref="ReflectionProbeRuntimeStore"/> between Steps of <paramref name="ctx"/>'s App.
+    /// (suppressing reflection probes during capture to avoid self-feedback) and bakes each into a <see cref="BakedEnvMap"/>
+    /// for <see cref="KeepAsync"/>.
     /// </summary>
-    public static async Task<(int BakedCount, int FaceSize, ulong[] Entities)> BakeAsync(
-        InspectionContext ctx,
-        ulong? onlyEntity = null,
-        int faceSize = DefaultFaceSize)
+    internal static async Task<(List<(ulong Entity, BakedEnvMap Map)> Maps, int FaceSize)> CaptureAsync(InspectionContext ctx, ulong? onlyEntity, int faceSize)
     {
         var app = ctx.App;
         var state = Renderer.StateOf(Renderer.LiveOf(app));
-
-        var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Reflection probe runtime store is not initialized.");
-
         var size = Math.Clamp(faceSize, 16, 1024);
         var extracted = LightingComponents.ExtractReflectionProbes(app.World);
         var targets = new List<ExtractedReflectionProbe>();
@@ -496,34 +491,113 @@ public static class ReflectionProbeBaker
             targets = extracted.FindAll(static p => p.EnvMapHandle == 0u);
         }
 
-        if (targets.Count == 0)
-            return (0, size, []);
+        var maps = new List<(ulong Entity, BakedEnvMap Map)>(targets.Count);
+        if (targets.Count == 0) return (maps, size);
 
         var capture = ProbeCapture.Of(state, targets, size)
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "No 3D render path is registered for reflection probe capture.");
-        var bakedEntities = new List<ulong>(targets.Count);
         while (!capture.Done)
         {
             var pixels = await CaptureService.CaptureAsync(app, state, capture.Target, face => [capture.NextFace(face)]).ConfigureAwait(false);
-            if (capture.Accept(pixels) is not { } map) continue;
-            ctx.BetweenSteps(() =>
-            {
-                if (capture.Keep(app.World, store, map) is { } entity) bakedEntities.Add(entity);
-            });
+            if (capture.Accept(pixels) is { } map) maps.Add((capture.Next(), map));
         }
+        return (maps, size);
+    }
 
-        ctx.BetweenSteps(() =>
+    /// <summary>
+    /// Makes probes reflect what was captured for them: from the file at <paramref name="path"/>, which their
+    /// <see cref="BakedReflection"/> names, or without one as long as the App lasts.
+    /// </summary>
+    internal static async Task<JsonObject> KeepAsync(InspectionContext ctx, IReadOnlyList<(ulong Entity, BakedEnvMap Map)> maps, int faceSize, string? path)
+    {
+        var (world, assets) = (ctx.App.World, ctx.App.Assets);
+        BakedLighting? written = null;
+        if (path is not null && maps.Count > 0)
         {
-            app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
-            app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+            var others = ctx.BetweenSteps(() => ShownMaps(world, entity => maps.Any(baked => baked.Entity == entity)));
+            written = await SceneLightingFile.WriteAsync(assets, path, maps.Select(static baked => baked.Map), (name, part) => part is not BakedEnvMap || others.Contains(name), ctx.Connection.CancellationToken).ConfigureAwait(false);
+        }
+        return ctx.BetweenSteps(() =>
+        {
+            var store = world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+            var file = written is null ? null : assets.GetInfo(SceneLightingFile.Written(assets, path!, written))!.Ref;
+            var ops = new JsonArray();
+            var entities = new JsonArray();
+            foreach (var (id, map) in maps)
+            {
+                var entity = new Entity(id);
+                if (!world.Alive(entity)) continue;
+                entities.Add((JsonNode?)ValueCodec.EncodeEntityId(entity));
+                if (file is null)
+                {
+                    store.SetBaked(id, map);
+                    continue;
+                }
+                store.Clear(id);
+                ops.Add((JsonNode)new JsonObject
+                {
+                    ["op"] = "insert",
+                    ["entity"] = ValueCodec.EncodeEntityId(entity),
+                    ["components"] = new JsonObject { [BakedReflection.Definition.Id] = new JsonObject { ["lighting"] = file, ["map"] = BakedLighting.NameOf(map) } },
+                });
+            }
+            var answer = new JsonObject { ["bakedCount"] = entities.Count, ["faceSize"] = faceSize, ["entities"] = entities };
+            if (file is not null)
+            {
+                answer["path"] = path;
+                answer["inverse"] = WorldOpBatch.Apply(world, ops)["inverse"]!.DeepClone();
+            }
+            Redraw(world);
+            return answer;
         });
-        return (bakedEntities.Count, size, bakedEntities.ToArray());
+    }
+
+    /// <summary>Takes away what was baked for one probe or for all, and out of the file at <paramref name="path"/> too when there is one.</summary>
+    internal static async Task<JsonObject> ClearAsync(InspectionContext ctx, ulong? onlyEntity, string? path)
+    {
+        var world = ctx.App.World;
+        if (path is not null)
+        {
+            var others = ShownMaps(world, entity => onlyEntity is null || onlyEntity == entity);
+            await SceneLightingFile.WriteAsync(ctx.App.Assets, path, [], (name, part) => part is not BakedEnvMap || others.Contains(name), ctx.Connection.CancellationToken).ConfigureAwait(false);
+        }
+        return ctx.BetweenSteps(() =>
+        {
+            var ops = new JsonArray();
+            foreach (var (entity, _) in Query<BakedReflection>.In(world))
+            {
+                if (onlyEntity is null || onlyEntity == entity.Raw)
+                    ops.Add((JsonNode)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(entity), ["components"] = RenderJson.Strings(BakedReflection.Definition.Id) });
+            }
+            var store = world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
+            var removed = ops.Count + (store?.Clear(onlyEntity) ?? 0);
+            var inverse = WorldOpBatch.Apply(world, ops)["inverse"]!.DeepClone();
+            Redraw(world);
+            return new JsonObject { ["cleared"] = true, ["removed"] = removed, ["inverse"] = inverse };
+        });
+    }
+
+    /// <summary>The names of the maps that probes refer to, but for those of <paramref name="leftOut"/>.</summary>
+    internal static HashSet<uint> ShownMaps(World world, Func<ulong, bool> leftOut)
+    {
+        var names = new HashSet<uint>();
+        foreach (var (entity, baked) in Query<BakedReflection>.In(world))
+        {
+            if (!leftOut(entity.Raw)) names.Add(baked.Map);
+        }
+        return names;
+    }
+
+    private static void Redraw(World world)
+    {
+        world.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+        world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
     }
 
     /// <summary>
     /// Captures probes one after another, a face at a time: draw <see cref="NextFace"/> into a <see cref="Target"/> texture
-    /// and hand its pixels to <see cref="Accept"/>, which returns the probe's map after the sixth face for
-    /// <see cref="Keep"/> to store. When each step runs is up to the caller; Keep belongs in or between Steps.
+    /// and hand its pixels to <see cref="Accept"/>, which returns the probe's map after the sixth face; then go on with
+    /// <see cref="Next"/>, or with <see cref="Keep"/> in or between Steps. When each step runs is up to the caller.
     /// </summary>
     private sealed class ProbeCapture(IReadOnlyList<ExtractedReflectionProbe> probes, int size, RenderPath path)
     {
@@ -574,14 +648,20 @@ public static class ReflectionProbeBaker
             return _face == 6 ? EnvMapCache.BakeCubemapEnvMap(_faces, size) : null;
         }
 
+        /// <summary>Moves on to the next probe and answers the Entity of the finished one.</summary>
+        public ulong Next()
+        {
+            _face = 0;
+            return probes[_probe++].Entity;
+        }
+
         /// <summary>
         /// Stores the finished probe's map and moves on to the next probe. Returns the probe's Entity, or null when
         /// nothing was stored: the Entity is gone, or the store is no longer at <paramref name="ifVersion"/>.
         /// </summary>
-        public ulong? Keep(World world, ReflectionProbeRuntimeStore store, BakedEnvMap map, long? ifVersion = null)
+        public ulong? Keep(World world, ReflectionProbeRuntimeStore store, BakedEnvMap map, long ifVersion)
         {
-            var entity = probes[_probe++].Entity;
-            _face = 0;
+            var entity = Next();
             return world.Alive(new Entity(entity)) && store.SetBaked(entity, map, ifVersion) ? entity : null;
         }
     }
@@ -695,7 +775,7 @@ public static class ReflectionProbeBaker
                             return;
                         }
 
-                        var unbaked = LightingComponents.ExtractReflectionProbes(_world).FindAll(static p => p.EnvMapHandle == 0u);
+                        var unbaked = LightingComponents.ExtractReflectionProbes(_world).FindAll(static p => p.EnvMapHandle == 0u && p.AssetEnvMap is null);
                         if (unbaked.Count == 0)
                         {
                             completedHook = CompleteLocked();

@@ -238,6 +238,10 @@
     "lightmapClear": "Clear Lightmaps",
     "lightmapBaked": "Baked {entities} entities and {probes} probes.",
     "lightmapCleared": "Cleared lightmaps.",
+    "reflectionsBake": "Bake Reflection Probes",
+    "reflectionsClear": "Clear Reflection Probes",
+    "reflectionsBaked": "Baked {probes} reflection probes.",
+    "reflectionsCleared": "Cleared baked reflections.",
     "keymapSet": "Set Shortcut",
     "keymapReset": "Reset Keymap",
     "consoleFilter": "Filter Messages",
@@ -294,6 +298,7 @@
     "requiresCodeEditor": "Requires a host that can open a code editor",
     "requiresFileDialog": "Requires a host with a file dialog",
     "requiresChanges": "Requires unsaved changes",
+    "requiresSavedScene": "Requires a saved scene",
     "searchScenes": "Search scenes",
     "sceneFileName": "Name the scene file",
     "sceneFileInvalid": "Use a path inside the project.",
@@ -641,7 +646,9 @@
     "timeline.seek": "Move the Timeline playhead to a specific time in seconds",
     "settings.close": "Dismiss the Settings window",
     "lightmap.bake": "Bake static lightmap atlases and light probes for the Scene",
-    "lightmap.clear": "Remove baked lightmaps and light probes from the Scene"
+    "lightmap.clear": "Remove baked lightmaps and light probes from the Scene",
+    "lightmap.bake-reflections": "Capture what each Reflection Probe sees, and keep it with the Scene",
+    "lightmap.clear-reflections": "Remove what was baked for the Reflection Probes of the Scene"
   },
   "settings": {
     "title": "Settings",
@@ -797,7 +804,7 @@
     "anim-graph": "Animation Graph",
     "vfx-graph": "VFX Graph",
     "profiler": "Profiler",
-    "lightmap": "Lightmap"
+    "lightmap": "Baked Lighting"
   },
   "themeDiagnostics": {
     "syntax": "The file isn't valid TOML at line {line}, column {column}: {detail}",
@@ -1279,6 +1286,7 @@
     "icicle.texture": "Texture",
     "icicle.envMap": "Environment",
     "icicle.colorLut": "Color LUT",
+    "icicle.bakedLighting": "Baked Lighting",
     "icicle.gltf": "Model",
     "icicle.vrm": "VRM",
     "icicle.script": "Script",
@@ -1541,6 +1549,7 @@
     "icicle.Deformed": "Deformed",
     "icicle.LightmapStatic": "Lightmap Static",
     "icicle.BakedLightmap": "Baked Lightmap",
+    "icicle.BakedReflection": "Baked Reflection",
     "icicle.LightmapImportanceVolume": "Lightmap Importance Volume",
     "icicle.FogVolume": "Fog Volume",
     "icicle.Decal": "Decal",
@@ -1839,7 +1848,10 @@
     "maxRange": "Max Range",
     "castShadow": "Cast Shadow",
     "receiveLightmap": "Receive Lightmap",
-    "atlas": "Atlas Index",
+    "atlas": "Atlas Name",
+    "lighting": "Lighting File",
+    "map": "Reflection Name",
+    "probes": "Light Probes Name",
     "st": "Lightmap ST",
     "texelScale": "Texel Scale",
     "baseColorFactor": "Base Color",

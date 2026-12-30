@@ -51,10 +51,10 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
     private static partial Regex TypedMessageKeyRegex();
 
     [Fact]
-    public async Task CommandRegistryMatchesAll231EnUsDescriptionsWithAndWithoutProjectSession()
+    public async Task CommandRegistryMatchesAll233EnUsDescriptionsWithAndWithoutProjectSession()
     {
         var expectedAll = MessageCatalog.EnUs.KeyOrder("descriptions");
-        Assert.Equal(231, expectedAll.Length);
+        Assert.Equal(233, expectedAll.Length);
 
         var (withProjectsApp, withProjectsSend) = await StartEditorAsync(
             project: "/fake/project",
@@ -72,7 +72,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             var extra = actualSet.Except(expectedSet).OrderBy(static s => s, StringComparer.Ordinal).ToArray();
             Assert.Empty(missing);
             Assert.Empty(extra);
-            Assert.Equal(231, ids.Count);
+            Assert.Equal(233, ids.Count);
         }
 
         var (withoutProjectsApp, withoutProjectsSend) = await StartEditorAsync(project: "/fake/project", projects: null);
@@ -84,7 +84,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
             Assert.Empty(expectedBase.Except(ids));
             Assert.Empty(ids.Except(expectedBase));
-            Assert.Equal(221, ids.Count);
+            Assert.Equal(223, ids.Count);
         }
     }
 
@@ -206,6 +206,54 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
         finally
         {
             Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", prevEnv);
+        }
+    }
+
+    [Fact]
+    public async Task ABakeIsKeptBesideTheOpenSceneAndUndoAlsoPutsThatFileBack()
+    {
+        const string file = "assets/main.lighting";
+        var apps = await EditedAsync();
+        byte bakes = 0;
+        JsonObject Baked(JsonObject given, byte light)
+        {
+            Assert.Equal("assets/main.scene", given["scene"]!.GetValue<string>());
+            apps.Files.WriteAsync(file, new[] { light }).GetAwaiter().GetResult();
+            return new JsonObject();
+        }
+        apps.Faked["lightmap.bake"] = given => Baked(given, ++bakes);
+        apps.Faked["lightmap.clear"] = given => Baked(given, 0);
+        apps.Faked["render.bake_reflection_probes"] = given => Baked(given, 10);
+        apps.Faked["render.clear_reflection_probes"] = given => Baked(given, 11);
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), apps: apps);
+        await using (app)
+        {
+            StepAndLayout(app, 2);
+            async Task<byte> AfterAsync(string command)
+            {
+                await RunCmdAsync(send, command);
+                return Assert.Single(await apps.Files.ReadAsync(file));
+            }
+            Assert.Equal(1, await AfterAsync("lightmap.bake"));
+            Assert.Equal(2, await AfterAsync("lightmap.bake"));
+            Assert.Equal(0, await AfterAsync("lightmap.clear"));
+            Assert.Equal(2, await AfterAsync("edit.undo"));
+            Assert.Equal(1, await AfterAsync("edit.undo"));
+            Assert.Equal(0, await AfterAsync("edit.undo"));
+            Assert.Equal(1, await AfterAsync("edit.redo"));
+            Assert.Equal(2, await AfterAsync("edit.redo"));
+            Assert.Equal(0, await AfterAsync("edit.redo"));
+            Assert.Equal(10, await AfterAsync("lightmap.bake-reflections"));
+            Assert.Equal(11, await AfterAsync("lightmap.clear-reflections"));
+            Assert.Equal(10, await AfterAsync("edit.undo"));
+            Assert.Equal(0, await AfterAsync("edit.undo"));
+
+            await RunCmdAsync(send, "scene.new");
+            foreach (var command in new[] { "lightmap.bake", "lightmap.clear", "lightmap.bake-reflections", "lightmap.clear-reflections" })
+            {
+                var refused = await Assert.ThrowsAsync<IcicleError>(() => RunCmdAsync(send, command));
+                Assert.Equal("editor.command_disabled", refused.Code);
+            }
         }
     }
 

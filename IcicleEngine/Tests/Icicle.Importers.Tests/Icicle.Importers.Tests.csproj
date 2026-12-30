@@ -17,6 +17,7 @@
     <ProjectReference Include="../../Src/Icicle.Importers/Icicle.Importers.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../Shared/Rpc.cs" Link="Rpc.cs" />
     <Compile Include="../Shared/TestBytes.cs" Link="TestBytes.cs" />
   </ItemGroup>
   <ItemGroup>

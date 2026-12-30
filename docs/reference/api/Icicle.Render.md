@@ -212,6 +212,7 @@ Used in: Benchmark.
 - `ComponentDefinition<SkyEnvironment> SkyEnvironment`
 - `ComponentDefinition<PostProcess> PostProcess`
 - `ComponentDefinition<ReflectionProbe> ReflectionProbe`
+- `ComponentDefinition<BakedReflection> BakedReflection`
 - `ComponentDefinition<FogVolume> FogVolume`
 - `SceneIllumination ReadIllumination(World world, Func<Vector3>? viewpoint)`: Reads what shines in the Scene, the same for drawing and for the lightmap bake. Sky Volumes blend over the base sky by `(priority, entity)`, as seen from `viewpoint`. The bake has none: then only the Volumes without limits count, so the answer does not depend on a camera, and everything is where its Transforms put it now, not at the last Step.
 - `ExtractedLightingData ExtractFromWorld(World world, ExtractedLightingData? previous = null, Vector3? cameraPosition = null)`: Extracts what drawing needs each frame: the lights packed for the GPU, sky, post-processing (`icicle.Volume`s blend at the camera), shadow casters and probes.
@@ -247,7 +248,7 @@ Used in: TidalStation.
 - `<tuple> Emissive`: The linear light that its surface gives off, when it has no `LightmapBakeInstance.SectionMaterials`.
 - `IReadOnlyList<LightmapBakeMaterial>? SectionMaterials`
 - `bool CastShadow`
-- `bool ReceiveLightmap`: Whether it gets a lightmap; without one it only blocks and reflects light for the others.
+- `bool ReceiveLightmap`: Whether it gets a lightmap, if its mesh has a second UV set; without one it only blocks and reflects light for the others.
 - `float Scale`
 
 ## LightmapBakeResult
@@ -482,7 +483,6 @@ Used in: FeatureGallery.
 - `string ProbeCopyFeatureId = "icicle.probeCopy"`
 - `int DefaultFaceSize = 128`
 - `IViewFeature CreateProbeCopyFeature()`: Creates the internal `icicle.probeCopy` View Feature that copies HDR `SceneColor` into a cubemap face target.
-- `Task<<tuple>> BakeAsync(InspectionContext ctx, ulong? onlyEntity = null, int faceSize = 128)`: Captures 6 offscreen 90-degree `Rgba16Float` cubemap faces for matching local reflection probes (suppressing reflection probes during capture to avoid self-feedback), bakes each into a `BakedEnvMap`, and stores them in `ReflectionProbeRuntimeStore` between Steps of `ctx`'s App.
 - `IDisposable AttachStartupBake(PluginContext ctx, int faceSize = 128)`: Registers a non-blocking one-shot post-frame hook (executed inside the render step gate) that automatically bakes all unbaked scene-captured `icicle.ReflectionProbe` entities once startup assets and GPU pipelines finish settling.
 - `float[] CubemapFaceTransform(Vector3 pos, int faceIndex)`: Builds the right-handed 3x4 row-major world-from-camera transform for cubemap face 0..5 matching `EnvMapCache`.
 

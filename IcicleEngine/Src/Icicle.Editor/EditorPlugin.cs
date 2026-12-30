@@ -869,8 +869,7 @@ public static class EditorPlugin
                 Run: async (ctx, args) =>
                 {
                     var parameters = args is JsonObject obj ? (JsonObject)obj.DeepClone() : new JsonObject();
-                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.bake", parameters) as JsonObject
-                        ?? new JsonObject();
+                    var res = await CallWithLightingAsync(ctx, "lightmap.bake", parameters);
                     var entities = JsonNodeHelpers.TryGetInt64(res["bakedEntities"], out var be) ? be : 0;
                     var probes = JsonNodeHelpers.TryGetInt64(res["probeCount"], out var pc) ? pc : 0;
                     ctx.Status(m => m.Format(I18nKeys.CommandsLightmapBaked, ("entities", entities), ("probes", probes)));
@@ -878,6 +877,7 @@ public static class EditorPlugin
                 })
             {
                 Icon = IconName.LightPoint,
+                Enabled = NeedsSavedScene,
                 ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
                     ["bounces"] = JsonSchemaValidator.IntegerSchema(),
@@ -897,18 +897,86 @@ public static class EditorPlugin
                 Title: static m => m.Get(I18nKeys.CommandsLightmapClear),
                 Run: async (ctx, _) =>
                 {
-                    var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.clear", new JsonObject()) as JsonObject
-                        ?? new JsonObject();
+                    var res = await CallWithLightingAsync(ctx, "lightmap.clear", new JsonObject());
                     ctx.Status(static m => m.Get(I18nKeys.CommandsLightmapCleared));
                     return res.DeepClone();
                 })
             {
                 Icon = IconName.Delete,
+                Enabled = NeedsSavedScene,
+            });
+
+            _registry.Register(new EditorCommand(
+                Id: "lightmap.bake-reflections",
+                Title: static m => m.Get(I18nKeys.CommandsReflectionsBake),
+                Run: async (ctx, _) =>
+                {
+                    var res = await CallWithLightingAsync(ctx, "render.bake_reflection_probes", new JsonObject());
+                    var probes = JsonNodeHelpers.TryGetInt64(res["bakedCount"], out var count) ? count : 0;
+                    ctx.Status(m => m.Format(I18nKeys.CommandsReflectionsBaked, ("probes", probes)));
+                    return res.DeepClone();
+                })
+            {
+                Icon = IconName.LightPoint,
+                Enabled = NeedsSavedScene,
+            });
+
+            _registry.Register(new EditorCommand(
+                Id: "lightmap.clear-reflections",
+                Title: static m => m.Get(I18nKeys.CommandsReflectionsClear),
+                Run: async (ctx, _) =>
+                {
+                    var res = await CallWithLightingAsync(ctx, "render.clear_reflection_probes", new JsonObject());
+                    ctx.Status(static m => m.Get(I18nKeys.CommandsReflectionsCleared));
+                    return res.DeepClone();
+                })
+            {
+                Icon = IconName.Delete,
+                Enabled = NeedsSavedScene,
             });
 
             _settings.Register(_registry);
             _projectSettings.Register(_registry);
             _shortcuts.Register();
+        }
+
+        // Baked light is kept in a file beside that of the Scene.
+        private Func<MessageCatalog, string>? NeedsSavedScene(CommandContext ctx) =>
+            _sceneSession.State().Scene?.Path is null ? static m => m.Get(I18nKeys.CommandsRequiresSavedScene) : null;
+
+        /// <summary>Calls a method that changes the baked light of the open Scene; its undo also puts back the file that holds the light.</summary>
+        private async Task<JsonObject> CallWithLightingAsync(CommandContext ctx, string method, JsonObject parameters)
+        {
+            var scene = _sceneSession.State().Scene!.Path!;
+            var file = scene[..^AssetSuffixes.Scene.Length] + AssetSuffixes.Lighting;
+
+            async Task<string?> ReadAsync()
+            {
+                try
+                {
+                    var read = await _main.CallAsync("asset.read", new JsonObject { ["path"] = file, ["encoding"] = "base64" });
+                    return read!["base64"]!.GetValue<string>();
+                }
+                catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.UnknownName)
+                {
+                    return null;
+                }
+            }
+
+            // shortcut: each bake that can be undone keeps the whole file in memory; keep it on disk once bakes take hundreds of MB.
+            var other = await ReadAsync();
+            async Task SwapAsync()
+            {
+                var now = await ReadAsync();
+                if (other is null) await _main.CallAsync("lightmap.clear", new JsonObject { ["scene"] = scene });
+                else await _main.CallAsync("asset.write", new JsonObject { ["path"] = file, ["base64"] = other });
+                other = now;
+            }
+
+            parameters["scene"] = scene;
+            var result = await ctx.CallAsync(PanelCatalog.EditedApp, method, parameters) as JsonObject ?? new JsonObject();
+            ctx.Group.Record(UndoWrite.FromAction(new DelegateUndoAction(SwapAsync, SwapAsync)));
+            return result;
         }
 
         private async ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken)

@@ -576,6 +576,7 @@ public sealed class AdvancedRenderGpuTests
             Assert.True(baked["bakedTexels"]!.GetValue<int>() > 0);
             Assert.True(baked["averageIrradiance"]!.GetValue<double>() > 0);
 
+            app.Step(1.0 / 60.0);
             var probe = (JsonObject?)await CallRpcAsync(app, "lightmap.sample_probe", new JsonObject
             {
                 ["position"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.5, (JsonNode?)0.0 },
@@ -583,19 +584,19 @@ public sealed class AdvancedRenderGpuTests
             Assert.True(probe!["hasProbes"]!.GetValue<bool>());
             Assert.True(probe["insideBounds"]!.GetValue<bool>());
 
-            app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
             var shot = (JsonObject?)await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "lm.png" });
             Assert.False(shot!["likelyBlank"]!.GetValue<bool>());
 
             var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource)!;
-            var atlasHandle = app.World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!.HandleOf(0);
+            var atlasHandle = app.World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!.HandleOf(app.World.Get<BakedLightmap>(box).Atlas);
             Assert.NotEqual(0u, atlasHandle);
 
             var cleared = (JsonObject?)await CallRpcAsync(app, "lightmap.clear");
             Assert.True(cleared!["cleared"]!.GetValue<bool>());
             Assert.Equal(2, cleared["clearedEntities"]!.GetValue<int>());
+            app.Step(1.0 / 60.0);
 
             // The cleared atlas's Texture Handle falls back to white instead of pointing at its freed Texture Page.
             var table = renderer.Textures;

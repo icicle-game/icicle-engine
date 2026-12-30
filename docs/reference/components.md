@@ -17,14 +17,24 @@ Lets Animation Clips move this Entity: a Clip finds it by Id under its Animation
 
 ### icicle.BakedLightmap
 
-Where the baked light of an Entity is in the atlases. The lightmap bake writes it.
+Where the baked light of an Entity is. The lightmap bake writes it.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `atlas` | whole number, at least 0 |  | Index of the atlas that holds the light. |
+| `lighting` | `icicle.bakedLighting` Asset |  | The file that holds the light. |
+| `atlas` | whole number, at least 0 |  | The name of the atlas in that file. When the file has none of this name, it is from another bake and the Entity shows no baked light. |
 | `st` | 4 × number | `[1, 1, 0, 0]` | The part of the atlas that belongs to the Entity: x and y scale its second texture coordinates, z and w move them. |
 | `intensity` | number, 0 to 16 | `1` | Multiplies the baked light of this Entity, on top of that of all baked light. A bake sets it back to 1. |
 | `flags` | whole number, at least 0 |  | 1 when the atlas also holds direct light, so that lights leave this Entity out; else 0. |
+
+### icicle.BakedReflection
+
+Where the surroundings baked for a Reflection Probe are. Baking the Reflection Probes writes it. Brings `icicle.ReflectionProbe`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `lighting` | `icicle.bakedLighting` Asset |  | The file that holds them. |
+| `map` | whole number, at least 0 |  | The name of the Environment Map in that file. When the file has none of this name, it is from another bake and the probe does nothing. |
 
 ### icicle.Camera
 
@@ -264,7 +274,7 @@ A box in which shiny surfaces reflect what is around its Entity instead of the s
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `envMap` | `icicle.envMap` Asset |  | The Environment Map to reflect. Empty takes the one baked for this Entity; without either the probe does nothing. |
+| `envMap` | `icicle.envMap` Asset |  | The Environment Map to reflect. Empty takes the one baked for this Entity, which its Baked Reflection names; without either the probe does nothing. |
 | `halfExtents` | 3 × number, in m | `[5, 5, 5]` | Half the size of the box along the Entity's axes, before its scale. |
 | `blendDistance` | number, 0 to 100, in m | `1` | How far inside the box the reflection reaches full strength; 0 makes a sharp edge. |
 | `boxProjection` | whole number, 0 to 1 | `1` | Reflects as if the surroundings were on the sides of the box, as in a room. Off, they are infinitely far away. |

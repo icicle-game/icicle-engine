@@ -57,24 +57,18 @@ public sealed class LightmapBakeSceneTests
         ]);
 
         /// <summary>Mean light baked into the middle of the floor's top face.</summary>
-        public async Task<Vector3> BakeFloorAsync(bool direct, int bounces = 0, bool step = true)
+        public Vector3 BakeFloor(bool direct, int bounces = 0, bool step = true)
         {
             if (step) App.Step(1.0 / 60.0);
-            await CallRpcAsync(App, "lightmap.bake", new JsonObject
+            var baked = LightmapBaker.Bake(LightmapPlugin.ReadScene(App) with
             {
-                ["atlasSize"] = 64,
-                ["texelsPerUnit"] = 8,
-                ["samples"] = 32,
-                ["bounces"] = bounces,
-                ["bakeDirect"] = direct,
-                ["denoise"] = false,
+                Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 8, Samples = 32, Bounces = bounces, BakeDirect = direct, Denoise = false },
             });
-            var rec = World.Get(Floor, LightmapPlugin.BakedLightmap)!;
-            var st = (float[])rec["st"]!;
-            var atlas = World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!.Atlases[(int)(uint)rec["atlas"]!];
+            var place = baked.Allocations[Floor.Raw];
+            var (st, atlas) = (place.St, baked.Atlases[place.Atlas]);
             // Primitives.CreateBox puts the top face at u in [1/3, 2/3], v in [1/2, 1].
-            var x = (int)((st[2] + 0.5f * st[0]) * atlas.Size);
-            var y = (int)((st[3] + 0.75f * st[1]) * atlas.Size);
+            var x = (int)((st.OffsetU + 0.5f * st.ScaleU) * atlas.Size);
+            var y = (int)((st.OffsetV + 0.75f * st.ScaleV) * atlas.Size);
             var sum = Vector3.Zero;
             for (var dy = -1; dy <= 0; dy++)
                 for (var dx = -1; dx <= 0; dx++)
@@ -109,22 +103,37 @@ public sealed class LightmapBakeSceneTests
         // Each hangs one meter under a rig that a Step has already placed.
         var lampRig = Rig(3f);
         var screenRig = Rig(2f);
-        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
+        Near(Vector3.Zero, stage.BakeFloor(direct: true));
         stage.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 0f, -1f, 0f })),
             CoreComponents.ChildOf.Init(("parent", lampRig)),
             LightingComponents.PointLight.Init(("intensity", 10f), ("range", 10f), ("castShadows", 1u)));
-        var lit = await stage.BakeFloorAsync(direct: true, step: false);
+        var lit = stage.BakeFloor(direct: true, step: false);
         Assert.True(lit.X > 0.1f, $"The lamp two meters above the floor gave {lit}.");
-        Near(lit, await stage.BakeFloorAsync(direct: true));
+        Near(lit, stage.BakeFloor(direct: true));
 
         stage.SpawnBox(new Vector3(0f, -1f, 0f), new Vector3(2f, 0.1f, 2f), stage.White, CoreComponents.ChildOf.Init(("parent", screenRig)));
-        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true, step: false));
-        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
+        Near(Vector3.Zero, stage.BakeFloor(direct: true, step: false));
+        Near(Vector3.Zero, stage.BakeFloor(direct: true));
 
         // The lamp moves between the screen and the floor with its rig.
         stage.World.Insert(lampRig, CoreComponents.Transform.Init(("translation", new[] { 0f, 1.5f, 0f })));
-        Assert.True((await stage.BakeFloorAsync(direct: true, step: false)).X > lit.X, "The bake used the lamp's old place.");
+        Assert.True((stage.BakeFloor(direct: true, step: false)).X > lit.X, "The bake used the lamp's old place.");
+    }
+
+    [Fact]
+    public async Task AMeshThatCannotShowALightmapGetsNoneAndIsNamed()
+    {
+        await using var stage = await Stage.CreateAsync();
+        var plain = stage.App.Assets.Create("icicle.mesh:Assets/plain.glb#mesh/Box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)) with { Uv1 = null });
+        var box = stage.World.Spawn(new Transform(new Vector3(0f, 1f, 0f)), new MeshRenderer { Mesh = plain, Material = stage.White }, new LightmapStatic());
+        stage.App.Step(1.0 / 60.0);
+
+        Assert.Equal(1, LightmapPlugin.Bake(stage.App, new LightmapBakeOverrides { AtlasSize = 32, Samples = 1 }).BakedEntities);
+        Assert.False(stage.World.Has<BakedLightmap>(box));
+        Assert.True(stage.World.Has<BakedLightmap>(stage.Floor));
+        var said = Assert.Single(stage.App.Log.Read(minLevel: LogLevel.Warn).Records).Message;
+        Assert.Contains("no lightmap: Assets/plain.glb. Add \"lightmapUvs = true\"", said, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -132,14 +141,14 @@ public sealed class LightmapBakeSceneTests
     {
         await using var stage = await Stage.CreateAsync();
         stage.World.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([0f, 1f, 0f], [3f, 3f, 3f], [0.5f, 0.5f, 0.5f], [0.5f, 0.5f, 0.5f]));
-        var open = await stage.BakeFloorAsync(direct: true, bounces: 1);
+        var open = stage.BakeFloor(direct: true, bounces: 1);
 
         var glass = stage.App.Assets.Create("icicle.material:glass", Pbr((1, 0, 0), AlphaMode.Blend, ("emissiveFactor", Vec(9, 0, 0))));
         var pane = stage.SpawnBox(new Vector3(0f, 1f, 0f), new Vector3(4f, 0.1f, 4f), glass);
-        Near(open, await stage.BakeFloorAsync(direct: true, bounces: 1));
+        Near(open, stage.BakeFloor(direct: true, bounces: 1));
 
         stage.World.Insert(pane, MeshRendererComponents.MeshRenderer.Init(("mesh", stage.Box), ("material", stage.White)));
-        Assert.True((await stage.BakeFloorAsync(direct: true, bounces: 1)).X < 0.5f * open.X);
+        Assert.True((stage.BakeFloor(direct: true, bounces: 1)).X < 0.5f * open.X);
     }
 
     [Theory]
@@ -155,15 +164,15 @@ public sealed class LightmapBakeSceneTests
             kind == "point" ? new PointLight { CastShadows = castShadows } : new SpotLight { CastShadows = castShadows });
 
         var light = Light(false);
-        var open = await stage.BakeFloorAsync(direct: true);
+        var open = stage.BakeFloor(direct: true);
         Assert.True(open.X > 0.1f, $"The light must reach the open floor, got {open}.");
 
         stage.SpawnBox(new Vector3(0f, 1f, 0f), new Vector3(4f, 0.1f, 4f), stage.White);
-        Near(open, await stage.BakeFloorAsync(direct: true));
+        Near(open, stage.BakeFloor(direct: true));
 
         stage.World.Despawn(light);
         Light(true);
-        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: true));
+        Near(Vector3.Zero, stage.BakeFloor(direct: true));
     }
 
     [Fact]
@@ -174,7 +183,7 @@ public sealed class LightmapBakeSceneTests
         stage.World.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, 0f })),
             LightingComponents.PointLight.Init(("intensity", 100f), ("range", 50f), ("castShadows", 0u)));
-        Near(Vector3.Zero, await stage.BakeFloorAsync(direct: false, bounces: 2));
+        Near(Vector3.Zero, stage.BakeFloor(direct: false, bounces: 2));
     }
 
     [Fact]
@@ -191,13 +200,13 @@ public sealed class LightmapBakeSceneTests
         stage.World.Spawn(VolumeComponents.Volume.Init(("halfExtents", new[] { 2f, 2f, 2f })), Sky(4f));
         stage.App.Step(1.0 / 60.0);
         Assert.Equal(4f, LightingComponents.ExtractFromWorld(stage.World).Lighting.Sky[0]);
-        Near(new Vector3(0.25f), await stage.BakeFloorAsync(direct: false));
+        Near(new Vector3(0.25f), stage.BakeFloor(direct: false));
 
         // A Volume without limits holds everywhere, so it does count.
         stage.World.Spawn(
             VolumeComponents.Volume.Init(("flags", (uint)(VolumeFlags.Enabled | VolumeFlags.Unbound))),
             Sky(0.75f));
-        Near(new Vector3(0.75f), await stage.BakeFloorAsync(direct: false));
+        Near(new Vector3(0.75f), stage.BakeFloor(direct: false));
     }
 
     [Fact]
@@ -212,12 +221,12 @@ public sealed class LightmapBakeSceneTests
             ("from", new uint[] { from, 0, 0, 0, 0, 0, 0, 0 }),
             ("to", new uint[] { to, 0, 0, 0, 0, 0, 0, 0 })));
 
-        var before = await stage.BakeFloorAsync(direct: false);
+        var before = stage.BakeFloor(direct: false);
         Assert.True(before.Y > 0.1f && before.X == 0f, $"The lamp must shine green, got {before}.");
         Override(glow, missing);
-        Near(before, await stage.BakeFloorAsync(direct: false));
+        Near(before, stage.BakeFloor(direct: false));
         Override(glow, red);
-        var swapped = await stage.BakeFloorAsync(direct: false);
+        var swapped = stage.BakeFloor(direct: false);
         Assert.True(swapped.X > 0.1f && swapped.Y == 0f, $"The lamp must shine red, got {swapped}.");
     }
 
@@ -246,10 +255,10 @@ public sealed class LightmapBakeSceneTests
             ("emissiveTextureTexCoord", JsonValue.Create(uvSet))));
 
         var lamp = stage.SpawnBox(new Vector3(0f, 1f, 0f), new Vector3(1f, 0.1f, 1f), Lamp("uv0", 0));
-        var first = await stage.BakeFloorAsync(direct: false);
+        var first = stage.BakeFloor(direct: false);
         Assert.True(first.X > 0.1f && first.Y > 0.1f, $"UV0 shows both halves, got {first}.");
         stage.World.Insert(lamp, MeshRendererComponents.MeshRenderer.Init(("mesh", stage.Box), ("material", Lamp("uv1", 1))));
-        var second = await stage.BakeFloorAsync(direct: false);
+        var second = stage.BakeFloor(direct: false);
         Assert.True(second.X < 0.01f && second.Y > 0.1f, $"UV1 shows only the green half, got {second}.");
     }
 
@@ -268,7 +277,7 @@ public sealed class LightmapBakeSceneTests
             model,
             new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["glow"] = JsonValue.Create(5.0) }));
         stage.SpawnBox(new Vector3(0f, 1f, 0f), new Vector3(1f, 0.1f, 1f), lantern);
-        var lit = await stage.BakeFloorAsync(direct: false);
+        var lit = stage.BakeFloor(direct: false);
         Assert.True(lit.Z > 0.1f && lit.X == 0f && lit.Y == 0f, $"The lantern must shine blue, got {lit}.");
     }
 }

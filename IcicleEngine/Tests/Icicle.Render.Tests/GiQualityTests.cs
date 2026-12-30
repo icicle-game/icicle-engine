@@ -726,30 +726,26 @@ public sealed class GiQualityTests
 
             app.Step(1.0 / 60.0);
 
-            var status = LightmapPlugin.Bake(app, new LightmapBakeOverrides
+            var baked = LightmapBaker.Bake(LightmapPlugin.ReadScene(app) with
             {
-                AtlasSize = 64,
-                Samples = 32,
-                Bounces = 0,
-                TexelsPerUnit = 6f,
-                ProbeSpacing = 1.5f,
-                BakeDirect = false,
-                Denoise = false,
+                Settings = new LightmapBakeSettings
+                {
+                    AtlasSize = 64,
+                    Samples = 32,
+                    Bounces = 0,
+                    TexelsPerUnit = 6f,
+                    ProbeSpacing = 1.5f,
+                    BakeDirect = false,
+                    Denoise = false,
+                },
             });
-            Assert.True(status.AtlasCount >= 1);
-            Assert.True(status.BakedTexels > 0);
-
-            var store = app.World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource);
-            Assert.NotNull(store);
-            var bakedAlloc = app.World.Get(floor, LightmapPlugin.BakedLightmap);
-            Assert.NotNull(bakedAlloc);
-            var st = (float[])bakedAlloc!["st"]!;
-            var atlas = store!.Atlases[(int)(uint)bakedAlloc["atlas"]!];
+            var place = baked.Allocations[floor.Raw];
+            var (st, atlas) = (place.St, baked.Atlases[place.Atlas]);
 
             // Compute floor chart linear mean RGB (top face).
-            var rx = (int)Math.Round(st[2] * atlas.Size);
-            var ry = (int)Math.Round(st[3] * atlas.Size);
-            var cs = (int)Math.Round(st[0] * atlas.Size);
+            var rx = (int)Math.Round(st.OffsetU * atlas.Size);
+            var ry = (int)Math.Round(st.OffsetV * atlas.Size);
+            var cs = (int)Math.Round(st.ScaleU * atlas.Size);
             var u0 = rx + (int)Math.Ceiling((1.0 / 3.0 + 0.05) * cs);
             var u1 = rx + (int)Math.Floor((2.0 / 3.0 - 0.05) * cs);
             var v0 = ry + (int)Math.Ceiling((0.5 + 0.08) * cs);

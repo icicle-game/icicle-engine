@@ -34,7 +34,8 @@ public readonly record struct ExtractedReflectionProbe(
     int Priority,
     Vector3 CaptureOffset,
     uint EnvMapHandle,
-    BakedEnvMap? AssetEnvMap)
+    BakedEnvMap? AssetEnvMap,
+    bool StaleBake = false)
 {
     public Vector3 WorldCapturePosition =>
         WorldPosition + AxisX * CaptureOffset.X + AxisY * CaptureOffset.Y + AxisZ * CaptureOffset.Z;

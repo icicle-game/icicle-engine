@@ -9,13 +9,14 @@ using System.Text.RegularExpressions;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Render.Gi;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
 namespace Icicle.Importers;
 
 /// <summary>
-/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c> v17) producing
+/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c>) producing
 /// <c>icicle.mesh</c> (with optional cluster DAG streaming pages and mesh SDFs),
 /// <c>icicle.material</c>, <c>icicle.texture</c>, <c>icicle.scene</c>, <c>icicle.vrm</c>,
 /// and <c>icicle.animationClip</c> sub-assets.
@@ -64,6 +65,7 @@ public static partial class GltfImporter
         {
             ["streaming"] = new JsonObject { ["type"] = "boolean" },
             ["outlineNormals"] = new JsonObject { ["type"] = "boolean" },
+            ["lightmapUvs"] = new JsonObject { ["type"] = "boolean" },
             ["sdfResolution"] = new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = 64 },
             ["rootMotion"] = RootTrackExtractor.Schema,
             ["materials"] = new JsonObject
@@ -323,6 +325,8 @@ public static partial class GltfImporter
         }
 
         bool bakeOutlineNormals = ctx.Settings.BoolOrNull("outlineNormals") ?? isVrm;
+        // Off by default: it adds 8 bytes to each vertex, for nothing in a Game without lightmaps.
+        bool lightmapUvs = ctx.Settings.BoolOrNull("lightmapUvs") ?? false;
         bool streaming = ctx.Settings.BoolOrNull("streaming") ?? true;
         int? sdfResolution = ctx.Settings.IntegerOrNull("sdfResolution");
 
@@ -472,7 +476,10 @@ public static partial class GltfImporter
                 Normals = streams.Normals,
                 OutlineNormals = clustered.OutlineNormals,
                 Attributes = attributes,
-                Uv1 = hasUv1 ? streams.Uv1 : null,
+                // A mesh that bends takes no lightmap.
+                Uv1 = hasUv1 ? streams.Uv1
+                    : lightmapUvs && !isSkinned && targetCount == 0 ? LightmapUv.GenerateBoxChartUv1(streams.Positions, streams.Normals, [.. sourceSections.SelectMany(static s => s.Indices)])
+                    : null,
                 Sdfs = clustered.Sdfs,
                 Joints = isSkinned ? streams.Joints : null,
                 Weights = isSkinned ? streams.Weights : null,

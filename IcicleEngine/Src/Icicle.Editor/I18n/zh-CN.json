@@ -238,6 +238,10 @@
     "lightmapClear": "清除光照贴图",
     "lightmapBaked": "已烘焙 {entities} 个实体与 {probes} 个探针。",
     "lightmapCleared": "已清除光照贴图。",
+    "reflectionsBake": "烘焙反射探针",
+    "reflectionsClear": "清除反射探针",
+    "reflectionsBaked": "已烘焙 {probes} 个反射探针。",
+    "reflectionsCleared": "已清除烘焙的反射。",
     "keymapSet": "设置快捷键",
     "keymapReset": "重置键位映射",
     "consoleFilter": "筛选消息",
@@ -294,6 +298,7 @@
     "requiresCodeEditor": "需要能打开代码编辑器的宿主",
     "requiresFileDialog": "需要有文件对话框的宿主",
     "requiresChanges": "需要先有未保存的改动",
+    "requiresSavedScene": "需要先保存场景",
     "searchScenes": "搜索场景",
     "sceneFileName": "为场景文件命名",
     "sceneFileInvalid": "使用项目内的路径。",
@@ -641,7 +646,9 @@
     "timeline.seek": "把时间轴播放头定位到指定秒数",
     "settings.close": "关闭设置窗口",
     "lightmap.bake": "为场景烘焙静态光照贴图图集与光探针",
-    "lightmap.clear": "清除场景中已烘焙的光照贴图与光探针"
+    "lightmap.clear": "清除场景中已烘焙的光照贴图与光探针",
+    "lightmap.bake-reflections": "拍下每个反射探针看到的四周，与场景一起保存",
+    "lightmap.clear-reflections": "清除为场景的反射探针烘焙的内容"
   },
   "settings": {
     "title": "设置",
@@ -797,7 +804,7 @@
     "anim-graph": "动画状态图",
     "vfx-graph": "VFX 节点图",
     "profiler": "性能分析器",
-    "lightmap": "光照贴图"
+    "lightmap": "烘焙光照"
   },
   "themeDiagnostics": {
     "syntax": "文件第 {line} 行第 {column} 列不是有效的 TOML：{detail}",
@@ -1279,6 +1286,7 @@
     "icicle.texture": "纹理",
     "icicle.envMap": "环境贴图",
     "icicle.colorLut": "颜色查找表",
+    "icicle.bakedLighting": "已烘焙光照",
     "icicle.gltf": "模型",
     "icicle.vrm": "VRM",
     "icicle.script": "脚本",
@@ -1541,6 +1549,7 @@
     "icicle.Deformed": "已形变",
     "icicle.LightmapStatic": "静态光照贴图",
     "icicle.BakedLightmap": "已烘焙光照贴图",
+    "icicle.BakedReflection": "已烘焙反射",
     "icicle.LightmapImportanceVolume": "光照贴图重要体积",
     "icicle.FogVolume": "雾体积",
     "icicle.Decal": "贴花",
@@ -1839,7 +1848,10 @@
     "maxRange": "最大范围",
     "castShadow": "投射阴影",
     "receiveLightmap": "接收光照贴图",
-    "atlas": "图集索引",
+    "atlas": "图集名称",
+    "lighting": "光照文件",
+    "map": "反射名称",
+    "probes": "光探针名称",
     "st": "光照贴图缩放偏移",
     "texelScale": "纹素倍率",
     "baseColorFactor": "基础颜色",

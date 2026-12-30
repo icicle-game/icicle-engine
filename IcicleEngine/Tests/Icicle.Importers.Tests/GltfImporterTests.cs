@@ -400,6 +400,55 @@ public sealed class GltfImporterTests
         Assert.Equal(tangents ? 1f : 0f, new System.Numerics.Vector3(normals[3], normals[4], normals[5]).Length(), 3);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task AModelWithoutASecondUvSetGetsOneOnRequestThatGivesEachSideItsOwnPlaceInALightmap(bool authored, bool asked)
+    {
+        // A triangle that looks up beside one that looks to the front.
+        float[] own = [0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1f, 0f, 0.5f];
+        byte[] bin = TestBytes.ConcatBytes(
+            FloatsToBytes(0f, 1f, 1f, 1f, 1f, 1f, 0f, 1f, 0f, 0f, 0f, 1f, 1f, 0f, 1f, 0f, 1f, 1f),
+            FloatsToBytes(0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f),
+            FloatsToBytes(own));
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 72 }, { "buffer": 0, "byteOffset": 72, "byteLength": 72 }, { "buffer": 0, "byteOffset": 144, "byteLength": 48 }],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 1] },
+            { "bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 6, "type": "VEC2" }
+          ],
+          "meshes": [{ "name": "Step", "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1{{(authored ? ", \"TEXCOORD_1\": 2" : "")}} } }] }]
+        }
+        """;
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\n" + (asked ? "lightmapUvs = true\n" : ""));
+        BakedMesh mesh = BakedMeshCodec.Decode(res.Assets["mesh/Step"]);
+        Assert.Equal(asked, mesh.Uv1 is not null);
+        if (!asked) return;
+        var places = Enumerable.Range(0, 6).Select(v => (Up: mesh.Normals[v * (mesh.Normals.Length / 6) + 1] > 0.5f, U: mesh.Uv1![v * 2], V: mesh.Uv1[v * 2 + 1])).ToArray();
+        if (authored)
+        {
+            Assert.Equal(own.Chunk(2).Select(static uv => (uv[0], uv[1])).Order(), places.Select(static p => (p.U, p.V)).Order());
+            return;
+        }
+        foreach (var side in places.GroupBy(static p => p.Up))
+        {
+            var at = side.ToArray();
+            var area = MathF.Abs((at[1].U - at[0].U) * (at[2].V - at[0].V) - (at[2].U - at[0].U) * (at[1].V - at[0].V)) / 2f;
+            Assert.True(area > 0.05f, $"One side covers {area} of the lightmap.");
+        }
+        Assert.All(places, static p => Assert.True(p.U is >= 0f and <= 1f && p.V is >= 0f and <= 1f));
+        var (up, front) = (places.Where(static p => p.Up).ToArray(), places.Where(static p => !p.Up).ToArray());
+        Assert.True(
+            up.Max(static p => p.U) < front.Min(static p => p.U) || front.Max(static p => p.U) < up.Min(static p => p.U)
+            || up.Max(static p => p.V) < front.Min(static p => p.V) || front.Max(static p => p.V) < up.Min(static p => p.V),
+            "The two sides lie on top of each other.");
+    }
+
     [Fact]
     public async Task ImportsSyntheticVrm1WithMToonExpressionsLookAtSpringBoneMorphsAndSkin()
     {

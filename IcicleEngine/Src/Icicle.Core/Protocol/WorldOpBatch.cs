@@ -72,9 +72,8 @@ public sealed partial class WorldOpBatch
         _undoing = undoing;
     }
 
-    /// <summary>Decodes JSON World Ops, each valid by <see cref="OpSchema"/>, into steps, executes them atomically, and returns results, exact inverse ops and the cursor.</summary>
-    /// <summary>Applies <paramref name="ops"/> in order, all or none, and answers what <c>world.apply</c> does.</summary>
-    internal static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
+    /// <summary>Applies <paramref name="ops"/>, each valid by <see cref="OpSchema"/>, in order, all or none, and answers what <c>world.apply</c> does: the <c>results</c>, the <c>inverse</c> ops that undo them and the <c>cursor</c>.</summary>
+    public static JsonObject Apply(World world, JsonArray ops) => Apply(world, ops, undoing: false);
 
     private static JsonObject Apply(World world, JsonArray ops, bool undoing)
     {

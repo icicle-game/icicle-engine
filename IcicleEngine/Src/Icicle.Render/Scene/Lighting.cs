@@ -367,7 +367,7 @@ public partial struct PostProcess
 [IcicleComponent("icicle.ReflectionProbe", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct ReflectionProbe
 {
-    /// <summary>The Environment Map to reflect. Empty takes the one baked for this Entity; without either the probe does nothing.</summary>
+    /// <summary>The Environment Map to reflect. Empty takes the one baked for this Entity, which its Baked Reflection names; without either the probe does nothing.</summary>
     [IcicleField(AssetKind = "icicle.envMap")]
     public AssetHandle EnvMap;
 
@@ -392,6 +392,17 @@ public partial struct ReflectionProbe
     /// <summary>How far from the Entity, along its axes and before its scale, the surroundings are baked from.</summary>
     [IcicleField(Unit = "m")]
     public Vector3 CaptureOffset;
+}
+
+/// <summary>Where the surroundings baked for a Reflection Probe are. Baking the Reflection Probes writes it.</summary>
+[IcicleComponent("icicle.BakedReflection", Requires = [typeof(ReflectionProbe)])]
+public partial struct BakedReflection
+{
+    /// <summary>The file that holds them.</summary>
+    [IcicleField(AssetKind = "icicle.bakedLighting")]
+    public AssetHandle Lighting;
+    /// <summary>The name of the Environment Map in that file. When the file has none of this name, it is from another bake and the probe does nothing.</summary>
+    public uint Map;
 }
 
 /// <summary>Adds fog inside its Volume or clears it there. It only shows with volumetric fog in the post-processing, and at most 64 do at once.</summary>
@@ -430,6 +441,8 @@ public static class LightingComponents
     public static ComponentDefinition<PostProcess> PostProcess => global::Icicle.Render.PostProcess.Definition;
 
     public static ComponentDefinition<ReflectionProbe> ReflectionProbe => global::Icicle.Render.ReflectionProbe.Definition;
+
+    public static ComponentDefinition<BakedReflection> BakedReflection => global::Icicle.Render.BakedReflection.Definition;
 
     public static ComponentDefinition<FogVolume> FogVolume => global::Icicle.Render.FogVolume.Definition;
 
@@ -494,6 +507,8 @@ public static class LightingComponents
     private static readonly ColumnField<float> ProbeIntensity = ReflectionProbe.Schema.Column<float>("intensity");
     private static readonly ColumnField<int> ProbePriority = ReflectionProbe.Schema.Column<int>("priority");
     private static readonly ColumnField<Vector3> ProbeCaptureOffset = ReflectionProbe.Schema.Column<Vector3>("captureOffset");
+    private static readonly ColumnField<uint> BakedLightingField = BakedReflection.Schema.Column<uint>("lighting");
+    private static readonly ColumnField<uint> BakedMapField = BakedReflection.Schema.Column<uint>("map");
 
     /// <summary>
     /// Settings a Scene gives once for everything, by the lowest Entity that has them and is no Volume, with those of the Volumes
@@ -870,6 +885,7 @@ public static class LightingComponents
                 !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
 
+            var hasBaked = chunk.TryGetColumn(BakedReflection, out var bakedCol);
             var gtFloats = gtCol.Floats;
             var gtStride = gtCol.StrideWords;
             var entities = chunk.Entities;
@@ -904,8 +920,18 @@ public static class LightingComponents
 
                 var envHandle = rpCol.Get(ProbeEnvMap, row);
                 BakedEnvMap? envAsset = null;
+                var stale = false;
                 if (envHandle != 0u && assets?.GetData(envHandle) is BakedEnvMap bakedEnv)
+                {
                     envAsset = bakedEnv;
+                }
+                else if (envHandle == 0u && hasBaked)
+                {
+                    var lighting = bakedCol.Get(BakedLightingField, row);
+                    var file = assets?.GetData(lighting) as BakedLighting;
+                    envAsset = file?.Find<BakedEnvMap>(bakedCol.Get(BakedMapField, row));
+                    stale = envAsset is null && (file is not null || lighting == 0u);
+                }
 
                 probes.Add(new ExtractedReflectionProbe(
                     e.Raw,
@@ -920,7 +946,8 @@ public static class LightingComponents
                     rpCol.Get(ProbePriority, row),
                     captureOffset,
                     envHandle,
-                    envAsset));
+                    envAsset,
+                    stale));
             }
         });
 
@@ -1018,6 +1045,8 @@ public static class LightingPlugin
                     $"{next.FogVolumesNotShown} fog volumes are not shown: " +
                     $"a Scene shows at most {FogVolumes.Most}, the ones of the highest priority.");
             }
+            ctx.World.FindObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.Stale
+                .Check(next.ReflectionProbes.Any(static probe => probe.StaleBake), ctx.Logger);
             // Inserting moves World.Revision, so an unchanged scene must not write it again.
             if (prev is null || !SameContent(prev, next))
                 ctx.World.InsertObjectResource(SceneLightingResources.ExtractedLighting, next);
@@ -1039,13 +1068,14 @@ public static class LightingPlugin
 
     public static InspectionMethodDefinition BakeReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.bake_reflection_probes",
-        "Captures 6 HDR cubemap faces for local icicle.ReflectionProbe entities (or a single entity) and prefilters them into GPU TexturePages.",
-        InspectionEffect.Control,
+        "Captures 6 HDR cubemap faces for local icicle.ReflectionProbe entities (or a single entity) and prefilters them into Environment Maps. With scene it keeps them in the .lighting file beside it and refers to them in BakedReflection components; it then returns inverse ops, which undo that in the World, but not in the file.",
+        InspectionEffect.Write,
         new JsonObject
         {
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
+                ["scene"] = SceneLightingFile.BakedSceneParam,
                 ["entity"] = ValueCodec.EntityRefSchema,
                 ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024, ["default"] = ReflectionProbeBaker.DefaultFaceSize },
             },
@@ -1054,45 +1084,31 @@ public static class LightingPlugin
         new JsonObject { ["type"] = "object" },
         static async (p, ctx) =>
         {
-            var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
-                .BakeAsync(ctx, p.EntityOrNull(ctx.App.World, "entity")?.Raw, p.Integer("faceSize"))
+            var path = SceneLightingFile.PathFor(p);
+            var (maps, faceSize) = await ReflectionProbeBaker
+                .CaptureAsync(ctx, p.EntityOrNull(ctx.App.World, "entity")?.Raw, p.Integer("faceSize"))
                 .ConfigureAwait(false);
-            var arr = new JsonArray();
-            foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));
-            return new JsonObject
-            {
-                ["bakedCount"] = bakedCount,
-                ["faceSize"] = usedSize,
-                ["entities"] = arr,
-            };
+            return await ReflectionProbeBaker.KeepAsync(ctx, maps, faceSize, path).ConfigureAwait(false);
         });
 
-    public static InspectionMethodDefinition ClearReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineSync(
+    public static InspectionMethodDefinition ClearReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.clear_reflection_probes",
-        "Clears scene-baked local reflection probe maps (all or a single entity) and releases their GPU page slots.",
-        InspectionEffect.Control,
+        "Clears what was baked for local reflection probes (all or a single entity), with their BakedReflection components, and with scene takes it out of the .lighting file beside it. Returns inverse ops, which undo it in the World, but not in the file.",
+        InspectionEffect.Write,
         new JsonObject
         {
             ["type"] = "object",
             ["properties"] = new JsonObject
             {
+                ["scene"] = SceneLightingFile.ClearedSceneParam,
                 ["entity"] = ValueCodec.EntityRefSchema,
             },
             ["additionalProperties"] = false,
         },
         new JsonObject { ["type"] = "object" },
-        static (p, ctx) =>
-        {
-            var store = ctx.App.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
-            var removed = store?.Clear(p.EntityOrNull(ctx.App.World, "entity")?.Raw) ?? 0;
-            ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
-            ctx.App.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-            return new JsonObject
-            {
-                ["cleared"] = true,
-                ["removed"] = removed,
-            };
-        });
+        static async (p, ctx) => await ReflectionProbeBaker
+            .ClearAsync(ctx, p.EntityOrNull(ctx.App.World, "entity")?.Raw, SceneLightingFile.PathFor(p))
+            .ConfigureAwait(false));
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.lighting",
@@ -1105,6 +1121,7 @@ public static class LightingPlugin
             LightingComponents.SkyEnvironment,
             LightingComponents.PostProcess,
             LightingComponents.ReflectionProbe,
+            LightingComponents.BakedReflection,
             LightingComponents.FogVolume,
             .. LightingComponents.ConsolePost.Variables,
             .. LightingComponents.ConsoleSky.Variables,
