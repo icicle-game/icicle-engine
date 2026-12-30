@@ -44,7 +44,8 @@ public sealed record StepOutcome(
 public sealed record RunScriptReport(bool Ok, IReadOnlyList<StepOutcome> Steps);
 
 /// <param name="DrawEvery">Every how many Steps one is drawn. The last one always is, and one before an input: the interface of the game is laid out as it is drawn, and hit where it was.</param>
-public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false, int DrawEvery = 1);
+/// <param name="GoOn">Goes on with a recording when its World comes out different, and leaves it to <see cref="ScriptRunner.Differs"/> to tell.</param>
+public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false, int DrawEvery = 1, bool GoOn = false);
 
 public sealed record ScriptRunnerHooks(
     Func<int, ValueTask>? BeforeStep = null,
@@ -59,7 +60,14 @@ public static class RunScriptCodec
         ["properties"] = new JsonObject
         {
             ["format"] = new JsonObject { ["const"] = RunScript.CurrentFormat },
-            ["recording"] = new JsonObject { ["type"] = "object" },
+            ["recording"] = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject
+                {
+                    ["parts"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "object" } },
+                },
+            },
             ["steps"] = new JsonObject
             {
                 ["type"] = "array",
@@ -78,7 +86,7 @@ public static class RunScriptCodec
                 },
             },
         },
-        ["required"] = JsonUtil.StringArray(["format", "steps"]),
+        ["required"] = JsonUtil.StringArray(["format"]),
         ["additionalProperties"] = false,
     };
 
@@ -100,7 +108,8 @@ public static class RunScriptCodec
         if (JsonSchemaValidator.Validate(doc, RunSchema) is { } mismatch) throw Invalid(mismatch.Path, mismatch.Message);
 
         var fmt = doc["format"]!.GetValue<string>();
-        var arr = (JsonArray)doc["steps"]!;
+        // Nobody may have pressed anything in a recording.
+        var arr = doc["steps"] as JsonArray ?? (doc.ContainsKey("recording") ? [] : throw Invalid("steps", "is required"));
         var steps = new List<RunScriptStep>(arr.Count);
         for (var i = 0; i < arr.Count; i++)
         {
@@ -115,8 +124,11 @@ public static class RunScriptCodec
         return new RunScript(fmt, steps, recording);
     }
 
-    /// <summary>Emits canonical TOML text for <paramref name="script"/>, encoding <see langword="null"/> as <c>{ "$null" = true }</c>.</summary>
-    public static string Emit(RunScript script)
+    /// <summary>
+    /// Emits canonical TOML text for <paramref name="script"/>, encoding <see langword="null"/> as <c>{ "$null" = true }</c>.
+    /// One that <paramref name="continues"/> is the next piece of a recording, to be appended to the text of those before it.
+    /// </summary>
+    public static string Emit(RunScript script, bool continues = false)
     {
         ArgumentNullException.ThrowIfNull(script);
         var stepsArr = new JsonArray();
@@ -131,12 +143,10 @@ public static class RunScriptCodec
             if (s.HasExpect) so["expect"] = MarkNulls(s.Expect);
             stepsArr.Add((JsonNode?)so);
         }
-        var doc = new JsonObject
-        {
-            ["format"] = script.Format,
-            ["steps"] = stepsArr,
-        };
-        if (script.Recording is not null) doc["recording"] = script.Recording.Encode();
+        var doc = new JsonObject();
+        if (!continues) doc["format"] = script.Format;
+        if (script.Recording is null || stepsArr.Count > 0) doc["steps"] = stepsArr;
+        if (script.Recording?.Encode(continues) is { Count: > 0 } recording) doc["recording"] = recording;
         return TomlEmitter.Emit(doc, RunSchema);
     }
 
@@ -311,8 +321,7 @@ public sealed class ScriptRunner
     private readonly ProtocolSend _send;
     private readonly double _dt;
     private readonly int _drawEvery;
-    private readonly RunRecording? _recording;
-    private readonly Dictionary<int, RecordedAsset[]>? _assets;
+    private readonly RecordedSteps? _recorded;
     private readonly (int Index, RunScriptStep Step)[] _ordered;
     private readonly StepOutcome?[] _outcomes;
     private int _next;
@@ -335,8 +344,7 @@ public sealed class ScriptRunner
         var opts = options ?? new RunScriptOptions();
         _app = app;
         (_dt, _drawEvery) = (opts.Dt, opts.DrawEvery);
-        _recording = script.Recording;
-        _assets = _recording?.Assets?.GroupBy(x => x.Frame).ToDictionary(g => g.Key, g => g.ToArray());
+        _recorded = script.Recording is { } recording ? new(app, recording, opts.GoOn) : null;
         _send = app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
         _ordered = script.Steps
             .Select(static (s, i) => (Index: i, Step: s))
@@ -356,6 +364,9 @@ public sealed class ScriptRunner
     }
 
     public int Frame => _done;
+
+    /// <inheritdoc cref="RecordedSteps.Differs"/>
+    public int? Differs => _recorded?.Differs;
 
     private async Task RunCallsAtAsync(int target, CancellationToken cancellationToken)
     {
@@ -397,34 +408,11 @@ public sealed class ScriptRunner
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);
         await _app.Assets.SettledAsync(cancellationToken).ConfigureAwait(false);
         if (hooks?.BeforeStep is not null) await hooks.BeforeStep(_done).ConfigureAwait(false);
-        bool recorded = _recording is not null && _done < _recording.Deltas.Count;
-        var stepDelta = recorded ? _recording!.Deltas[_done] : _dt;
-        var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recording?.Deltas.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);
-        if (!recorded || _assets is null) _app.Step(stepDelta, draw);
-        else
-        {
-            var due = _assets.GetValueOrDefault(_done) ?? [];
-            var store = _app.Assets;
-            long cursor = store.Changes.End;
-            store.ReplayCommits = due.Length == 0 ? [] : due.Select(a => a.Handle).ToArray();
-            try { _app.Step(stepDelta, draw); }
-            finally { store.ReplayCommits = null; }
-            if (due.Length != 0 || store.Changes.End != cursor)
-            {
-                var changes = store.Changes.ReadSince(cursor).Records;
-                if (!changes.Select(c => new RecordedAsset(_done, c.Handle, c.Event)).SequenceEqual(due))
-                    throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {_done + 1}.",
-                        path: "recording.assets");
-            }
-        }
+        var recorded = _recorded is not null && _done < _recorded.Count;
+        var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recorded?.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);
+        if (recorded) _recorded!.Step(_done, draw);
+        else _app.Step(_dt, draw);
         _done++;
-        if (recorded && _recording!.Hashes[_done - 1] is { Length: > 0 } expected)
-        {
-            string actual = WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash;
-            if (actual != expected)
-                throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Recording diverged at Step {_done}. Expected {expected}, got {actual}.",
-                    path: $"recording.hashes[{_done - 1}]");
-        }
         if (hooks?.AfterStep is not null) await hooks.AfterStep(_done).ConfigureAwait(false);
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);
         return _done;

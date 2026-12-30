@@ -61,6 +61,8 @@ public sealed record PublishProjectOptions
     public bool IncludeFonts { get; init; }
     /// <summary>Whether <c>`</c> opens the Dev Console in the published Game.</summary>
     public bool DevConsole { get; init; }
+    /// <summary>Whether the published desktop Game keeps a recording on the computer of the player when it fails.</summary>
+    public bool CrashRecordings { get; init; } = true;
     public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
@@ -445,17 +447,20 @@ public static partial class Publish
         features.Fonts && !features.Has(UiPlugin.PluginId) ? "        BuiltInFonts.Register();\n" : string.Empty;
 
     /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
-    public static string GenerateDesktopSplitProgram(string appTitle, PublishFeatures features) =>
-        RenderDesktopProgram(appTitle, features, "null");
+    /// <param name="build">Names this build in its crash recordings; <see langword="null"/> for a Game that keeps none.</param>
+    public static string GenerateDesktopSplitProgram(string appTitle, PublishFeatures features, string? build) =>
+        RenderDesktopProgram(appTitle, features, "null", build);
 
     /// <summary>Generates the static Desktop entry point; a bundle with importers ships loose assets instead of Content Packs.</summary>
-    public static string GenerateDesktopProgram(string gameExpr, string appTitle, PublishFeatures features) =>
-        RenderDesktopProgram(appTitle, features, $"static () => {gameExpr}");
+    /// <param name="build"><inheritdoc cref="GenerateDesktopSplitProgram" path="/param[@name='build']"/></param>
+    public static string GenerateDesktopProgram(string gameExpr, string appTitle, PublishFeatures features, string? build) =>
+        RenderDesktopProgram(appTitle, features, $"static () => {gameExpr}", build);
 
-    private static string RenderDesktopProgram(string appTitle, PublishFeatures features, string gameFactory)
+    private static string RenderDesktopProgram(string appTitle, PublishFeatures features, string gameFactory, string? build)
     {
         var title = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
         var baked = features.Importers ? ", baked: false" : string.Empty;
+        var named = build is null ? string.Empty : $", build: \"{build}\"";
         return $$"""
             {{Usings(features, "Icicle.Host.Desktop")}}
             namespace Icicle.Published;
@@ -465,7 +470,7 @@ public static partial class Publish
                 public static Task<int> Main(string[] args)
                 {
             {{RegisterFonts(features)}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
-                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}});
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}}{{named}});
                 }
             }
             """;
@@ -759,6 +764,8 @@ public static partial class Publish
         var web = options.Target == PublishTarget.Web;
         if (!web && options.WasmThreads)
             throw CliFlagParser.UsageError("--wasm-threads is only valid for web bundles.");
+        if (!options.CrashRecordings && options.Target != PublishTarget.Desktop)
+            throw CliFlagParser.UsageError("Only desktop bundles keep crash recordings. Omit --no-crash-recordings.");
         if (mobile && (!options.Bake || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
             throw CliFlagParser.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
         if (web && options.Profile != PublishProfile.Aot)
@@ -824,6 +831,8 @@ public static partial class Publish
 
         var bakedAssets = 0;
         long? buildTimestamp = null;
+        var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
+        string? Build() => options.CrashRecordings ? $"{rid} {profileSlug} {buildTimestamp ?? options.BuildTimestamp ?? ContentPack.CurrentBuildTimestamp()}" : null;
 
         var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
             ? $"{stage.Name}.exe"
@@ -851,7 +860,7 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(
                 hostProgramPath,
-                GenerateDesktopSplitProgram(stage.Name, features),
+                GenerateDesktopSplitProgram(stage.Name, features, Build()),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
 
@@ -885,7 +894,7 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(
                 programPath,
-                GenerateDesktopProgram(gameExpr, stage.Name, features),
+                GenerateDesktopProgram(gameExpr, stage.Name, features, Build()),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
 
@@ -912,7 +921,6 @@ public static partial class Publish
                 File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
         }
 
-        var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
         return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, Path.Combine(stage.OutputDir, exeName), bakedAssets, profileSlug, buildTimestamp);
     }
 

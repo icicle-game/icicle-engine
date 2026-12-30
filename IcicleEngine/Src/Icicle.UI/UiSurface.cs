@@ -224,6 +224,8 @@ public sealed class UiSurface
 
     public bool HoldsPointer => _capturedId is not null || _drag is not null || _scrollbarDrag is not null;
     public bool HoldsKeys => _focusedId is not null || HoldsPointer || Overlays().Count > 0;
+    /// <summary>Whether a text field has the focus.</summary>
+    public bool TakesText => _text is not null;
     public long FocusedAt => _focusedId is null ? 0L : _focusedAt;
     private bool FocusVisible => _focusedId is not null && (_modality == UiInputModality.Keyboard || _text is not null);
 

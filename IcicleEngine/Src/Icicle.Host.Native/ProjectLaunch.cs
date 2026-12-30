@@ -151,13 +151,16 @@ public sealed class OpenedLaunch : IDisposable
 
     /// <summary>Opens <paramref name="request"/> and starts one App from it, with its start Scene and a GPU device of its own; the handle releases all of them.</summary>
     public static Task<HeadlessApp> StartAsync(AppLaunchInputs request, CancellationToken cancellationToken = default) =>
-        OpenAppAsync(request, buildOnly: false, cancellationToken);
+        StartAsync(request, lent: null, cancellationToken);
+
+    internal static Task<HeadlessApp> StartAsync(AppLaunchInputs request, LentHostOptions? lent, CancellationToken cancellationToken) =>
+        OpenAppAsync(request, buildOnly: false, lent, cancellationToken);
 
     /// <summary>Opens <paramref name="request"/> and builds the App <see cref="StartAsync"/> would start: the same Plugins and Registry, but no start, no Scene and no GPU.</summary>
     public static Task<HeadlessApp> BuildAsync(AppLaunchInputs request, CancellationToken cancellationToken = default) =>
-        OpenAppAsync(request, buildOnly: true, cancellationToken);
+        OpenAppAsync(request, buildOnly: true, lent: null, cancellationToken);
 
-    private static async Task<HeadlessApp> OpenAppAsync(AppLaunchInputs request, bool buildOnly, CancellationToken cancellationToken)
+    private static async Task<HeadlessApp> OpenAppAsync(AppLaunchInputs request, bool buildOnly, LentHostOptions? lent, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         var gpuGate = new Lock();
@@ -194,6 +197,7 @@ public sealed class OpenedLaunch : IDisposable
             {
                 GpuDevice = GetGpuDeviceAsync,
                 BuildOnly = buildOnly,
+                Lent = lent,
                 Adopt = started => opened.LoadStartSceneAsync(started, request.ScenePath, cancellationToken),
             }, cancellationToken).ConfigureAwait(false);
             var handle = new HeadlessApp(app, revision, launch, TakeLentDevice);

@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using Icicle.Core;
@@ -5,34 +6,119 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Records gameplay against the same launch inputs without storing machine-local paths.</summary>
-public static class GameplayRecordingFile
+/// <summary>A recording on the disk. It is written about once a second as the game runs, so that it is there when the process dies.</summary>
+public sealed class GameplayRecordingFile
 {
-    public static GameplayRecorder Begin(App app, AppLaunchInputs launch)
+    private readonly FileStream _file;
+    private readonly bool _packed;
+    private readonly RecordedMachine? _machine;
+    private readonly GameplayRecorder _recorder;
+    private Task _written;
+    private long _next;
+
+    /// <param name="file">An empty file. One whose name ends in <c>.gz</c> is compressed.</param>
+    /// <param name="recorder">Nobody else takes from it.</param>
+    public GameplayRecordingFile(FileStream file, App app, GameplayRecorder recorder, RecordedMachine? machine = null)
     {
-        var source = Identify(launch);
-        var scene = launch.ScenePath ?? source.Scene;
-        if (Path.IsPathRooted(scene))
-            scene = Path.GetRelativePath(source.Root, scene).Replace('\\', '/');
-        if (Path.IsPathRooted(scene) || scene.StartsWith("../", StringComparison.Ordinal))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "Recording requires a Scene within the Project.");
-        return new GameplayRecorder(app, app.Seed, scene, source.Build, source.Content);
+        (_file, _recorder, _machine, _packed) = (file, recorder, machine, file.Name.EndsWith(".gz", StringComparison.Ordinal));
+        _written = AppendAsync(Task.CompletedTask, recorder.Take(), continues: false, failure: null);
+        app.OnStep(() =>
+        {
+            if (Environment.TickCount64 < _next) return;
+            _next = Environment.TickCount64 + 1000;
+            _written = AppendAsync(_written, recorder.Take(), continues: true, failure: null);
+        });
     }
 
-    public static Task WriteAsync(GameplayRecorder recorder, string path) =>
-        AtomicFile.WriteWholeAsync(path, Encoding.UTF8.GetBytes(RunScriptCodec.Emit(recorder.Snapshot())));
+    /// <summary>Records what a run of <paramref name="launch"/> takes in, so that <c>icicle run --script</c> repeats it.</summary>
+    public static GameplayRecordingFile Create(string path, App app, AppLaunchInputs launch, Func<(int, int, float)>? windowSize = null)
+    {
+        var source = Identify(launch);
+        var recorder = new GameplayRecorder(app, app.Seed, SceneIn(source.Root, launch.ScenePath) ?? source.Scene, source.Build, source.Content, windowSize: windowSize);
+        return new(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read), app, recorder);
+    }
+
+    /// <summary>The place of a Scene in the Project at <paramref name="root"/>, for a recording holds no path of the machine.</summary>
+    public static string? SceneIn(string root, string? path)
+    {
+        if (path is null) return null;
+        var scene = Path.IsPathRooted(path) ? Path.GetRelativePath(root, path).Replace('\\', '/') : path;
+        return Path.IsPathRooted(scene) || scene.StartsWith("../", StringComparison.Ordinal)
+            ? throw new IcicleError(IcicleErrorCodes.InvalidInput, "Recording requires a Scene within the Project.") : scene;
+    }
+
+    /// <summary>Reads a recording or a Run Script, compressed or not.</summary>
+    public static async Task<RunScript> ReadAsync(string path, CancellationToken cancellationToken = default)
+    {
+        byte[] bytes;
+        var packed = false;
+        try
+        {
+            bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+            if (packed = bytes is [0x1f, 0x8b, ..])
+            {
+                using var text = new MemoryStream();
+                using (var unpacked = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress))
+                    await unpacked.CopyToAsync(text, cancellationToken).ConfigureAwait(false);
+                bytes = text.ToArray();
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Cannot read the Run Script \"{path}\": {ex.Message}", innerException: ex);
+        }
+        var script = RunScriptCodec.Read(Encoding.UTF8.GetString(bytes));
+        // It comes from a player, and a Run Script can do more to the computer it runs on than play.
+        if (script.Recording?.Machine is not null) RecordingPlayer.RefuseOtherCalls(script);
+        else if (packed) throw NotPublished(path);
+        return script;
+    }
+
+    /// <summary>The error for a file that is something else than the recording of a published game.</summary>
+    public static IcicleError NotPublished(string path) => new(IcicleErrorCodes.InvalidScript, $"\"{path}\" is not a recording of a published game.");
+
+    /// <summary>Writes the rest and closes the file. Throws what kept any of it from being written.</summary>
+    public async Task EndAsync(RecordedFailure? failure = null)
+    {
+        try { await AppendAsync(_written, _recorder.Take(), continues: true, failure).ConfigureAwait(false); }
+        finally { await _file.DisposeAsync().ConfigureAwait(false); }
+    }
+
+    private async Task AppendAsync(Task before, Func<RunScript> piece, bool continues, RecordedFailure? failure)
+    {
+        // Off the thread of the game. After a piece that was not written none is: a recording has no gap.
+        await before.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        var script = piece();
+        script = script with { Recording = script.Recording! with { Machine = _machine, Failure = failure } };
+        _file.Write(Encode(script, continues, _packed));
+        _file.Flush();
+    }
+
+    /// <summary>The bytes of a recording, or of the next piece of one. Each piece can be unpacked by itself, whatever becomes of the next.</summary>
+    public static byte[] Encode(RunScript script, bool continues, bool packed)
+    {
+        var text = Encoding.UTF8.GetBytes(RunScriptCodec.Emit(script, continues));
+        if (!packed) return text;
+        using var bytes = new MemoryStream();
+        using (var into = new GZipStream(bytes, CompressionLevel.Optimal, leaveOpen: true)) into.Write(text);
+        return bytes.ToArray();
+    }
 
     internal static RunOptions Apply(RunOptions options, RunRecording recording)
     {
         var launch = options.Launch;
-        var current = Identify(launch);
-        if (recording.Build.Length != 0 && recording.Build != current.Build)
-            throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording build differs from this game.", path: "recording.build");
-        if (recording.Content.Length != 0 && recording.Content != current.Content)
-            throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording assets have changed.", path: "recording.content");
         var scene = recording.Scene;
-        if (scene == current.Scene || scene.Length == 0) scene = "";
-        else scene = AssetPath.Normalize(scene);
+        // A published game is another build than the Project in any case.
+        if (recording.Machine is null)
+        {
+            var current = Identify(launch);
+            if (recording.Build.Length != 0 && recording.Build != current.Build)
+                throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording build differs from this game.", path: "recording.build");
+            if (recording.Content.Length != 0 && recording.Content != current.Content)
+                throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording assets have changed.", path: "recording.content");
+            if (scene == current.Scene) scene = "";
+        }
+        if (scene.Length > 0) scene = AssetPath.Normalize(scene);
         return options with
         {
             Launch = launch with { Seed = recording.Seed, ScenePath = scene.Length == 0 ? launch.ScenePath : scene },

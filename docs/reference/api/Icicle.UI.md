@@ -713,6 +713,7 @@ Used in: Benchmark.
 - `UiSurface(UiTree tree, UiSurfaceOptions? options = null)`
 - `bool HoldsPointer`
 - `bool HoldsKeys`
+- `bool TakesText`: Whether a text field has the focus.
 - `long FocusedAt`
 - `UiInputState State`
 - `int Revision`: Increments whenever paint-relevant interaction state changes.

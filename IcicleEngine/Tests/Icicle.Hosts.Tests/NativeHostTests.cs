@@ -1752,6 +1752,10 @@ public sealed class NativeHostTests : IDisposable
             var mainTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("main");
             Assert.Equal(640u, mainTarget.Width);
             Assert.Equal(360u, mainTarget.Height);
+            Assert.Equal(1f, mainTarget.ScaleFactor);
+            await rawClient.CallAsync("render.set_window_size", new JsonObject { ["width"] = 640, ["height"] = 360, ["scaleFactor"] = 1.5 });
+            await rawClient.CallAsync("render.set_window_size", new JsonObject { ["width"] = 640, ["height"] = 360 });
+            Assert.Equal(1.5f, mainTarget.ScaleFactor);
 
             await rawClient.CallAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = 320, ["height"] = 240 });
             var auxTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("aux");

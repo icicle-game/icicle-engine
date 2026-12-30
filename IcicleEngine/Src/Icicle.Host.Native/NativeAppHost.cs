@@ -251,6 +251,12 @@ public sealed class NativeAppHost : IAsyncDisposable
 
     public Func<Task<IGpuDevice>> GpuDevice => GetSharedGpuDeviceAsync;
 
+    /// <summary>The name and driver of the GPU in use, empty while no App has asked for one.</summary>
+    public string GpuName
+    {
+        get { lock (_gate) return _lentDevice is { IsCompletedSuccessfully: true } device ? device.Result.AdapterInfo.Description : ""; }
+    }
+
     /// <summary>Creates a <see cref="NativeAppHost"/>, starting <c>main</c> (if a Game/Project is given) and <c>editor</c> (if configured).</summary>
     public static async Task<NativeAppHost> CreateAsync(
         NativeAppHostOptions opts,

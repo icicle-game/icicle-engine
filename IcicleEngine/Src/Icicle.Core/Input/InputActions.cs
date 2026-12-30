@@ -20,6 +20,7 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     private HostInputEvent[] _current = [];
     private readonly HashSet<int> _consumed = [];
     private readonly HashSet<int> _taken = [];
+    private readonly HashSet<int> _typed = [];
 
     private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
 
@@ -59,10 +60,26 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
 
     public bool IsTaken(int index) => _taken.Contains(index);
 
+    /// <summary>
+    /// Says that the key at this index was typed as text, so that no recording holds it. The UI does so for its text fields; a
+    /// game that reads a name from the events itself has to.
+    /// </summary>
+    public void MarkTyped(int index)
+    {
+        if (index >= 0 && index < _current.Length) _typed.Add(index);
+    }
+
+    public bool IsTyped(int index) => _typed.Contains(index);
+
+    /// <summary>How often <see cref="Events"/> were filled.</summary>
+    internal uint Fills { get; private set; }
+
     public IReadOnlyList<HostInputEvent> Step(IHostInput? sourceOverride = null)
     {
+        Fills++;
         _consumed.Clear();
         _taken.Clear();
+        _typed.Clear();
         var source = sourceOverride ?? HostInput;
         var batch = new List<HostInputEvent>();
         if (source is not null) batch.AddRange(source.Drain());

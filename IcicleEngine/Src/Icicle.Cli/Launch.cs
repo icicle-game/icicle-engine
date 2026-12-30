@@ -114,7 +114,7 @@ public static partial class Launch
         .. LaunchFlags.Start,
         new("frames", "Steps to run; the Run Script's last frame by default, or 1", "<n>"),
         new("dt", "Seconds per Step; 1/60 by default", "<seconds>"),
-        new("script", "A Run Script", "<file>"),
+        new("script", "A Run Script, or the recording of a published game that failed", "<file>"),
         new("shot", "Screenshots a frame", "<frame>[:name]", Multiple: true),
         new("out", "Where shots are written, relative to the Project; .icicle/out by default", "<dir>"),
         new("golden", "The Golden Images shots are compared with", "<dir>"),
@@ -195,6 +195,7 @@ public static partial class Launch
         new("wasm-threads", "Enable WebAssembly multithreading (WasmEnableThreads); web bundles only", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
         new("dev-console", "Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts", IsBoolean: true),
+        new("no-crash-recordings", "Keep no recording on the computer of the player when the game fails (desktop only)", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> PatchFlags { get; } =

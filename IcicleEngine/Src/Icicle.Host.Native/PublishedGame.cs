@@ -66,9 +66,10 @@ public sealed class PublishedGame : IDisposable
 {
     private readonly LoadedSplitGame? _split;
 
-    private PublishedGame(AppLaunchInputs launch, LoadedSplitGame? split)
+    private PublishedGame(AppLaunchInputs launch, string storageId, LoadedSplitGame? split)
     {
         Launch = launch;
+        StorageId = storageId;
         _split = split;
     }
 
@@ -84,6 +85,9 @@ public sealed class PublishedGame : IDisposable
 
     /// <summary>The Play launch of the Game, with its executor and workers.</summary>
     public AppLaunchInputs Launch { get; }
+
+    /// <summary>Names the player storage of the Game.</summary>
+    public string StorageId { get; }
 
     public static async Task<PublishedGame> OpenAsync(PublishedGameOptions options, CancellationToken ct = default)
     {
@@ -113,7 +117,7 @@ public sealed class PublishedGame : IDisposable
                 EcsPreference = EcsSettings.PlatformFixed is null,
             };
             var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(manifest.StorageId), ct).ConfigureAwait(false);
-            return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, split);
+            return new PublishedGame(launch with { ExecutorMode = ecs.Mode, Threads = ecs.Workers }, manifest.StorageId, split);
         }
         catch
         {

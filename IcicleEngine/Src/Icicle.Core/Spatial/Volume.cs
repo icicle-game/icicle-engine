@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 
@@ -107,6 +109,27 @@ public partial struct TriggerVolume
     /// <summary>Time after an entry in which the same Entity does not count as entering again; if it is inside when the time is over, it enters then.</summary>
     [IcicleField(Min = 0, Unit = "s")]
     public float Cooldown;
+
+    /// <summary>Whether a trigger that notices only the first entry has noticed it. The engine writes it, and a Scene keeps it; off again, the trigger waits for its first entry anew.</summary>
+    public bool Fired;
+}
+
+/// <summary>What the <see cref="TriggerVolume"/>s know of this <see cref="VolumeTarget"/>, so that a saved game goes on as it was. The engine adds, writes and removes it.</summary>
+[IcicleComponent("icicle.VolumeVisits")]
+public partial struct VolumeVisits
+{
+    /// <summary>How many triggers one Entity can be inside, or wait for, without a saved game forgetting some of them.</summary>
+    public const int Max = 8;
+
+    /// <summary>The Entities with the triggers that it is inside of, or that do not notice it again yet; none in a place that is free.</summary>
+    public InlineArray8<Entity> Triggers;
+
+    /// <summary>For each of the triggers, the time until an entry counts again.</summary>
+    [IcicleField(Unit = "s")]
+    public InlineArray8<float> Waits;
+
+    /// <summary>One bit for each of the triggers, set while it is inside.</summary>
+    public uint Inside;
 }
 
 /// <summary>Sends <see cref="VolumeHazard"/> in every Step for each <see cref="VolumeTarget"/> inside. The Game decides what that does to it.</summary>
@@ -133,6 +156,8 @@ public static class VolumeComponents
     public static ComponentDefinition<TriggerVolume> TriggerVolume => global::Icicle.Core.TriggerVolume.Definition;
 
     public static ComponentDefinition<KillVolume> KillVolume => global::Icicle.Core.KillVolume.Definition;
+
+    public static ComponentDefinition<VolumeVisits> VolumeVisits => global::Icicle.Core.VolumeVisits.Definition;
 }
 
 /// <summary>Sent in the Step in which a <see cref="VolumeTarget"/> comes into a <see cref="TriggerVolume"/>.</summary>
@@ -200,23 +225,24 @@ public sealed class VolumeOverlapState
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<VolumeOverlapState>("icicle.VolumeOverlapState", state: false);
 
-    internal readonly record struct TriggerEntry(Entity Entity, uint FilterMask, uint Flags, float Cooldown, Volume Vol, float[] Mat);
+    internal readonly record struct TriggerEntry(Entity Entity, TriggerVolume Trigger, Volume Vol, float[] Mat);
     internal readonly record struct KillEntry(Entity Entity, uint FilterMask, float Dps, Volume Vol, float[] Mat);
 
     public double Elapsed { get; set; }
     public Dictionary<(Entity Volume, Entity Target), VolumeOverlap> Active { get; private set; } = [];
-    public HashSet<Entity> FiredOnce { get; } = [];
-    public Dictionary<(Entity Volume, Entity Target), double> LastEnter { get; } = [];
+    /// <summary>When an entry counts again, for each Entity that a trigger with a cooldown waits for.</summary>
+    public Dictionary<(Entity Volume, Entity Target), double> WaitsUntil { get; } = [];
 
     internal Dictionary<(Entity Volume, Entity Target), VolumeOverlap> NextActive = [];
     internal readonly List<(Entity Entity, uint Mask, Vector3 Pos)> TargetsScratch = [];
     internal readonly List<TriggerEntry> TriggersScratch = [];
     internal readonly List<KillEntry> KillsScratch = [];
-    internal readonly HashSet<Entity> LiveTriggersScratch = [];
+    internal readonly Dictionary<Entity, uint> LiveTriggersScratch = [];
+    internal readonly Dictionary<Entity, (VolumeVisits Before, VolumeVisits Now)> VisitsScratch = [];
+    internal bool ToldOfTooMany;
     internal readonly List<VolumeOverlap> EntersScratch = [];
     internal readonly List<VolumeOverlap> StaysScratch = [];
     internal readonly List<VolumeOverlap> ExitsScratch = [];
-    internal readonly List<(Entity Volume, Entity Target)> StaleLastEnterScratch = [];
     internal readonly List<float[]> MatrixPool = [];
 
     internal void SwapActive()
@@ -474,9 +500,6 @@ public static class VolumePlugin
     };
 
     private static readonly ColumnField<uint> TargetMask = VolumeComponents.VolumeTarget.Schema.Column<uint>("mask");
-    private static readonly ColumnField<uint> TrigFilterMask = VolumeComponents.TriggerVolume.Schema.Column<uint>("filterMask");
-    private static readonly ColumnField<uint> TrigFlags = VolumeComponents.TriggerVolume.Schema.Column<uint>("flags");
-    private static readonly ColumnField<float> TrigCooldown = VolumeComponents.TriggerVolume.Schema.Column<float>("cooldown");
     private static readonly ColumnField<uint> KillFilterMask = VolumeComponents.KillVolume.Schema.Column<uint>("filterMask");
     private static readonly ColumnField<float> KillDps = VolumeComponents.KillVolume.Schema.Column<float>("damagePerSecond");
 
@@ -496,6 +519,9 @@ public static class VolumePlugin
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["targets"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.VolumeTarget), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["triggers"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.TriggerVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
+            ["visits"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.VolumeVisits)]),
+            ["log"] = SystemParam.Log(),
+            ["commands"] = SystemParam.Commands(),
             ["kills"] = SystemParam.Query([QueryTerm.Read(VolumeComponents.KillVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["entered"] = SystemParam.WriteMessages(VolumeMessages.Entered),
             ["stayed"] = SystemParam.WriteMessages(VolumeMessages.Stayed),
@@ -512,11 +538,14 @@ public static class VolumePlugin
             var killsQ = ctx.Query("kills");
             var hasTriggers = triggersQ.Any();
             var hasKills = killsQ.Any();
-            if (!hasTriggers && !hasKills &&
-                state.Active.Count == 0 && state.FiredOnce.Count == 0 && state.LastEnter.Count == 0)
+            var visits = state.VisitsScratch;
+            visits.Clear();
+            ctx.Query("visits").ForEachChunk((chunk, from, to) =>
             {
-                return;
-            }
+                if (!chunk.TryGetColumn(VolumeComponents.VolumeVisits, out var column)) return;
+                for (var row = from; row < to; row++) visits.Add(chunk.Entities[row], (column.Get<VolumeVisits>(row), default));
+            });
+            if (!hasTriggers && !hasKills && visits.Count == 0 && state.Active.Count == 0 && state.WaitsUntil.Count == 0) return;
 
             var targets = state.TargetsScratch;
             targets.Clear();
@@ -558,20 +587,25 @@ public static class VolumePlugin
                         TransformMath.CurrentGlobalMatrix(ctx.Hierarchy, entities[row], gtFloats.Slice(row * gtStride, 12)).CopyTo(mat);
                         triggers.Add(new VolumeOverlapState.TriggerEntry(
                             e,
-                            tvCol.Get(TrigFilterMask, row),
-                            tvCol.Get(TrigFlags, row),
-                            tvCol.Get(TrigCooldown, row),
+                            tvCol.Get<TriggerVolume>(row),
                             vCol.Get<Volume>(row),
                             mat));
-                        liveTriggers.Add(e);
+                        liveTriggers.Add(e, triggers[^1].Vol.Channel);
                     }
                 });
                 if (triggers.Count > 1) triggers.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
             }
 
-            if (state.FiredOnce.Count > 0)
+            // What only the Component knows comes from a Scene that was loaded.
+            foreach (var (target, (known, _)) in visits)
             {
-                state.FiredOnce.RemoveWhere(e => !liveTriggers.Contains(e));
+                for (var i = 0; i < VolumeVisits.Max; i++)
+                {
+                    var key = (Volume: known.Triggers[i], Target: target);
+                    if (!liveTriggers.TryGetValue(key.Volume, out var channel) || state.Active.ContainsKey(key) || state.WaitsUntil.ContainsKey(key)) continue;
+                    if ((known.Inside & 1u << i) != 0u) state.Active.Add(key, new VolumeOverlap(key.Volume, target, channel));
+                    if (known.Waits[i] > 0f) state.WaitsUntil.Add(key, state.Elapsed - dt + known.Waits[i]);
+                }
             }
 
             var nextActive = state.NextActive;
@@ -587,11 +621,12 @@ public static class VolumePlugin
             {
                 var tr = triggers[ti];
                 if (!tr.Vol.IsEnabled) continue;
-                var once = (tr.Flags & (uint)TriggerVolumeFlags.Once) != 0u;
+                var once = (tr.Trigger.Flags & TriggerVolumeFlags.Once) != 0;
+                var fired = tr.Trigger.Fired;
                 for (var j = 0; j < targets.Count; j++)
                 {
                     var (te, tMask, tPos) = targets[j];
-                    if ((tMask & tr.FilterMask) == 0u) continue;
+                    if ((tMask & tr.Trigger.FilterMask) == 0u) continue;
                     var inside = tr.Vol.IsUnbound || VolumeMath.EvaluateVolumeSdf(tPos, tr.Mat, tr.Vol) <= 0.0;
                     if (!inside) continue;
                     var key = (tr.Entity, te);
@@ -602,14 +637,14 @@ public static class VolumePlugin
                         stays.Add(msg);
                         continue;
                     }
-                    if (once && state.FiredOnce.Contains(tr.Entity)) continue;
-                    if (tr.Cooldown > 0f && state.LastEnter.TryGetValue(key, out var prev) && state.Elapsed - prev < tr.Cooldown)
-                        continue;
+                    if (once && fired) continue;
+                    if (state.WaitsUntil.TryGetValue(key, out var until) && state.Elapsed < until) continue;
                     nextActive[key] = msg;
-                    state.LastEnter[key] = state.Elapsed;
-                    if (once) state.FiredOnce.Add(tr.Entity);
+                    if (tr.Trigger.Cooldown > 0f) state.WaitsUntil[key] = state.Elapsed + tr.Trigger.Cooldown;
+                    fired = true;
                     enters.Add(msg);
                 }
+                if (once && fired && !tr.Trigger.Fired) ctx.Commands.Insert(tr.Entity, VolumeComponents.TriggerVolume.Init(("fired", true)));
             }
 
             foreach (var (k, prev) in state.Active)
@@ -627,16 +662,12 @@ public static class VolumePlugin
 
             state.SwapActive();
 
-            if (state.LastEnter.Count > 0)
+            foreach (var (key, until) in state.WaitsUntil)
             {
-                var stale = state.StaleLastEnterScratch;
-                stale.Clear();
-                foreach (var k in state.LastEnter.Keys)
-                {
-                    if (!liveTriggers.Contains(k.Volume)) stale.Add(k);
-                }
-                for (var si = 0; si < stale.Count; si++) state.LastEnter.Remove(stale[si]);
+                // Removing while going through is safe.
+                if (until <= state.Elapsed || !liveTriggers.ContainsKey(key.Volume)) state.WaitsUntil.Remove(key);
             }
+            Keep(ctx, state);
 
             if (enters.Count > 0)
             {
@@ -710,6 +741,49 @@ public static class VolumePlugin
                 }
             }
         });
+
+    /// <summary>Brings the <see cref="VolumeVisits"/> of every target up to date. A trigger keeps its place there, so that a loaded game has the same.</summary>
+    private static void Keep(SystemContext ctx, VolumeOverlapState state)
+    {
+        var visits = state.VisitsScratch;
+        foreach (var target in visits.Keys)
+        {
+            ref var kept = ref CollectionsMarshal.GetValueRefOrNullRef(visits, target);
+            kept.Now = kept.Before;
+            kept.Now.Inside = 0u;
+            for (var i = 0; i < VolumeVisits.Max; i++) Put(ref kept.Now, i, kept.Now.Triggers[i], target);
+        }
+        foreach (var entered in state.EntersScratch)
+        {
+            ref var kept = ref CollectionsMarshal.GetValueRefOrAddDefault(visits, entered.Target, out var had);
+            if (!had) kept = (new VolumeVisits(), new VolumeVisits());
+            ReadOnlySpan<Entity> places = kept.Now.Triggers;
+            if (places.Contains(entered.Volume)) continue;
+            if (places.IndexOf(Entity.None) is >= 0 and var free)
+            {
+                Put(ref kept.Now, free, entered.Volume, entered.Target);
+            }
+            else if (!state.ToldOfTooMany)
+            {
+                state.ToldOfTooMany = true;
+                ctx.Logger.Warn($"Entity {entered.Target} is in more than {VolumeVisits.Max} triggers at once. A saved game remembers {VolumeVisits.Max} of them and enters the others again.");
+            }
+        }
+        foreach (var (target, (before, now)) in visits)
+        {
+            if (!((ReadOnlySpan<Entity>)now.Triggers).ContainsAnyExcept(Entity.None)) ctx.Commands.Remove<VolumeVisits>(target);
+            else if (now.Inside != before.Inside || !((ReadOnlySpan<Entity>)now.Triggers).SequenceEqual(before.Triggers) || !((ReadOnlySpan<float>)now.Waits).SequenceEqual(before.Waits)) ctx.Commands.Set(target, now);
+        }
+
+        void Put(ref VolumeVisits known, int place, Entity trigger, Entity target)
+        {
+            var inside = state.Active.ContainsKey((trigger, target));
+            var waits = state.WaitsUntil.TryGetValue((trigger, target), out var until);
+            known.Triggers[place] = inside || waits ? trigger : Entity.None;
+            known.Waits[place] = waits ? (float)(until - state.Elapsed) : 0f;
+            if (inside) known.Inside |= 1u << place;
+        }
+    }
 
     private static string[] DomainKindsOf(World world, Entity e)
     {
@@ -884,6 +958,7 @@ public static class VolumePlugin
             VolumeComponents.VolumeTarget,
             VolumeComponents.TriggerVolume,
             VolumeComponents.KillVolume,
+            VolumeComponents.VolumeVisits,
             VolumeMessages.Entered,
             VolumeMessages.Stayed,
             VolumeMessages.Exited,

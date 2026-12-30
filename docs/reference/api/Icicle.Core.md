@@ -1040,6 +1040,8 @@ Used in: Benchmark, Crowd, FirstPerson, LanternTrail, Orrery, PhysicsPile, Swarm
 - `bool IsConsumed(int index)`: Whether the UI or another System has used the event at this index of `InputFrameStore.Events`, as with a click on a button: the game leaves such an event alone.
 - `void Take(int index)`: Consumes it for all of the game: its UI does not see it and a recording does not keep it.
 - `bool IsTaken(int index)`
+- `void MarkTyped(int index)`: Says that the key at this index was typed as text, so that no recording holds it. The UI does so for its text fields; a game that reads a name from the events itself has to.
+- `bool IsTyped(int index)`
 - `IReadOnlyList<HostInputEvent> Step(IHostInput? sourceOverride = null)`
 
 ## InputPlugin

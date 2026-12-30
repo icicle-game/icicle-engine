@@ -1560,6 +1560,45 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public void KeysAreMarkedAsTypedWhileATextFieldHasTheFocus()
+    {
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        using var atlas = new GlyphAtlas(engine);
+        var hostInput = new HostInputQueue();
+        using var runtime = new UiRuntime(new UiRuntimeOptions { Atlas = atlas, HostInput = hostInput });
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 200.0, Height = 100.0, FlexDirection = FlexDirection.Column },
+            Children =
+            [
+                new UiNode { Key = "name", TextInput = new UiTextInput { Value = "", OnChange = _ => { } }, Style = new UiStyle { Width = 200.0, Height = 50.0 } },
+                new UiNode { Key = "break", Role = UiRole.Button, Style = new UiStyle { Width = 200.0, Height = 50.0 }, OnClick = _ => throw new InvalidOperationException("broken") },
+            ],
+        }, 200, 100);
+        tree.Layout();
+        runtime.SetWindowUi("main", tree);
+        var frame = new InputFrameStore(hostInput);
+        bool[] Typed(params HostInputEvent[] events)
+        {
+            hostInput.Push(events);
+            frame.Step();
+            try { runtime.DrainHostInput(frame); }
+            catch (InvalidOperationException) { }
+            return [.. events.Select((_, i) => frame.IsTyped(i))];
+        }
+        static PointerInputEvent Mouse(PointerPhase phase, double y) => new("main", phase, 1, 100, y, 0, phase == PointerPhase.Down ? 1 : 0);
+        var key = new KeyInputEvent("main", KeyPhase.Down, "KeyP", "p");
+
+        Assert.Equal([false], Typed(key));
+        // The click and the first key can come in one Step.
+        Assert.Equal([false, false, true], Typed(Mouse(PointerPhase.Down, 25), Mouse(PointerPhase.Up, 25), key));
+        Assert.Equal([true, false, true], Typed(key, new TextInputEvent("main", "p"), new KeyInputEvent("main", KeyPhase.Down, "ArrowUp", "ArrowUp")));
+        // The one behind the event that breaks the Step has not come to the field, but was meant for it.
+        Assert.Equal([true, false, false, true], Typed(key, Mouse(PointerPhase.Down, 75), Mouse(PointerPhase.Up, 75), key));
+    }
+
+    [Fact]
     public void UiRuntimeScalesPointerLockDeltasByWindowScale()
     {
         using var engine = TextEngine.Create(new NativeTextBackend());

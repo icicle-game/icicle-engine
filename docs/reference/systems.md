@@ -80,7 +80,7 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.vrm.materials` *play* | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
 | `icicle.vrm.materials.preview` | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.ExpressionPreview`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
 | `icicle.physics.interpolate` [`icicle.transform`] *play* | `icicle.FixedTime`, `icicle.Hierarchy`, `icicle.StepPoses`, `icicle.Transform` | `icicle.GlobalTransform` | `icicle.physics.jolt` |
-| `icicle.volume.update` [`icicle.volume`] *play* | `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.KillVolume`, `icicle.Time`, `icicle.Transform`, `icicle.TriggerVolume`, `icicle.Volume`, `icicle.VolumeOverlapState`, `icicle.VolumeTarget` | `icicle.VolumeEntered`, `icicle.VolumeExited`, `icicle.VolumeHazard`, `icicle.VolumeStayed` |  |
+| `icicle.volume.update` [`icicle.volume`] *play* | `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.KillVolume`, `icicle.Time`, `icicle.Transform`, `icicle.TriggerVolume`, `icicle.Volume`, `icicle.VolumeOverlapState`, `icicle.VolumeTarget`, `icicle.VolumeVisits` | `icicle.VolumeEntered`, `icicle.VolumeExited`, `icicle.VolumeHazard`, `icicle.VolumeStayed` |  |
 | `icicle.streaming.update` | the World | the World |  |
 | `icicle.visibility.propagate` | `icicle.ChildOf`, `icicle.Visibility`, `removed(icicle.ChildOf)`, `removed(icicle.Visibility)` | `icicle.InheritedVisibility` |  |
 | `icicle.sort2d.keys` | `icicle.GlobalTransform`, `icicle.Sorting`, `icicle.SortingLayers` | `icicle.SortKey` |  |

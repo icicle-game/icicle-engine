@@ -131,6 +131,7 @@ public sealed class App : IAsyncDisposable
     private readonly StepNumber _stepNumber;
     private readonly bool _collectProfile;
     private readonly List<Action> _stepListeners = [];
+    private readonly List<Action<Exception>> _failureListeners = [];
     private readonly List<ResolvedPlugin> _started = [];
     private readonly Dictionary<ResourceDefinition, uint[]> _startedWith = [];
     private readonly PluginContext _pluginContext;
@@ -248,6 +249,9 @@ public sealed class App : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(listener);
         _stepListeners.Add(listener);
     }
+
+    /// <summary>Runs <paramref name="listener"/> with what ended a Step before its end, in the turn of that Step. The World is as the failure left it.</summary>
+    internal void OnStepFailed(Action<Exception> listener) => _failureListeners.Add(listener);
 
     /// <summary>The Steps kept to look at again, null for an App that keeps none.</summary>
     public StepHistory? History { get; private set; }
@@ -643,10 +647,11 @@ public sealed class App : IAsyncDisposable
             _scheduleMsScratch = prevScheduleMs;
             _systemMsScratch = prevSystemMs;
         }
-        catch
+        catch (Exception failure)
         {
             _scheduleMs = prevScheduleMs;
             _systemMs = prevSystemMs;
+            for (var i = 0; i < _failureListeners.Count; i++) _failureListeners[i](failure);
             throw;
         }
         finally

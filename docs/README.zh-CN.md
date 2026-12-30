@@ -13,10 +13,11 @@
 | [状态树](guides/state-trees.md) | 决定角色接下来做什么 |
 | [根运动](guides/root-motion.md) | 让动画带着角色走 |
 | [布娃娃](guides/ragdolls.md) | 让人物瘫倒，再站起来 |
+| [烘焙光照](guides/baked-lighting.md) | 提前算好不会动的光照 |
 | [玩法零件](guides/building-blocks.md) | 瓦片地图、逐帧动画、跟随相机、多语言、回滚 |
 | [命令行](guides/dev-console.md) | 在运行的游戏里改设置 |
 | [回看与继续](guides/rewind.md) | 在编辑器里回到过去的一步，从那里重新玩 |
-| [录制和检查](guides/record-and-check.md) | 录下试玩、重放、写自动检查 |
+| [录制和检查](guides/record-and-check.md) | 录下试玩、重放玩家的出错、写自动检查 |
 | [发布](guides/publish.md) | 桌面和网页、补丁、线程 |
 | [Android 和 iOS](guides/mobile.md) | 导出并构建原生工程 |
 

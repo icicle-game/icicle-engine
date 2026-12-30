@@ -16,6 +16,10 @@ public sealed record DesktopAppHostOptions
     public Action? OnAppsChanged { get; init; }
     /// <inheritdoc cref="NativeAppHostOptions.OnStarting"/>
     internal Func<string, App, Task>? OnStarting { get; init; }
+    /// <inheritdoc cref="NativeAppHostOptions.Paused"/>
+    internal bool Paused { get; init; }
+    /// <summary>Where the saves of a Project are, by its storage ID.</summary>
+    internal Func<string, HostStorage> ProjectStorage { get; init; } = DesktopAppHost.ProjectStorage;
     public ISystemFiles? SystemFiles { get; init; }
     /// <summary>Native upscaler preference (<c>"auto"</c> or wire <see cref="UpscaleKind"/> name).</summary>
     public string Upscaler { get; init; } = "auto";
@@ -29,6 +33,8 @@ public sealed record RunDesktopAppOptions
     public int? MaxFrames { get; init; }
     public bool StopOnFailure { get; init; }
     public string? RecordPath { get; init; }
+    /// <summary>Runs once the Game has started, before its first Step.</summary>
+    internal Action<DesktopAppHost, App>? OnStarted { get; init; }
     public UpscaleQuality? UpscaleQuality { get; init; }
     public double? UpscaleSharpness { get; init; }
     public HttpServeOptions? Http { get; init; }
@@ -182,6 +188,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                         return options.Editor(host);
                     },
                 FixedDt = options.FixedDt,
+                Paused = options.Paused,
                 WatchCode = options.WatchCode,
                 SystemFiles = options.SystemFiles ?? Icicle.Host.Native.SystemFiles.Create(),
                 RequestFrame = cb =>
@@ -213,7 +220,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     FontFallback = cp => fontFallback(cp),
                     Audio = audio,
                     Storage = storage,
-                    ProjectStorage = ProjectStorage,
+                    ProjectStorage = options.ProjectStorage,
                     Upscaler = upscaler,
                     PresentationTargets = string.Equals(appId, presenter, StringComparison.Ordinal)
                         ? presenterTargets
@@ -367,16 +374,25 @@ public sealed class DesktopAppHost : IAsyncDisposable
 /// <summary>Desktop frame loop driver executing <c>PollGpu -> Route(Drain) -> Tick -> Flush(fixedDt)</c>.</summary>
 public static class DesktopDriver
 {
+    internal const string StartFailed = "ICICLE-START";
+
     /// <summary>Called after tearing down a failed published game. Restart only on explicit confirmation.</summary>
-    public static int ReportFailure(string[] arguments, string? failureCode = null)
+    /// <param name="recording">Where a recording of the failure is.</param>
+    public static int ReportFailure(string[] arguments, string? failureCode = null, string? recording = null)
     {
-        var code = failureCode ?? "ICICLE-START";
+        var code = failureCode ?? StartFailed;
         Console.Error.WriteLine(code);
+        var message = $"The game stopped.\n\n{code}";
+        if (recording is not null)
+        {
+            Console.Error.WriteLine($"A recording of it was kept on this computer: {recording}");
+            message += $"\n\nA recording of it was kept on this computer:\n{WithoutHome(recording)}";
+        }
         if (Array.IndexOf(arguments, "--headless") >= 0 || Environment.ProcessPath is not { } executable)
             return 1;
         try
         {
-            if (DesktopNativeBindings.icicle_desktop_offer_restart(code) == 0) return 1;
+            if (DesktopNativeBindings.icicle_desktop_offer_restart(message) == 0) return 1;
             var start = new ProcessStartInfo(executable) { UseShellExecute = false };
             foreach (var argument in arguments) start.ArgumentList.Add(argument);
             using var restarted = Process.Start(start);
@@ -387,6 +403,15 @@ public static class DesktopDriver
         {
             return 1;
         }
+    }
+
+    // What a player takes a picture of does not name them.
+    private static string WithoutHome(string path)
+    {
+        var (folder, name) = OperatingSystem.IsWindows()
+            ? (Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "%APPDATA%")
+            : (Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "~");
+        return folder.Length > 0 && path.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? name + path[folder.Length..] : path;
     }
 
     public static async Task<RunDesktopAppResult> RunAsync(
@@ -464,9 +489,11 @@ public static class DesktopDriver
             }
 
             using var wakeOnCancel = cancellationToken.Register(running.Thread.Wake);
-            var recorder = options.RecordPath is not null && running.AppHost.TryGetApp("main") is { } target
-                ? GameplayRecordingFile.Begin(target, hostOpts.App) : null;
-            var monitored = options.StopOnFailure ? running.AppHost.TryGetApp("main") : null;
+            var main = running.AppHost.TryGetApp("main");
+            var recording = options.RecordPath is { } path && main is not null
+                ? GameplayRecordingFile.Create(path, main, hostOpts.App, running.Window.DrawnSize) : null;
+            if (main is not null) options.OnStarted?.Invoke(running, main);
+            var monitored = options.StopOnFailure ? main : null;
             string? failure = null;
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
@@ -502,8 +529,8 @@ public static class DesktopDriver
             }
 
             await running.Window.FlushAsync().ConfigureAwait(false);
-            if (recorder is not null)
-                await GameplayRecordingFile.WriteAsync(recorder, options.RecordPath!).ConfigureAwait(false);
+            if (recording is not null)
+                await recording.EndAsync().ConfigureAwait(false);
             var summary = running.Window.Presentation;
             return new RunDesktopAppResult(
                 Ok: failure is null,

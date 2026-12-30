@@ -475,8 +475,16 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
             _queued.Clear();
         }
 
+        // Before each event, so that they are marked when a handler throws, too.
+        void MarkTyped(int from)
+        {
+            for (var i = from; i < frameCount; i++)
+                if (events[i] is KeyInputEvent key && (WindowSurface(key.Window)?.TakesText == true || FocusedPanel(key.Window)?.TakesText == true)) activeFrame!.MarkTyped(i);
+        }
+
         for (var i = 0; i < events.Count; i++)
         {
+            MarkTyped(i);
             if (i < frameCount && activeFrame!.IsTaken(i)) continue;
             var ev = events[i];
             var windowSurface = WindowSurface(ev.Window);

@@ -245,7 +245,11 @@ _Avoid_: UUID, Name, Persistent id, Entity id
 由会话持有的一次整关切换。先加载并确认候选 Scene 与依赖，校验通过后才替换旧关。关卡内编号按本次加载解析，根实体保持独立，资源与常驻实体由会话管理。取消或失败保留旧关。
 
 **Gameplay Recording**
-桌面 Play 的逐 Step 记录，沿用 Run Script 格式。记录游戏输入、时间增量、资源提交顺序与 World Hash，可在同构建、同宿主下定位首次分歧。
+桌面 Play 的逐 Step 记录，沿用 Run Script 格式，出错的那个 Step 也在内。记录游戏输入、时间增量、资源提交顺序与 World Hash，可在同构建、同宿主下定位首次分歧。只记按了哪个键，不记打出的字。
+
+**Crash Recording**:
+发布的桌面游戏出错时留在玩家电脑上的 Gameplay Recording，末尾带失败的 Step、异常类型和机器信息。只在本机，由同一构建的 `--replay` 重演。
+_Avoid_: Crash dump, Telemetry, Error report
 
 **Logic Graph**
 以布尔值和整数为连线类型的无环游戏规则，存放于 `.logic`。按依赖顺序计算当前分数与开门状态。输入来自游戏维护的区域占用状态，实例数据由 `icicle.Logic` 组件持有。
@@ -1244,12 +1248,20 @@ _Avoid_: Memo, Component, Dirty region
 _Avoid_: Zone, Region box, Bounding area
 
 **Trigger Volume**:
-基于 Volume 的纯 ECS 重叠检测区域：当带有目标标记的实体进入、停留或离开时发出确定性消息，支持单次触发与冷却时间；它不依赖物理引擎，与物理碰撞层的 Sensor 区分。
+基于 Volume 的纯 ECS 重叠检测区域：当带有目标标记的实体进入、停留或离开时发出确定性消息，支持单次触发与冷却时间；谁在里面、触发过没有都随 Scene 保存；它不依赖物理引擎，与物理碰撞层的 Sensor 区分。
 _Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
+
+**Volume Visits**:
+引擎写在 Volume Target 上的记录（`icicle.VolumeVisits`）：它在哪些 Trigger Volume 里、哪些暂时不再理它。随 Scene 保存。
+_Avoid_: Overlap list
 
 **Lightmap GI**:
 面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。烘焙与屏幕用同一份规则读出灯光、材质与天空：屏幕上看不到或不挡光的东西，烘焙里也一样。
 _Avoid_: Baked shadow map, Static lighting only
+
+**Baked Lighting**:
+一个 Scene 的光照贴图、Light Probe 和反射探针的环境贴图，一起存在 Scene 旁边的 `.lighting` 文件里。Scene 用内容的哈希称呼其中的每一部分，对不上的就不显示。
+_Avoid_: Lighting data, Lightmap file
 
 **Lightmap Importance Volume**:
 用于划定 Lightmap GI 高优先级区域的 Volume：提升落入其中静态物体的光照贴图纹素密度，并界定三维 Light Probe 网格的覆盖范围与间距。

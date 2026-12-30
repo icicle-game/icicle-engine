@@ -75,14 +75,14 @@ public sealed class SplitPublishTests : IDisposable
     [Fact]
     public void PublishedProgramsOnlyNameTheGameItsPluginsAndTitle()
     {
-        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([])));
-        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures(["icicle.physics.jolt"]));
+        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([]), build: null));
+        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures(["icicle.physics.jolt"]), build: null);
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
         Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
         Assert.Contains("InputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
-        Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true)));
+        Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true), build: null));
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("[JSExport]", web);
         Assert.Contains("InputPlugin.Instance,", web);
@@ -106,7 +106,7 @@ public sealed class SplitPublishTests : IDisposable
             Regex.Matches(Publish.GenerateWebCsproj("Demo", "/repo", "/code", [], features), @"([\w.]+)\.csproj").Select(static m => m.Groups[1].Value);
         var features = new PublishFeatures(Words(on));
 
-        foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features) })
+        foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features, build: null), Publish.GenerateWebProgram("game", features) })
         {
             var named = Regex.Matches(program, @"^ +(\w+)\.(?:Instance|Plugin|Default),$", RegexOptions.Multiline).Select(static m => m.Groups[1].Value);
             Assert.Equal(["RenderPlugins", "InputPlugin", .. Words(plugins)], named);
@@ -207,8 +207,8 @@ public sealed class SplitPublishTests : IDisposable
     {
         static string[] Programs(PublishFeatures features) =>
         [
-            Publish.GenerateDesktopProgram("game", "demo", features),
-            Publish.GenerateDesktopSplitProgram("demo", features),
+            Publish.GenerateDesktopProgram("game", "demo", features, build: null),
+            Publish.GenerateDesktopSplitProgram("demo", features, build: null),
             Publish.GenerateWebProgram("game", features),
             Publish.GenerateMobileBoot("game", features, "content/base-7.icpak", digest: null),
         ];
@@ -498,6 +498,36 @@ public sealed class SplitPublishTests : IDisposable
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "split", "--no-jit"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "split", "--pub-key", "k.pem"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--target", "web", "--profile", "split"], opts)).Code);
+    }
+
+    [Theory]
+    [InlineData("aot")]
+    [InlineData("split")]
+    public async Task ADesktopGameNamesItsBuildForCrashRecordingsUnlessItIsPublishedWithoutThem(string profile)
+    {
+        var projDir = CreateMinimalProject("crash-pub");
+        var program = "";
+        var opts = new CliAppOptions
+        {
+            NativeBuildDir = CreateFakeNativeDir(),
+            ProcessRunner = async (_, args, _, ct) =>
+            {
+                var outDir = args[args.ToList().IndexOf("-o") + 1];
+                Directory.CreateDirectory(outDir);
+                await File.WriteAllBytesAsync(Path.Combine(outDir, args[0] == "build" ? "App.Game.dll" : OperatingSystem.IsWindows() ? "App.exe" : "App"), ReadSampleDll(), ct);
+                if (args[0] == "publish") program = await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(args[1])!, "Program.cs"), ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        };
+        string[] publish = ["publish", projDir, "--profile", profile, "--timestamp", "1767088123456", "--name", "App", "--out", Path.Combine(_tempRoot, "crash")];
+
+        Assert.Equal(0, (await RunCliAsync(publish, opts)).Code);
+        Assert.Contains($"build: \"{Publish.ResolveCurrentRid()} {profile} 1767088123456\"", program);
+
+        Assert.Equal(0, (await RunCliAsync([.. publish, "--no-crash-recordings"], opts)).Code);
+        Assert.DoesNotContain("build:", program);
+
+        Assert.Equal(2, (await RunCliAsync(["publish", projDir, "--target", "web", "--no-crash-recordings"], opts)).Code);
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)

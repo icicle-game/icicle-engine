@@ -19,7 +19,7 @@ Runs a Game headless and prints its Run Result.
   --adapter software|hardware          The GPU; hardware by default in a native window, else software
   --frames <n>                         Steps to run; the Run Script's last frame by default, or 1
   --dt <seconds>                       Seconds per Step; 1/60 by default
-  --script <file>                      A Run Script
+  --script <file>                      A Run Script, or the recording of a published game that failed
   --shot <frame>[:name] ...            Screenshots a frame
   --out <dir>                          Where shots are written, relative to the Project; .icicle/out by default
   --golden <dir>                       The Golden Images shots are compared with
@@ -105,6 +105,7 @@ Publishes a desktop or web bundle, or exports an Android or iOS project.
   --wasm-threads                      Enable WebAssembly multithreading (WasmEnableThreads); web bundles only
   --include-fonts                     Always link built-in embedded fonts even without detected UI/text usage
   --dev-console                       Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts
+  --no-crash-recordings               Keep no recording on the computer of the player when the game fails (desktop only)
 ```
 
 ## patch

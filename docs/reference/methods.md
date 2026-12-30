@@ -631,6 +631,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 | `window` | text | `"main"` |  |
 | `width` (needed) | whole number |  |  |
 | `height` (needed) | whole number |  |  |
+| `scaleFactor` | number |  | Pixels for each unit of the interface; left out, it stays. |
 
 ### render.shading_models
 

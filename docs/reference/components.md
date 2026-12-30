@@ -435,6 +435,7 @@ Sends VolumeEntered, VolumeStayed and VolumeExited as each VolumeTarget comes, s
 | `filterMask` | whole number, at least 0 | `4294967295` | Notices only an Entity whose Mask shares a bit with this. |
 | `flags` | whole number, at least 0 |  | 1 notices only the first entry of all, and no other after it. |
 | `cooldown` | number, at least 0, in s |  | Time after an entry in which the same Entity does not count as entering again; if it is inside when the time is over, it enters then. |
+| `fired` | true or false |  | Whether a trigger that notices only the first entry has noticed it. The engine writes it, and a Scene keeps it; off again, the trigger waits for its first entry anew. |
 
 ### icicle.Visibility
 
@@ -467,6 +468,16 @@ Lets a TriggerVolume and a KillVolume notice this Entity, by the position of its
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `mask` | whole number, at least 0 | `4294967295` | Bits of the groups it belongs to; a Volume notices it when its FilterMask shares one of them. |
+
+### icicle.VolumeVisits
+
+What the TriggerVolumes know of this VolumeTarget, so that a saved game goes on as it was. The engine adds, writes and removes it.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `triggers` | 8 × Entity |  | The Entities with the triggers that it is inside of, or that do not notice it again yet; none in a place that is free. |
+| `waits` | 8 × number, in s |  | For each of the triggers, the time until an entry counts again. |
+| `inside` | whole number, at least 0 |  | One bit for each of the triggers, set while it is inside. |
 
 ## With `[plugins."icicle.animation"]`
 

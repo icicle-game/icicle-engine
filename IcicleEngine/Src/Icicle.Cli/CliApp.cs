@@ -549,6 +549,7 @@ public static class CliApp
             WasmThreads = bag.GetBool("wasm-threads"),
             IncludeFonts = bag.GetBool("include-fonts"),
             DevConsole = bag.GetBool("dev-console"),
+            CrashRecordings = !bag.GetBool("no-crash-recordings"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
             Engine = opts.Engine,

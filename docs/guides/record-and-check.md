@@ -9,9 +9,39 @@ icicle desktop Trail --record attempt.run
 icicle run Trail --script attempt.run
 ```
 
-第一行在窗口里玩，退出时把输入、每一步的时长和 World Hash 存进 `attempt.run`。第二行不开窗口，重放同样的输入，并逐步核对 World Hash。不一致时，它会说明从哪一帧开始不同。
+第一行在窗口里玩，边玩边把输入、每一步的时长和 World Hash 存进 `attempt.run`，出错的那一步也在里面。第二行不开窗口，重放同样的输入，并逐步核对 World Hash。不一致时，它会说明从哪一帧开始不同。
 
-项目的起始存档和设置也影响结果，重放时用同一份。文本框里打的字不会录下来。
+项目的起始存档和设置也影响结果，重放时用同一份。录下来的是按了哪个键，不是打出了什么字；在文本框里按的键不会录。
+
+## 玩家那里出错了
+
+发布的桌面游戏会从启动开始记下玩家按了什么。正常退出时，这份录制会删掉。出错时它留在玩家的电脑上，出错窗口会写明位置。
+
+```text
+Linux    ~/.local/share/icicle/project-<存储 ID>/crash/3.run.gz
+Windows  %APPDATA%\icicle\project-<存储 ID>\crash\3.run.gz
+macOS    ~/Library/Application Support/icicle/project-<存储 ID>/crash/3.run.gz
+```
+
+最多留最新的三份。引擎不会把它发到任何地方，要玩家自己发给你。
+
+拿到文件后，用**同一个版本**的游戏播放：
+
+```bash
+./Trail --replay 3.run.gz              # 在窗口里按原来的速度重演
+./Trail --replay 3.run.gz --headless   # 不开窗口，尽快跑完
+```
+
+它会在同一步以同一种异常结束。如果中途走了样，它会说明最晚从哪一步开始不同。版本或补丁不一样时，它会拒绝播放，并列出两边的版本。所以每次发布的成品都要留一份。
+
+想在项目里调试，用 `icicle run Trail --script 3.run.gz`。项目和发布版的浮点结果可能不同，走样时看结果里的 `notes`。
+
+- 录制里有：按键的位置、鼠标和手柄、每一步的时长、窗口大小、随机种子、系统、处理器和显卡型号、异常的类型和经过的方法名。
+- 录制里没有：打出来的字、存档、日志、异常的文字说明、文件路径、用户名和电脑名。
+- 游戏读过存档时，重演会说出是哪一个。存档不在录制里，结果可能因此不同。
+- 游戏自己从按键事件里读文字（例如自制的输名字界面）时，对那些按键调用 `InputFrameStore.MarkTyped`，它们就不会进录制。
+
+不想要这个功能，发布时加 `--no-crash-recordings`。网页版和手机版目前没有录制。
 
 ## 写一个检查
 

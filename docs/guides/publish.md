@@ -18,6 +18,7 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 | `--name <name>` | 换一个程序名 |
 | `--dev-console` | 玩家可以打开[命令行](dev-console.md) |
 | `--include-fonts` | 带上全部内置字体 |
+| `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下录制 |
 | `--timestamp <int64>` | 指定构建时间，补丁按它比较新旧 |
 
 全部选项见 `icicle publish --help`。

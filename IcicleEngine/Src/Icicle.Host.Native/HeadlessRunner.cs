@@ -68,7 +68,11 @@ public sealed record RunResult(
     string? Executor,
     int? Threads,
     IReadOnlyList<FrameHash>? Hashes = null,
-    RunOptions? Inputs = null);
+    RunOptions? Inputs = null)
+{
+    /// <summary>How the recording of a published game came out, null when the script was none.</summary>
+    public IReadOnlyList<string>? Notes { get; init; }
+}
 
 public sealed record RunDivergence(
     int? Frame,
@@ -200,6 +204,7 @@ public static class HeadlessRunner
                 hashArr.Add((JsonNode?)new JsonObject { ["frame"] = h.Frame, ["hash"] = h.Hash });
             obj["hashes"] = hashArr;
         }
+        if (r.Notes is not null) obj["notes"] = JsonUtil.StringArray(r.Notes);
         if (r.Inputs is not null)
             obj["inputs"] = RunInputsToJson(r.Inputs);
         return obj;
@@ -390,6 +395,10 @@ public static class HeadlessRunner
         long logCursor = 0;
         WorldHashResult? endHash = null;
         JsonNode? perf = null;
+        List<string>? notes = null;
+        RecordingReplay? replay = null;
+        var played = false;
+        Exception? thrown = null;
 
         void FlushLog()
         {
@@ -432,10 +441,15 @@ public static class HeadlessRunner
         {
             var script = await LoadScriptAsync(options, cancellationToken).ConfigureAwait(false);
             if (script.Recording is { } capture) options = GameplayRecordingFile.Apply(options, capture);
+            if (script.Recording is { Machine: not null } published)
+            {
+                notes = [$"The recording is of the published build {published.Build}: this run can come out different."];
+                replay = new(published, notes.Add);
+            }
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
-            started = await OpenedLaunch.StartAsync(options.Launch, cancellationToken).ConfigureAwait(false);
+            started = await OpenedLaunch.StartAsync(options.Launch, replay?.Lend(), cancellationToken).ConfigureAwait(false);
             app = started.App;
             var shotReqs = options.Shots ?? [];
             // Shots are written through the Host Files under the launch Root.
@@ -465,7 +479,7 @@ public static class HeadlessRunner
             }
 
             var combined = script with { Steps = combinedSteps };
-            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly));
+            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, GoOn: replay is not null));
 
             var lastStep = combinedSteps.Count > 0 ? combinedSteps.Max(static s => s.Frame) : 0;
             var defaultFrames = combinedSteps.Count > 0 ? lastStep : 1;
@@ -477,6 +491,8 @@ public static class HeadlessRunner
                     BeforeStep: f => { RecordHash(f); return ValueTask.CompletedTask; },
                     AfterStep: _ => { FlushLog(); return ValueTask.CompletedTask; }),
                 cancellationToken).ConfigureAwait(false);
+
+            played = true;
 
             foreach (var step in report.Steps)
             {
@@ -543,7 +559,9 @@ public static class HeadlessRunner
         catch (Exception ex)
         {
             errors.Add(ToRunError(ex));
+            if (!played) thrown = ex;
         }
+        replay?.End(runner is null ? 0 : runner.Frame + (thrown is null ? 0 : 1), runner?.Differs, thrown);
 
         string? executorKind = null;
         int? threads = null;
@@ -603,7 +621,10 @@ public static class HeadlessRunner
             Executor: executorKind,
             Threads: threads,
             Hashes: options.HashEvery.HasValue ? hashes : null,
-            Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options with { Launch = options.Launch with { Seed = seed } }) : null);
+            Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options with { Launch = options.Launch with { Seed = seed } }) : null)
+        {
+            Notes = notes,
+        };
     }
 
     /// <summary>
@@ -724,18 +745,6 @@ public static class HeadlessRunner
     {
         if (options.Script is not null) return options.Script;
         if (string.IsNullOrEmpty(options.ScriptPath)) return EmptyScript;
-        string text;
-        try
-        {
-            text = await File.ReadAllTextAsync(options.ScriptPath, Encoding.UTF8, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot read the Run Script \"{options.ScriptPath}\": {ex.Message}",
-                innerException: ex);
-        }
-        return RunScriptCodec.Read(text);
+        return await GameplayRecordingFile.ReadAsync(options.ScriptPath, ct).ConfigureAwait(false);
     }
 }

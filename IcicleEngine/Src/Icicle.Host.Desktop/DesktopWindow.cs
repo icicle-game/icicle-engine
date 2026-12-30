@@ -229,6 +229,32 @@ public sealed class DesktopWindow : IDisposable
         });
     }
 
+    /// <summary>The size in pixels and the scale that a recording keeps; none while the game draws nothing into the window.</summary>
+    internal (int Width, int Height, float Scale) DrawnSize() => _configured is null ? default : (_pixelWidth, _pixelHeight, Target.ScaleFactor);
+
+    /// <summary>Gives the window the size in pixels and the scale of a recording, and returns whether it has them: the system can refuse.</summary>
+    internal bool Resize(int width, int height, float scale) => RunOnThread(() =>
+    {
+        if (_surface is null)
+        {
+            (_pixelWidth, _pixelHeight) = (width, height);
+        }
+        else if ((_pixelWidth, _pixelHeight) != (width, height))
+        {
+            // The system answers with an event, some time later.
+            var points = _addon.GetWindowMetrics(WindowId) is { PixelWidth: > 0 } now ? (double)now.Width / now.PixelWidth : 1;
+            _addon.SetWindowSize(WindowId, (int)Math.Round(width * points), (int)Math.Round(height * points));
+            for (var left = Environment.TickCount64 + 500; (_pixelWidth, _pixelHeight) != (width, height) && Environment.TickCount64 < left;)
+            {
+                _addon.WaitEvents(0.05);
+                PollNativeEvents();
+            }
+        }
+        // The interface is laid out for it, also on a screen of another scale.
+        Volatile.Write(ref _scaleFactor, scale);
+        return (_pixelWidth, _pixelHeight) == (width, height);
+    });
+
     public DesktopWindowState State() => RunOnThread(() =>
     {
         var metrics = _addon.GetWindowMetrics(WindowId);

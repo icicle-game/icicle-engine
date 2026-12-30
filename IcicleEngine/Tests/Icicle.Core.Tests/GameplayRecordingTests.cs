@@ -1,24 +1,31 @@
+using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 
 namespace Icicle.Core.Tests;
 
-public sealed class GameplayRecordingTests
+public sealed partial class GameplayRecordingTests
 {
     private static App Game() => App.Create(new AppOptions([InputPlugin.Instance, InspectionPlugin.Instance]));
 
     [Fact]
-    public async Task UiConsumedKeysStayPrivateThroughRepeatsAndRelease()
+    public async Task KeysTypedIntoAFieldStayPrivateThroughRepeatsAndRelease()
     {
-        await using var app = Game();
+        var typing = true;
+        await using var app = App.Create(new AppOptions([
+            InputPlugin.Instance,
+            new PluginDefinition("game.field", register: [SystemDefinition.Define(
+                "game.field", on: CoreSchedules.First, after: [HostInputPlugin.DrainSystemId], run: (InputFrameStore input) =>
+                {
+                    if (typing && input.Events.Count > 0) input.MarkTyped(0);
+                })]),
+        ]));
         await app.StartAsync();
-        var input = app.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
-        var consuming = true;
-        app.OnStep(() => { if (consuming) input.Consume(0); });
+        var input = app.World.Resource<InputFrameStore>();
         var recorder = new GameplayRecorder(app, seed: 4);
         var privateKey = new KeyInputEvent("main", KeyPhase.Down, "KeyP", "p");
         input.Queue([privateKey, new TextInputEvent("main", "p")]);
         app.Step(.01);
-        consuming = false;
+        typing = false;
         input.Queue([privateKey with { Repeat = true }, privateKey with { Phase = KeyPhase.Up }]);
         app.Step(.01);
         var snapshot = recorder.Snapshot();
@@ -27,6 +34,33 @@ public sealed class GameplayRecordingTests
         input.Queue([privateKey, privateKey with { Phase = KeyPhase.Up }]);
         app.Step(.01);
         Assert.Contains("KeyP", RunScriptCodec.Emit(recorder.Snapshot()));
+    }
+
+    [Fact]
+    public async Task ARecordingHoldsTheKeyAndNeverWhatItTypes()
+    {
+        await using var app = Game();
+        await app.StartAsync();
+        var input = app.World.Resource<InputFrameStore>();
+        var recorder = new GameplayRecorder(app, seed: 0);
+        var enter = new KeyInputEvent("main", KeyPhase.Down, "Enter", "Enter");
+        input.Queue([
+            new KeyInputEvent("main", KeyPhase.Down, "KeyE", "é", Modifiers: InputModifier.Shift),
+            new KeyInputEvent("main", KeyPhase.Down, "KeyB", "لا"),
+            new KeyInputEvent("main", KeyPhase.Down, "Space", " "),
+            enter,
+        ]);
+        app.OnStep(() => input.Consume(3));
+        app.Step(.01);
+        var recorded = Assert.Single(recorder.Snapshot().Steps).Params!["events"]!.AsArray().Select(static e => HostInputCodec.Decode(new JsonFields((JsonObject)e!)));
+        Assert.Equal([
+            new KeyInputEvent("main", KeyPhase.Down, "KeyE", "", Modifiers: InputModifier.Shift),
+            new KeyInputEvent("main", KeyPhase.Down, "KeyB", ""),
+            new KeyInputEvent("main", KeyPhase.Down, "Space", " "),
+            // A menu that the UI has handled needs it again.
+            enter,
+        ], recorded);
+        Assert.Equal(0, recorder.Snapshot().Recording!.Omitted);
     }
 
     [Theory]
@@ -101,8 +135,8 @@ public sealed class GameplayRecordingTests
         var runner = new ScriptRunner(play, restored);
         await runner.StepFrameAsync();
         Assert.Collection(frames.Events,
-            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Down, "KeyE", "é"), e),
-            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Up, "KeyE", "é"), e));
+            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Down, "KeyE", ""), e),
+            e => Assert.Equal(new KeyInputEvent("main", KeyPhase.Up, "KeyE", ""), e));
         await runner.StepFrameAsync();
         Assert.Equal(.03125, play.Clock.UnscaledDelta);
         Assert.Equal(4, Assert.IsType<GamepadInputEvent>(Assert.Single(frames.Events)).GamepadId);
@@ -146,5 +180,209 @@ public sealed class GameplayRecordingTests
         // The 30th and the 60th, the one before what was typed, and the last.
         Assert.Equal(4, drawn.Count);
         Assert.Equal(70u, copy.World.GetResource(CoreResources.Time).Frame);
+    }
+
+    private sealed class BrokenDoorException(string message) : Exception(message);
+
+    /// <summary>A game that fails in the Step in which the player presses B: in Update, or before that, where the UI handles input.</summary>
+    private static App Breaking(bool early = false) => App.Create(new AppOptions([
+        InputPlugin.Instance, InspectionPlugin.Instance,
+        new PluginDefinition("game.door", register: [SystemDefinition.Define(
+            "game.door",
+            on: early ? CoreSchedules.First : CoreSchedules.Update,
+            after: early ? [HostInputPlugin.DrainSystemId] : [],
+            run: static (InputFrameStore input) =>
+            {
+                if (input.Events.OfType<KeyInputEvent>().Any(static key => key.Code == "KeyB")) throw new BrokenDoorException("private-message");
+            })]),
+    ]));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheStepThatFailsIsRecordedAndFailsAgain(bool early)
+    {
+        await using var app = Breaking(early);
+        await app.StartAsync();
+        var recorder = new GameplayRecorder(app, seed: 0);
+        var input = app.World.Resource<InputFrameStore>();
+        app.Step(.01);
+        input.Queue([new KeyInputEvent("main", KeyPhase.Down, "KeyE", "e")]);
+        app.Step(.02);
+        input.Queue([new KeyInputEvent("main", KeyPhase.Down, "KeyB", "b")]);
+        Assert.Throws<BrokenDoorException>(() => app.Step(.03));
+
+        var recording = RunScriptCodec.Read(RunScriptCodec.Emit(recorder.Snapshot()));
+        Assert.Equal([.01, .02, .03], recording.Recording!.Deltas);
+        Assert.Equal([1, 2], recording.Steps.Select(static step => step.Frame));
+
+        await using var copy = Breaking(early);
+        await copy.StartAsync();
+        var runner = new ScriptRunner(copy, recording);
+        Assert.Equal(1, await runner.StepFrameAsync());
+        Assert.Equal(2, await runner.StepFrameAsync());
+        await Assert.ThrowsAsync<BrokenDoorException>(() => runner.StepFrameAsync());
+    }
+
+    [Fact]
+    public async Task AStepThatFailsBeforeItTakesInputDoesNotRepeatThatOfTheLast()
+    {
+        var fail = false;
+        await using var app = App.Create(new AppOptions([
+            InputPlugin.Instance,
+            new PluginDefinition("game.early", register: [SystemDefinition.Define("game.early", on: CoreSchedules.First, before: [HostInputPlugin.DrainSystemId], run: _ =>
+            {
+                if (fail) throw new BrokenDoorException("");
+            })]),
+        ]));
+        await app.StartAsync();
+        var recorder = new GameplayRecorder(app, seed: 0);
+        app.World.Resource<InputFrameStore>().Queue([new KeyInputEvent("main", KeyPhase.Down, "KeyE", "e")]);
+        app.Step(.01);
+        fail = true;
+        Assert.Throws<BrokenDoorException>(() => app.Step(.01));
+        Assert.Equal(0, Assert.Single(recorder.Snapshot().Steps).Frame);
+        Assert.Equal(2, recorder.Snapshot().Recording!.Deltas.Count);
+    }
+
+    [Fact]
+    public async Task DrawingAgainIsNotAStep()
+    {
+        await using var app = Game();
+        await app.StartAsync();
+        var recorder = new GameplayRecorder(app, seed: 0);
+        app.Step(.01);
+        Assert.True(app.Redraw());
+        app.Step(.01);
+        Assert.Equal(2, recorder.Snapshot().Recording!.Deltas.Count);
+    }
+
+    [Fact]
+    public async Task ARecordingWrittenPieceByPieceReadsLikeOneWrittenAtOnce()
+    {
+        await using var app = Breaking();
+        await app.StartAsync();
+        var input = app.World.Resource<InputFrameStore>();
+        var whole = new GameplayRecorder(app, seed: 7, scene: "Assets/Door.scene", hashEvery: 2);
+        var pieces = new GameplayRecorder(app, seed: 7, scene: "Assets/Door.scene", hashEvery: 2);
+        var text = "";
+        void Write() => text += RunScriptCodec.Emit(pieces.Take()(), continues: text.Length > 0);
+
+        // Nothing is pressed at first, so that the file begins without any input.
+        app.Step(.01);
+        Write();
+        input.Queue([new KeyInputEvent("main", KeyPhase.Down, "KeyE", "e"), new TextInputEvent("main", "e")]);
+        app.Step(.02);
+        app.Step(.03);
+        app.Step(.04);
+        Write();
+        // One without a Step says nothing.
+        Write();
+        input.Queue([new KeyInputEvent("main", KeyPhase.Down, "KeyB", "b")]);
+        Assert.Throws<BrokenDoorException>(() => app.Step(.05));
+        Write();
+
+        var read = RunScriptCodec.Read(text);
+        var expected = RunScriptCodec.Read(RunScriptCodec.Emit(whole.Snapshot()));
+        Assert.Equal(RunScriptCodec.Emit(expected), RunScriptCodec.Emit(read));
+        Assert.Equal([.01, .02, .03, .04, .05], read.Recording!.Deltas);
+        Assert.Equal([2, 4], read.Recording.Hashes.Index().Where(static h => h.Item.Length > 0).Select(static h => h.Index + 1));
+        Assert.Equal([1, 4], read.Steps.Select(static step => step.Frame));
+        Assert.Equal((7u, "Assets/Door.scene", 1), (read.Recording.Seed, read.Recording.Scene, read.Recording.Omitted));
+        Assert.Null(read.Recording.Machine);
+        Assert.Null(read.Recording.Failure);
+    }
+
+    [Fact]
+    public void ARecordingSaysWhereItRanAndHowItEnded()
+    {
+        var recording = new RunRecording(1, "", "linux-x64 aot 5", "", [.01, .02], ["", ""], 0)
+        {
+            Machine = new("Unix 6.8.0.0", "x64 Avx2 Fma", "Some GPU", "parallel", 14),
+            Failure = new("ICICLE-STEP-1", 2, "Game.BrokenDoorException", ["Game.Door.Open", "Game.Door.Step"]),
+        };
+        var read = RunScriptCodec.Read(RunScriptCodec.Emit(new RunScript(RunScript.CurrentFormat, [], recording))).Recording!;
+        Assert.Equal(recording.Machine, read.Machine);
+        Assert.Equal(("ICICLE-STEP-1", 2, "Game.BrokenDoorException"), (read.Failure!.Code, read.Failure.Step, read.Failure.Exception));
+        Assert.Equal(["Game.Door.Open", "Game.Door.Step"], read.Failure.Stack);
+    }
+
+    [Theory]
+    [InlineData("deltas = [0.1]\nhashes = [\"\", \"\"]")]
+    [InlineData("deltas = [-0.1]")]
+    [InlineData("deltas = [0.1]\nhashes = [\"short\"]")]
+    [InlineData("deltas = [0.1]\nomitted = -1")]
+    [InlineData("deltas = [0.1]\nassets = [{ frame = 1, handle = 1, outcome = \"loaded\" }]")]
+    public void ABrokenRecordingIsRefused(string part)
+    {
+        var text = $"format = \"icicle.run@1\"\n[recording]\nseed = 0\nscene = \"\"\nbuild = \"\"\ncontent = \"\"\n[[recording.parts]]\n{part}\n";
+        Assert.StartsWith("Invalid gameplay recording:", Assert.Throws<IcicleError>(() => RunScriptCodec.Read(text)).Message);
+    }
+
+    [IcicleResource("game.Purse")]
+    private partial struct Purse
+    {
+        public uint Coins;
+    }
+
+    /// <summary>A game without Inspection that counts the steps to the right, from what it saved before, and fails at the third.</summary>
+    private static async Task<App> WalkingAsync(uint coins)
+    {
+        var app = App.Create(new AppOptions([
+            InputPlugin.Instance,
+            new PluginDefinition("game.walk", register: [Purse.Definition, SystemDefinition.Define(
+                "game.walk", on: CoreSchedules.Update, run: static (InputFrameStore input, ResMut<Purse> purse) =>
+                {
+                    var steps = purse.Value.Coins % 10 + (uint)input.Events.OfType<KeyInputEvent>().Count();
+                    if (steps == 3) throw new BrokenDoorException("");
+                    purse.Value = new Purse { Coins = purse.Value.Coins / 10 * 10 + steps };
+                })],
+                startSync: (ctx, _) => ctx.World.SetResource(new Purse { Coins = coins })),
+        ]));
+        await app.StartAsync();
+        return app;
+    }
+
+    [Fact]
+    public async Task AGameWithoutInspectionPlaysARecordingUpToItsFailure()
+    {
+        await using var app = await WalkingAsync(coins: 0);
+        var size = (Width: 320, Height: 200, Scale: 1.5f);
+        var recorder = new GameplayRecorder(app, seed: 0, windowSize: () => size);
+        var input = app.World.Resource<InputFrameStore>();
+        var right = new KeyInputEvent("main", KeyPhase.Down, "ArrowRight", "ArrowRight");
+        app.Step(.01);
+        input.Queue([right]);
+        app.Step(.02);
+        size = (640, 400, 2f);
+        app.Step(.03);
+        input.Queue([right, right]);
+        Assert.Throws<BrokenDoorException>(() => app.Step(.04));
+        var recording = RunScriptCodec.Read(RunScriptCodec.Emit(recorder.Snapshot()));
+
+        await using var same = await WalkingAsync(coins: 0);
+        var sizes = new List<(int Step, int Width, int Height, float Scale)>();
+        RecordingPlayer? playing = null;
+        var player = playing = new RecordingPlayer(same, recording, (width, height, scale) => sizes.Add((playing!.Done, width, height, scale)));
+        Assert.Equal(4, player.Count);
+        for (var i = 0; i < 3; i++) await player.StepAsync();
+        await Assert.ThrowsAsync<BrokenDoorException>(() => player.StepAsync());
+        Assert.Equal((3, null), (player.Done, player.Differs));
+        Assert.Equal([(0, 320, 200, 1.5f), (2, 640, 400, 2f)], sizes);
+
+        // Another purse makes another World from the first Step on, and the game still fails at the same one.
+        await using var richer = await WalkingAsync(coins: 50);
+        player = new RecordingPlayer(richer, recording);
+        for (var i = 0; i < 3; i++) await player.StepAsync();
+        await Assert.ThrowsAsync<BrokenDoorException>(() => player.StepAsync());
+        Assert.Equal(1, player.Differs);
+    }
+
+    [Fact]
+    public async Task ARecordingWithOtherCallsIsNotPlayedWithoutInspection()
+    {
+        await using var app = await WalkingAsync(coins: 0);
+        var script = new RunScript(RunScript.CurrentFormat, [new RunScriptStep(0, "world.despawn")], new RunRecording(0, "", "", "", [.01], [""], 0));
+        Assert.Contains("world.despawn", Assert.Throws<IcicleError>(() => new RecordingPlayer(app, script)).Message);
     }
 }

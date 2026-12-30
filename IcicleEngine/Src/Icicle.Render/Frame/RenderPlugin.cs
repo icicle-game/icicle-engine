@@ -442,6 +442,7 @@ public static partial class RenderPlugin
                 ["window"] = new JsonObject { ["type"] = "string", ["default"] = "main" },
                 ["width"] = new JsonObject { ["type"] = "integer" },
                 ["height"] = new JsonObject { ["type"] = "integer" },
+                ["scaleFactor"] = new JsonObject { ["type"] = "number", ["exclusiveMinimum"] = 0, ["description"] = "Pixels for each unit of the interface; left out, it stays." },
             },
             ["additionalProperties"] = false,
         },
@@ -452,7 +453,7 @@ public static partial class RenderPlugin
             var size = CheckSize(state, args.Integer("width"), args.Integer("height"));
             var win = state.Windows.GetOrThrow(args.String("window"));
             win.PendingResize = size;
-            win.Presented?.RequestResize((uint)size.Width, (uint)size.Height);
+            win.Presented?.RequestResize((uint)size.Width, (uint)size.Height, args.FloatOrNull("scaleFactor"));
             return new JsonObject();
         });
 

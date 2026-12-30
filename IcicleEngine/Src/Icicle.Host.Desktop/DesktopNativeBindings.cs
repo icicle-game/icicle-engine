@@ -455,7 +455,7 @@ public static unsafe partial class DesktopNativeBindings
     // --- General / Probe (7) ---
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial int icicle_desktop_offer_restart(string code);
+    internal static partial int icicle_desktop_offer_restart(string message);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial void icicle_desktop_set_env(string name, string? value);

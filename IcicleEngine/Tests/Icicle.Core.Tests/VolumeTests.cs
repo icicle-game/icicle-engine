@@ -293,4 +293,102 @@ public sealed class VolumeTests
         Assert.Single(hz);
         Assert.Equal(1u, (uint)hz[0]["lethal"]!);
     }
+
+    /// <summary>What the triggers said in one Step, as "entered door hero", in order.</summary>
+    private static List<string> StepAndTell(App app, double dt)
+    {
+        var from = new[] { VolumeMessages.Entered, VolumeMessages.Stayed, (MessageDefinition)VolumeMessages.Exited }.Select(kind => app.World.Messages.Live(kind).End).ToArray();
+        app.Step(dt);
+        string NameOf(object? entity) => ValueCodec.SceneIdOf(app.World, (Entity)entity!) ?? "?";
+        return
+        [
+            .. new[] { ("entered", (MessageDefinition)VolumeMessages.Entered), ("stayed", VolumeMessages.Stayed), ("exited", VolumeMessages.Exited) }
+                .SelectMany((kind, i) => app.World.Messages.Read(kind.Item2, from[i], app.World.Messages.Live(kind.Item2).End)
+                    .Select(m => $"{kind.Item1} {NameOf(m["volume"])} {NameOf(m["target"])}")),
+        ];
+    }
+
+    private static async Task<App> LoadedCopyAsync(App app)
+    {
+        var text = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
+        var copy = CreateApp();
+        await copy.StartAsync();
+        SceneCodec.LoadScene(copy.World, SceneCodec.ParseRaw(text), SceneLoadMode.Replace);
+        Assert.Equal(WorldHasher.Compute(app.World).Hash, WorldHasher.Compute(copy.World).Hash);
+        return copy;
+    }
+
+    private static Entity Place(App app, string id, float x, params ComponentInit[] more) =>
+        app.World.Spawn([CoreComponents.SceneId.Init(id), new Transform(new Vector3(x, 0f, 0f)), .. more]);
+
+    private static void Walk(App app, string id, float x) => app.World.Set(app.World.FindBySceneId(id)!.Value, new Transform(new Vector3(x, 0f, 0f)));
+
+    [Fact]
+    public async Task ASavedTriggerKnowsWhoIsInsideThatItHasFiredAndHowLongItWaits()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        Place(app, "door", 0f, new Volume { HalfExtents = new(1f) }, new TriggerVolume());
+        Place(app, "alarm", 10f, new Volume { HalfExtents = new(1f) }, new TriggerVolume { Flags = TriggerVolumeFlags.Once });
+        Place(app, "bell", 20f, new Volume { HalfExtents = new(1f) }, new TriggerVolume { Cooldown = 0.75f });
+        Place(app, "hero", 10f, new VolumeTarget());
+        Place(app, "guard", 20f, new VolumeTarget());
+        Assert.Equal(["entered alarm hero", "entered bell guard"], StepAndTell(app, 0.25));
+        Walk(app, "hero", 0f);
+        Walk(app, "guard", 25f);
+        Assert.Equal(["entered door hero", "exited alarm hero", "exited bell guard"], StepAndTell(app, 0.25));
+
+        await using var loaded = await LoadedCopyAsync(app);
+        foreach (var each in new[] { app, loaded })
+        {
+            Walk(each, "guard", 20f);
+            // Half a second has passed since the bell rang, so it still waits.
+            Assert.Equal(["stayed door hero"], StepAndTell(each, 0.25));
+            Walk(each, "hero", 10f);
+            // The alarm notices the first entry of all alone; the bell has waited three quarters of a second.
+            Assert.Equal(["entered bell guard", "exited door hero"], StepAndTell(each, 0.25));
+            Assert.Equal(WorldHasher.Compute(app.World).Hash, WorldHasher.Compute(each.World).Hash);
+        }
+    }
+
+    [Fact]
+    public async Task ASaveRemembersEightTriggersOfAnEntityAndTheGameSaysWhenThereAreMore()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        for (var i = 0; i < 9; i++) Place(app, $"zone{i}", 0f, new Volume(), new TriggerVolume());
+        Place(app, "hero", 0f, new VolumeTarget());
+        Assert.Equal(9, StepAndTell(app, 0.1).Count(static line => line.StartsWith("entered")));
+        Assert.Equal(9, StepAndTell(app, 0.1).Count(static line => line.StartsWith("stayed")));
+        Assert.Contains("is in more than 8 triggers at once", Assert.Single(app.Log.Read().Records, static r => r.Level == LogLevel.Warn).Message);
+
+        await using var loaded = await LoadedCopyAsync(app);
+        var told = StepAndTell(loaded, 0.1);
+        Assert.Equal((1, 8), (told.Count(static line => line.StartsWith("entered")), told.Count(static line => line.StartsWith("stayed"))));
+
+        Walk(app, "hero", 5f);
+        Assert.Equal(9, StepAndTell(app, 0.1).Count(static line => line.StartsWith("exited")));
+        Assert.False(app.World.Has<VolumeVisits>(app.World.FindBySceneId("hero")!.Value));
+    }
+
+    [Fact]
+    public async Task ATriggerThatWentWhileAGameWasAwayIsForgotten()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        Place(app, "door", 0f, new Volume(), new TriggerVolume());
+        Place(app, "hero", 0f, new VolumeTarget());
+        app.Step(0.1);
+        app.World.Despawn(app.World.FindBySceneId("door")!.Value);
+
+        var text = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
+        await using var loaded = CreateApp();
+        await loaded.StartAsync();
+        SceneCodec.LoadScene(loaded.World, SceneCodec.ParseRaw(text), SceneLoadMode.Replace);
+        Assert.Empty(StepAndTell(loaded, 0.1));
+        Assert.False(loaded.World.Has<VolumeVisits>(loaded.World.FindBySceneId("hero")!.Value));
+
+        // The game that went on still says that the Entity left a trigger that is gone.
+        Assert.Equal(["exited ? hero"], StepAndTell(app, 0.1));
+    }
 }

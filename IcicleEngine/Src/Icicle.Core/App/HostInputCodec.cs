@@ -69,7 +69,7 @@ public static class HostInputCodec
             },
             KeyInputEvent k => new JsonObject
             {
-                ["kind"] = "key", ["phase"] = NameOf(k.Phase), ["code"] = k.Code, ["key"] = k.Key, ["repeat"] = k.Repeat, ["modifiers"] = (long)k.Modifiers,
+                ["kind"] = "key", ["phase"] = NameOf(k.Phase), ["code"] = k.Code, ["repeat"] = k.Repeat, ["modifiers"] = (long)k.Modifiers,
             },
             TextInputEvent t => new JsonObject { ["kind"] = "text", ["text"] = t.Text },
             ImeInputEvent i => new JsonObject { ["kind"] = "ime", ["phase"] = NameOf(i.Phase), ["text"] = i.Text },
@@ -85,6 +85,7 @@ public static class HostInputCodec
         };
         if (value is PointerInputEvent { Dx: { } dx }) fields["dx"] = dx;
         if (value is PointerInputEvent { Dy: { } dy }) fields["dy"] = dy;
+        if (value is KeyInputEvent { Key: { Length: > 0 } key }) fields["key"] = key;
         if (value is ImeInputEvent { Cursor: { } cursor }) fields["cursor"] = (long)cursor;
         fields["window"] = value.Window;
         return fields;
@@ -113,7 +114,8 @@ public static class HostInputCodec
     {
         if (!ev.Has("key") && !ev.Has("code"))
             throw ev.Invalid("code", "is required when the event has no key");
-        var key = ev.StringOrNull("key") ?? string.Empty;
+        // The space bar types the same everywhere.
+        var key = ev.StringOrNull("key") ?? (ev.StringOrNull("code") == "Space" ? " " : string.Empty);
         return new KeyInputEvent(
             window,
             DecodeKeyPhase(ev),
