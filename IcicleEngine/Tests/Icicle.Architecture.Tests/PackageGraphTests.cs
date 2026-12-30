@@ -218,6 +218,8 @@ public sealed class PackageGraphTests
         foreach (var dir in dirs)
         {
             if (dir is null) continue;
+            // Git leaves the build output of a project that is gone.
+            if (Directory.EnumerateFileSystemEntries(Path.Combine(srcDir, dir)).All(static path => Path.GetFileName(path) is "bin" or "obj")) continue;
             var expectedCsproj = Path.Combine(srcDir, dir, $"{dir}.csproj");
             if (!File.Exists(expectedCsproj))
                 problems.Add($"Src/{dir} is missing {dir}.csproj");
