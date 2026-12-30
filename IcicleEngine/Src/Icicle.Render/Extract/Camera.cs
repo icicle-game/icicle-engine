@@ -268,7 +268,7 @@ public static class CameraComponents
 
     internal static List<CameraView> ExtractViews(World world, ViewTargets targets, out RenderPath? sceneSource)
     {
-        (int Order, ulong Entity, RenderPath Path)? source = null;
+        (bool Flat, int Order, ulong Entity, RenderPath Path)? source = null;
         var windowOrder = targets.Windows.Keys.ToList();
         var items = new List<(string Key, CameraView View)>();
         var q = world.Query(CameraQuerySpec);
@@ -297,12 +297,12 @@ public static class CameraComponents
             }
             else
             {
-                // During play the Game panel may be hidden while Scene still needs its camera's path.
-                if (path.Id is not ("icicle.ui" or "icicle.2d"))
+                // During play the Game panel may be hidden while Scene still needs its camera's path: a 3D one before a 2D one.
+                if (path.Id != "icicle.ui")
                 {
-                    var priority = (int)cam["order"]!;
-                    if (source is not { } best || priority < best.Order || (priority == best.Order && e.Raw < best.Entity))
-                        source = (priority, e.Raw, path);
+                    var (flat, priority) = (path.Id == "icicle.2d", (int)cam["order"]!);
+                    if (source is not { } best || (flat, priority, e.Raw).CompareTo((best.Flat, best.Order, best.Entity)) < 0)
+                        source = (flat, priority, e.Raw, path);
                 }
                 if (!targets.Windows.TryGetValue("main", out target)) return;
             }

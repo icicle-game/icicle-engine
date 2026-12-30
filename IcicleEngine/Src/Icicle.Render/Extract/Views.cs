@@ -334,7 +334,7 @@ public sealed class RenderViews
         }
 
         // Cameraless synthetic views for windows that have a ViewOverride without matching cameras.
-        var defaultPath = _sceneSource?.Options?.ContainsKey("scenePath") == true
+        var defaultPath = _sceneSource?.Id == "icicle.2d" || _sceneSource?.Options?.ContainsKey("scenePath") == true
             ? _sceneSource
             : _targets.Paths.FirstOrDefault(p => p.Id == ForwardPlusRenderer.PathId);
         if (defaultPath is not null)

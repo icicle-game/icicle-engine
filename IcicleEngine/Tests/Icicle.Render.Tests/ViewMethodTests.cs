@@ -149,4 +149,32 @@ public sealed class ViewMethodTests
 
         Assert.Equal("lit  false", await MainAsync());
     }
+
+    [Theory]
+    [InlineData("icicle.2d", "icicle.2d")]
+    [InlineData("icicle.2d icicle.ui", "icicle.2d")]
+    [InlineData("icicle.2d icicle.forwardPlus", "icicle.forwardPlus")]
+    [InlineData("icicle.ui", "icicle.forwardPlus")]
+    [InlineData("", "icicle.forwardPlus")]
+    public async Task AWindowWithoutACameraIsDrawnTheWayTheSceneIsWhileTheMainWindowIsHidden(string cameras, string path)
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal)
+            {
+                ["viewport"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
+            },
+            [new RenderPath("icicle.ui", []), new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+        app.World.Despawn(ValueCodec.ResolveEntity(app.World, "eye", "camera"));
+        foreach (var camera in cameras.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            app.World.Spawn(CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = camera }));
+
+        await client.CallAsync("render.set_view_override", Params("""{"window":"viewport","override":{"transform":POSE,"projection":LENS}}"""));
+        app.Step(0);
+
+        var view = Assert.Single((await client.CallAsync("render.view_info"))!["views"]!.AsArray())!;
+        Assert.Equal(path, view["path"]!.GetValue<string>());
+    }
 }
