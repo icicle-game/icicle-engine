@@ -388,9 +388,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Reverted: TellReverted,
                 Measure: MeasureText,
-                LabelPercent: 42.0,
-                MinLabelWidth: 108.0,
-                MaxLabelWidth: 168.0));
+                ResizableLabels: true));
 
             _gallery = new FieldGalleryPanel(_sharedFields, RebuildShell);
 

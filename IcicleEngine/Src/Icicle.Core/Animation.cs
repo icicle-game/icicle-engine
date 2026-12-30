@@ -299,7 +299,7 @@ public static class AnimationComponents
 
     private static readonly ComponentSchema AnimationControllerSchema = ComponentSchema.Create(
         ("graph", FieldSchema.AssetRef(AnimationGraphCodec.KindId)),
-        ("enabled", FieldSchema.U32.Default(1u)),
+        ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)),
         ("stateIndex", FieldSchema.I32.Default(-1)),
         ("nextStateIndex", FieldSchema.I32.Default(-1)),
         ("stateTime", FieldSchema.F32),

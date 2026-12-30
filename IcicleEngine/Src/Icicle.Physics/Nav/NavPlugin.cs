@@ -65,7 +65,7 @@ public static class NavComponents
             ("target", FieldSchema.Vec3f),
             ("speed", FieldSchema.F32.Default(4f).Bounds(min: 0)),
             ("stoppingDistance", FieldSchema.F32.Default(0.25f).Bounds(min: 0.01)),
-            ("active", FieldSchema.U32)),
+            ("active", FieldSchema.U32.Bounds(0, 1))),
         requires: [NavAgentState, CoreComponents.Transform]);
 }
 

@@ -2,6 +2,7 @@ using System.Globalization;
 using Icicle.Core;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dnd;
+using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.UI;
@@ -189,9 +190,7 @@ public sealed record FieldsOptions(
     Func<UiSurface?> Surface,
     double LabelWidth = 100.0,
     Action<string>? Reverted = null,
-    double? LabelPercent = null,
-    double? MinLabelWidth = null,
-    double? MaxLabelWidth = null,
+    bool ResizableLabels = false,
     Func<UiText, double?>? Measure = null,
     bool PadSides = false);
 
@@ -205,12 +204,14 @@ public sealed class EditorFields
     private const string Dash = "—";
     // A vector keeps room for this in every component, so its row does not move at each digit that is typed or dragged.
     private const string UsualNumber = "-12.345";
-    private const double VectorGap = 4.0;
+    private const double VectorGap = 3.0;
     internal const double ResetSlot = 16.0;
     private const double LabelExtra = 16.0;
-    private const double LabelGap = 4.0;
-    private const double LabelStep = 32.0;
-    internal const double ResetGap = 6.0;
+    private const double LabelGap = 2.0;
+    private const double SplitWidth = 6.0;
+    // What labels and fields have at least, however narrow the Panel is or far the line between them is dragged.
+    private const double LeastLabel = 56.0;
+    private const double LeastField = 96.0;
     private const double StripeWidth = 3.0;
     private const double ColorPopoverWidth = 300.0;
     private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
@@ -250,6 +251,13 @@ public sealed class EditorFields
     private readonly Dictionary<string, NumberEditState> _editing = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ScrubState> _scrubs = new(StringComparer.Ordinal);
     private string? _badColor;
+    private double? _labelWidth;
+    // How far in the rows that are built now begin, and the room that those built so far would like.
+    private double _indent;
+    private double _widestLabel;
+    private double _widestField;
+    private bool _splitHot;
+    private (double Edge, double Most, double? Before)? _splitDrag;
     // The field whose list is open, and the node it hangs from.
     private (string Key, string Node)? _openDropdown;
     private ColorPick? _pick;
@@ -257,6 +265,71 @@ public sealed class EditorFields
     public EditorFields(FieldsOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    /// <summary>How wide the user has made the labels, or null for as wide as they need; only with <see cref="FieldsOptions.ResizableLabels"/>.</summary>
+    public double? LabelWidth
+    {
+        get => _labelWidth;
+        set => _labelWidth = value is { } width && double.IsFinite(width) ? Math.Max(LeastLabel, width) : null;
+    }
+
+    /// <summary>Called once the user has chosen another <see cref="LabelWidth"/>.</summary>
+    public Action? LabelWidthChosen { get; set; }
+
+    /// <summary>
+    /// Builds what shows rows in one Panel, all with their fields in one column. The labels have the width that the widest of
+    /// them needs, or that the user gave them, as far as the numbers of vectors keep their line. A label with less room is cut.
+    /// </summary>
+    public UiNode Aligned(Func<UiNode> build)
+    {
+        ArgumentNullException.ThrowIfNull(build);
+        (_widestLabel, _widestField) = (LeastLabel, LeastField);
+        var node = build();
+        return InColumns(node, (_labelWidth ?? _widestLabel) - StartWidth, _widestField);
+    }
+
+    private double StartWidth => _labelWidth ?? _options.LabelWidth;
+
+    private static UiNode InColumns(UiNode node, double wider, double field)
+    {
+        if (node.Children is not { Count: > 0 } children) return node;
+        if (children is [{ Key: "label", Style.Width: { } own } first, { Key: "split" } split, { Key: "control" } control])
+        {
+            return node with
+            {
+                Children =
+                [
+                    first with { Style = first.Style with { Width = own.Value + wider } },
+                    split,
+                    control with { Style = control.Style! with { FlexBasis = field } },
+                ],
+            };
+        }
+        UiNode[]? placed = null;
+        for (var i = 0; i < children.Count; i++)
+        {
+            var child = InColumns(children[i], wider, field);
+            if (ReferenceEquals(child, children[i])) continue;
+            placed ??= [.. children];
+            placed[i] = child;
+        }
+        return placed is null ? node : node with { Children = placed };
+    }
+
+    /// <summary>Builds rows that begin further in, so that their fields still start where those of the rows around them do.</summary>
+    public T Nested<T>(double indent, Func<T> rows)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        _indent += indent;
+        try
+        {
+            return rows();
+        }
+        finally
+        {
+            _indent -= indent;
+        }
     }
 
     public UiNode Text(BuildContext ctx, TextFieldSpec spec)
@@ -402,8 +475,11 @@ public sealed class EditorFields
             : null;
 
         double WidthOf(string number) => MeasureText(new UiText(number, EditorControls.TextStyleOf(t.Type.Body, ["tnum"]), Verbatim: true));
-        var widest = spec.Values.Select(v => WidthOf(Shown(v, nspec, axis: true))).Append(WidthOf(UsualNumber)).Max();
-        var cellWidth = Math.Ceiling(widest) + StripeWidth + AxisPadding.Left + AxisPadding.Right;
+        double CellOf(double number) => Math.Ceiling(number) + StripeWidth + AxisPadding.Left + AxisPadding.Right;
+        var usual = WidthOf(UsualNumber);
+        var cellWidth = CellOf(spec.Values.Select(v => WidthOf(Shown(v, nspec, axis: true))).Append(usual).Max());
+        // Four numbers are two and two. Longer numbers than usual take another line rather than room from the labels.
+        double RowOf(double cell) => (count == 4 && _options.ResizableLabels ? 2 : count) * (cell + VectorGap) - VectorGap;
         var labelTooltip = nspec.Unit is { } unit && !IsSuffix(unit) && spec.LabelTooltip is { } tip
             ? tip with { Data = [.. tip.Data ?? [], unit] }
             : spec.LabelTooltip;
@@ -424,7 +500,7 @@ public sealed class EditorFields
         return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
             spec.Disabled, labelExtra, labelTooltip, spec.LabelVerbatim,
-            controlWidth: count * (cellWidth + VectorGap) - VectorGap);
+            controlWidth: RowOf(_options.ResizableLabels ? CellOf(usual) : cellWidth));
     }
 
     /// <summary>Edits a unit quaternion <c>[x, y, z, w]</c> via XYZ Euler angles in degrees.</summary>
@@ -1383,37 +1459,33 @@ public sealed class EditorFields
         };
         if (labelExtra is not null) labelKids.Add(labelExtra);
 
-        UiNode[] resetNode = modified && onReset is not null
-            ?
-            [
-                new UiNode
-                {
-                    Key = "reset-slot",
-                    Style = new UiStyle { Position = PositionMode.Absolute, Right = 0.0, Top = 0.0, Bottom = 0.0, AlignItems = AlignItems.Center },
-                    Children =
-                    [
-                        EditorControls.IconButton(t, new IconButtonSpec(
-                            "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
-                            Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset())),
-                    ],
-                },
-            ]
-            : [];
+        if (modified && onReset is not null)
+        {
+            labelKids.Add(EditorControls.IconButton(t, new IconButtonSpec(
+                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
+                Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset())));
+        }
 
+        var resizable = _options.ResizableLabels;
+        if (resizable)
+        {
+            // As if the value was changed, or the fields would move when the first one is.
+            var text = Math.Ceiling(MeasureText(new UiText(label, EditorControls.TextStyleOf(t.Type.BodyStrong), Verbatim: labelVerbatim)));
+            _widestLabel = Math.Max(_widestLabel, _indent + text + (labelExtra is null ? 0.0 : LabelExtra + LabelGap) + (onReset is null ? 0.0 : ResetSlot + LabelGap));
+            _widestField = Math.Max(_widestField, controlWidth ?? 0.0);
+        }
         return new UiNode
         {
             Key = key,
             Style = new UiStyle
             {
                 FlexDirection = FlexDirection.Row,
-                // Without the room for its numbers a vector goes below its label.
-                FlexWrap = controlWidth is null ? null : FlexWrap.Wrap,
+                // Beside a label of a fixed width a vector may not have the room for its numbers. Then it goes below.
+                FlexWrap = resizable || controlWidth is null ? null : FlexWrap.Wrap,
                 AlignItems = AlignItems.Center,
                 MinHeight = t.Size.FieldRow,
-                Padding = Edges.Symmetric(
-                    controlWidth is null ? 0.0 : (t.Size.FieldRow - t.Size.Control) / 2.0,
-                    _options.PadSides ? t.Size.Pad.Panel : 0.0),
-                Gap = new Gap(2.0, t.Size.Gap.Inline),
+                Padding = Edges.Symmetric((t.Size.FieldRow - t.Size.Control) / 2.0, _options.PadSides ? t.Size.Pad.Panel : 0.0),
+                Gap = new Gap(2.0, resizable ? 0.0 : t.Size.Gap.Inline),
             },
             Children =
             [
@@ -1423,18 +1495,16 @@ public sealed class EditorFields
                     Tooltip = labelTooltip,
                     Style = new UiStyle
                     {
-                        Width = _options.LabelPercent is { } pct
-                            ? DimensionValue.Percent(pct)
-                            : _options.LabelWidth,
-                        MinWidth = _options.LabelPercent.HasValue ? _options.MinLabelWidth : null,
-                        MaxWidth = _options.LabelPercent.HasValue ? _options.MaxLabelWidth : null,
-                        FlexShrink = 0,
+                        Width = StartWidth - _indent,
+                        MinWidth = resizable ? LeastLabel - _indent : null,
+                        FlexShrink = resizable ? 1 : 0,
                         FlexDirection = FlexDirection.Row,
                         AlignItems = AlignItems.Center,
                         Gap = LabelGap,
                     },
                     Children = labelKids,
                 },
+                .. resizable ? (UiNode[])[Split(t)] : [],
                 new UiNode
                 {
                     Key = "control",
@@ -1443,18 +1513,78 @@ public sealed class EditorFields
                         FlexDirection = FlexDirection.Row,
                         AlignItems = AlignItems.Center,
                         FlexGrow = 1,
-                        FlexBasis = controlWidth is { } wanted ? wanted + ResetGap + ResetSlot : 0.0,
+                        FlexShrink = resizable ? 0 : null,
+                        FlexBasis = resizable ? LeastField : controlWidth ?? 0.0,
                         MinWidth = 0,
-                        // Room for the reset button that a control which wraps is measured without.
-                        Padding = new Edges(0.0, ResetGap + ResetSlot, 0.0, 0.0),
                     },
-                    Children = [control, .. resetNode],
+                    Children = [control],
                 },
             ],
         };
     }
 
-    private static readonly Edges AxisPadding = new(0.0, 4.0, 0.0, 5.0);
+    /// <summary>The line between a label and its field. Dragging it in one row moves it in all of them; a double click puts it back.</summary>
+    private UiNode Split(DesignTokens t)
+    {
+        var indent = _indent;
+        void Hot(bool hot)
+        {
+            if (_splitHot == hot) return;
+            _splitHot = hot;
+            _options.Rebuild();
+        }
+
+        return new UiNode
+        {
+            Key = "split",
+            Style = new UiStyle
+            {
+                Width = SplitWidth,
+                AlignSelf = AlignSelf.Stretch,
+                FlexShrink = 0,
+                JustifyContent = JustifyContent.Center,
+                Cursor = "ew-resize",
+            },
+            HoverIntent = new UiHoverIntent(DockView.SplitterHoverMs, () => Hot(true)),
+            OnPointerLeave = () => Hot(false),
+            OnPointerDown = e =>
+            {
+                if (e.Button != 0 || _options.Surface()?.Tree.FindLayout(e.NodeId) is not { Parent: { } row } at) return;
+                _splitDrag = (at.X - row.X + indent, row.Width + indent - SplitWidth - _widestField, _labelWidth);
+                e.Capture();
+            },
+            OnDrag = e =>
+            {
+                if (_splitDrag is not { } from) return;
+                LabelWidth = Math.Min(from.Edge + e.X - e.StartX, from.Most);
+                _options.Rebuild();
+            },
+            OnPointerUp = _ =>
+            {
+                if (_splitDrag is { } from && from.Before != _labelWidth) LabelWidthChosen?.Invoke();
+                _splitDrag = null;
+            },
+            OnPointerCancel = () => _splitDrag = null,
+            OnClick = e =>
+            {
+                if (e.ClickCount != 2) return;
+                LabelWidth = null;
+                LabelWidthChosen?.Invoke();
+                _options.Rebuild();
+            },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "line",
+                    Style = new UiStyle { Width = t.Stroke.Hairline, Background = _splitHot ? t.Color.Border.Strong : UiColor.Transparent },
+                    Variants = new UiVariants { Press = new UiPaintStyle { Background = t.Color.Accent.Base } },
+                },
+            ],
+        };
+    }
+
+    private static readonly Edges AxisPadding = new(0.0, 3.0, 0.0, 4.0);
 
     /// <summary>The colored left edge of a box.</summary>
     private static UiNode Stripe(string key, UiColor color) => new()
@@ -1476,44 +1606,6 @@ public sealed class EditorFields
 
     // shortcut: without a text engine, which is only so where nothing is drawn, a character counts as 8 px.
     private double MeasureText(UiText text) => _options.Measure?.Invoke(text) ?? text.PlainText.Length * 8.0;
-
-    /// <summary>
-    /// Rows whose labels are no wider than the widest of them needs, so that the fields start right after it. The widths
-    /// go in steps, so that the fields of most groups line up.
-    /// </summary>
-    public IReadOnlyList<UiNode> FitLabels(DesignTokens t, IReadOnlyList<UiNode> rows)
-    {
-        ArgumentNullException.ThrowIfNull(t);
-        ArgumentNullException.ThrowIfNull(rows);
-        static UiNode? LabelOf(UiNode row) => row.Children is [{ Key: "label" } label, ..] ? label : null;
-
-        // As if every value was changed, or the fields would move when the first one is.
-        var strong = EditorControls.TextStyleOf(t.Type.BodyStrong);
-        var widest = 2.0 * LabelStep;
-        foreach (var row in rows)
-        {
-            if (LabelOf(row)?.Children is not [{ Text: { } text }, ..] parts) continue;
-            widest = Math.Max(widest, MeasureText(text with { Style = strong }) + (parts.Count - 1) * (LabelExtra + LabelGap));
-        }
-        widest = Math.Ceiling(widest / LabelStep) * LabelStep;
-        return rows.Select(row => LabelOf(row) is { } label
-            ? row with
-            {
-                Children =
-                [
-                    label with
-                    {
-                        Style = label.Style! with
-                        {
-                            MinWidth = Math.Min(widest, _options.MinLabelWidth ?? widest),
-                            MaxWidth = Math.Min(widest, _options.MaxLabelWidth ?? widest),
-                        },
-                    },
-                    .. row.Children!.Skip(1),
-                ],
-            }
-            : row).ToArray();
-    }
 
     private static UiStyle InputBoxStyle(DesignTokens t, bool disabled, bool error) => new()
     {

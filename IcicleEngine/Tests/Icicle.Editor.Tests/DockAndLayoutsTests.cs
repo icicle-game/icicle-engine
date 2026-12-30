@@ -13,7 +13,7 @@ public sealed class DockAndLayoutsTests
         Assert.Equal(DockAxis.Row, root.Axis);
         Assert.Equal(3, root.Children.Length);
         Assert.Equal(260, root.Children[0].Size); // 0.1625 * 1600 = 260
-        Assert.Equal(320, root.Children[2].Size); // 0.2 * 1600 = 320
+        Assert.Equal(360, root.Children[2].Size); // 0.225 * 1600 = 360
         Assert.True(DockModel.Flexes(root.Children[1], root.Children));
         Assert.False(DockModel.Flexes(root.Children[0], root.Children));
 

@@ -68,14 +68,14 @@ public sealed partial class InspectorPanel
     {
         var doc = _stateTrees.At(path);
         if (doc.Doc is not { } tree)
-            return doc.Error is null ? [] : [Body(ctx.Tokens, [Row(Caption(ctx, "state-tree-error", doc.Error, verbatim: true))])];
+            return doc.Error is null ? [] : [Body([Row(Caption(ctx, "state-tree-error", doc.Error, verbatim: true))])];
         if (_componentSchemas is null) return [];
         var m = ctx.Messages;
         var state = tree.States.FirstOrDefault(s => s.Name == _state) ?? StateTreeEditor.Rows(tree).First().State;
         var at = tree.States.ToList().IndexOf(state).ToString(CultureInfo.InvariantCulture);
         return
         [
-            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body(ctx.Tokens, [Row(new UiNode
+            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body([Row(new UiNode
             {
                 Key = "state-tree-error",
                 Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger },
@@ -407,7 +407,7 @@ public sealed partial class InspectorPanel
             {
                 Key = "items",
                 Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 4.0, t.Size.Indent) },
-                Children = _options.Fields.FitLabels(t, body()),
+                Children = _options.Fields.Nested(t.Size.Indent, body),
             });
         }
         return new UiNode { Key = key, Style = new UiStyle { FlexDirection = FlexDirection.Column }, Children = children };
@@ -433,7 +433,7 @@ public sealed partial class InspectorPanel
 
     private static JsonNode StartOf(SchemaField field) => field.Default?.DeepClone() ?? field.Shape switch
     {
-        BoolFieldShape => JsonValue.Create(false),
+        BoolFieldShape => ToWire(field.Shape, JsonValue.Create(false))!,
         EnumFieldShape { Options: [var first, ..] } => JsonValue.Create(first),
         StringFieldShape or AssetFieldShape => JsonValue.Create(string.Empty),
         VectorFieldShape vector => DoubleArrayNode(new double[vector.Size]),
@@ -444,7 +444,7 @@ public sealed partial class InspectorPanel
 
     private static StateTreeCondition StartOf(StateTreeSubject subject) => subject.Field is not { } field
         ? new(subject.Component, StateTreeOp.Present)
-        : new(subject.Component, OpsOf(field)[0], field.Key, IsPlace(field) ? JsonValue.Create(5) : field.Shape is BoolFieldShape ? JsonValue.Create(true) : StartOf(field));
+        : new(subject.Component, OpsOf(field)[0], field.Key, IsPlace(field) ? JsonValue.Create(5) : field.Shape is BoolFieldShape ? ToWire(field.Shape, JsonValue.Create(true)) : StartOf(field));
 
     private static string OpText(MessageCatalog m, StateTreeOp op) => m.Get(op switch
     {

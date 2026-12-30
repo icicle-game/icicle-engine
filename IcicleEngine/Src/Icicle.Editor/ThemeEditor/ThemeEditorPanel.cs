@@ -34,7 +34,7 @@ public sealed record ThemeEditorHost(
 /// </summary>
 public sealed class ThemeEditorPanel : IEditorPanel
 {
-    internal const double LabelWidth = 84.0;
+    internal const double LabelWidth = 104.0;
 
     private readonly ThemeEditorHost _host;
     private readonly Dictionary<string, object> _starts = new(StringComparer.Ordinal);
@@ -356,7 +356,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 FlexDirection = FlexDirection.Row,
                 AlignItems = AlignItems.Center,
                 Gap = t.Size.Gap.Inline,
-                Padding = new Edges(0.0, t.Size.Pad.Panel + EditorFields.ResetGap + EditorFields.ResetSlot, 0.0, t.Size.Pad.Panel),
+                Padding = Edges.Symmetric(0.0, t.Size.Pad.Panel),
             },
             Children =
             [

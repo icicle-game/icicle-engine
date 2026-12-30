@@ -71,7 +71,7 @@ public static class MeshRendererComponents
         ComponentSchema.Create(
             ("mesh", FieldSchema.AssetRef("icicle.mesh")),
             ("material", FieldSchema.AssetRef("icicle.material")),
-            ("receivesDecals", FieldSchema.U32.Default(1u))),
+            ("receivesDecals", FieldSchema.U32.Default(1u).Bounds(0, 1))),
         track: true,
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 

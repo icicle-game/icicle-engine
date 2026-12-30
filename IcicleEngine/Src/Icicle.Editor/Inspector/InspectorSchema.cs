@@ -16,7 +16,8 @@ public sealed record VectorFieldShape(int Size, NumberSpec Spec) : FieldShape;
 public sealed record RotationFieldShape : FieldShape;
 public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape;
 public sealed record EnumFieldShape(ImmutableArray<string> Options) : FieldShape;
-public sealed record BoolFieldShape : FieldShape;
+/// <param name="Number">Whether it is kept as the number 0 or 1.</param>
+public sealed record BoolFieldShape(bool Number = false) : FieldShape;
 public sealed record StringFieldShape : FieldShape;
 public sealed record AssetFieldShape(string AssetKind) : FieldShape;
 public sealed record GroupFieldShape(ImmutableArray<SchemaField> Fields) : FieldShape;
@@ -296,7 +297,7 @@ public static class InspectorSchema
 
         var type = JsonNodeHelpers.TryGetString(json["type"], out var ts) ? ts : null;
         if (type is "number" or "integer")
-            return new NumberFieldShape(ReadNumberSpec(json));
+            return ReadNumberSpec(json) is { Integer: true, Min: 0.0, Max: 1.0 } ? new BoolFieldShape(Number: true) : new NumberFieldShape(ReadNumberSpec(json));
         if (type == "boolean")
             return new BoolFieldShape();
         if (type == "string")

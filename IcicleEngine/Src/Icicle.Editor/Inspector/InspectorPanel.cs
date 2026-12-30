@@ -216,6 +216,11 @@ public sealed partial class InspectorPanel : IEditorPanel
     public InspectorPanel(InspectorPanelOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _options.Fields.LabelWidthChosen = () =>
+        {
+            if (_options.Preferences is { } prefs)
+                EditorAsync.Track(prefs.WriteSettingAsync("inspector", "labelWidth", _options.Fields.LabelWidth is { } width ? JsonValue.Create(Math.Round(width)) : null), "inspector.save_label_width");
+        };
         _gestures = new FieldGestures(options.Now, t => Context()?.Toast(t), () => _keyBurst);
         _materials = new MaterialFiles(new MaterialFilesOptions(
             Main: options.Main,
@@ -315,10 +320,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                 }
             }
             _scaleLock = JsonNodeHelpers.TryGetBool(table["scaleLock"], out var sl) && sl;
+            _options.Fields.LabelWidth = JsonNodeHelpers.TryGetDouble(table["labelWidth"], out var width) ? width : null;
         }
         else
         {
             _scaleLock = false;
+            _options.Fields.LabelWidth = null;
         }
         Invalidate();
     }
@@ -451,6 +458,11 @@ public sealed partial class InspectorPanel : IEditorPanel
     public UiNode Build(BuildContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
+        return _options.Fields.Aligned(() => BuildPanel(ctx));
+    }
+
+    private UiNode BuildPanel(BuildContext ctx)
+    {
         _keyBurst = ctx.Tokens.Motion.Delay.KeyBurst;
         _shownFields = new Dictionary<string, (BoundField, FieldShape)>(StringComparer.Ordinal);
 
@@ -1745,7 +1757,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 Key = "items",
                 Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 0.0, t.Size.Indent) },
-                Children = _options.Fields.FitLabels(t, items.Select(it => BuildFieldNode(ctx, it, owner, [.. path, it.Key], readOnly)).ToArray()),
+                Children = _options.Fields.Nested(t.Size.Indent, () => items.Select(it => BuildFieldNode(ctx, it, owner, [.. path, it.Key], readOnly)).ToArray()),
             });
         }
         return new UiNode { Key = key, Style = new UiStyle { FlexDirection = FlexDirection.Column }, Children = kids };
@@ -1922,7 +1934,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 Children = headKids,
             },
         };
-        if (open) children.Add(Body(t, body()));
+        if (open) children.Add(Body(body()));
         return new UiNode
         {
             Key = $"card-{id}",
@@ -2288,7 +2300,11 @@ public sealed partial class InspectorPanel : IEditorPanel
         if (props?["params"] is JsonObject paramsSchema)
         {
             foreach (var f in InspectorSchema.FieldsOf(paramsSchema))
-                list.Add(BuildFieldNode(ctx, f, owner, ["params", f.Key], readOnly: false));
+            {
+                // A 0 or 1 of a Material is one of two UV sets, not something that is on or off.
+                var shown = f.Shape is BoolFieldShape { Number: true } ? f with { Shape = new NumberFieldShape(new NumberSpec(Integer: true, Min: 0.0, Max: 1.0)) } : f;
+                list.Add(BuildFieldNode(ctx, shown, owner, ["params", f.Key], readOnly: false));
+            }
         }
 
         var extraProps = new JsonObject();
@@ -2402,7 +2418,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         {
             Key = $"asset-{path}",
             Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 0.0, 8.0, 0.0) },
-            Children = cards ?? [Body(ctx.Tokens, children)],
+            Children = cards ?? [Body(children)],
         };
     }
 
@@ -2414,7 +2430,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         return new UiNode
         {
             Key = "add-component",
-            Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = 12.0 },
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = Edges.Symmetric(12.0, 8.0) },
             Children =
             [
                 new UiNode
@@ -2547,8 +2563,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                 return DoubleArrayNode(ParseNumbers(4));
             }
             case BoolFieldShape:
-                if (t == "true") return JsonValue.Create(true);
-                if (t == "false") return JsonValue.Create(false);
+                if (t is "true" or "1") return JsonValue.Create(true);
+                if (t is "false" or "0") return JsonValue.Create(false);
                 throw Fail("it takes true or false");
             case EnumFieldShape en:
                 if (en.Options.Contains(t, StringComparer.Ordinal)) return JsonValue.Create(t);
@@ -2583,6 +2599,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             var a = cf.Alpha && raw.Length > 3 ? raw[3] : 1.0;
             return DoubleArrayNode([r, g, b, a]);
         }
+        if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetDouble(wire, out var flag) ? JsonValue.Create(flag != 0.0) : null;
         return wire?.DeepClone();
     }
 
@@ -2603,6 +2620,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             var b = cf.Linear ? ToLinear(c[2]) : c[2];
             return cf.Alpha ? DoubleArrayNode([r, g, b, c[3]]) : DoubleArrayNode([r, g, b]);
         }
+        if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetBool(display, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
         return display?.DeepClone();
     }
 
@@ -2619,12 +2637,12 @@ public sealed partial class InspectorPanel : IEditorPanel
         Text = new UiText(content, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: verbatim),
     };
 
-    /// <summary>Rows between the edges of the Panel, in line with the card heads: what resets a field is below what opens the menu of the card.</summary>
-    private UiNode Body(DesignTokens t, IReadOnlyList<UiNode> rows) => new()
+    /// <summary>Rows between the edges of the Panel. Their fields end where the heads of the cards do.</summary>
+    private static UiNode Body(IReadOnlyList<UiNode> rows) => new()
     {
         Key = "body",
-        Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 10.0, 0.0, 12.0) },
-        Children = _options.Fields.FitLabels(t, rows),
+        Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = new Edges(0.0, 8.0, 0.0, 12.0) },
+        Children = rows,
     };
 
     private static UiNode Row(UiNode node) => new() { Key = $"{node.Key}-row", Children = [node] };

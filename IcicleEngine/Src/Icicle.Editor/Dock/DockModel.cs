@@ -154,7 +154,7 @@ public static class DockModel
         var leftGroup = MakeGroup("hierarchy", ["hierarchy"], By4(Math.Clamp(0.1625 * width, 240.0, 300.0)));
         var centerTop = MakeGroup("viewport", ["viewport", "game"], 0.0);
         var centerBottom = MakeGroup(bottomPanels[0], bottomPanels, By4(Math.Clamp(shareH * dockHeight, minH, maxH)));
-        var rightGroup = MakeGroup("inspector", ["inspector"], By4(Math.Clamp(0.2 * width, 300.0, 380.0)));
+        var rightGroup = MakeGroup("inspector", ["inspector"], By4(Math.Clamp(0.225 * width, 300.0, 420.0)));
 
         var root = new DockSplit(
             DockAxis.Row,

@@ -138,9 +138,9 @@ public static class LightmapPlugin
     public static ResourceDefinition LightmapGI { get; } = ResourceDefinition.Define(
         "icicle.LightmapGI",
         ComponentSchema.Create(
-            ("enabled", FieldSchema.U32.Default(1u)),
+            ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)),
             ("mode", FieldSchema.EnumOf("baked", "hybrid", "realtime")),
-            ("bakeDirect", FieldSchema.U32.Default(0u)),
+            ("bakeDirect", FieldSchema.U32.Default(0u).Bounds(0, 1)),
             ("bounces", FieldSchema.U32.Default(2u).Bounds(0, 6)),
             ("samples", FieldSchema.U32.Default(32u).Bounds(1, 512)),
             ("texelsPerUnit", FieldSchema.F32.Default(4f).Bounds(0.25, 64)),
@@ -153,8 +153,8 @@ public static class LightmapPlugin
         "icicle.LightmapStatic",
         ComponentSchema.Create(
             ("scale", FieldSchema.F32.Default(1f).Bounds(0.1, 16)),
-            ("castShadow", FieldSchema.U32.Default(1u)),
-            ("receiveLightmap", FieldSchema.U32.Default(1u))),
+            ("castShadow", FieldSchema.U32.Default(1u).Bounds(0, 1)),
+            ("receiveLightmap", FieldSchema.U32.Default(1u).Bounds(0, 1))),
         requires: [MeshRendererComponents.MeshRenderer]);
 
     public static ComponentDefinition BakedLightmap { get; } = ComponentDefinition.Define(

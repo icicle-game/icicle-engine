@@ -312,15 +312,13 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
-    public void EditorFieldsResponsiveLabelWidthClampsAcrossWidthsWhilePreservingFixedLabelWidth()
+    public void LabelsHaveTheWidthTheyNeedUnlessTheFieldsNeedItOrItIsFixed()
     {
         var ctx = MakeCtx();
         var responsive = new EditorFields(new FieldsOptions(
             () => { },
             () => null,
-            LabelPercent: 38.0,
-            MinLabelWidth: 108.0,
-            MaxLabelWidth: 168.0));
+            ResizableLabels: true));
         var fixedFields = new EditorFields(new FieldsOptions(
             () => { },
             () => null,
@@ -335,7 +333,7 @@ public sealed class FieldsPaletteSettingsTests
                     Style = new UiStyle { Width = DimensionValue.Percent(100), Height = 60, FlexDirection = FlexDirection.Column },
                     Children =
                     [
-                        f.Number(ctx, new NumberFieldSpec("radius", "Debug Probe Radius", 0.15, _ => { })),
+                        f.Aligned(() => f.Number(ctx, new NumberFieldSpec("radius", "Debug Probe Radius", 0.15, _ => { }))),
                     ],
                 },
                 width: containerWidth,
@@ -346,12 +344,12 @@ public sealed class FieldsPaletteSettingsTests
             return labelLayout.Width;
         }
 
-        // Narrow: 38% of 240 = 91.2 -> clamped to min 108
-        Assert.Equal(108.0, LayoutLabelWidth(responsive, 240.0), 1);
-        // Medium: 38% of 360 = 136.8 -> proportional between 108 and 168
-        Assert.Equal(136.8, LayoutLabelWidth(responsive, 360.0), 1);
-        // Wide: 38% of 520 = 197.6 -> clamped to max 168
-        Assert.Equal(168.0, LayoutLabelWidth(responsive, 520.0), 1);
+        // 18 characters of 8 px, of which 6 px go to the line between and 96 px stay for the field.
+        Assert.Equal(144.0, LayoutLabelWidth(responsive, 520.0), 1);
+        Assert.Equal(138.0, LayoutLabelWidth(responsive, 240.0), 1);
+        responsive.LabelWidth = 200.0;
+        Assert.Equal(200.0, LayoutLabelWidth(responsive, 520.0), 1);
+        Assert.Equal(138.0, LayoutLabelWidth(responsive, 240.0), 1);
 
         // Fixed callers (e.g. SettingsModal with LabelWidth: 200) keep exact pixel width regardless of container width.
         Assert.Equal(200.0, LayoutLabelWidth(fixedFields, 240.0), 1);

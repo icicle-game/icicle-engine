@@ -80,7 +80,7 @@ public static class ParticleEcsPlugin
         "icicle.ParticleSystem",
         ComponentSchema.Create(
             ("effect", FieldSchema.AssetRef("icicle.vfx")),
-            ("playing", FieldSchema.U32.Default(1u)),
+            ("playing", FieldSchema.U32.Default(1u).Bounds(0, 1)),
             ("loop", FieldSchema.EnumOf("asset", "on", "off")),
             ("playbackSpeed", FieldSchema.F32.Default(1f).Bounds(0, 10)),
             ("seed", FieldSchema.U32.Default(0u)),
@@ -100,7 +100,7 @@ public static class ParticleEcsPlugin
         ("direction", FieldSchema.Vec3f.Default(new[] { 1f, 0f, 0f })),
         ("halfExtents", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f })),
         ("frequency", FieldSchema.F32.Default(1f).Bounds(0.001, 100)),
-        ("enabled", FieldSchema.U32.Default(1u)));
+        ("enabled", FieldSchema.U32.Default(1u).Bounds(0, 1)));
 
     private static readonly ColumnField<uint> FfKind = ForceFieldSchema.Column<uint>("kind");
     private static readonly ColumnField<uint> FfShape = ForceFieldSchema.Column<uint>("shape");
