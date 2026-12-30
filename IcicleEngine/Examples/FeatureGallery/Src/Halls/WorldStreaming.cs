@@ -1,15 +1,14 @@
 using System;
-using System.Globalization;
 using System.Numerics;
 using Icicle.Core;
 
 /// <summary>Carries its Entity along the road and back.</summary>
 [IcicleComponent("gallery.Carrier")]
-public partial struct CarrierComponent
+public partial struct Carrier
 {
-    [IcicleField(Default = 18.0f)] public float Speed;
-    [IcicleField(Default = -2.0f)] public float StartX;
-    [IcicleField(Default = 72.0f)] public float EndX;
+    public float Speed = 18f;
+    public float StartX = -2f;
+    public float EndX = 72f;
 }
 
 /// <summary>
@@ -18,27 +17,20 @@ public partial struct CarrierComponent
 /// </summary>
 public static class WorldStreaming
 {
-    public static IDefinedEntry[] Entries => [CarrierComponent.Definition, CarrySystem, StatusSystem];
+    public static IDefinedEntry[] Entries => [Carrier.Definition, CarrySystem, StatusSystem];
 
     private static readonly SystemDefinition CarrySystem = SystemDefinition.Define(
         "gallery.carry",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<Carrier, Mut<Transform>> carriers) =>
         {
-            ["carriers"] = SystemParam.Query([QueryTerm.Read(CarrierComponent.Definition), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("carriers").ForEach((_, row) =>
+            foreach (var (carrier, at) in carriers)
             {
-                var (carrier, at) = (row.Get(CarrierComponent.Definition), row.Get(CoreComponents.Transform));
                 var span = MathF.Max(1f, carrier.EndX - carrier.StartX);
-                var travel = elapsed * carrier.Speed % (2f * span);
+                var travel = time.Elapsed * carrier.Speed % (2f * span);
                 var x = travel <= span ? carrier.StartX + travel : carrier.EndX - (travel - span);
-                row.Set(CoreComponents.Transform, at with { Translation = new Vector3(x, 0.75f + 0.08f * MathF.Sin(elapsed * 3f), at.Translation.Z) });
-            });
+                at.Value = at.Value with { Translation = new Vector3(x, 0.75f + 0.08f * MathF.Sin(time.Elapsed * 3f), at.Value.Translation.Z) };
+            }
         });
 
     private static readonly SystemDefinition StatusSystem = SystemDefinition.Define(
@@ -46,19 +38,14 @@ public static class WorldStreaming
         on: CoreSchedules.PostUpdate,
         after: [WorldStreamingPlugin.UpdateSystemId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
-        {
-            ["districts"] = SystemParam.Query([QueryTerm.Read(WorldStreamingComponents.SubSceneState)]),
-            ["screen"] = SystemParam.Screen(),
-        },
-        run: static ctx =>
+        run: static (ScreenPrinter screen, Query<SubSceneState> districts) =>
         {
             var (loaded, total) = (0, 0);
-            ctx.Query("districts").ForEach((_, row) =>
+            foreach (SubSceneState district in districts)
             {
                 total++;
-                if (row.GetField<string>(WorldStreamingComponents.SubSceneState, "state") == "loaded") loaded++;
-            });
-            if (total > 0) ctx.Screen.Print(string.Create(CultureInfo.InvariantCulture, $"Districts loaded: {loaded}/{total}"), Game.Line("gallery.status"));
+                if (district.State == SubScenePhase.Loaded) loaded++;
+            }
+            if (total > 0) screen.Print($"Districts loaded: {loaded}/{total}", key: "gallery.status", seconds: 0);
         });
 }

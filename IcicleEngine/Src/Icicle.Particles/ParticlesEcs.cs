@@ -4,6 +4,7 @@ using Icicle.Render;
 
 namespace Icicle.Particles;
 
+/// <summary>What a <see cref="ParticleForceField"/> does to particles.</summary>
 public enum ForceFieldKind
 {
     /// <summary>Pushes along <see cref="ParticleForceField.Direction"/>.</summary>
@@ -18,6 +19,7 @@ public enum ForceFieldKind
     Turbulence,
 }
 
+/// <summary>Where a <see cref="ParticleForceField"/> works.</summary>
 public enum ForceFieldShape
 {
     /// <summary>Everywhere, at full strength.</summary>
@@ -73,9 +75,12 @@ public struct ParticleStepCommand
 }
 
 /// <summary>One runtime burst queued via protocol or gameplay code.</summary>
+/// <param name="Entity">The Entity with the <see cref="ParticleSystem"/>.</param>
+/// <param name="Emitter">The number of an Emitter in the effect, or its name; null for every one.</param>
+/// <param name="Count">How many particles each Emitter adds.</param>
 public readonly record struct PendingParticleBurst(Entity Entity, object? Emitter, int Count);
 
-/// <summary>Reusable per-step deterministic command and burst buffer shared between <c>Update</c> and <c>Extract</c>.</summary>
+/// <summary>What the Particle Systems do in this Step, and the bursts that the game asks for.</summary>
 public sealed class ParticleStepBuffer : IResource<ParticleStepBuffer>
 {
     static ResourceDefinition<ParticleStepBuffer> IResource<ParticleStepBuffer>.Definition => ParticleEcsPlugin.ParticleStepState;
@@ -105,6 +110,7 @@ public sealed class ParticleStepBuffer : IResource<ParticleStepBuffer>
         else _commands.Add(cmd);
     }
 
+    /// <summary>Lets a <see cref="ParticleSystem"/> emit particles at once, on top of those that its effect emits.</summary>
     public void QueueBurst(PendingParticleBurst burst) => _pendingBursts.Add(burst);
 
     public PendingParticleBurst[] DrainBursts()

@@ -41,8 +41,8 @@ public sealed record PublishedGameOptions
     /// <summary>The Game linked into the executable; <see langword="null"/> loads it from the Content Packs' assemblies.</summary>
     public IPlugin? Game { get; init; }
 
-    /// <summary>The engine Plugins the bundle links: Render and the features the Game uses.</summary>
-    public IReadOnlyList<PluginRef> ExtraPlugins { get; init; } = [];
+    /// <summary>The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</summary>
+    public EnginePlugins Engine { get; init; } = EnginePlugins.None;
 
     public PublishedGameFlags Flags { get; init; } = new();
 
@@ -109,7 +109,7 @@ public sealed class PublishedGame : IDisposable
                 ScenePath = options.Flags.Scene,
                 Mode = AppMode.Play,
                 GpuAdapter = options.Flags.Adapter,
-                ExtraPlugins = options.ExtraPlugins,
+                Engine = options.Engine with { Published = true },
                 EcsPreference = EcsSettings.PlatformFixed is null,
             };
             var ecs = await ResolveEcsAsync(options.Flags.Ecs, options.SettingsDir, options.PlayerStorage(manifest.StorageId), ct).ConfigureAwait(false);

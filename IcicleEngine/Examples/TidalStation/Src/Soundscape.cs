@@ -9,10 +9,10 @@ internal sealed class Soundscape(World world) : IDisposable
 {
     private const int Rate = 24000;
     private const int Wind = 0, Water = 1, Dynamo = 2, Fans = 3, Switch = 4, Chirp = 5;
-    private readonly AssetStore _assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-    private readonly AudioRuntime _audio = world.GetObjectResource<AudioRuntime>(AudioResources.AudioRuntime)!;
+    private readonly AssetStore _assets = world.Resource<AssetStore>();
+    private readonly AudioRuntime _audio = world.Resource<AudioRuntime>();
     private readonly uint[] _clips = new uint[6];
-    private readonly uint[] _steps = new uint[16];
+    private Footsteps _steps;
     private readonly int[] _last = [-1, -1];
     private bool _airborne;
     public int Footfalls { get; private set; }
@@ -30,7 +30,7 @@ internal sealed class Soundscape(World world) : IDisposable
         {
             int count = 0;
             foreach (var e in _loops)
-                if (world.Alive(e) && world.Get(e,AudioComponents.AudioSource)?["state"] is "playing") count++;
+                if (world.TryGet<AudioSource>(e, out var source) && source.State == AudioPlayState.Playing) count++;
             return count;
         }
     }
@@ -102,24 +102,19 @@ internal sealed class Soundscape(World world) : IDisposable
     {
         if (_clips[0] == 0)
         {
-            world.Query(new QuerySpec([QueryTerm.Read(Game.Footsteps)])).ForEach((_, row) =>
-            {
-                var column = row.GetColumn(Game.Footsteps);
-                column.Words.Slice(row.Row * column.StrideWords, _steps.Length).CopyTo(_steps);
-            });
+            Query<Footsteps>.In(world).TryFirst(out _steps);
             for (int i=0;i<_clips.Length;i++)
                 _clips[i] = _assets.Create(Clip(i), AudioAssets.ParseClip(Synthesize(i)));
         }
         for (int i=0;i<_loops.Length;i++)
             if (!world.Alive(_loops[i]))
-                _loops[i] = world.Spawn(SceneComponents.Generated.Init(), AudioComponents.AudioSource.Init(
-                    ("clip",_clips[i]),("state","playing"),("gain",.001f),("flags",(uint)AudioSourceFlags.Loop)));
+                _loops[i] = world.Spawn(new Generated(),
+                    new AudioSource { Clip = _clips[i], State = AudioPlayState.Playing, Gain = .001f, Flags = AudioSourceFlags.Loop });
     }
 
     private void Cue(uint clip, float gain, float pitch)
     {
-        var mixer = AudioMixerData.FromRecord(world.GetResource(AudioResources.AudioMixer));
-        _audio.PlayTransient(new TransientPlayOptions(_assets,mixer,clip,AudioBuses.Sfx,gain,pitch,false,0));
+        _audio.PlayTransient(new TransientPlayOptions(_assets,world.Resource<AudioMixer>(),clip,AudioBus.Sfx,gain,pitch,false,0));
     }
 
     public void Update(Vector3 p, float dt, uint running, ReadOnlySpan<float> speeds, bool airborne, bool reset)
@@ -149,8 +144,7 @@ internal sealed class Soundscape(World world) : IDisposable
         for (int i=0;i<_loops.Length;i++)
         {
             _levels[i] += (levels[i]-_levels[i])*(1-Exp(-5*dt));
-            var source = AudioSourceData.FromRecord(world.Get(_loops[i],AudioComponents.AudioSource)!);
-            world.Insert(_loops[i], AudioComponents.AudioSource,(source with {Gain=_levels[i]}).ToRecord());
+            world.Set(_loops[i], world.Get<AudioSource>(_loops[i]) with { Gain = _levels[i] });
         }
         if (running != _running)
         {
@@ -171,9 +165,9 @@ internal sealed class Soundscape(World world) : IDisposable
                 int foot = Footfalls % 2;
                 int take = (_last[foot] + 1 + _random.Next(3)) % 4;
                 _last[foot] = take;
-                uint clip = _steps[(steel ? 8 : 0) + take * 2 + foot];
+                var clip = (steel ? _steps.Steel : _steps.Concrete)[take * 2 + foot];
                 float gain = _airborne ? .72f : Math.Clamp(.105f * pace + .08f, .18f, .63f);
-                if (clip != 0 && _assets.GetState(clip) == AssetState.Ready)
+                if (!clip.IsNone && _assets.GetState(clip) == AssetState.Ready)
                 {
                     Cue(clip, gain, .965f + .07f * _random.NextSingle());
                     Footfalls++;

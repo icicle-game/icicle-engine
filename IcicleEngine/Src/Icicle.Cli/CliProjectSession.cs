@@ -114,12 +114,12 @@ public sealed class CliProjectSession : IProjectSession
     public static Task<ProjectIdsResult> AssignIdsAsync(
         string projectDir,
         bool fix = false,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         CancellationToken cancellationToken = default) =>
         ProjectIds.AssignProjectIdsAsync(
             projectDir,
             fix: fix,
-            extraPlugins: extraPlugins ?? CliEnginePlugins.OfflineAssets,
+            engine: engine ?? CliEnginePlugins.Default,
             cancellationToken: cancellationToken);
 
     /// <summary>Adapts the disk-backed <see cref="UserPreferenceStore"/> (<c>settings.toml</c>, <c>keymap.toml</c>, <c>history.toml</c>, <c>layouts.toml</c>, <c>recent.toml</c>, and user themes) to <see cref="IUserPreferenceStore"/>.</summary>
@@ -218,7 +218,7 @@ public sealed class CliProjectSession : IProjectSession
             DevConsole = request.DevConsole ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,
-            ExtraPlugins = _cliOptions?.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
         }).ConfigureAwait(false);
         _lastPublishedDir = Path.GetFullPath(res.OutputDir);
@@ -246,7 +246,7 @@ public sealed class CliProjectSession : IProjectSession
             AssetsOnly = request.AssetsOnly ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
-            ExtraPlugins = _cliOptions?.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
         }).ConfigureAwait(false);
         _lastPublishedDir = Path.GetDirectoryName(Path.GetFullPath(res.PackPath));

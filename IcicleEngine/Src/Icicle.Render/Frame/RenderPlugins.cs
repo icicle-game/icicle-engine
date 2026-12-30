@@ -11,6 +11,7 @@ namespace Icicle.Render;
 /// </summary>
 public static class RenderPlugins
 {
+    /// <summary>Everything that a 2D or 3D game draws with; every game has it without asking.</summary>
     public static PluginGroup Default { get; } = new(
         "RenderPlugins",
         [

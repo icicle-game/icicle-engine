@@ -17,6 +17,7 @@ public readonly record struct Radii(double TopLeft, double TopRight, double Bott
 {
     public static readonly Radii Zero = new(0.0, 0.0, 0.0, 0.0);
 
+    /// <summary>The same at all four corners, in logical pixels; a plain number means the same.</summary>
     public static Radii All(double value) => new(value, value, value, value);
 
     public static implicit operator Radii(double all) => All(all);
@@ -78,6 +79,10 @@ public sealed record UiGradient(
     IReadOnlyList<UiColorStop> Stops,
     UiGradientSpace Space = UiGradientSpace.Oklab)
 {
+    /// <summary>
+    /// Colors that change along a line; <paramref name="angle"/> is where it goes in degrees, 0 up and 90 to the right, and each
+    /// stop says from 0 to 1 where on it a color is reached.
+    /// </summary>
     public static UiGradient Linear(
         double angle,
         IReadOnlyList<UiColorStop> stops,
@@ -209,6 +214,10 @@ public sealed record UiImageSource
         return new UiImageSource(null, new UiWindowTextureRef(app, window), null, null);
     }
 
+    /// <summary>
+    /// A picture that the game made; <paramref name="cacheKey"/> is its name, and other pixels need another name, because a
+    /// picture that is on the screen is not read again.
+    /// </summary>
     public static UiImageSource FromPixels(RgbaImage pixels, string cacheKey)
     {
         ArgumentNullException.ThrowIfNull(pixels);
@@ -217,18 +226,27 @@ public sealed record UiImageSource
     }
 }
 
+/// <summary>How a picture fills a node of another shape.</summary>
 public enum UiImageFit : byte
 {
+    /// <summary>It is stretched to the size of the node.</summary>
     Fill,
+    /// <summary>All of it is visible, with room left on two sides.</summary>
     Contain,
+    /// <summary>It fills the node, and what sticks out is cut off.</summary>
     Cover,
+    /// <summary>It keeps its own size, in the middle.</summary>
     None,
 }
 
+/// <summary>How a picture looks when it is not drawn at its own size.</summary>
 public enum UiImageSampling : byte
 {
+    /// <summary>Sharp where its pixels meet those of the screen exactly, smooth elsewhere.</summary>
     Auto,
+    /// <summary>Smooth.</summary>
     Linear,
+    /// <summary>With hard pixels, for pixel art.</summary>
     Nearest,
 }
 

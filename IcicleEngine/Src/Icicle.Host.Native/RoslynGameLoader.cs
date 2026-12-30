@@ -5,10 +5,13 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using Icicle.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 #endif
 
 namespace Icicle.Host.Native;
@@ -17,7 +20,11 @@ namespace Icicle.Host.Native;
 /// The member that creates a Game's <see cref="IPlugin"/>: its CLR type name (with <c>+</c> for nested types), the member name
 /// (<c>CreatePlugin</c>, <c>Default</c> or <c>.ctor</c>), and the C# expression a published build calls it by.
 /// </summary>
-public sealed record GameEntry(string Type, string Member, string Expression);
+public sealed record GameEntry(string Type, string Member, string Expression)
+{
+    /// <summary>The engine assemblies and namespaces that the code of the Game and its libraries uses, each with the engine assemblies that bring it.</summary>
+    public IReadOnlyDictionary<string, IReadOnlySet<string>> EngineUse { get; init; } = new Dictionary<string, IReadOnlySet<string>>();
+}
 
 /// <summary>One loaded revision of a Game <see cref="IPlugin"/> with its unload hook.</summary>
 public sealed class LoadedGameRevision : IDisposable
@@ -195,7 +202,50 @@ public static class RoslynGameLoader
     public static GameEntry FindEntry(GameSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        return FindEntry(Compile(source, "IcicleGame")[^1], source);
+        var assemblies = Compile(source, "IcicleGame");
+        return FindEntry(assemblies[^1], source) with { EngineUse = EngineUseOf(assemblies) };
+    }
+
+    /// <summary>What the compiled code refers to, and what the namespaces it opens come from: these too must be there for it to compile.</summary>
+    private static Dictionary<string, IReadOnlySet<string>> EngineUseOf(List<Compilation> assemblies)
+    {
+        static bool IsEngine(string assembly) => assembly.StartsWith("Icicle.", StringComparison.Ordinal);
+        var use = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        var engine = assemblies[^1].References.Select(assemblies[^1].GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Where(static a => IsEngine(a.Name)).ToDictionary(
+            static assembly => assembly.Name,
+            static assembly => assembly.Modules.SelectMany(static module => module.ReferencedAssemblies).Select(static used => used.Name).ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal);
+        void Uses(string name, IEnumerable<string> definedBy)
+        {
+            var by = definedBy.ToHashSet(StringComparer.Ordinal);
+            while (engine.Where(assembly => assembly.Value.Overlaps(by)).Select(static assembly => assembly.Key).ToArray().Count(by.Add) > 0) { }
+            use.TryAdd(name, by);
+        }
+
+        foreach (var compilation in assemblies)
+        {
+            using var image = new MemoryStream();
+            // Whoever builds it reports the errors.
+            if (!compilation.Emit(image).Success) continue;
+            image.Position = 0;
+            using var pe = new PEReader(image);
+            var metadata = pe.GetMetadataReader();
+            foreach (var reference in metadata.AssemblyReferences)
+            {
+                var name = metadata.GetString(metadata.GetAssemblyReference(reference).Name);
+                if (IsEngine(name)) Uses(name, [name]);
+            }
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                foreach (var opened in tree.GetRoot().DescendantNodes(static node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>())
+                {
+                    if (opened.NamespaceOrType is not { } name || compilation.GetSemanticModel(tree).GetSymbolInfo(name).Symbol is not INamespaceSymbol space) continue;
+                    var definedBy = space.ConstituentNamespaces.Select(static part => part.ContainingAssembly.Name).ToArray();
+                    if (definedBy.All(IsEngine)) Uses(space.ToDisplayString(), definedBy);
+                }
+            }
+        }
+        return use;
     }
 
     private static GameEntry FindEntry(Compilation compilation, GameSource source)

@@ -3,9 +3,13 @@ using Icicle.Core;
 
 namespace Icicle.Physics;
 
-/// <summary>Static 2D boxes near active bodies. Keep the simulation area independent of the camera.</summary>
+/// <summary>Makes the solid tiles of a <see cref="TileMap"/> solid for 2D physics, in the part of the map where the game plays.</summary>
 public sealed class TileColliders(World world, float cellSize = 1f, Vector2 origin = default) : TileEntities(world, cellSize, origin)
 {
+    /// <summary>
+    /// Puts Colliders under the solid tiles in <paramref name="simulationArea"/> and removes those outside it, and returns how
+    /// many blocks of 16 by 16 cells it built: 0 when nothing had to change.
+    /// </summary>
     public int Sync(TileMap map, TileSet tiles, TileArea simulationArea) => SyncBlocks(map, tiles, simulationArea, 0);
 
     protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set, uint texture)

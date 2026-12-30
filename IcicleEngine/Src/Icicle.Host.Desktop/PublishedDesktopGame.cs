@@ -16,13 +16,13 @@ public static class PublishedDesktopGame
     /// <see cref="DesktopDriver.ReportFailure"/> gives for a failed start or Step.
     /// </summary>
     /// <param name="game">Creates the Game linked into the executable; <see langword="null"/> loads it from the Content Packs.</param>
-    /// <param name="extras">The engine Plugins the bundle links: Render and the features the Game uses.</param>
+    /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     /// <param name="baked"><see langword="false"/> for a bundle published without baking.</param>
-    public static Task<int> RunAsync(string[] args, string title, Func<IPlugin>? game, IReadOnlyList<PluginRef> extras, bool baked = true) =>
-        RunAsync(AppContext.BaseDirectory, args, title, game, extras, baked);
+    public static Task<int> RunAsync(string[] args, string title, Func<IPlugin>? game, EnginePlugins engine, bool baked = true) =>
+        RunAsync(AppContext.BaseDirectory, args, title, game, engine, baked);
 
     internal static async Task<int> RunAsync(string bundleDir, string[] args, string title, Func<IPlugin>? game,
-        IReadOnlyList<PluginRef> extras, bool baked)
+        EnginePlugins engine, bool baked)
     {
         if (CliFlagParser.HasHelpFlag(args))
         {
@@ -49,7 +49,7 @@ public static class PublishedDesktopGame
 
         try
         {
-            return await RunGameAsync(bundleDir, args, window.Title ?? title, game, extras, baked, window, flags).ConfigureAwait(false);
+            return await RunGameAsync(bundleDir, args, window.Title ?? title, game, engine, baked, window, flags).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -62,7 +62,7 @@ public static class PublishedDesktopGame
     }
 
     private static async Task<int> RunGameAsync(string bundleDir, string[] args, string title, Func<IPlugin>? game,
-        IReadOnlyList<PluginRef> extras, bool baked, WindowLaunch window, PublishedGameFlags flags)
+        EnginePlugins engine, bool baked, WindowLaunch window, PublishedGameFlags flags)
     {
         using var cts = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
@@ -84,7 +84,7 @@ public static class PublishedDesktopGame
             {
                 BundleDir = bundleDir,
                 Game = game?.Invoke(),
-                ExtraPlugins = extras,
+                Engine = engine,
                 Flags = flags,
                 Baked = baked,
                 SettingsDir = bundleDir,

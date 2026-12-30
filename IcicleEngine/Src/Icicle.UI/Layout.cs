@@ -13,10 +13,7 @@ public enum DimensionKind : byte
     FitContent,
 }
 
-/// <summary>
-/// Fixed pixels, parent percentage, <see cref="Auto"/>, or an intrinsic sizing keyword
-/// (<see cref="MinContent"/>, <see cref="MaxContent"/>, <see cref="FitContent"/>).
-/// </summary>
+/// <summary>A width, height or place: pixels, a share of the parent, or as large as the content; a plain number means pixels.</summary>
 public readonly record struct DimensionValue(DimensionKind Kind, double Value = 0.0)
 {
     public static readonly DimensionValue Auto = new(DimensionKind.Auto);
@@ -24,8 +21,10 @@ public readonly record struct DimensionValue(DimensionKind Kind, double Value = 
     public static readonly DimensionValue MaxContent = new(DimensionKind.MaxContent);
     public static readonly DimensionValue FitContent = new(DimensionKind.FitContent);
 
+    /// <summary>This many logical pixels, which are larger than those of the screen when the system scales its windows.</summary>
     public static DimensionValue Px(double pixels) => new(DimensionKind.Pixels, pixels);
 
+    /// <summary>A share of the size of the parent: 100 for all of it.</summary>
     public static DimensionValue Percent(double percent) => new(DimensionKind.Percent, percent);
 
     public static implicit operator DimensionValue(double pixels) => Px(pixels);
@@ -39,6 +38,7 @@ public readonly record struct Edges(double Top, double Right, double Bottom, dou
 {
     public static readonly Edges Zero = new(0.0, 0.0, 0.0, 0.0);
 
+    /// <summary>The same on all four sides, in logical pixels; a plain number means the same.</summary>
     public static Edges All(double value) => new(value, value, value, value);
 
     public static Edges Symmetric(double vertical, double horizontal) =>
@@ -52,32 +52,51 @@ public readonly record struct Gap(double Row, double Column)
 {
     public static readonly Gap Zero = new(0.0, 0.0);
 
+    /// <summary>The same between rows and between columns, in logical pixels; a plain number means the same.</summary>
     public static Gap All(double value) => new(value, value);
 
     public static implicit operator Gap(double all) => All(all);
 }
 
+/// <summary>How the children of a node follow each other.</summary>
 public enum FlexDirection : byte
 {
+    /// <summary>From left to right, which is the default.</summary>
     Row,
+    /// <summary>From top to bottom.</summary>
     Column,
 }
 
+/// <summary>Where the children of a node go along the direction in which they follow each other, when there is room left.</summary>
 public enum JustifyContent : byte
 {
+    /// <summary>At the beginning, which is the default.</summary>
     Start,
+    /// <summary>In the middle.</summary>
     Center,
+    /// <summary>At the end.</summary>
     End,
+    /// <summary>The room goes between them, none at the ends.</summary>
     SpaceBetween,
+    /// <summary>The room goes around each of them, so the ends get half of what is between two.</summary>
     SpaceAround,
+    /// <summary>The room goes between them and at the ends in equal parts.</summary>
     SpaceEvenly,
 }
 
+/// <summary>
+/// Where the children of a node go across the direction in which they follow each other: up and down in a row, left and right in
+/// a column.
+/// </summary>
 public enum AlignItems : byte
 {
+    /// <summary>At the top or left.</summary>
     Start,
+    /// <summary>In the middle.</summary>
     Center,
+    /// <summary>At the bottom or right.</summary>
     End,
+    /// <summary>They fill the node when they have no size of their own, which is the default.</summary>
     Stretch,
 }
 
@@ -90,9 +109,12 @@ public enum AlignSelf : byte
     Stretch,
 }
 
+/// <summary>Whether a node stands in line with its siblings.</summary>
 public enum PositionMode : byte
 {
+    /// <summary>In line with its siblings, which is the default; Left, Top, Right and Bottom do nothing.</summary>
     Relative,
+    /// <summary>Where Left, Top, Right and Bottom put it in its parent; its siblings leave no room for it.</summary>
     Absolute,
 }
 

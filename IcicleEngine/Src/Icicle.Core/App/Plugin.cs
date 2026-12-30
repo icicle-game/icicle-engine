@@ -11,10 +11,13 @@ public interface IPlugin
     /// <summary>The JSON Schema its config must match, or null when any will do.</summary>
     JsonObject? ConfigSchema => null;
     IReadOnlyList<PluginRef> Requires => [];
+
+    /// <summary>What a Game offers beside the engine's Optional Plugins: each is in the App when the Project Manifest has a table for it. Read from the Game's Plugin only.</summary>
+    IReadOnlyList<IPlugin> Optional => [];
     string? Provides => null;
 
-    /// <summary>Whether an App registers it before the Game, so that where nothing else orders two Systems, the Game's runs later and has the last word on what both write.</summary>
-    bool BeforeGame => false;
+    /// <summary>One line on what it does, for whoever chooses among the <see cref="Optional"/> Plugins of a Game.</summary>
+    string? Summary => null;
     void Build(IAppBuilder app, JsonObject config);
     void Finish(IAppBuilder app, JsonObject config) { }
     ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
@@ -49,10 +52,12 @@ public sealed class PluginDefinition : IPlugin
         Func<PluginContext, JsonObject, ValueTask>? dispose = null,
         Action<PluginContext, JsonObject>? disposeSync = null,
         JsonObject? config = null,
-        bool beforeGame = false)
+        IReadOnlyList<IPlugin>? optional = null,
+        string? summary = null)
     {
         Name = name;
-        BeforeGame = beforeGame;
+        Summary = summary;
+        Optional = optional ?? [];
         ConfigSchema = config;
         Defaults = defaults ?? (config?["properties"] is JsonObject fields
             ? new JsonObject(fields.Where(static f => f.Value!["default"] is not null).Select(static f => KeyValuePair.Create(f.Key, f.Value!["default"]?.DeepClone())))
@@ -64,16 +69,25 @@ public sealed class PluginDefinition : IPlugin
         _registerFactory = registerFactory;
         _build = build;
         _finish = finish;
-        _start = start ?? (startSync is null ? null : (ctx, cfg, _) => { startSync(ctx, cfg); return ValueTask.CompletedTask; });
-        _dispose = dispose ?? (disposeSync is null ? null : (ctx, cfg) => { disposeSync(ctx, cfg); return ValueTask.CompletedTask; });
+        _start = startSync is null ? start : (ctx, cfg, cancellationToken) =>
+        {
+            startSync(ctx, cfg);
+            return start?.Invoke(ctx, cfg, cancellationToken) ?? ValueTask.CompletedTask;
+        };
+        _dispose = disposeSync is null ? dispose : (ctx, cfg) =>
+        {
+            disposeSync(ctx, cfg);
+            return dispose?.Invoke(ctx, cfg) ?? ValueTask.CompletedTask;
+        };
     }
 
     public string Name { get; }
     public JsonObject? Defaults { get; }
     public JsonObject? ConfigSchema { get; }
     public IReadOnlyList<PluginRef> Requires => _requiresFactory is not null ? _requiresFactory() : (_requires ?? []);
+    public IReadOnlyList<IPlugin> Optional { get; }
+    public string? Summary { get; }
     public string? Provides { get; }
-    public bool BeforeGame { get; }
 
     public void Build(IAppBuilder app, JsonObject config)
     {
@@ -105,9 +119,12 @@ public sealed class PluginContext
     }
 
     public IRegistry Registry { get; }
+    /// <summary>The World of the game: the place to insert Resources and to spawn the first Entities.</summary>
     public World World { get; }
+    /// <summary>What the device offers: clock, input, storage and files.</summary>
     public IHost Host { get; }
 
+    /// <summary>Calls <paramref name="listener"/> after every Step, and after every redraw of a paused game, until the game ends.</summary>
     public void OnStep(Action listener)
     {
         ArgumentNullException.ThrowIfNull(listener);
@@ -132,15 +149,15 @@ public readonly struct PluginRef
     }
 
     public static implicit operator PluginRef(PluginDefinition plugin) => new(plugin, null, null, null);
+    /// <summary>
+    /// The Plugin with <paramref name="config"/> over its defaults, or with the defaults alone for null; the game does not start
+    /// with a value that the Plugin does not know, or when two Plugins ask for different ones.
+    /// </summary>
     public static PluginRef From(IPlugin plugin, JsonObject? config = null) => new(plugin, config, null, null);
     public static implicit operator PluginRef((IPlugin Plugin, JsonObject Config) pair) => new(pair.Plugin, pair.Config, null, null);
     public static implicit operator PluginRef((PluginDefinition Plugin, JsonObject Config) pair) => new(pair.Plugin, pair.Config, null, null);
     public static implicit operator PluginRef(PluginGroup group) => new(null, null, group, null);
     public static implicit operator PluginRef(string contractId) => new(null, null, null, contractId);
-
-    /// <summary>The Plugins of an App in order: those of <paramref name="engine"/> that ask to be <see cref="IPlugin.BeforeGame"/>, the Game, the others.</summary>
-    public static IReadOnlyList<PluginRef> WithGame(IPlugin game, IReadOnlyList<PluginRef> engine) =>
-        [.. engine.Where(static p => p.Plugin is { BeforeGame: true }), From(game), .. engine.Where(static p => p.Plugin is not { BeforeGame: true })];
 }
 
 /// <summary>One member inside a <see cref="PluginGroup"/>.</summary>

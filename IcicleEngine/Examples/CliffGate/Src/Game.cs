@@ -10,44 +10,38 @@ using Icicle.Render.Pools;
 
 public static class Game
 {
-    private static readonly ResourceDefinition State = ResourceDefinition.DefineObject<Pass>("cliff.Pass", state: false);
-    private static Pass Session(World world) => world.GetObjectResource<Pass>(State)!;
-
     public static IPlugin CreatePlugin() => new PluginDefinition("cliff",
-        requires:
-        [
-            PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 960, ["height"] = 540 }),
-            RenderPlugins.Default, InputPlugin.Instance, LogicPlugin.Instance,
-        ],
         register:
         [
-            State,
+            Pass.Definition,
             SystemDefinition.Define("cliff.walk", on: CoreSchedules.First,
                 after: [InputPlugin.StepSystemId, AssetStore.ApplySystemId], pinned: true,
-                paramsMap: new() { ["world"] = SystemParam.World() }, run: ctx => Session(ctx.World).Walk()),
+                run: static (World world) => world.Resource<Pass>().Walk()),
             SystemDefinition.Define("cliff.gate", on: CoreSchedules.PostUpdate, pinned: true,
-                paramsMap: new() { ["world"] = SystemParam.World() }, run: ctx => Session(ctx.World).ShowGate()),
+                run: static (World world) => world.Resource<Pass>().ShowGate()),
             InspectionMethodDefinition.DefineSync("cliff.status", "Read the pressure plates and mountain pass.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
-                (_, ctx) => Session(ctx.App.World).Status()),
+                (_, ctx) => ctx.App.World.Resource<Pass>().Status()),
         ],
         start: async (ctx, _, ct) =>
         {
             var pass = new Pass(ctx.World);
-            ctx.World.InsertObjectResource(State, pass);
+            ctx.World.SetResource(pass);
             await pass.StartAsync();
         },
         dispose: (ctx, _) =>
         {
-            Session(ctx.World).Dispose();
+            ctx.World.Resource<Pass>().Dispose();
             return ValueTask.CompletedTask;
         });
 }
 
-internal sealed class Pass(World world) : IDisposable
+internal sealed class Pass(World world) : IDisposable, IResource<Pass>
 {
-    private readonly AssetStore _assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-    private readonly InputStateStore _input = world.GetObjectResource<InputStateStore>(InputPlugin.InputState)!;
+    public static ResourceDefinition<Pass> Definition { get; } = ResourceDefinition.DefineObject<Pass>("cliff.Pass", state: false);
+
+    private readonly AssetStore _assets = world.Resource<AssetStore>();
+    private readonly InputStateStore _input = world.Resource<InputStateStore>();
     private readonly List<string> _loaded = [];
     private TerrainStream _stream = null!;
     private TerrainField _source = null!, _land = null!, _raised = null!;
@@ -69,21 +63,16 @@ internal sealed class Pass(World world) : IDisposable
         return _assets.Create(reference, mesh);
     }
 
-    private static ComponentInit At(Vector3 position, Vector3 scale) =>
-        CoreComponents.Transform.Init(new Transform { Translation = position, Scale = scale });
-
     private Entity Shape(uint mesh, uint color, Vector3 position, Vector3 scale) =>
-        world.Spawn(SceneComponents.Generated.Init(), At(position, scale),
-            MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", color)));
+        world.Spawn(new Generated(), new Transform(position) { Scale = scale }, new MeshRenderer { Mesh = mesh, Material = color });
 
     public async ValueTask StartAsync()
     {
-        var actions = world.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)!;
+        var actions = world.Resource<InputActionsStore>();
         actions.Bind("left", [new KeyBinding("ArrowLeft"), new KeyBinding("KeyA")]);
         actions.Bind("right", [new KeyBinding("ArrowRight"), new KeyBinding("KeyD")]);
         actions.Bind("brush", [new KeyBinding("Space")]);
-        world.InsertObjectResource(SceneLightingResources.SceneLighting,
-            new Lighting([0.65f, 1f, 0.45f], [3.1f, 2.85f, 2.5f], [0.41f, 0.55f, 0.72f], [0.18f, 0.16f, 0.14f]));
+        world.SetResource(new Lighting([0.65f, 1f, 0.45f], [3.1f, 2.85f, 2.5f], [0.41f, 0.55f, 0.72f], [0.18f, 0.16f, 0.14f]));
 
         _ridge = Load("icicle.terrain:cg3n4a6s2k");
         _logic = Load("icicle.logicGraph:cg1d5n6z4t");
@@ -110,7 +99,7 @@ internal sealed class Pass(World world) : IDisposable
         var terrain = new TerrainMeshes(world, "valley", _moss, _pine);
         _stream = new TerrainStream(49, terrain.Acquire, fineRadius: 1);
         LoadRidge();
-        _rule = world.Spawn(SceneComponents.Generated.Init(), LogicPlugin.State.Init(("graph", _logic)));
+        _rule = world.Spawn(new Generated(), new LogicRules { Graph = _logic });
         foreach (int side in new[] { -1, 1 })
         {
             float x = side * 1.7f;
@@ -156,24 +145,22 @@ internal sealed class Pass(World world) : IDisposable
             }
             if (change.Action is not ("left" or "right")) continue;
             _x = Math.Clamp(_x + (change.Action == "right" ? 1 : -1), -1, 1);
-            world.Insert(_walker, At(new(_x * 2, _x == 0 ? 0.56f : 0.68f, 2), new(0.96f)));
-            var state = world.Get(_rule, LogicPlugin.State)!;
-            state["inside"] = _x != 0;
-            world.Insert(_rule, LogicPlugin.State, state);
+            world.Set(_walker, world.Get<Transform>(_walker) with { Translation = new(_x * 2, _x == 0 ? 0.56f : 0.68f, 2) });
+            world.Set(_rule, world.Get<LogicRules>(_rule) with { Inside = _x != 0 });
         }
     }
 
     public void ShowGate()
     {
-        bool open = (bool)world.Get(_rule, LogicPlugin.State)!["open"]!;
+        bool open = world.Get<LogicRules>(_rule).Open;
         if (_open == open) return;
         _open = open;
-        world.Insert(_door, At(new(0, open ? -1.64f : 1.6f, -1), new(2.9f, 3.2f, 0.25f)));
+        world.Set(_door, world.Get<Transform>(_door) with { Translation = new(0, open ? -1.64f : 1.6f, -1) });
     }
 
     public JsonObject Status() => new()
     {
-        ["position"] = _x, ["score"] = (int)world.Get(_rule, LogicPlugin.State)!["score"]!,
+        ["position"] = _x, ["score"] = world.Get<LogicRules>(_rule).Score,
         ["open"] = _open, ["rebuilt"] = _rebuilt, ["patches"] = _stream.Resident.Count,
         ["hill"] = _land[-8, 0],
     };

@@ -176,6 +176,7 @@ public sealed class PipelineCache : IDisposable
     private readonly Dictionary<ShaderHash, CachedModule> _modules = [];
     private readonly ConditionalWeakTable<object, IdentityBox> _ids = new();
     private readonly HashSet<Task> _pending = [];
+    private readonly List<KeyValuePair<string, IReadOnlyList<ShaderDiagnostic>>> _failures = [];
     private long _nextId;
     private bool _disposed;
 
@@ -267,6 +268,18 @@ public sealed class PipelineCache : IDisposable
             foreach (var kv in _computes.Order)
                 result.Add(new KeyValuePair<string, ICachedPipelineInfo>(kv.Key, kv.Value));
             return result;
+        }
+    }
+
+    /// <summary>The pipelines that could not be made since the last call, by key, each with the reasons.</summary>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<ShaderDiagnostic>>> TakeFailures()
+    {
+        lock (_sync)
+        {
+            if (_failures.Count == 0) return [];
+            var taken = _failures.ToArray();
+            _failures.Clear();
+            return taken;
         }
     }
 
@@ -362,7 +375,7 @@ public sealed class PipelineCache : IDisposable
                 bucket.Shared.Add(idToAdd, entry);
         }
 
-        var job = BuildAsync(bucket, entry, source, sourceHash, linkError, descriptor, fallback, fallbackHash);
+        var job = BuildAsync(key, bucket, entry, source, sourceHash, linkError, descriptor, fallback, fallbackHash);
         var added = false;
         lock (_sync)
         {
@@ -387,6 +400,7 @@ public sealed class PipelineCache : IDisposable
     }
 
     private async Task BuildAsync<TState, TPipeline>(
+        string key,
         Bucket<TState, TPipeline> bucket,
         CachedPipeline<TPipeline> entry,
         ShaderSource? source,
@@ -406,7 +420,7 @@ public sealed class PipelineCache : IDisposable
         catch (Exception ex)
         {
             var diagnostics = DiagnosticsOf(ex);
-            if (!Fail(entry, diagnostics) || fallback is null)
+            if (!Fail(key, entry, diagnostics) || fallback is null)
                 return;
             try
             {
@@ -414,7 +428,7 @@ public sealed class PipelineCache : IDisposable
             }
             catch (Exception fbEx)
             {
-                Fail(entry, [.. diagnostics, .. DiagnosticsOf(fbEx)]);
+                Fail(key, entry, [.. diagnostics, .. DiagnosticsOf(fbEx)]);
             }
         }
     }
@@ -437,13 +451,14 @@ public sealed class PipelineCache : IDisposable
     }
 
     // Marks the entry failed; false when the session has ended, whatever the failure was.
-    private bool Fail<TPipeline>(CachedPipeline<TPipeline> entry, IReadOnlyList<ShaderDiagnostic> diagnostics)
+    private bool Fail<TPipeline>(string key, CachedPipeline<TPipeline> entry, IReadOnlyList<ShaderDiagnostic> diagnostics)
         where TPipeline : class
     {
         lock (_sync)
         {
             entry.Status = PipelineStatus.Failed;
             entry.Diagnostics = _disposed ? [new ShaderDiagnostic(SessionEnded)] : diagnostics;
+            if (!_disposed) _failures.Add(new(key, diagnostics));
             return !_disposed;
         }
     }

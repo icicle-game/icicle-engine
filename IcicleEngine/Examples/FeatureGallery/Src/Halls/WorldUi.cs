@@ -6,42 +6,35 @@ using Icicle.UI;
 
 /// <summary>Shows the screen with the button. The Entity's Mesh has the image as its texture, and clicks on it reach the button.</summary>
 [IcicleComponent("gallery.Panel")]
-public partial struct PanelComponent
+public partial struct Panel
 {
-    [IcicleField(Default = 2.7f)] public float Width;
-    [IcicleField(Default = 1.7f)] public float Height;
+    public float Width = 2.7f;
+    public float Height = 1.7f;
 }
 
 /// <summary>Circles the origin, in front of the screen and behind it.</summary>
 [IcicleComponent("gallery.Circle")]
-public partial struct CircleComponent
+public partial struct Circle
 {
-    [IcicleField(Default = 1.55f)] public float Radius;
-    [IcicleField(Default = 0.75f)] public float Speed;
+    public float Radius = 1.55f;
+    public float Speed = 0.75f;
 }
 
 /// <summary>A screen in the world: a second Camera draws the UI into an image, and the image is the texture of a Mesh.</summary>
 public static class WorldUi
 {
-    public static IDefinedEntry[] Entries => [PanelComponent.Definition, CircleComponent.Definition, PanelSystem, CircleSystem];
+    public static IDefinedEntry[] Entries => [Panel.Definition, Circle.Definition, PanelSystem, CircleSystem];
 
     private static readonly SystemDefinition PanelSystem = SystemDefinition.Define(
         "gallery.panel",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (UiRuntime ui, Query<Panel> panels) =>
         {
-            ["panels"] = SystemParam.Query([QueryTerm.Read(PanelComponent.Definition)]),
-            ["ui"] = SystemParam.Res(UiRuntime.Resource),
-        },
-        run: static ctx =>
-        {
-            var ui = ctx.Resource<UiRuntime>("ui");
-            ctx.Query("panels").ForEach((entity, row) =>
+            foreach (var (entity, panel) in panels)
             {
                 if (ui.ImageSurface(0) is null) ui.SetImageUi(0, Counter());
-                var panel = row.Get(PanelComponent.Definition);
                 ui.RegisterWorldSurface("gallery.panel", new WorldUiSurfaceOptions { Image = 0, Entity = entity, Width = panel.Width, Height = panel.Height });
-            });
+            }
         });
 
     private static UiTree Counter()
@@ -85,23 +78,16 @@ public static class WorldUi
     private static readonly SystemDefinition CircleSystem = SystemDefinition.Define(
         "gallery.circle",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<Circle, Mut<Transform>> circling) =>
         {
-            ["circling"] = SystemParam.Query([QueryTerm.Read(CircleComponent.Definition), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("circling").ForEach((_, row) =>
+            foreach (var (circle, at) in circling)
             {
-                var (circle, at) = (row.Get(CircleComponent.Definition), row.Get(CoreComponents.Transform));
-                var angle = elapsed * circle.Speed;
-                row.Set(CoreComponents.Transform, at with
+                var angle = time.Elapsed * circle.Speed;
+                at.Value = at.Value with
                 {
-                    Translation = new Vector3(MathF.Cos(angle) * circle.Radius, at.Translation.Y, MathF.Sin(angle) * circle.Radius),
-                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -angle).AsVector4(),
-                });
-            });
+                    Translation = new Vector3(MathF.Cos(angle) * circle.Radius, at.Value.Translation.Y, MathF.Sin(angle) * circle.Radius),
+                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -angle),
+                };
+            }
         });
 }

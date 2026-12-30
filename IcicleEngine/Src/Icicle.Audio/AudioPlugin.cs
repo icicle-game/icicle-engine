@@ -7,6 +7,10 @@ public static class AudioPlugin
 {
     public const string PluginName = "icicle.audio";
     public const string AudioSetId = "icicle.audio";
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.PostUpdate"/> that starts and stops sounds: a <see cref="PlaySound"/> sent before
+    /// it is heard in the same Step.
+    /// </summary>
     public const string StepSystemId = "icicle.audio.step";
 
     public static SystemSetDefinition AudioSet { get; } = new(AudioSetId);
@@ -41,6 +45,7 @@ public static class AudioPlugin
             ["listeners"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
+            ["plays"] = SystemParam.ReadMessages(AudioMessages.PlaySound),
             ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
         },
         run: static ctx =>
@@ -61,8 +66,16 @@ public static class AudioPlugin
                 ctx.Query("sources"),
                 ctx.Query("audioVolumes"),
                 ctx.MessagesWriter("finished"));
+            foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
+            {
+                runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f));
+            }
         });
 
+    /// <summary>
+    /// Plays every <see cref="AudioSource"/> and <see cref="PlaySound"/>; a Project turns it on with
+    /// <c>[plugins."icicle.audio"]</c> in <c>project.icicle</c>.
+    /// </summary>
     public static PluginDefinition Instance { get; } = new(
         PluginName,
         requires: [TransformPlugin.Instance, VolumePlugin.Instance],
@@ -76,6 +89,7 @@ public static class AudioPlugin
             AudioResources.AudioMixer,
             .. AudioResources.Console.Variables,
             AudioResources.AudioRuntime,
+            AudioMessages.PlaySound,
             AudioMessages.AudioFinished,
             AudioSet,
             SyncClock,

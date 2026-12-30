@@ -749,7 +749,7 @@ public sealed class AssetsPanelTests
 
         // A script goes to the folder of the code, wherever it is made.
         await rig.RunAsync("assets.new-script", new JsonObject { ["name"] = "spinner" });
-        Assert.Contains("public static class Spinner", rig.Text("scripts/spinner.cs"));
+        Assert.Contains("public partial struct Spinner", rig.Text("scripts/spinner.cs"));
         Assert.Equal("scripts", panel.State().Folder);
 
         await rig.RunAsync("assets.open", new JsonObject { ["path"] = "assets" });

@@ -47,8 +47,10 @@ public sealed record Lighting(
     float[] SunDirection,
     float[] SunColor,
     float[] Sky,
-    float[] Ground)
+    float[] Ground) : IResource<Lighting>
 {
+    static ResourceDefinition<Lighting> IResource<Lighting>.Definition => SceneLightingResources.SceneLighting;
+
     public static readonly Lighting Default = new(
         [0.4f, 1f, 0.3f],
         [3f, 3f, 3f],
@@ -298,7 +300,7 @@ public static class SceneLightingResources
     /// <summary>Minimum valid GPU <c>LightBuffer</c>: 16 B header + 1 zeroed 64 B entry = 80 B.</summary>
     public static readonly byte[] EmptyLightsBuffer = new byte[80];
 
-    public static ResourceDefinition SceneLighting { get; } =
+    public static ResourceDefinition<Lighting> SceneLighting { get; } =
         ResourceDefinition.DefineObject<Lighting>("icicle.SceneLighting", state: false);
 
     public static ResourceDefinition ExtractedLighting { get; } =

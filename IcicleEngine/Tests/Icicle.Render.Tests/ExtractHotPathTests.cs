@@ -174,19 +174,19 @@ public sealed class ExtractHotPathTests
         var hideNone = new RenderHiddenState(empty, Only: false, Version: 1);
         var isolateNone = new RenderHiddenState(empty, Only: true, Version: 2);
 
-        Assert.True(VisibilityComponents.Drawn("visible", hideNone, e));
-        Assert.False(VisibilityComponents.Drawn("visible", isolateNone, e));
-        Assert.False(VisibilityComponents.Drawn("hidden", hideNone, e));
+        Assert.True(VisibilityComponents.Drawn(VisibilityState.Visible, hideNone, e));
+        Assert.False(VisibilityComponents.Drawn(VisibilityState.Visible, isolateNone, e));
+        Assert.False(VisibilityComponents.Drawn(VisibilityState.Hidden, hideNone, e));
 
         var other = Entity.FromParts(2, 0);
         var nonEmpty = new HashSet<Entity> { e };
         var hideE = new RenderHiddenState(nonEmpty, Only: false, Version: 3);
         var isolateE = new RenderHiddenState(nonEmpty, Only: true, Version: 4);
 
-        Assert.False(VisibilityComponents.Drawn("visible", hideE, e));
-        Assert.True(VisibilityComponents.Drawn("visible", hideE, other));
-        Assert.True(VisibilityComponents.Drawn("visible", isolateE, e));
-        Assert.False(VisibilityComponents.Drawn("visible", isolateE, other));
+        Assert.False(VisibilityComponents.Drawn(VisibilityState.Visible, hideE, e));
+        Assert.True(VisibilityComponents.Drawn(VisibilityState.Visible, hideE, other));
+        Assert.True(VisibilityComponents.Drawn(VisibilityState.Visible, isolateE, e));
+        Assert.False(VisibilityComponents.Drawn(VisibilityState.Visible, isolateE, other));
     }
 
     private static float[] Translate(float x, float y, float z) =>
@@ -399,7 +399,7 @@ public sealed class ExtractHotPathTests
         var keysSys = postUpdate.Systems.Single(static s => s.Id == SpritePlugin.KeysSystem.Id);
         Assert.False(keysSys.Exclusive);
         Assert.False(keysSys.Pinned);
-        Assert.Equal("sprites", keysSys.Parallel);
+        Assert.Equal("icicle.Sorting, icicle.GlobalTransform", keysSys.Parallel);
         Assert.Equal(32, keysSys.SlicePartitions);
 
         await singleApp.StartAsync();

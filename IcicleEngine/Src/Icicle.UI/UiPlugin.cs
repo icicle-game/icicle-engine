@@ -200,6 +200,7 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
     private readonly Dictionary<UiSurface, IHostInput> _inputs = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<UiSurface, SurfaceOutput> _outputs = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, WindowOutput> _shown = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, double> _undrawn = new(StringComparer.Ordinal);
     private readonly List<HostInputEvent> _queued = [];
     private readonly IHostInput? _hostInput;
     private readonly InputFrameStore? _inputFrame;
@@ -294,6 +295,32 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
         return surface;
     }
 
+    /// <summary>
+    /// Shows <paramref name="root"/> over the window, in place of what was there. For a score or a hint this is all it takes: call it
+    /// whenever the text changes, or every Step. Nodes with the same <see cref="UiNode.Key"/> stay the same ones.
+    /// </summary>
+    public void SetWindowUi(string windowId, UiNode root)
+    {
+        if (WindowSurface(windowId) is { Tree.IsBuilt: false } surface) surface.Tree.Root = root;
+        else SetWindowUi(windowId, new UiTree(root));
+    }
+
+    /// <summary>Says once when the UI of a window has had no camera to draw it for a second: nothing else would tell why it is missing.</summary>
+    internal void WarnOfUndrawn(SystemLogger log)
+    {
+        if (Renderer is null || Time is not { } now || TryGetObjectResource<RenderViews>(_world, RenderViews.Resource)?.Views is not { } views) return;
+        foreach (var window in _windowSurfaces.Keys)
+        {
+            if (views.Any(view => view.Window == window && view.Path.Id == UiRenderer.PathId)) _undrawn.Remove(window);
+            else if (!_undrawn.TryGetValue(window, out var since)) _undrawn[window] = now;
+            else if (now - since >= 1.0)
+            {
+                _undrawn[window] = double.PositiveInfinity;
+                log.Warn($"The UI of window \"{window}\" is not drawn, because no camera draws it. Add an Entity with a Camera to the Scene, with the path \"{UiRenderer.PathId}\", clear \"none\" and an order above the other cameras.");
+            }
+        }
+    }
+
     /// <summary>Binds a UI tree to offscreen image channel <c>icicle.image:&lt;image&gt;</c> for 3D world-space UI.</summary>
     public UiSurface SetImageUi(int image, UiTree tree)
     {
@@ -305,12 +332,15 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
         return surface;
     }
 
+    /// <summary>The UI that a window shows; null when it has none.</summary>
     public UiSurface? WindowSurface(string windowId) =>
         _windowSurfaces.TryGetValue(windowId, out var surface) ? surface : null;
 
+    /// <summary>The UI that is drawn into this image, as for a screen in the world; null when it has none.</summary>
     public UiSurface? ImageSurface(int image) =>
         _imageSurfaces.TryGetValue(image, out var surface) ? surface : null;
 
+    /// <summary>Takes the UI off the window; nothing happens when it has none.</summary>
     public void RemoveWindowUi(string windowId)
     {
         if (_windowSurfaces.Remove(windowId, out var surface))
@@ -1105,7 +1135,7 @@ public static class UiPlugin
         @in: [HostInputPlugin.ConsumeSetId],
         after: [HostInputPlugin.DrainSystemId],
         edit: EditPolicy.Run,
-        paramsMap: new() { ["world"] = SystemParam.World() },
+        paramsMap: new() { ["world"] = SystemParam.World(), ["log"] = SystemParam.Log() },
         run: static ctx =>
         {
             var world = ctx.World;
@@ -1116,6 +1146,7 @@ public static class UiPlugin
             }
             runtime.Tick(world.GetObjectResource<GameClock>(CoreResources.Clock)!.UnscaledElapsed);
             runtime.DrainHostInput(world.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame));
+            runtime.WarnOfUndrawn(ctx.Logger);
         });
 
     public static InspectionMethodDefinition FontsMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -1279,6 +1310,10 @@ public static class UiPlugin
             return payload;
         });
 
+    /// <summary>
+    /// Brings <see cref="UiRuntime"/>, whose UI a camera with the fields of <see cref="UiHudCamera"/> draws; a Project turns it
+    /// on with <c>[plugins."icicle.ui"]</c> in <c>project.icicle</c>.
+    /// </summary>
     public static PluginDefinition Plugin { get; } = new(
         PluginId,
         requires: [RenderPlugin.Plugin, HostInputPlugin.Instance],

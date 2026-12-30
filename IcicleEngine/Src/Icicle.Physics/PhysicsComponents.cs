@@ -540,6 +540,14 @@ public partial struct Gravity
     public Vector3 Value = new(0f, -9.81f, 0f);
 }
 
+/// <summary>How exactly the physics is worked out.</summary>
+[IcicleResource("icicle.PhysicsSettings")]
+public partial struct PhysicsSettings
+{
+    /// <summary>In how many parts each FixedUpdate moves the bodies, at least 1. More of them keep fast bodies, piles and joints steadier and cost as much more time.</summary>
+    public uint CollisionSteps = 1;
+}
+
 /// <summary>ECS Resource definitions registered by <see cref="PhysicsPlugin"/>.</summary>
 public static class PhysicsResources
 {
@@ -547,10 +555,7 @@ public static class PhysicsResources
 
     internal static ConsoleOverrides ConsoleGravity { get; } = new(Gravity, static _ => "physics.gravity");
 
-    /// <summary>How many collision steps each FixedUpdate takes.</summary>
-    public static ResourceDefinition<uint> PhysicsSettings { get; } = ResourceDefinition.Define<uint>(
-        "icicle.PhysicsSettings",
-        ComponentSchema.Create(("collisionSteps", FieldSchema.U32.Default(1u))));
+    public static ResourceDefinition<PhysicsSettings> PhysicsSettings => global::Icicle.Physics.PhysicsSettings.Definition;
 
     public static ResourceDefinition Backend { get; } =
         ResourceDefinition.DefineObject<IPhysicsBackend>("icicle.PhysicsBackend", state: false);

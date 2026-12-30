@@ -29,7 +29,9 @@ public sealed record BakedTexture
     public float PixelsPerUnit { get; init; } = 100f;
     public (float X, float Y) Anchor { get; init; } = (0.5f, 0.5f);
     public (int Left, int Top, int Right, int Bottom)? NineSlice { get; init; }
+    /// <summary>The width of the finest level in pixels.</summary>
     public required int Width { get; init; }
+    /// <summary>The height of the finest level in pixels.</summary>
     public required int Height { get; init; }
 
     /// <summary>The mip levels from <see cref="FirstLevel"/> on.</summary>
@@ -42,6 +44,7 @@ public sealed record BakedTexture
     public string? Tiles { get; init; }
     public GpuTextureFormat Format { get; init; } = GpuTextureFormat.Undefined;
 
+    /// <summary>How the pixels are stored: <see cref="Format"/>, or four bytes per pixel when that says nothing.</summary>
     public GpuTextureFormat EffectiveFormat => Format != GpuTextureFormat.Undefined
         ? Format
         : (ColorSpace == TextureColorSpace.Srgb ? GpuTextureFormat.Rgba8UnormSrgb : GpuTextureFormat.Rgba8Unorm);

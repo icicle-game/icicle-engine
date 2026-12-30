@@ -6,3 +6,15 @@ startScene = "icicle.scene:h0bqjp6wam"
 
 [settings]
 storageId = "ead57e97f72a47feaf5e3786cb6cef8f"
+
+[plugins."icicle.animation"]
+
+[plugins."icicle.particles"]
+
+[plugins."icicle.physics.jolt"]
+maxBodies = 20000
+maxBodyPairs = 262144
+maxContactConstraints = 65536
+workerThreads = "auto"
+
+[plugins."icicle.ui"]

@@ -61,7 +61,7 @@ internal readonly record struct BufferedLogEntry(
     LogLevel Level,
     string Text,
     JsonNode? Data,
-    ScreenPrintOptions? ScreenOptions);
+    ScreenLine Line = default);
 
 internal sealed class SliceOutput
 {
@@ -114,17 +114,18 @@ internal static class ExecutorPools
 internal sealed class BufferedLogger(List<BufferedLogEntry> target) : SystemLogger
 {
     public List<BufferedLogEntry> Target = target;
-    public override void Debug(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Debug, message, data, null));
-    public override void Info(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Info, message, data, null));
-    public override void Warn(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Warn, message, data, null));
-    public override void Error(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Error, message, data, null));
+    public override void Debug(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Debug, message, data));
+    public override void Info(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Info, message, data));
+    public override void Warn(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Warn, message, data));
+    public override void Error(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Error, message, data));
 }
 
 internal sealed class BufferedScreen(List<BufferedLogEntry> target) : ScreenPrinter
 {
     public List<BufferedLogEntry> Target = target;
-    public override void Print(string text, ScreenPrintOptions? options = null) => Target.Add(new(1, default, text, null, options));
-    public override void Clear(string? key = null) => Target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
+    public override void Print(string text, string? key = null, double? seconds = ScreenState.DefaultDuration, ScreenColor? color = null, string? window = null) =>
+        Target.Add(new(1, default, text, null, new(key, seconds, color, window)));
+    public override void Clear(string? key = null) => Target.Add(new(2, default, string.Empty, null, new(key, null, null, null)));
 }
 
 /// <summary>Immutable precomputed DAG adjacency and in-degree tables for a Schedule Run.</summary>
@@ -818,10 +819,10 @@ public sealed class ScheduleRuns
                         Options.Log.Write(entry.Level, source, entry.Text, entry.Data);
                         break;
                     case 1:
-                        Options.Screen.Print(entry.Text, entry.ScreenOptions);
+                        Options.Screen.Print(entry.Text, entry.Line.Key, entry.Line.Seconds, entry.Line.Color, entry.Line.Window);
                         break;
                     case 2:
-                        Options.Screen.Clear(entry.ScreenOptions?.Key);
+                        Options.Screen.Clear(entry.Line.Key);
                         break;
                 }
             }

@@ -38,9 +38,13 @@ public partial struct StateTreeEvent
     public FixedString32 Name;
 }
 
-/// <summary>Runs the <see cref="StateTree"/> of every Entity that has one: a Game that uses them requires this Plugin.</summary>
+/// <summary>Runs the <see cref="StateTree"/> of every Entity that has one.</summary>
 public static class StateTreePlugin
 {
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.Update"/> that moves every State Tree on: what the trees look at is written before
+    /// it, and what they decide is read after it.
+    /// </summary>
     public const string StepSystemId = "icicle.stateTree.step";
 
     public static ComponentDefinition<StateTreeAgent> Component => StateTreeAgent.Definition;
@@ -104,6 +108,7 @@ public static class StateTreePlugin
             return new JsonObject();
         });
 
+    /// <summary>Runs State Trees; a Project turns it on with <c>[plugins."icicle.stateTree"]</c> in <c>project.icicle</c>.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.stateTree",
         requires: [TransformPlugin.Instance],

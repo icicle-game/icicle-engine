@@ -16,7 +16,7 @@ public static class GameplayRecordingFile
             scene = Path.GetRelativePath(source.Root, scene).Replace('\\', '/');
         if (Path.IsPathRooted(scene) || scene.StartsWith("../", StringComparison.Ordinal))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "Recording requires a Scene within the Project.");
-        return new GameplayRecorder(app, launch.Seed, scene, source.Build, source.Content);
+        return new GameplayRecorder(app, app.Seed, scene, source.Build, source.Content);
     }
 
     public static Task WriteAsync(GameplayRecorder recorder, string path) =>

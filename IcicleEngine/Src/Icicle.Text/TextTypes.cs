@@ -39,10 +39,14 @@ public enum TextOverflow
     EllipsisMiddle,
 }
 
+/// <summary>Where the lines of a text go in the width that they have.</summary>
 public enum TextAlign
 {
+    /// <summary>At the left, also for a script that reads from right to left.</summary>
     Start,
+    /// <summary>In the middle.</summary>
     Center,
+    /// <summary>At the right.</summary>
     End,
 }
 

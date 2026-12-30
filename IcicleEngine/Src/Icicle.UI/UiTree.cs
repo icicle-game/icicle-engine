@@ -80,6 +80,7 @@ public enum UiCheckedState : byte
 /// <summary>Paint-only visual style properties; state variants may only change these so they never relayout.</summary>
 public sealed record UiPaintStyle
 {
+    /// <summary>What fills the box: a color or a gradient; null keeps that of the style.</summary>
     public UiFill? Background { get; init; }
     public UiBorder? Border { get; init; }
     public Radii? Radius { get; init; }
@@ -97,8 +98,11 @@ public sealed record UiStyle
     public static readonly UiStyle Empty = new();
 
     // Layout properties (mirror LayoutStyle, which is sealed).
+    /// <summary>How the children follow each other: in a row by default.</summary>
     public FlexDirection? FlexDirection { get; init; }
+    /// <summary>How wide the node is; null for as wide as its content, or as its parent where that stretches it.</summary>
     public DimensionValue? Width { get; init; }
+    /// <summary>How high the node is; null for as high as its content, or as its parent where that stretches it.</summary>
     public DimensionValue? Height { get; init; }
     public DimensionValue? MinWidth { get; init; }
     public DimensionValue? MaxWidth { get; init; }
@@ -107,30 +111,48 @@ public sealed record UiStyle
     public double? FlexGrow { get; init; }
     public double? FlexShrink { get; init; }
     public DimensionValue? FlexBasis { get; init; }
+    /// <summary>Where the children go along the direction in which they follow each other: at the beginning by default.</summary>
     public JustifyContent? JustifyContent { get; init; }
+    /// <summary>Where the children go across that direction: they fill the node by default.</summary>
     public AlignItems? AlignItems { get; init; }
     public AlignSelf? AlignSelf { get; init; }
     public FlexWrap? FlexWrap { get; init; }
     public AlignContent? AlignContent { get; init; }
+    /// <summary>Room between the edges of the node and its content, in logical pixels.</summary>
     public Edges? Padding { get; init; }
     public Edges? Margin { get; init; }
+    /// <summary>Room between the children, in logical pixels.</summary>
     public Gap? Gap { get; init; }
+    /// <summary>
+    /// Whether the node stands in line with its siblings, as by default, or where <see cref="Left"/>, <see cref="Top"/>,
+    /// <see cref="Right"/> and <see cref="Bottom"/> put it.
+    /// </summary>
     public PositionMode? Position { get; init; }
+    /// <summary>How far the node is from the top of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
     public DimensionValue? Top { get; init; }
+    /// <summary>How far the node is from the right edge of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
     public DimensionValue? Right { get; init; }
+    /// <summary>How far the node is from the bottom of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
     public DimensionValue? Bottom { get; init; }
+    /// <summary>How far the node is from the left edge of its parent, only with <see cref="PositionMode.Absolute"/>.</summary>
     public DimensionValue? Left { get; init; }
     public OverflowMode? Overflow { get; init; }
     public ScrollAxis? ScrollAxis { get; init; }
 
     // Paint properties.
+    /// <summary>What fills the box: a color or a gradient; nothing by default.</summary>
     public UiFill? Background { get; init; }
+    /// <summary>Lines along the edges, drawn inside the box: they take no room from the content.</summary>
     public UiBorder? Border { get; init; }
+    /// <summary>How round the corners are, in logical pixels.</summary>
     public Radii? Radius { get; init; }
+    /// <summary>A ring around the box, drawn over what is beside it: it takes no room.</summary>
     public UiOutline? Outline { get; init; }
+    /// <summary>Shadows that the box throws on what is behind it.</summary>
     public IReadOnlyList<UiShadow>? Shadows { get; init; }
     public double? BackdropBlur { get; init; }
     public double? Opacity { get; init; }
+    /// <summary>The color of text, icons and drawn lines, here and in the nodes below that set none; white by default.</summary>
     public UiColor? Color { get; init; }
     public UiColor? ScrollbarColor { get; init; }
 
@@ -211,7 +233,9 @@ public sealed record UiStyle
 /// <summary>Paint-only overrides applied in order: Hover → Press → DropTarget → FocusVisible.</summary>
 public sealed record UiVariants
 {
+    /// <summary>How the node looks while the pointer is over it or a node below it; null for no change.</summary>
     public UiPaintStyle? Hover { get; init; }
+    /// <summary>How the node looks while it is pressed, on top of <see cref="Hover"/>; null for no change.</summary>
     public UiPaintStyle? Press { get; init; }
     public UiPaintStyle? DropTarget { get; init; }
     public UiPaintStyle? FocusVisible { get; init; }
@@ -378,9 +402,12 @@ public enum UiPresenceMode : byte
     FadeSlide,
 }
 
+/// <summary>Whether a node can be under the pointer.</summary>
 public enum UiPointerEvents : byte
 {
+    /// <summary>It can when it shows or does something: the pointer then does not reach what is behind it.</summary>
     Auto,
+    /// <summary>The pointer goes through it and through everything below it in the tree.</summary>
     None,
 }
 
@@ -528,19 +555,31 @@ public sealed record UiVirtual(
     Func<int, string>? Label = null,
     Action<int, InputModifier>? OnMove = null);
 
-/// <summary>Immutable description of a UI node; mounted into a slash-separated path id during layout.</summary>
+/// <summary>A piece of the UI: a box with text, a picture or other nodes in it. A node never changes; to show something else, make another.</summary>
 public sealed record UiNode
 {
+    /// <summary>
+    /// Its name among its siblings, which has to be unique there: by it a node stays the same one, with its focus and scrolling,
+    /// when others come and go; without it its place counts.
+    /// </summary>
     public string? Key { get; init; }
+    /// <summary>What it is, such as a button: that decides whether it can have the focus, and which keys work on it.</summary>
     public UiRole? Role { get; init; }
+    /// <summary>What it is called for tools and tests; it is not shown, and without it the text counts.</summary>
     public string? Name { get; init; }
+    /// <summary>Its size, place, colors and the like.</summary>
     public UiStyle? Style { get; init; }
+    /// <summary>How it looks otherwise while the pointer is over it, or while it is pressed or focused.</summary>
     public UiVariants? Variants { get; init; }
     public UiStates? States { get; init; }
+    /// <summary>A text; the node takes its size when it has none of its own.</summary>
     public UiText? Text { get; init; }
     public UiTextInput? TextInput { get; init; }
+    /// <summary>A picture that fills the box as <see cref="UiImage.Fit"/> says.</summary>
     public UiImage? Image { get; init; }
+    /// <summary>An icon in the middle of the box, in <see cref="UiStyle.Color"/>.</summary>
     public UiIcon? Icon { get; init; }
+    /// <summary>Lines drawn over the box, with points in logical pixels from its top left; they take no room.</summary>
     public IReadOnlyList<UiVectorStroke>? VectorPaths { get; init; }
     public UiPortal? Portal { get; init; }
     public UiTransitionMode? Transition { get; init; }
@@ -548,11 +587,14 @@ public sealed record UiNode
     public UiPresenceMode? Presence { get; init; }
     public UiTooltip? Tooltip { get; init; }
     public bool? Visible { get; init; }
+    /// <summary>The nodes in it; where they overlap, a later one is on top.</summary>
     public IReadOnlyList<UiNode>? Children { get; init; }
     public UiVirtual? Virtual { get; init; }
     public bool? Interactive { get; init; }
+    /// <summary>Whether it can be under the pointer, as by default; <see cref="UiPointerEvents.None"/> for something that is only shown.</summary>
     public UiPointerEvents? PointerEvents { get; init; }
     public double? HitSlop { get; init; }
+    /// <summary>Leaves presses of the middle and right mouse button to what is behind it.</summary>
     public bool PrimaryButtonOnly { get; init; }
     public bool? Focusable { get; init; }
     public string? Panel { get; init; }
@@ -562,6 +604,10 @@ public sealed record UiNode
     public UiDrop? Drop { get; init; }
     public UiHoverIntent? HoverIntent { get; init; }
 
+    /// <summary>
+    /// Called when the node is clicked with the left or middle mouse button or a finger, or when Enter or Space is pressed while
+    /// it has the focus.
+    /// </summary>
     public Action<UiPointerEvent>? OnClick { get; init; }
     public Action<UiPointerEvent>? OnRightClick { get; init; }
     public Action<UiPointerEvent>? OnPointerDown { get; init; }
@@ -608,7 +654,12 @@ public sealed record LaidOutUiNode
 /// <summary>Build context supplying <see cref="Memo"/> build boundaries and persistent <see cref="State"/>.</summary>
 public interface IUiBuildContext
 {
+    /// <summary>
+    /// Builds the nodes of <paramref name="build"/> only when a value in <paramref name="deps"/> has changed, and takes those of
+    /// the last time otherwise; <paramref name="deps"/> has to name everything that they show.
+    /// </summary>
     UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build);
+    /// <inheritdoc cref="Memo(string, IReadOnlyList{object}, Func{UiNode})"/>
     UiNode Memo<TDeps>(string key, in TDeps deps, Func<UiNode> build)
         where TDeps : struct, IEquatable<TDeps> =>
         Memo(key, [deps], build);
@@ -1054,7 +1105,9 @@ public sealed class UiTree
     private int _scrollGeneration;
     private int _portalSeq;
 
+    /// <summary>The width in logical pixels, which each drawing takes from the window.</summary>
     public double Width { get; set; }
+    /// <summary>The height in logical pixels, which each drawing takes from the window.</summary>
     public double Height { get; set; }
     public double SystemScale { get; set; } = 1.0;
     public UiStateStore State { get; } = new();
@@ -1075,6 +1128,7 @@ public sealed class UiTree
         set => _checkBoundaries = value;
     }
 
+    /// <summary>How many pixels of the window one logical pixel takes: divide the place of an input event by it to find a node.</summary>
     public double Scale => SystemScale * _ownScale;
     public IReadOnlyList<LaidOutUiNode> PaintList => _paintListView;
     internal UiNode NodeAt(int index) => _paintList[index].Node;
@@ -1125,6 +1179,9 @@ public sealed class UiTree
         }
     });
 
+    /// <summary>A function makes the Nodes of this tree, so <see cref="Root"/> cannot be set from outside.</summary>
+    internal bool IsBuilt => _build is not null;
+
     public UiNode Root
     {
         get
@@ -1139,6 +1196,10 @@ public sealed class UiTree
         }
     }
 
+    /// <summary>
+    /// Has a tree made by a function build its nodes again before the next drawing: call it whenever something that they show has
+    /// changed.
+    /// </summary>
     public void Invalidate() => _dirty = true;
 
     public void SetViewport(double width, double height)

@@ -372,6 +372,9 @@ public static partial class RenderPlugin
                 }
             }
 
+            foreach (var (key, reasons) in state.Session.Pipelines.TakeFailures())
+                ctx.Logger.Error($"What the pipeline \"{key}\" draws is missing: {string.Join("; ", reasons.Select(static r => r.Module is null ? r.Message : $"{r.Module} line {r.Line}: {r.Message}"))}");
+
             if (state.IsDown || !state.Enabled) return;
 
             foreach (var w in state.Windows.All)
@@ -872,6 +875,7 @@ public static partial class RenderPlugin
             return obj;
         });
 
+    /// <summary>Opens the windows and draws what the Cameras see; every game has it without asking.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.render",
         requires: [RenderViewsPlugin.Plugin],

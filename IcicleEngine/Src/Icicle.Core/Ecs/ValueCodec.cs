@@ -14,6 +14,47 @@ public sealed class SceneError : Exception
     public IReadOnlyList<string>? Candidates { get; }
     public string? Hint { get; }
 
+    /// <summary>The Component or Resource that no Plugin of the App registers, when that is what is wrong.</summary>
+    private string? Unregistered { get; init; }
+
+    /// <summary>The Optional Plugins that are off and with which what the Scene names would be registered: the one of <see cref="Unregistered"/>, then the others.</summary>
+    internal IReadOnlyList<string> TurnOn { get; private init; } = [];
+
+    /// <param name="ids">All that is missing; the error is about the first.</param>
+    internal static SceneError NotRegistered(string path, IReadOnlyList<string> ids, IRegistry registry, IEnumerable<string> known)
+    {
+        var id = ids[0];
+        var plugins = registry.OffPluginsOf(id);
+        var candidates = plugins.Count == 0 ? RegistryRules.Closest(id, known) : null;
+        return new(
+            $"{path}.{id}",
+            plugins is [var plugin, ..] ? $"is of the Plugin \"{plugin}\", which is not on" : "is not saved state of this App",
+            candidates,
+            plugins.Count > 0 ? EnginePlugins.HowToTurnOn(plugins) : candidates is [var closest, ..] ? $"Did you mean \"{closest}\"?" : null)
+        {
+            Unregistered = id,
+            TurnOn = plugins.Count > 0 ? [.. ids.SelectMany(registry.OffPluginsOf).Distinct()] : [],
+        };
+    }
+
+    /// <summary>What <paramref name="error"/> says, with the hint of a Scene Error, for a place that takes one text.</summary>
+    internal static string Tell(Exception error) => error is SceneError { Hint: { } hint } ? $"{error.Message}. {hint}" : error.Message;
+
+    /// <summary>This error for whoever knows which Scene it is about; without a name, the one that is open.</summary>
+    public IcicleError InScene(string? scene) => InFile(scene is null ? "The open Scene" : $"Scene \"{scene}\"");
+
+    internal IcicleError InFile(string file)
+    {
+        var what = (Unregistered, TurnOn) switch
+        {
+            (null, _) => $"is not valid: {Message}",
+            (var id, [var plugin, ..]) => $"has \"{id}\" of the Plugin \"{plugin}\", which is not on",
+            (var id, _) => $"has \"{id}\", which no Plugin of this App registers",
+        };
+        var error = ToInvalidScene();
+        return new(error.Code, $"{file} {what}.", error.Data, Hint, Path, Candidates, innerException: this);
+    }
+
     public SceneError(
         string path,
         string reason,
@@ -574,20 +615,20 @@ public static partial class ValueCodec
         return fv;
     }
 
-    /// <summary>Validates a version map against known state Components, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>
+    /// <summary>Validates a version map against the state Components of <paramref name="registry"/>, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>
     public static Dictionary<string, (ComponentDefinition Component, int Version)> ValidateComponentVersions(
         JsonNode? table,
         string path,
-        IReadOnlyList<ComponentDefinition> known)
+        IRegistry registry)
     {
         var found = new Dictionary<string, (ComponentDefinition, int)>(StringComparer.Ordinal);
         if (table is not JsonObject obj) return found;
-        var byId = known.Where(static c => !ReferenceEquals(c, CoreComponents.SceneId))
+        var byId = WorldHasher.GetCoverage(registry).Components.Where(static c => !ReferenceEquals(c, CoreComponents.SceneId))
             .ToDictionary(static c => c.Id, StringComparer.Ordinal);
         foreach (var (id, verNode) in obj)
         {
             if (!byId.TryGetValue(id, out var c))
-                throw new SceneError($"{path}.{id}", "is not saved state of this App", RegistryRules.Closest(id, byId.Keys));
+                throw SceneError.NotRegistered(path, [.. obj.Select(static entry => entry.Key).Where(key => !byId.ContainsKey(key))], registry, byId.Keys);
             if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > c.Version)
                 throw new SceneError($"{path}.{id}", $"must be a version from 1 to {c.Version}");
             for (var v = (int)ver; v < c.Version; v++)
@@ -603,15 +644,15 @@ public static partial class ValueCodec
     public static Dictionary<string, (ResourceDefinition Resource, int Version)> ValidateResourceVersions(
         JsonNode? table,
         string path,
-        IReadOnlyList<ResourceDefinition> known)
+        IRegistry registry)
     {
         var found = new Dictionary<string, (ResourceDefinition, int)>(StringComparer.Ordinal);
         if (table is not JsonObject obj) return found;
-        var byId = known.ToDictionary(static r => r.Id, StringComparer.Ordinal);
+        var byId = WorldHasher.GetCoverage(registry).Resources.ToDictionary(static r => r.Id, StringComparer.Ordinal);
         foreach (var (id, verNode) in obj)
         {
             if (!byId.TryGetValue(id, out var r))
-                throw new SceneError($"{path}.{id}", "is not saved state of this App", RegistryRules.Closest(id, byId.Keys));
+                throw SceneError.NotRegistered(path, [.. obj.Select(static entry => entry.Key).Where(key => !byId.ContainsKey(key))], registry, byId.Keys);
             if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > r.Version)
                 throw new SceneError($"{path}.{id}", $"must be a version from 1 to {r.Version}");
             for (var v = (int)ver; v < r.Version; v++)

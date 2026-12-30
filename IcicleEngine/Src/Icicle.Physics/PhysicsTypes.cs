@@ -118,7 +118,7 @@ public readonly record struct BodyDynamicProperties(
     public static BodyDynamicProperties Default => new(1f, 0.05f, 0.05f);
 }
 
-/// <summary>3D convex shape descriptor used for body creation and narrow-phase queries.</summary>
+/// <summary>A 3D shape to ask physics with: a box, ball, capsule, cylinder or convex hull.</summary>
 public readonly record struct QueryShape(
     ColliderShapeKind Kind,
     Vector3 HalfExtents = default,
@@ -126,12 +126,15 @@ public readonly record struct QueryShape(
     float HalfHeight = 0.5f,
     Vector3[]? Vertices = null)
 {
+    /// <summary>A box, given by half its width, height and depth in meters.</summary>
     public static QueryShape Box(Vector3 halfExtents) =>
         new(ColliderShapeKind.Box, HalfExtents: halfExtents);
 
+    /// <inheritdoc cref="Box(Vector3)"/>
     public static QueryShape Box(float hx, float hy, float hz) =>
         Box(new Vector3(hx, hy, hz));
 
+    /// <summary>A ball of this radius in meters.</summary>
     public static QueryShape Sphere(float radius) =>
         new(ColliderShapeKind.Sphere, Radius: radius);
 
@@ -423,10 +426,11 @@ public readonly record struct CharacterStepResult(
     Vector3 GroundNormal,
     Vector3 GroundVelocity);
 
-/// <summary>3D pose for narrow-phase queries.</summary>
+/// <summary>Where a <see cref="QueryShape"/> is in the world, and how it is turned.</summary>
 public readonly record struct QueryPose(Vector3 Translation, Quaternion Rotation)
 {
     public static QueryPose Identity => new(Vector3.Zero, Quaternion.Identity);
+    /// <summary>At this place in the world, not turned.</summary>
     public static QueryPose At(Vector3 translation) => new(translation, Quaternion.Identity);
 }
 

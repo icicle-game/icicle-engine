@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Icicle.Core;
@@ -9,7 +10,7 @@ namespace Icicle.Core;
 /// </summary>
 internal sealed class RefHolder
 {
-    private readonly Lazy<(IReadOnlyList<string> Refs, string? Problem)> _found;
+    private readonly Lazy<(JsonObject? Document, IReadOnlyList<string> Refs, string? Problem)> _found;
 
     private RefHolder(string file, string text, string? unreadable = null)
     {
@@ -18,16 +19,21 @@ internal sealed class RefHolder
         Unreadable = unreadable;
         _found = new(() =>
         {
-            if (unreadable is not null) return ([], unreadable);
+            if (unreadable is not null) return (null, [], unreadable);
+            JsonObject document;
+            try { document = TomlParser.Parse(text); }
+            catch (TomlSyntaxError ex) { return (null, [], $"is not TOML: {ex.Message}"); }
             var strings = new HashSet<string>(StringComparer.Ordinal);
-            try { AssetReference.CollectStrings(TomlParser.Parse(text), strings); }
-            catch (TomlSyntaxError ex) { return ([], $"is not TOML: {ex.Message}"); }
-            return ([.. strings.Where(static s => AssetReference.TryParseParts(s) is not null)], null);
+            AssetReference.CollectStrings(document, strings);
+            return (document, [.. strings.Where(static s => AssetReference.TryParseParts(s) is not null)], null);
         });
     }
 
     public string File { get; }
     public string Text { get; }
+
+    /// <summary>Its content; null when it has a <see cref="Problem"/>.</summary>
+    public JsonObject? Document => _found.Value.Document;
     public IReadOnlyList<string> Refs => _found.Value.Refs;
     public string? Problem => _found.Value.Problem;
 

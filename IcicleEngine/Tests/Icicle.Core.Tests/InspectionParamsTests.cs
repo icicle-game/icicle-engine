@@ -35,7 +35,7 @@ public sealed class InspectionParamsTests
         var app = App.Create(new AppOptions(Mode: AppMode.Edit, Plugins:
         [
             TransformPlugin.Instance, InputPlugin.Instance, StoragePlugin.Instance, VolumePlugin.Instance, RigPlugin.Instance,
-            WorldStreamingPlugin.Instance, InspectionPlugin.Instance, new PluginDefinition("test.assets", register: [files, Ping]),
+            WorldStreamingPlugin.Instance, StateTreePlugin.Instance, InspectionPlugin.Instance, new PluginDefinition("test.assets", register: [files, Ping]),
         ]));
         await app.StartAsync();
         Entity[] spawned =
@@ -44,7 +44,7 @@ public sealed class InspectionParamsTests
                 CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init(),
                 SceneComponents.SceneInstance.Init(("scene", app.Assets.Load(Rig)))),
             app.World.Spawn(
-                CoreComponents.SceneId.Init("actor"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init()),
+                CoreComponents.SceneId.Init("actor"), CoreComponents.Transform.Init(), VolumeComponents.Volume.Init(), new StateTreeAgent()),
             app.World.Spawn(CoreComponents.SceneId.Init("district"), WorldStreamingComponents.SubScene.Init()),
         ];
         Assert.Equal([Hero, Actor, District], spawned.Select(static e => (int)e.Raw));
@@ -112,6 +112,8 @@ public sealed class InspectionParamsTests
                 new JsonObject { ["kind"] = "mouseButton", ["button"] = 1, ["scale"] = 2 },
                 new JsonObject { ["kind"] = "gamepadAxis", ["axis"] = 1, ["gamepadId"] = 0, ["deadzone"] = 0 }),
         },
+        ["ai.state_tree"] = new() { ["entity"] = Actor },
+        ["ai.send_event"] = new() { ["entity"] = Actor, ["event"] = "heard" },
         ["volume.query_point"] = new() { ["point"] = new JsonArray(0, 1, 0), ["channelMask"] = 1 },
         ["volume.overlaps"] = new() { ["volume"] = Actor, ["target"] = Hero },
         ["volume.evaluate"] = new() { ["entity"] = Actor, ["point"] = new JsonArray(0, 1, 0) },

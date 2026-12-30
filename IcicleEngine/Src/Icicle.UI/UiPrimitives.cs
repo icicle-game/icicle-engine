@@ -5,6 +5,7 @@ public readonly record struct UiColor(double R, double G, double B, double A)
 {
     public static readonly UiColor Transparent = new(0.0, 0.0, 0.0, 0.0);
     public static readonly UiColor Black = new(0.0, 0.0, 0.0, 1.0);
+    /// <summary>White, opaque.</summary>
     public static readonly UiColor White = new(1.0, 1.0, 1.0, 1.0);
 }
 

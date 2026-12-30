@@ -74,6 +74,13 @@ public sealed class CodeRevisionTracker
         Recorded?.Invoke();
     }
 
+    /// <summary>Takes <paramref name="file"/>, which the Host itself wrote for <paramref name="revision"/>, as it is now for what the revision was compiled from.</summary>
+    internal void Wrote(int revision, string file)
+    {
+        if (_revisions.TryGetValue(revision, out var recorded))
+            _revisions[revision] = recorded with { Scan = recorded.Scan with { Files = new Dictionary<string, FileStamp>(recorded.Scan.Files, StringComparer.Ordinal) { [file] = FileStamp.Of(file) } } };
+    }
+
     internal IEnumerable<(GameSource Source, SourceScan Scan)> Of(LoadedCode code)
     {
         foreach (var revision in code.SnapshotRevisions())

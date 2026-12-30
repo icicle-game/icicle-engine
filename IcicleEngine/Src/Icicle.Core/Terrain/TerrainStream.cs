@@ -3,7 +3,7 @@ using System.Numerics;
 
 namespace Icicle.Core;
 
-/// <summary>Owns the closest patches and any resources acquired for them. Sync between Steps.</summary>
+/// <summary>Keeps the ground around the player: the nearest patches of a <see cref="TerrainField"/>, each with what the game made for it.</summary>
 public sealed class TerrainStream : IDisposable
 {
     private readonly (int X, int Z)[] _offsets;
@@ -14,6 +14,7 @@ public sealed class TerrainStream : IDisposable
     private TerrainKey _center;
     private TerrainField? _field;
     private bool _disposed;
+    /// <summary>The patches that are there now, by their place in the grid.</summary>
     public IReadOnlyDictionary<TerrainKey, TerrainPatch> Resident { get; }
     public long PayloadBytes => _active.Values.Sum(p => (long)p.PayloadBytes);
 
@@ -29,6 +30,10 @@ public sealed class TerrainStream : IDisposable
         Resident = new ReadOnlyDictionary<TerrainKey, TerrainPatch>(_active);
     }
 
+    /// <summary>
+    /// Builds the patches near <paramref name="observer"/>, a place on X and Z, that are missing or have changed, drops those out
+    /// of reach, and returns how many it built: 0 when nothing had to change.
+    /// </summary>
     public int Sync(TerrainField field, Vector2 observer)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -78,6 +83,7 @@ public sealed class TerrainStream : IDisposable
         return staging.Count;
     }
 
+    /// <summary>Drops every patch and disposes what was made for them.</summary>
     public void Dispose()
     {
         if (_disposed) return;

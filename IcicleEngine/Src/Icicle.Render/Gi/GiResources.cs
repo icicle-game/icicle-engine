@@ -84,6 +84,7 @@ public sealed class GiRuntime : IGiProbeCountProvider, IDisposable
     }
 }
 
+/// <summary>How finely bounced light is computed: finer looks better, reaches farther and costs more.</summary>
 public enum GiPreset
 {
     /// <summary>2 cascades of 8 and 24 meters, each with 16 x 8 x 16 probes of 128 rays.</summary>

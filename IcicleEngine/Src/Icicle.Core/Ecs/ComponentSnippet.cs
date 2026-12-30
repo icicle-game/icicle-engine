@@ -136,15 +136,12 @@ public static class ComponentSnippet
         if (!JsonSchemaValidator.TryGetString(doc["format"], out var fmt) || fmt != Format)
             throw IcicleError.InvalidParams("text.format", $"must be \"{Format}\"");
 
-        var saved = WorldHasher.GetCoverage(world.Registry).Components
-            .Where(static c => !ReferenceEquals(c, CoreComponents.SceneId))
-            .ToArray();
         var allIds = world.Registry.GetEntries(ComponentDefinition.Kind).Select(static e => e.Id).ToHashSet(StringComparer.Ordinal);
 
         var unresolved = new List<string>();
         try
         {
-            var found = ValueCodec.ValidateComponentVersions(doc["versions"], "text.versions", saved);
+            var found = ValueCodec.ValidateComponentVersions(doc["versions"], "text.versions", world.Registry);
             var givenNode = doc["components"];
             var given = givenNode is null
                 ? new JsonObject()

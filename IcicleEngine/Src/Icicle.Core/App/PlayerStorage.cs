@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Icicle.Core;
 
-/// <summary>Separate a player's progress and preferences on the project's existing storage backend.</summary>
+/// <summary>What the game keeps for one player: the progress apart from the preferences, and each profile apart from the others.</summary>
 public sealed class PlayerStorage
 {
     public PlayerStorage(HostStorage project, string profile = "default")
@@ -14,7 +14,9 @@ public sealed class PlayerStorage
         Settings = new Scope(project, $"player/{id}/settings/");
     }
 
+    /// <summary>Where the progress of this player goes, for <see cref="SaveStore{T}"/>.</summary>
     public HostStorage Saves { get; }
+    /// <summary>Where the preferences of this player go, such as volume, language and controls.</summary>
     public HostStorage Settings { get; }
 
     /// <summary>

@@ -219,9 +219,9 @@ public sealed class AppSession
         HandleReplaced();
     }
 
-    // A rebuild takes as long as the Game's code needs to compile, so it alone has no timeout.
+    // A rebuild takes as long as the Game's code needs to compile, so what rebuilds has no timeout.
     private ProtocolClient EnsureClient() =>
-        _client ??= new ProtocolClient(_options.Connect(_options.Id), static method => method == "host.rebuild_app" ? null : ProtocolClient.DefaultTimeout);
+        _client ??= new ProtocolClient(_options.Connect(_options.Id), static method => method is "host.rebuild_app" or "host.set_plugins" ? null : ProtocolClient.DefaultTimeout);
 
     private Task<JsonNode?> SendAsync(string method, JsonObject? parameters)
     {

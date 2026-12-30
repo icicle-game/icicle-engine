@@ -15,6 +15,7 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/FirstPerson", "fp7m2k9p4a" },
         { "Templates/ThirdPerson", "tp7m2k9p4a" },
         { "Templates/Platformer", "pf7m2k9p4a" },
+        { "Examples/StarCatch", "sc7m2k9p4a" },
         { "Examples/TidalStation", "ts7m2k9p4a" },
         { "Examples/DawnCloister", "dc7m2k9p4a" },
         { "Examples/NightWatch", "nw7m2k9p4a" },
@@ -74,7 +75,7 @@ public sealed class ExamplesAndTemplatesTests
         var script = Icicle.Core.Protocol.RunScriptCodec.Read(await File.ReadAllTextAsync(Path.Combine(project, "checks.run")));
         var options = new RunOptions
         {
-            Launch = new AppLaunchInputs { GamePath = project, ExecutorMode = Icicle.Core.ExecutorMode.Single },
+            Launch = new AppLaunchInputs { GamePath = project, Engine = CliEnginePlugins.Default, ExecutorMode = Icicle.Core.ExecutorMode.Single },
             Script = script,
             HashEvery = 1,
         };
@@ -134,7 +135,7 @@ public sealed class ExamplesAndTemplatesTests
             {
                 GamePath = Path.Combine(RepoRoot(), "Examples", "TidalStation"),
                 EcsPreference = true,
-                ExtraPlugins = CliEnginePlugins.Default,
+                Engine = CliEnginePlugins.Default,
                 Configure = new Dictionary<string, System.Text.Json.Nodes.JsonObject>
                 {
                     ["icicle.render"] = new() { ["width"] = 320, ["height"] = 180 },
@@ -212,6 +213,7 @@ public sealed class ExamplesAndTemplatesTests
 
 
     [Theory]
+    [InlineData("star-catch", 8)]
     [InlineData("lantern-trail", 9)]
     [InlineData("cliff-gate", 7)]
     [InlineData("night-watch", 10)]

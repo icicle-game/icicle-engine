@@ -1,11 +1,8 @@
 using System;
 using System.Numerics;
-using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Physics;
-using Icicle.Physics.Jolt;
-using Icicle.Render;
 
 /// <summary>Walks and jumps where its camera looks; the figure below it turns that way and moves its limbs.</summary>
 [IcicleComponent("game.Player")]
@@ -59,7 +56,7 @@ public static class Game
                 follow.Follow(player.Camera, entity, new CameraOrbit(Distance: 4.2f, player.Yaw, -player.Pitch, Pivot: new Vector3(0f, 0.7f, 0f), HalfLife: 0.04f));
             }
             if (time.Frame == 0)
-                screen.Print("WASD: walk | Space: jump | Click: turn the camera | Esc: free the mouse", new ScreenPrintOptions { Key = "game.keys", Duration = Optional<double?>.Some(8.0) });
+                screen.Print("WASD: walk | Space: jump | Click: turn the camera | Esc: free the mouse", key: "game.keys", seconds: 8);
         });
 
     private static readonly SystemDefinition WalkSystem = SystemDefinition.Define(
@@ -94,8 +91,7 @@ public static class Game
                 var soon = 1f - MathF.Exp(-12f * time.Dt);
                 player.Stride = float.Lerp(player.Stride, velocity.Length(), soon);
                 row.Value = player;
-                if (!figures.TryGet(player.Figure, out var figure)) continue;
-                var (at, graph) = figure;
+                if (!figures.TryGet(player.Figure, out var at, out var graph)) continue;
                 if (velocity.Length() > 0.1f)
                 {
                     var ahead = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(-velocity.X, -velocity.Z));
@@ -111,11 +107,6 @@ public static class Game
         var follow = new FollowCamera();
         return new PluginDefinition(
             "game",
-            requires:
-            [
-                RenderPlugin.Plugin, RenderPlugins.Default, InputPlugin.Instance,
-                PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 0 }),
-            ],
             register: [Player.Definition, LookSystem(follow), WalkSystem, AnimateSystem, follow.System("game.camera")],
             startSync: static (ctx, _) =>
             {

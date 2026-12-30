@@ -217,11 +217,11 @@ public sealed class TypedSystemTests
                 foreach (var _ in changed) moved++;
                 foreach (var (entity, speed, hat, marked) in speeds)
                 {
-                    Assert.True(speeds.TryGet(entity, out var same));
-                    Assert.Equal((entity, speed.Value), (same.Entity, same.Item1.Value));
+                    Assert.True(speeds.TryGet(entity, out var same, out var sameHat, out _));
+                    Assert.Equal((speed.Value, hat.HasValue), (same.Value, sameHat.HasValue));
                     seen.Add($"{speed.Value} {(hat.TryGet(out var value) ? value.Height : -1)} {marked.HasValue} {moved} {changed.Any()}");
                 }
-                Assert.False(speeds.TryGet(Entity.None, out _));
+                Assert.False(speeds.TryGet(Entity.None, out _, out _, out _));
             });
         await using var app = await StartAsync(look);
         var one = app.World.Spawn(new Speed(7f), new Hat { Height = 2f }, new Marked());
@@ -232,6 +232,56 @@ public sealed class TypedSystemTests
         app.Step(0.1);
 
         Assert.Equal(["7 2 True 1 True", "7 -1 False 1 True", "7 -1 False 0 False"], seen);
+    }
+
+    [Fact]
+    public async Task ALoopOverOneTermNamesItAlone()
+    {
+        await using var app = await StartAsync();
+        for (var i = 1; i <= 300; i++) app.World.Spawn(new Speed(i));
+        app.World.Spawn(new Speed(1000f), new Hat { Height = 2f });
+        var fast = Query<Speed>.In(app.World);
+        var hatless = Query<Mut<Speed>, Without<Hat>>.In(app.World);
+        var changed = Query<Changed<Speed>>.In(app.World);
+
+        var sum = 0f;
+        foreach (Speed speed in fast) sum += speed.Value;
+        Assert.Equal(46150f, sum);
+        Assert.Equal((301, 300, 301), (fast.Count(), hatless.Count(), changed.Count()));
+        Assert.True(Query<Speed, Hat>.In(app.World).TryFirst(out var fastest, out var hat));
+        Assert.Equal((1000f, 2f), (fastest.Value, hat.Height));
+        Assert.False(Query<Marked>.In(app.World).TryFirst(out _));
+
+        foreach (Mut<Speed> speed in Query<Mut<Speed>>.In(app.World)) speed.Value = new Speed(1f);
+        sum = 0f;
+        foreach (Speed speed in fast) sum += speed.Value;
+        Assert.Equal(301f, sum);
+    }
+
+    [Fact]
+    public async Task ASystemDrawsRandomNumbersThatTheSeedDecides()
+    {
+        async Task<List<float>> DrawAsync(uint seed)
+        {
+            List<float> drawn = [];
+            var draw = SystemDefinition.Define("typed.draw", on: CoreSchedules.Update, run: (Rng random) =>
+            {
+                for (var i = 0; i < 500; i++) drawn.Add(random.Range(-3f, 5f));
+            });
+            await using var app = await StartAsync(draw);
+            Xoshiro256StarStar.SeedWorld(app.World, seed);
+            app.Step(0.1);
+            app.Step(0.1);
+            return drawn;
+        }
+
+        var drawn = await DrawAsync(7);
+        Assert.All(drawn, static number => Assert.InRange(number, -3f, 4.9999995f));
+        Assert.InRange(drawn.Average(), 0.8f, 1.2f);
+        Assert.Equal(1000, drawn.Count);
+        Assert.Equal(1000, drawn.Distinct().Count());
+        Assert.Equal(drawn, await DrawAsync(7));
+        Assert.NotEqual(drawn, await DrawAsync(8));
     }
 
     [Fact]
@@ -286,7 +336,7 @@ public sealed class TypedSystemTests
             {
                 foreach (var (entity, place) in places)
                 {
-                    if (speeds.TryGet(entity, out var row)) place.Value = new Place { At = place.Value.At + new Vector2(row.Item1.Value, 1f) };
+                    if (speeds.TryGet(entity, out var speed)) place.Value = new Place { At = place.Value.At + new Vector2(speed.Value, 1f) };
                 }
             });
 

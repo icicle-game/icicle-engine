@@ -44,6 +44,7 @@ public static class ToonComponents
 /// </summary>
 public static class ToonPlugin
 {
+    /// <summary>Draws Materials with toon shading; every game has it without asking.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.toon",
         requires: [ForwardPlusPlugin.Plugin],

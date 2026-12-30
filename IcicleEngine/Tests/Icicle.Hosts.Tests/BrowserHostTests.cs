@@ -802,7 +802,7 @@ public sealed class BrowserHostTests
         };
         var game = new PluginDefinition("test.game", startSync: (ctx, _) => world = ctx.World);
 
-        await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, [], onFailure: _ => { });
+        await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, EnginePlugins.None, onFailure: _ => { });
 
         Assert.Equal(1, entitiesAtFirstFrame);
         var app = host.App;
@@ -834,7 +834,7 @@ public sealed class BrowserHostTests
         var game = new PluginDefinition("test.game", disposeSync: (_, _) => disposed = true);
 
         await Assert.ThrowsAnyAsync<Exception>(
-            () => PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, [], onFailure: _ => { }));
+            () => PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, EnginePlugins.None, onFailure: _ => { }));
 
         Assert.True(disposed);
         Assert.Empty(bridge.AttachedCanvases);
@@ -848,22 +848,27 @@ public sealed class BrowserHostTests
         try
         {
             var bundle = await PublishedGameTests.WriteBundleAsync(Path.Combine(dir, "bundle"));
+            await File.AppendAllTextAsync(Path.Combine(bundle, "project.icicle"), """
+
+                [plugins."test.on"]
+                [plugins."test.offered"]
+                """);
             var tool = new PluginDefinition("test.tool");
-            IReadOnlyList<PluginRef> extras = [new PluginDefinition("test.extra"), tool];
-            IPlugin Game() => new PluginDefinition("test.game", requires: [tool]);
+            var engine = new EnginePlugins([new PluginDefinition("test.extra"), tool], [new PluginDefinition("test.on"), new PluginDefinition("test.off")]);
+            IPlugin Game() => new PluginDefinition("test.game", requires: [tool], optional: [new PluginDefinition("test.offered")]);
             static string[] Order(App app) => app.GetRegistryReport().Plugins.Select(static p => p.Name).ToArray();
 
             using var published = await Icicle.Host.Native.PublishedGame.OpenAsync(new Icicle.Host.Native.PublishedGameOptions
             {
                 BundleDir = bundle,
                 Game = Game(),
-                ExtraPlugins = extras,
+                Engine = engine,
                 SettingsDir = dir,
                 PlayerStorage = _ => new MemoryStorage(),
             });
             await using var desktop = await Icicle.Host.Native.OpenedLaunch.StartAsync(published.Launch);
             await using var mobile = new Icicle.Host.Native.MobileGame();
-            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), extras, audio: false, default);
+            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), engine, audio: false, default);
             var bridge = new FakeBrowserBridge();
             foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
             {
@@ -872,10 +877,10 @@ public sealed class BrowserHostTests
             }
             bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
                 new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
-            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game(), extras, onFailure: _ => { });
+            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game(), engine, onFailure: _ => { });
 
             var order = Order(desktop.App);
-            Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra"], order[^5..]);
+            Assert.Equal(["icicle.storage", "icicle.content", "test.tool", "test.game", "test.extra", "test.on", "test.offered"], order[^7..]);
             Assert.Equal(order, Order(mobile.App!));
             Assert.Equal(order, Order(web.App));
             // Nobody inspects a published Game, so it registers no protocol and pays for no observer.

@@ -61,8 +61,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "base-123456.icpak")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
         if (target == PublishTarget.Ios) Assert.True(File.Exists(Path.Combine(result.OutputDir, "Info.plist")));
-        await File.AppendAllTextAsync(Path.Combine(options.ProjectDir, "src", "SampleGame.cs"),
-            "\npublic class Music { public string Plugin => \"icicle.audio\"; }");
+        TurnOn(options.ProjectDir, "icicle.audio");
         var music = await Publish.PublishProjectAsync(options with { Name = "Audio" });
         Assert.Contains("icicle_mobile_audio", await File.ReadAllTextAsync(music.Entry));
         foreach (var bad in new[]
@@ -107,10 +106,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         var digest = new string('a', 64);
         Assert.Equal($$"""
             using Icicle.Audio;
-            using Icicle.Text.Fonts;
             using Icicle.Core;
             using Icicle.Host.Native;
             using Icicle.Render;
+            using Icicle.Text.Fonts;
 
             namespace Icicle.Published;
 
@@ -123,18 +122,21 @@ public sealed class PreviewAndPublishTests : IDisposable
                 {
                     BuiltInFonts.Register();
                     return game.StartAsync(root, storage, global::Demo.Game.CreatePlugin(),
-                    [
-                        RenderPlugins.Default,
-                        AudioPlugin.Instance,
-                        HostInputPlugin.Instance,
-                    ], audio: true, ct);
+                    new EnginePlugins(
+                        [
+                            RenderPlugins.Default,
+                            HostInputPlugin.Instance,
+                        ],
+                        [
+                            AudioPlugin.Instance,
+                        ]), audio: true, ct);
                 }
             }
-            """, Publish.GenerateMobileBoot("global::Demo.Game.CreatePlugin()", new PublishFeatures(Audio: true, Fonts: true), "content/base-7.icpak", digest));
-        var ios = Publish.GenerateMobileBoot("new global::Demo.Game()", new PublishFeatures(Physics: true), "content/base-7.icpak", digest: null);
+            """, Publish.GenerateMobileBoot("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.audio"], Text: true), "content/base-7.icpak", digest));
+        var ios = Publish.GenerateMobileBoot("new global::Demo.Game()", new PublishFeatures(["icicle.physics.jolt"]), "content/base-7.icpak", digest: null);
         Assert.Contains("return game.StartAsync(root, storage, new global::Demo.Game(),", ios);
         Assert.Contains("JoltPhysicsPlugin.Instance,", ios);
-        Assert.Contains("], audio: false, ct);", ios);
+        Assert.Contains("]), audio: false, ct);", ios);
         Assert.DoesNotContain("Digest", ios);
         Assert.DoesNotContain("BuiltInFonts", ios);
     }
@@ -301,7 +303,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var codeDir = "/proj/src";
         string[] sources = ["/proj/src/Game.cs", "/proj/src/sub/Helper.cs"];
 
-        var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, includeImporters: false);
+        var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]));
         Assert.Contains("<PublishAot>true</PublishAot>", aotCsproj);
         Assert.Contains("<StripSymbols>true</StripSymbols>", aotCsproj);
         Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", aotCsproj);
@@ -314,12 +316,12 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("Link=\"game/sub/Helper.cs\"", aotCsproj);
         Assert.Contains("<StartupObject>Icicle.Published.Program</StartupObject>", aotCsproj);
 
-        var aotWithImporters = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, includeImporters: true);
+        var aotWithImporters = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([], Importers: true));
         Assert.Contains("<PublishAot>true</PublishAot>", aotWithImporters);
         Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", aotWithImporters);
         Assert.Contains("Icicle.Importers.csproj", aotWithImporters);
 
-        var webCsproj = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false);
+        var webCsproj = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]));
         Assert.Contains("Sdk=\"Microsoft.NET.Sdk.WebAssembly\"", webCsproj);
         Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", webCsproj);
         Assert.Contains("<OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>", webCsproj);
@@ -334,7 +336,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("<RuntimeIdentifier>", webCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", webCsproj);
 
-        var webAotThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Aot, wasmThreads: true);
+        var webAotThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]), profile: PublishProfile.Aot, wasmThreads: true);
         Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", webAotThreaded);
         Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webAotThreaded);
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", webAotThreaded);
@@ -343,50 +345,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
         Assert.Contains("id=\"icicle-canvas\" tabindex=\"0\" autofocus", html);
         Assert.Contains("<script type=\"importmap\"></script>", html);
-    }
-
-    [Fact]
-    public void PublishDetectsMinimalPluginsAndSkipsUnusedFontsPhysicsAudioUi()
-    {
-        var projDir = CreateMinimalCSharpProject("lean-proj");
-        var sources = GameSource.FilesUnder(Path.Combine(projDir, "src"));
-        var assetsDir = Path.Combine(projDir, "assets");
-
-        var lean = Publish.DetectFeatures(sources, [assetsDir]);
-        Assert.False(lean.Audio);
-        Assert.False(lean.Physics);
-        Assert.False(lean.Ui);
-        Assert.False(lean.Fonts);
-        var printing = Path.Combine(projDir, "src", "Printing.cs");
-        File.WriteAllText(printing, "static class Printing { static void Say(Icicle.Core.ScreenPrinter screen) => screen.Print(\"hello\"); }");
-        Assert.True(Publish.DetectFeatures([printing], [assetsDir]).Fonts);
-
-        var leanWeb = Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: lean);
-        Assert.DoesNotContain("Icicle.UI.csproj", leanWeb);
-        Assert.DoesNotContain("Icicle.Text.Fonts.csproj", leanWeb);
-        Assert.DoesNotContain("Icicle.Audio.csproj", leanWeb);
-        Assert.DoesNotContain("Icicle.Physics.csproj", leanWeb);
-        Assert.DoesNotContain("Icicle.Physics.Jolt.csproj", leanWeb);
-
-        var withFonts = Publish.DetectFeatures(sources, [assetsDir], includeFonts: true);
-        Assert.True(withFonts.Fonts);
-        Assert.False(withFonts.Ui);
-        Assert.Contains("Icicle.Text.Fonts.csproj", Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: withFonts));
-        Assert.Contains("BuiltInFonts.Register();", Publish.GenerateWebProgram("global::SampleGame.CreatePlugin()", features: withFonts));
-
-        File.WriteAllText(Path.Combine(assetsDir, "scenes", "main.scene"), """
-            id = "sc00000001"
-            format = "icicle.scene@1"
-            [entities.components."icicle.RigidBody"]
-            kind = "dynamic"
-            [entities.components."icicle.AudioSource"]
-            volume = 1.0
-            """);
-        var detected = Publish.DetectFeatures(sources, [assetsDir]);
-        Assert.True(detected.Physics);
-        Assert.True(detected.Audio);
-        Assert.False(detected.Ui);
-        Assert.False(detected.Fonts);
     }
 
     [Fact]
@@ -611,8 +569,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("BuiltInFonts.Register();", fontsProgram!);
         Assert.Contains("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(fontsRes.OutputDir, "main.js")));
 
-        // UI usage also enables icicle-text.wasm without explicit IncludeFonts.
+        // The UI brings icicle-text.wasm without explicit IncludeFonts.
         var uiProj = CreateMinimalCSharpProject("web-with-ui");
+        TurnOn(uiProj, "icicle.ui");
         await File.WriteAllTextAsync(Path.Combine(uiProj, "src", "SampleGame.cs"), """
             using Icicle.Core;
             using Icicle.UI;
@@ -742,7 +701,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
-    public async Task PublishIncludesJoltArtifactsOnlyWhenPhysicsIsDetected()
+    public async Task PublishIncludesJoltArtifactsOnlyWhenPhysicsIsOn()
     {
         // Lean web publish deletes stale icicle-jolt.wasm* and omits BrowserJoltBridge.
         var leanProj = CreateMinimalCSharpProject("web-no-jolt");
@@ -778,6 +737,7 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         // Physics project gets icicle-jolt.wasm + license + BrowserJoltBridge on Web, and libicicle_jolt + license on Desktop.
         var physProj = CreateMinimalCSharpProject("proj-with-jolt");
+        TurnOn(physProj, "icicle.physics.jolt");
         await File.WriteAllTextAsync(Path.Combine(physProj, "src", "SampleGame.cs"), """
             using Icicle.Core;
             using Icicle.Physics.Jolt;
@@ -1035,6 +995,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         }
         return null;
     }
+
+    private static void TurnOn(string project, string plugin) =>
+        File.AppendAllText(Path.Combine(project, "project.icicle"), $"\n[plugins.\"{plugin}\"]\n");
 
     private string CreateMinimalCSharpProject(string folderName)
     {

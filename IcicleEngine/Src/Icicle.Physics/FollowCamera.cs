@@ -7,7 +7,10 @@ namespace Icicle.Physics;
 public readonly record struct CameraOrbit(float Distance, float Yaw = 0, float Pitch = 0, Vector3 Pivot = default,
     float Radius = .2f, float Clearance = .05f, float HalfLife = .12f, uint Layers = PhysicsConstants.AllLayers);
 
-/// <summary>A root camera looking down local -Z. Keep one instance per view in each App.</summary>
+/// <summary>
+/// A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its
+/// own.
+/// </summary>
 public sealed class FollowCamera
 {
     private Entity _camera;
@@ -22,6 +25,10 @@ public sealed class FollowCamera
     public bool HasTarget { get; private set; }
     public Transform Pose { get; private set; } = new Transform();
 
+    /// <summary>
+    /// Sets whom the Camera follows, and from where: call it again in every Step in which the player turns the view. Another
+    /// Camera jumps to its place, the same one glides there.
+    /// </summary>
     public void Follow(Entity camera, Entity target, CameraOrbit orbit)
     {
         if (camera.IsNone || target.IsNone || camera == target) throw new ArgumentException("Expected distinct camera and target entities.");
@@ -34,6 +41,10 @@ public sealed class FollowCamera
 
     public void Teleport() => _snap = true;
 
+    /// <summary>
+    /// The System that moves the Camera after physics has moved the target, for the game to register under <paramref name="id"/>;
+    /// it throws when the Camera has a parent.
+    /// </summary>
     public SystemDefinition System(string id) => SystemDefinition.Define(
         id, on: CoreSchedules.PostUpdate, @in: [TransformPlugin.TransformSetId],
         after: [PhysicsStep.InterpolateSystemId], edit: EditPolicy.Skip, pinned: true,

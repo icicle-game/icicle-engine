@@ -16,10 +16,15 @@ public sealed record AudioClip(
 /// <summary>Asset Kind (<c>icicle.audio</c>) and source file Importer (<c>.wav</c>, <c>.ogg</c>, <c>.mp3</c>).</summary>
 public static class AudioAssets
 {
+    /// <summary>The kind of audio clips, for <see cref="IcicleFieldAttribute.AssetKind"/> on a field that names one.</summary>
     public const string AssetKindId = "icicle.audio";
     public const string ImporterId = "icicle.audio";
     public const int ImporterVersion = 2;
 
+    /// <summary>
+    /// Makes a clip of the bytes of a WAV, Ogg Vorbis or MP3 file, as for a sound that the game computes; throws a
+    /// <see cref="FormatException"/> for anything else.
+    /// </summary>
     public static AudioClip ParseClip(byte[] bytes)
     {
         ArgumentNullException.ThrowIfNull(bytes);

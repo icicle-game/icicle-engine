@@ -14,13 +14,23 @@ public enum UpscaleKind
     MetalFx,
 }
 
+/// <summary>
+/// How much smaller than the window the 3D picture is drawn before it is scaled up; most ways of scaling use the shares given
+/// here.
+/// </summary>
 public enum UpscaleQuality
 {
+    /// <summary>At full size: only the edges get smoother.</summary>
     NativeAA,
+    /// <summary>1/1.3 of the width and height.</summary>
     UltraQuality,
+    /// <summary>1/1.5 of the width and height.</summary>
     Quality,
+    /// <summary>1/1.7 of the width and height.</summary>
     Balanced,
+    /// <summary>Half the width and height.</summary>
     Performance,
+    /// <summary>A third of the width and height.</summary>
     UltraPerformance,
 }
 

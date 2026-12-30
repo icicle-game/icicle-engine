@@ -19,6 +19,12 @@ public class MessageDefinition : IDefinedEntry
     public string Id { get; }
     public ComponentSchema Schema { get; }
 
+    /// <summary>The Component whose gain or loss a Lifecycle Message tells; null for a Message that Plugins register.</summary>
+    internal ComponentDefinition? Tracks { get; private init; }
+
+    internal static MessageDefinition Lifecycle(string verb, ComponentDefinition component, ComponentSchema schema) =>
+        new($"{verb}({component.Id})", schema) { Tracks = component };
+
     IRegistryKind IDefinedEntry.Kind => Kind;
 
     public void Apply(IAppBuilder app) => app.Add(Kind, this);
@@ -64,8 +70,8 @@ public static class LifecycleMessage
                 $"Component \"{component.Id}\" is not tracked, so it has no Lifecycle Messages: declare it with Track = true.");
         }
         return Cache.GetValue(component, static c => new Pair(
-            MessageDefinition.Define($"added({c.Id})", EntitySchema),
-            MessageDefinition.Define($"removed({c.Id})", EntitySchema)));
+            MessageDefinition.Lifecycle("added", c, EntitySchema),
+            MessageDefinition.Lifecycle("removed", c, EntitySchema)));
     }
 
     public static MessageDefinition Added(ComponentDefinition component) => PairOf(component).Added;

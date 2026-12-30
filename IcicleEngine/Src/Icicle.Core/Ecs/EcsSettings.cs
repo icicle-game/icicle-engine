@@ -20,7 +20,9 @@ public static class WorkerThreads
 public sealed record EcsSettings
 {
     private const string Key = "icicle.ecs";
+    /// <summary>Whether the Systems of the game share several threads.</summary>
     public ExecutorMode Mode { get; }
+    /// <summary>How many worker threads there are, from 1 to 256; null for as many as suit the device.</summary>
     public int? Workers { get; }
 
     public EcsSettings(ExecutorMode mode = ExecutorMode.Auto, int? workers = null)
@@ -41,6 +43,7 @@ public sealed record EcsSettings
     public static EcsSettings? PlatformFixed { get; } =
         OperatingSystem.IsIOS() ? new(ExecutorMode.Single) : OperatingSystem.IsBrowser() ? new() : null;
 
+    /// <summary>Keeps the settings for the next start of the published game; iOS and browsers never use them.</summary>
     public ValueTask SaveAsync(HostStorage storage, CancellationToken ct = default)
     {
         var settings = new PlayerStorage(storage).Settings;
@@ -51,6 +54,10 @@ public sealed record EcsSettings
         return settings.SetAsync(Key, text, ct);
     }
 
+    /// <summary>
+    /// What the player saved with <see cref="SaveAsync"/>, or the defaults when nothing was; a saved text that makes no sense
+    /// throws an <see cref="InvalidDataException"/>.
+    /// </summary>
     public static async ValueTask<EcsSettings> LoadAsync(HostStorage storage, CancellationToken ct = default)
     {
         var text = await new PlayerStorage(storage).Settings.GetAsync(Key, ct).ConfigureAwait(false);
@@ -80,11 +87,12 @@ public sealed record EcsSettings
     }
 }
 
-/// <summary>
-/// How this App was launched, given to its Game read-only: whether this launch takes its executor from the player's saved
-/// <see cref="EcsSettings"/> when no launch flag or <c>runtime.toml</c> names one (set by the Host's launch path), the
-/// Executor (Single or Parallel) and Workers the App built, and whether all of its assets come from Content Packs.
-/// </summary>
+/// <summary>How this game was started, as a Resource that the game reads.</summary>
+/// <param name="EcsPreference">Whether this start follows the <see cref="EcsSettings"/> that the player saved, unless a start option
+/// or <c>runtime.toml</c> says otherwise, so that a menu may offer them.</param>
+/// <param name="Executor">How the Systems run now: <see cref="ExecutorMode.Single"/> or <see cref="ExecutorMode.Parallel"/>.</param>
+/// <param name="Workers">How many worker threads there are now.</param>
+/// <param name="Baked">Whether all Assets come from the packs of a published game.</param>
 public sealed record LaunchPolicy(bool EcsPreference, ExecutorMode Executor, int Workers, bool Baked) : IResource<LaunchPolicy>
 {
     static ResourceDefinition<LaunchPolicy> IResource<LaunchPolicy>.Definition => Resource;

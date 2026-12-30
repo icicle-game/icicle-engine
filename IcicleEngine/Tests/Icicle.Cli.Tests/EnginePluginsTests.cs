@@ -2,12 +2,11 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor;
-using Icicle.Physics.Nav;
 using Icicle.Tests;
 
 namespace Icicle.Cli.Tests;
 
-/// <summary>Every command that opens a Game builds it with the same engine Plugins.</summary>
+/// <summary>Every command that opens a Game builds it with the same engine Plugins: those of every App, and the Optional ones of its Project Manifest.</summary>
 public sealed class EnginePluginsTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"icicle-engine-plugins-{Guid.NewGuid():N}");
@@ -43,7 +42,11 @@ public sealed class EnginePluginsTests : IDisposable
                 });
             }
             """);
+        TurnOn([.. CliEnginePlugins.Default.Optional.Select(static p => p.Name)]);
     }
+
+    private void TurnOn(params string[] ids) =>
+        File.WriteAllText(Path.Combine(_root, "project.icicle"), TestProject.Manifest("gm00000001") + string.Concat(ids.Select(static id => $"[plugins.\"{id}\"]\n")));
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
@@ -57,7 +60,7 @@ public sealed class EnginePluginsTests : IDisposable
     public void EveryMethodThatTakesANumberIsInANamespaceWhoseNumbersAreTestedInEveryForm()
     {
         var editor = EditorPlugin.Create(new EditorPluginOptions(Connect: static _ => static (_, _) => Task.FromResult<string?>(null)));
-        var methods = App.Assemble([InspectionPlugin.Instance, NavPlugin.Instance, .. CliEnginePlugins.Default, editor]).Registry
+        var methods = App.Assemble([InspectionPlugin.Instance, .. CliEnginePlugins.Default.AlwaysOn, .. CliEnginePlugins.Default.Optional.Select(static p => PluginRef.From(p)), editor]).Registry
             .GetEntries(InspectionMethodDefinition.Kind).Select(static e => (e.Id, e.Value.ParamsSchema));
         Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
         var host = HostMethods.Create(new HostHandlers
@@ -67,7 +70,7 @@ public sealed class EnginePluginsTests : IDisposable
         }).Select(static m => (m.Id, m.ParamsSchema));
         string[] tested =
         [
-            "animation", "app", "asset", "audio", "editor", "host", "lightmap", "log", "nav", "particles",
+            "ai", "animation", "app", "asset", "audio", "editor", "host", "lightmap", "log", "nav", "particles",
             "perf", "physics", "render", "scene", "screen", "ui", "volume", "vrm", "world",
         ];
         var taken = methods.Concat(host).Where(static m => ParamForms.TakesNumber(m.ParamsSchema)).Select(static m => m.Id.Split('.')[0]).ToHashSet();
@@ -115,6 +118,37 @@ public sealed class EnginePluginsTests : IDisposable
         // the particles, and the physics Step after what the Game pushed.
         string[] order = ["icicle.animation.advance", "icicle.particles.step", "game.last", "icicle.physics.step"];
         Assert.Equal(order, systems!.AsArray().Select(static id => id!.GetValue<string>()).Where(order.Contains));
+    }
+
+    [Fact]
+    public async Task AnAppHasOnlyTheOptionalPluginsItsProjectTurnsOn()
+    {
+        async Task<string[]> ComponentsAsync()
+        {
+            using var schema = new StringWriter();
+            Assert.Equal(0, await CliApp.RunAsync(["schema", _root], new CliIo(schema, TextWriter.Null, TextReader.Null)));
+            return [.. JsonNode.Parse(schema.ToString())!["registry"]!["components"]!.AsObject().Select(static c => c.Key)];
+        }
+        string[] optional = ["icicle.AnimationPlayer", "icicle.AudioSource", "icicle.Collider", "icicle.NavAgent"];
+
+        TurnOn();
+        var lean = await ComponentsAsync();
+        Assert.Contains("icicle.Camera", lean);
+        Assert.Empty(lean.Intersect(optional));
+
+        TurnOn("icicle.nav");
+        Assert.Equal(["icicle.NavAgent"], (await ComponentsAsync()).Intersect(optional));
+    }
+
+    [Fact]
+    public void EachOptionalPluginBuildsWithNothingButWhatItNeeds()
+    {
+        var engine = CliEnginePlugins.Default;
+        var game = new PluginDefinition("game");
+        Assert.All(engine.Optional, plugin => Assert.NotEmpty(engine.Contents(plugin, game)));
+        Assert.Contains("icicle.Collider", engine.Contents(engine.Optional.Single(static p => p.Name == "icicle.physics.jolt"), game));
+        Assert.Equal(["icicle.animation", "icicle.physics.jolt"], engine.NeedsOf(engine.Optional.Single(static p => p.Name == "icicle.footIk"), game).Order());
+        Assert.Equal(["icicle.animation"], engine.NeedsOf(engine.Optional.Single(static p => p.Name == "icicle.vrm.materials"), game));
     }
 
     [Fact]

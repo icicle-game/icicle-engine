@@ -6,6 +6,8 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.Native;
+using Icicle.Physics.Jolt;
+using Icicle.UI;
 
 namespace Icicle.Cli;
 
@@ -23,21 +25,14 @@ public enum PublishProfile
     Split,
 }
 
-/// <summary>Optional engine plugin subsystems linked into a published bundle.</summary>
-public sealed record PublishFeatures(
-    bool Audio = false,
-    bool Physics = false,
-    bool Ui = false,
-    bool Fonts = false,
-    bool Importers = false,
-    bool DevConsole = false,
-    bool Animation = false,
-    bool Vrm = false,
-    bool Particles = false)
+/// <summary>What of the engine a published Game carries beside what every Game has.</summary>
+/// <param name="Plugins">The ids of the Optional Plugins its Project turns on.</param>
+/// <param name="Text">Whether it draws text without a Plugin that needs the fonts.</param>
+/// <param name="Importers">Whether it ships loose assets, which it imports as it runs.</param>
+public sealed record PublishFeatures(IReadOnlyCollection<string> Plugins, bool Text = false, bool Importers = false, bool DevConsole = false)
 {
-    /// <summary>Everything a Game may use; the Dev Console is for whoever publishes it to ask for.</summary>
-    public static PublishFeatures All(bool importers = false) =>
-        new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers, Animation: true, Vrm: true, Particles: true);
+    public bool Has(string plugin) => Plugins.Contains(plugin);
+    public bool Fonts => Text || DevConsole || Has(UiPlugin.PluginId);
 }
 
 public sealed record PublishProcessResult(int ExitCode, string Stdout, string Stderr);
@@ -62,7 +57,7 @@ public sealed record PublishProjectOptions
     public long? BuildTimestamp { get; init; }
     /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
     public bool WasmThreads { get; init; }
-    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
+    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even where the Game is not seen to draw text.</summary>
     public bool IncludeFonts { get; init; }
     /// <summary>Whether <c>`</c> opens the Dev Console in the published Game.</summary>
     public bool DevConsole { get; init; }
@@ -70,7 +65,7 @@ public sealed record PublishProjectOptions
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
     public IPlugin? GamePlugin { get; init; }
-    public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
 }
 
@@ -143,51 +138,8 @@ public static partial class Publish
         "Icicle.Host.Browser",
     ];
 
-    // What names a module in C# as well as in the Assets that set Components.
-    private static readonly string[] AnimationTokens =
-    [
-        "Icicle.Animation", "icicle.animation", "icicle.AnimationPlayer", "icicle.AnimationController", "icicle.AnimationLayers",
-        "icicle.TwoBoneIk", "icicle.FabrikIk",
-    ];
-
-    private static readonly string[] VrmTokens = ["Icicle.Vrm", "icicle.vrm"];
-
-    private static readonly string[] ParticleTokens = ["Icicle.Particles", "icicle.Particle", "icicle.particles", "icicle.vfx"];
-
-    private static readonly string[] FootIkTokens = ["FootIk"];
-
-    private static readonly string[] AudioSceneTokens = ["icicle.Audio", "icicle.audio:"];
-
-    private static readonly string[] UiSceneTokens = ["icicle.Ui", "icicle.ui"];
-
-    private static readonly string[] AudioCodeTokens =
-    [
-        "Icicle.Audio", "AudioPlugin", "AudioSource", "AudioListener", "AudioVolume", "AudioMixer", "icicle.audio",
-    ];
-
-    private static readonly string[] PhysicsCodeTokens =
-    [
-        "Icicle.Physics", "PhysicsPlugin", "JoltPhysics", "NavPlugin", "RigidBody", "Collider",
-        "CharacterController", "PhysicsJoint", "PhysicsVolume", "NavAgent", "icicle.physics", "icicle.nav",
-    ];
-
-    private static readonly string[] UiCodeTokens =
-    [
-        "Icicle.UI", "UiPlugin", "UiRuntime", "icicle.ui",
-    ];
-
-    private static readonly string[] FontCodeTokens =
-    [
-        "Icicle.Text", "ScreenPrinter", "Screen.Print", "TextEngine", "BuiltInFonts",
-    ];
-
-    private static readonly string[] PhysicsSceneTokens =
-    [
-        "icicle.RigidBody", "icicle.Collider", "icicle.Velocity", "icicle.CharacterController",
-        "icicle.CharacterMove", "icicle.PhysicsJoint", "icicle.PhysicsVolume", "icicle.BlockingVolume",
-        "icicle.NavAgent", "icicle.NavBoundsVolume", "icicle.NavModifierVolume", "icicle.ConvexHull",
-        "icicle.ExternalForce", "icicle.ExternalImpulse", "icicle.Gravity", "icicle.PhysicsSettings",
-    ];
+    // Screen messages need the fonts and are no Plugin of their own.
+    private static readonly string[] TextTokens = ["Icicle.Text", "ScreenPrinter", "Screen.Print", "TextEngine", "BuiltInFonts"];
 
     public static string PlatformSlug()
     {
@@ -355,72 +307,12 @@ public static partial class Publish
         return result;
     }
 
-    /// <summary>
-    /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
-    /// inspecting its <c>.cs</c> sources and the files in <paramref name="contentDirs"/> that name Components.
-    /// </summary>
-    /// <param name="include">Which of those files count, by full path; all when omitted.</param>
-    public static PublishFeatures DetectFeatures(
-        IReadOnlyList<string> sourceFiles,
-        IReadOnlyList<string>? contentDirs = null,
-        bool includeImporters = false,
-        bool includeFonts = false,
-        bool devConsole = false,
-        Func<string, bool>? include = null)
+    /// <summary>Whether code draws text of its own, as far as the names in it tell.</summary>
+    public static bool PrintsText(IEnumerable<string> sourceFiles) => sourceFiles.Any(static file =>
     {
-        var found = new HashSet<string[]>(ReferenceEqualityComparer.Instance);
-        void Scan(string file, params ReadOnlySpan<string[]> modules)
-        {
-            var text = File.ReadAllText(file, Encoding.UTF8);
-            foreach (var tokens in modules)
-                if (!found.Contains(tokens) && ContainsAny(text, tokens)) found.Add(tokens);
-        }
-
-        foreach (var file in sourceFiles)
-            if (File.Exists(file)) Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioCodeTokens, PhysicsCodeTokens, PhysicsSceneTokens, FootIkTokens, UiCodeTokens, FontCodeTokens);
-
-        var avatar = false;
-        foreach (var dir in contentDirs ?? [])
-        {
-            if (!Directory.Exists(dir)) continue;
-            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-            {
-                if (include?.Invoke(file) == false) continue;
-                switch (Path.GetExtension(file).ToLowerInvariant())
-                {
-                    case ".scene" or ".statetree" or ".logic":
-                        Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioSceneTokens, PhysicsSceneTokens, FootIkTokens, UiSceneTokens);
-                        break;
-                    case ".vrm":
-                        avatar = true;
-                        break;
-                }
-            }
-        }
-
-        var footIk = found.Contains(FootIkTokens);
-        var ui = found.Contains(UiCodeTokens) || found.Contains(UiSceneTokens);
-        return new PublishFeatures(
-            Audio: found.Contains(AudioCodeTokens) || found.Contains(AudioSceneTokens),
-            Physics: footIk || found.Contains(PhysicsCodeTokens) || found.Contains(PhysicsSceneTokens),
-            Ui: ui,
-            Fonts: includeFonts || ui || devConsole || found.Contains(FontCodeTokens),
-            Importers: includeImporters,
-            DevConsole: devConsole,
-            Animation: footIk || found.Contains(AnimationTokens),
-            Vrm: avatar || found.Contains(VrmTokens),
-            Particles: found.Contains(ParticleTokens));
-    }
-
-    private static bool ContainsAny(string text, string[] tokens)
-    {
-        foreach (var token in tokens)
-        {
-            if (text.Contains(token, StringComparison.Ordinal))
-                return true;
-        }
-        return false;
-    }
+        var text = File.ReadAllText(file, Encoding.UTF8);
+        return TextTokens.Any(token => text.Contains(token, StringComparison.Ordinal));
+    });
 
     private static readonly HashSet<string> EngineAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -453,14 +345,9 @@ public static partial class Publish
         string repoRoot,
         string codeDir,
         IReadOnlyList<string> sourceFiles,
-        bool includeImporters = false,
-        PublishFeatures? features = null,
+        PublishFeatures features,
         IReadOnlyList<string>? userProjectRefs = null)
     {
-        var feat = features ?? PublishFeatures.All(includeImporters);
-        if (includeImporters && !feat.Importers)
-            feat = feat with { Importers = true };
-
         var sb = BeginCsproj("Microsoft.NET.Sdk", "Exe");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("    <StartupObject>Icicle.Published.Program</StartupObject>");
@@ -469,7 +356,7 @@ public static partial class Publish
         sb.AppendLine("    <StripSymbols>true</StripSymbols>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
-        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
+        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, features);
         AppendUserProjectReferences(sb, userProjectRefs);
         sb.AppendLine("  </ItemGroup>");
         AppendSourceIncludes(sb, codeDir, sourceFiles);
@@ -483,10 +370,9 @@ public static partial class Publish
         string repoRoot,
         string codeDir,
         IReadOnlyList<string> sourceFiles,
-        PublishFeatures? features = null,
+        PublishFeatures features,
         IReadOnlyList<string>? userProjectRefs = null)
     {
-        var feat = features ?? PublishFeatures.All(importers: false);
         var sb = BeginCsproj("Microsoft.NET.Sdk", "Library");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}.Game</AssemblyName>");
         sb.AppendLine("    <PublishReadyToRun>false</PublishReadyToRun>");
@@ -494,7 +380,7 @@ public static partial class Publish
         sb.AppendLine("    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
-        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
+        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, features);
         AppendUserProjectReferences(sb, userProjectRefs);
         sb.AppendLine("  </ItemGroup>");
         AppendSourceIncludes(sb, codeDir, sourceFiles);
@@ -506,9 +392,8 @@ public static partial class Publish
     public static string GenerateDesktopSplitHostCsproj(
         string assemblyName,
         string repoRoot,
-        PublishFeatures? features = null)
+        PublishFeatures features)
     {
-        var feat = features ?? PublishFeatures.All(importers: false);
         var sb = BeginCsproj("Microsoft.NET.Sdk", "Exe");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("    <StartupObject>Icicle.Published.Program</StartupObject>");
@@ -522,7 +407,7 @@ public static partial class Publish
         sb.AppendLine($"    <PublishReadyToRunExclude Include=\"{EscapeXml(assemblyName)}.dll\" />");
         sb.AppendLine("  </ItemGroup>");
         sb.AppendLine("  <ItemGroup>");
-        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
+        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, features);
         sb.AppendLine("  </ItemGroup>");
         sb.AppendLine("</Project>");
         return sb.ToString();
@@ -547,58 +432,40 @@ public static partial class Publish
         sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
     }
 
-    private static string BuildFeatureUsings(PublishFeatures feat)
+    /// <param name="host">The namespace of the published Game's Host.</param>
+    private static string Usings(PublishFeatures features, string host)
     {
-        var usings = new StringBuilder();
-        if (feat.Animation) usings.Append("using Icicle.Animation;\n");
-        if (feat.Audio) usings.Append("using Icicle.Audio;\n");
-        if (feat.Importers) usings.Append("using Icicle.Importers;\n");
-        if (feat.Particles) usings.Append("using Icicle.Particles;\n");
-        if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Jolt;\n");
-        if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
-        if (feat.Ui) usings.Append("using Icicle.UI;\n");
-        if (feat.Vrm) usings.Append("using Icicle.Vrm;\n");
-        return usings.ToString();
+        IEnumerable<string> namespaces = ["Icicle.Core", host, .. CliEnginePlugins.Namespaces(features)];
+        if (RegisterFonts(features).Length > 0) namespaces = namespaces.Append("Icicle.Text.Fonts");
+        return string.Concat(namespaces.Distinct().Order(StringComparer.Ordinal).Select(static ns => $"using {ns};\n"));
     }
+
+    /// <summary>The line of an entry point that brings the fonts; the UI Plugin brings them itself.</summary>
+    private static string RegisterFonts(PublishFeatures features) =>
+        features.Fonts && !features.Has(UiPlugin.PluginId) ? "        BuiltInFonts.Register();\n" : string.Empty;
 
     /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
-    public static string GenerateDesktopSplitProgram(
-        string appTitle,
-        PublishFeatures? features = null) =>
-        RenderDesktopProgram(appTitle, features ?? PublishFeatures.All(importers: false), "null");
+    public static string GenerateDesktopSplitProgram(string appTitle, PublishFeatures features) =>
+        RenderDesktopProgram(appTitle, features, "null");
 
     /// <summary>Generates the static Desktop entry point; a bundle with importers ships loose assets instead of Content Packs.</summary>
-    public static string GenerateDesktopProgram(
-        string gameExpr,
-        string appTitle,
-        bool includeImporters = false,
-        PublishFeatures? features = null)
-    {
-        var feat = features ?? PublishFeatures.All(includeImporters);
-        if (includeImporters && !feat.Importers)
-            feat = feat with { Importers = true };
-        return RenderDesktopProgram(appTitle, feat, $"static () => {gameExpr}");
-    }
+    public static string GenerateDesktopProgram(string gameExpr, string appTitle, PublishFeatures features) =>
+        RenderDesktopProgram(appTitle, features, $"static () => {gameExpr}");
 
-    private static string RenderDesktopProgram(string appTitle, PublishFeatures feat, string gameFactory)
+    private static string RenderDesktopProgram(string appTitle, PublishFeatures features, string gameFactory)
     {
-        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var title = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
-        var baked = feat.Importers ? ", baked: false" : string.Empty;
+        var baked = features.Importers ? ", baked: false" : string.Empty;
         return $$"""
-            {{BuildFeatureUsings(feat)}}using Icicle.Core;
-            using Icicle.Host.Desktop;
-            using Icicle.Render;
-
+            {{Usings(features, "Icicle.Host.Desktop")}}
             namespace Icicle.Published;
 
             public static class Program
             {
                 public static Task<int> Main(string[] args)
                 {
-            {{fontReg}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
-                    [
-            {{CliEnginePlugins.PublishedLines(feat, "            ")}}        ]{{baked}});
+            {{RegisterFonts(features)}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}});
                 }
             }
             """;
@@ -613,18 +480,13 @@ public static partial class Publish
         string repoRoot,
         string codeDir,
         IReadOnlyList<string> sourceFiles,
-        bool includeImporters = false,
+        PublishFeatures features,
         PublishProfile profile = PublishProfile.Aot,
         bool wasmThreads = false,
-        PublishFeatures? features = null,
         IReadOnlyList<string>? userProjectRefs = null)
     {
         if (profile != PublishProfile.Aot)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "Web publishing only supports full AOT mode (--profile aot).");
-
-        var feat = features ?? PublishFeatures.All(includeImporters);
-        if (includeImporters && !feat.Importers)
-            feat = feat with { Importers = true };
 
         var sb = BeginCsproj("Microsoft.NET.Sdk.WebAssembly");
         sb.AppendLine("    <UseMonoRuntime>true</UseMonoRuntime>");
@@ -638,29 +500,12 @@ public static partial class Publish
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
-        AppendEngineReferences(sb, repoRoot, WebBaseEngineProjects, feat);
+        AppendEngineReferences(sb, repoRoot, WebBaseEngineProjects, features);
         AppendUserProjectReferences(sb, userProjectRefs);
         sb.AppendLine("  </ItemGroup>");
         AppendSourceIncludes(sb, codeDir, sourceFiles);
         sb.AppendLine("</Project>");
         return sb.ToString();
-    }
-
-    /// <summary>The engine projects a published Game with these features carries beside those every Game has.</summary>
-    internal static IEnumerable<string> OptionalModules(PublishFeatures features)
-    {
-        if (features.Animation) yield return "Icicle.Animation";
-        if (features.Particles) yield return "Icicle.Particles";
-        if (features.Vrm) yield return "Icicle.Vrm";
-        if (features.Audio) yield return "Icicle.Audio";
-        if (features.Physics)
-        {
-            yield return "Icicle.Physics";
-            yield return "Icicle.Physics.Jolt";
-        }
-        if (features.Ui) yield return "Icicle.UI";
-        if (features.Ui || features.Fonts) yield return "Icicle.Text.Fonts";
-        if (features.Importers) yield return "Icicle.Importers";
     }
 
     private static void AppendEngineReferences(
@@ -669,7 +514,9 @@ public static partial class Publish
         string[] baseProjects,
         PublishFeatures features)
     {
-        foreach (var proj in baseProjects.Concat(OptionalModules(features)))
+        IEnumerable<string> projects = [.. baseProjects, .. CliEnginePlugins.Projects(features)];
+        if (features.Fonts) projects = projects.Append("Icicle.Text.Fonts");
+        foreach (var proj in projects.Distinct(StringComparer.Ordinal))
             AppendProjectRef(sb, repoRoot, proj);
 
         var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
@@ -690,17 +537,10 @@ public static partial class Publish
     }
 
     /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c> for <c>main.js</c> and <c>worker.js</c>.</summary>
-    public static string GenerateWebProgram(
-        string gameExpr,
-        bool includeImporters = false,
-        PublishFeatures? features = null)
+    public static string GenerateWebProgram(string gameExpr, PublishFeatures features)
     {
-        var feat = features ?? PublishFeatures.All(includeImporters);
-        if (includeImporters && !feat.Importers)
-            feat = feat with { Importers = true };
-
-        var includeText = feat.Ui || feat.Fonts;
-        var includeJolt = feat.Physics;
+        var includeText = features.Fonts;
+        var includeJolt = features.Has(JoltPhysicsPlugin.Name);
         var paramList = new List<string>(4) { "string bridgeUrl" };
         if (includeText) paramList.Add("string textWasmUrl");
         if (includeJolt) paramList.Add("string joltWasmUrl");
@@ -708,14 +548,10 @@ public static partial class Publish
         var joltInit = includeJolt
             ? "        JoltPhysicsBackend.RegisterDefaultBridge(await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false));\n"
             : string.Empty;
-        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         return $$"""
             using System.Runtime.InteropServices.JavaScript;
             using System.Runtime.Versioning;
-            {{BuildFeatureUsings(feat)}}using Icicle.Core;
-            using Icicle.Host.Browser;
-            using Icicle.Render;
-
+            {{Usings(features, "Icicle.Host.Browser")}}
             namespace Icicle.Published.Web;
 
             public static class Program
@@ -729,9 +565,8 @@ public static partial class Publish
                 [JSExport]
                 public static async Task BootAsync({{string.Join(", ", paramList)}})
                 {
-            {{joltInit}}{{fontReg}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, {{gameExpr}},
-                    [
-            {{CliEnginePlugins.PublishedLines(feat, "            ")}}        ]).ConfigureAwait(false);
+            {{joltInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, {{gameExpr}},
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}).ConfigureAwait(false);
                 }
             }
             """;
@@ -937,7 +772,7 @@ public static partial class Publish
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
         var target = new PublishStageOptions(options.ProjectDir, options.OutDir, suffix, options.Name,
-            options.Bake, options.GamePlugin, options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets);
+            options.Bake, options.GamePlugin, options.Engine ?? CliEnginePlugins.Default);
 
         return PublishStage.WithPublishTargetAsync(target, async stage =>
         {
@@ -975,7 +810,7 @@ public static partial class Publish
         var features = prepared.Features;
         var profile = options.Profile;
         var runner = options.RunProcess ?? RunProcessAsync;
-        var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, features.Physics, rid);
+        var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, features.Has(JoltPhysicsPlugin.Name), rid);
         if (missingLibs.Count > 0)
         {
             throw new IcicleError(
@@ -994,16 +829,11 @@ public static partial class Publish
 
         if (profile == PublishProfile.Split)
         {
-            var (assemblyBytes, gameEntry) = await prepared.BuildCustomerAssembliesAsync(
-                stage.Name, runner, ct).ConfigureAwait(false);
-
             var bakeRes = await stage.BakeIntoAsync(
                 stage.StagingDir,
-                features,
                 ct,
                 buildTimestamp: options.BuildTimestamp,
-                assemblies: assemblyBytes,
-                gameEntry: gameEntry).ConfigureAwait(false);
+                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct)).ConfigureAwait(false);
             bakedAssets = bakeRes.Assets;
             buildTimestamp = bakeRes.BuildTimestamp;
 
@@ -1030,28 +860,29 @@ public static partial class Publish
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, features, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
             else
             {
+                await stage.CheckContentAsync(ct).ConfigureAwait(false);
                 CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
             }
 
-            var gameExpr = prepared.FindEntry().Expression;
+            var gameExpr = prepared.Entry.Expression;
             var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
             var programPath = Path.Combine(tempDir, "Program.cs");
             var publishOut = Path.Combine(tempDir, "out");
 
             await File.WriteAllTextAsync(
                 csprojPath,
-                GenerateDesktopCsproj(stage.Name, repoRoot, prepared.CodeDir, prepared.Sources, includeImporters: !stage.ShouldBake, features, prepared.UserProjectRefs),
+                GenerateDesktopCsproj(stage.Name, repoRoot, prepared.CodeDir, prepared.Sources, features, prepared.UserProjectRefs),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(
                 programPath,
-                GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
+                GenerateDesktopProgram(gameExpr, stage.Name, features),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
 
@@ -1069,7 +900,7 @@ public static partial class Publish
             new DesktopLibraryTarget(rid).Check(path);
         }
 
-        var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Physics);
+        var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Has(JoltPhysicsPlugin.Name));
         if (licenses.Count > 0)
         {
             var licDir = Path.Combine(stage.StagingDir, "LICENSES");
@@ -1122,7 +953,7 @@ public static partial class Publish
         PublishProcessRunner runner,
         CancellationToken ct)
     {
-        var entry = prepared.FindEntry();
+        var entry = prepared.Entry;
         var entryAsmFile = $"{bundleName}.Game.dll";
         if (!AssetManifest.IsSafeAssemblyName(entryAsmFile))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid split game assembly name \"{entryAsmFile}\".");
@@ -1185,20 +1016,6 @@ public static partial class Publish
         }
     }
 
-    internal static IReadOnlyList<string> CollectScanSources(IReadOnlyList<string> sources, IReadOnlyList<string> userProjectRefs)
-    {
-        if (userProjectRefs.Count == 0)
-            return sources;
-        var all = new List<string>(sources);
-        foreach (var projPath in userProjectRefs)
-        {
-            var dir = Path.GetDirectoryName(projPath);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                all.AddRange(GameSource.FilesUnder(dir));
-        }
-        return all;
-    }
-
     internal static PublishProcessRunner DefaultProcessRunner => RunProcessAsync;
 
     private static async Task<PublishProjectResult> PublishWebAsync(
@@ -1220,7 +1037,7 @@ public static partial class Publish
         var sources = prepared.Sources;
         var userRefs = prepared.UserProjectRefs;
         var features = prepared.Features;
-        var gameExpr = prepared.FindEntry().Expression;
+        var gameExpr = prepared.Entry.Expression;
         // The page resolves the start Scene when it boots; resolving it here fails the publish instead.
         _ = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
 
@@ -1244,8 +1061,8 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
         }
 
-        var includeText = features.Ui || features.Fonts;
-        var includeJolt = features.Physics;
+        var includeText = features.Fonts;
+        var includeJolt = features.Has(JoltPhysicsPlugin.Name);
 
         await File.WriteAllTextAsync(
             Path.Combine(wwwroot, "main.js"),
@@ -1280,19 +1097,18 @@ public static partial class Publish
 
         await File.WriteAllTextAsync(
             csprojPath,
-            GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.WasmThreads, features, userRefs),
+            GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, features, profile, options.WasmThreads, userRefs),
             Utf8NoBom,
             ct).ConfigureAwait(false);
         await File.WriteAllTextAsync(
             programPath,
-            GenerateWebProgram(gameExpr, includeImporters: !stage.ShouldBake, features),
+            GenerateWebProgram(gameExpr, features),
             Utf8NoBom,
             ct).ConfigureAwait(false);
 
         // Bake before calling dotnet publish so broken asset refs fail fast.
         var bakeRes = await stage.BakeIntoAsync(
             stage.StagingDir,
-            features,
             ct,
             buildTimestamp: options.BuildTimestamp,
             writePackIndex: true).ConfigureAwait(false);

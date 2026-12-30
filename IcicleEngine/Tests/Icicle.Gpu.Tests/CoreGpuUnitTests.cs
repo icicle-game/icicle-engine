@@ -188,6 +188,10 @@ public sealed class CoreGpuUnitTests
         Assert.Equal("mod.bad", diag.Module);
         Assert.Equal(2, diag.Line);
         Assert.Equal(5, diag.Column);
+
+        var (key, reasons) = Assert.Single(cache.TakeFailures());
+        Assert.Equal(("k-fail", "syntax error"), (key, Assert.Single(reasons).Message));
+        Assert.Empty(cache.TakeFailures());
     }
 
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

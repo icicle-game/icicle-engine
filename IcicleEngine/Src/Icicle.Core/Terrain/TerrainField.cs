@@ -27,6 +27,10 @@ public sealed class TerrainField
     private TerrainField(int seed, ImmutableDictionary<(int, int), float> samples, Brush? brush = null) =>
         (Seed, _samples, _brush) = (seed, samples, brush);
 
+    /// <summary>
+    /// A copy of this ground with a smooth hill, <paramref name="amount"/> meters high in the middle and level at
+    /// <paramref name="radius"/>, or with a hollow for a negative amount; the radius goes up to 256 meters.
+    /// </summary>
     public TerrainField Raise(Vector2 center, float radius, float amount)
     {
         if (!(radius is > 0 and <= 256 && Math.Abs(center.X) + radius <= Limit && Math.Abs(center.Y) + radius <= Limit

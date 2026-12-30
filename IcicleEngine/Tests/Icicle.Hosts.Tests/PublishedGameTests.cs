@@ -73,7 +73,7 @@ public sealed class PublishedGameTests : IDisposable
     public async Task PublishedDesktopGameRefusesUnknownFlagsAndBadValuesBeforeOpeningItsBundle(params string[] args)
     {
         // An empty folder: any attempt to open it would fail as a start failure (1), not a usage error (2).
-        var code = await PublishedDesktopGame.RunAsync(_root, ["--headless", .. args], "Demo", () => new PluginDefinition("test.game"), [], baked: true);
+        var code = await PublishedDesktopGame.RunAsync(_root, ["--headless", .. args], "Demo", () => new PluginDefinition("test.game"), EnginePlugins.None, baked: true);
         Assert.Equal(2, code);
     }
 
@@ -82,7 +82,7 @@ public sealed class PublishedGameTests : IDisposable
     [InlineData("-h")]
     public async Task PublishedDesktopGamePrintsHelpWithoutStarting(string flag)
     {
-        Assert.Equal(0, await PublishedDesktopGame.RunAsync(_root, ["--headless", flag], "Demo", () => new PluginDefinition("test.game"), [], baked: true));
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(_root, ["--headless", flag], "Demo", () => new PluginDefinition("test.game"), EnginePlugins.None, baked: true));
     }
 
     [Fact]
@@ -93,12 +93,12 @@ public sealed class PublishedGameTests : IDisposable
         var seen = new List<int>();
         string[] args = ["--headless", "--frames", "2", "--adapter", "software", "--executor", "single"];
 
-        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, args, "Demo", () => EntityCounter(seen), [], baked: true));
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, args, "Demo", () => EntityCounter(seen), EnginePlugins.None, baked: true));
         Assert.NotEmpty(seen);
         Assert.All(seen, count => Assert.Equal(1, count));
 
         seen.Clear();
-        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, [.. args, "--scene", "Assets/Empty.scene"], "Demo", () => EntityCounter(seen), [], baked: true));
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, [.. args, "--scene", "Assets/Empty.scene"], "Demo", () => EntityCounter(seen), EnginePlugins.None, baked: true));
         Assert.NotEmpty(seen);
         Assert.All(seen, count => Assert.Equal(0, count));
     }
@@ -113,7 +113,7 @@ public sealed class PublishedGameTests : IDisposable
             seen = ctx.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));
 
         Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle,
-            ["--headless", "--frames", "1", "--adapter", "software", "--executor", "parallel", "--threads", "2"], "Demo", () => game, [], baked: true));
+            ["--headless", "--frames", "1", "--adapter", "software", "--executor", "parallel", "--threads", "2"], "Demo", () => game, EnginePlugins.None, baked: true));
         Assert.Equal(new LaunchPolicy(EcsPreference: true, ExecutorMode.Parallel, Workers: 2, Baked: true), seen);
     }
 
@@ -129,7 +129,7 @@ public sealed class PublishedGameTests : IDisposable
         var seen = new List<int>();
 
         Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, ["--headless", "--frames", "2", "--adapter", "software"], "Demo",
-            () => EntityCounter(seen), [], baked: false));
+            () => EntityCounter(seen), EnginePlugins.None, baked: false));
         Assert.NotEmpty(seen);
         Assert.All(seen, count => Assert.Equal(1, count));
     }
@@ -156,7 +156,7 @@ public sealed class PublishedGameTests : IDisposable
         var bundle = await WriteBundleAsync(Path.Combine(_root, "split"),
             new Dictionary<string, byte[]> { ["Split.Game.dll"] = dll }, new ContentGameEntry("Split.Game.dll", "Split.Entry", "CreatePlugin"));
 
-        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, ["--headless", "--frames", "2", "--adapter", "software"], "Demo", game: null, [], baked: true));
+        Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle, ["--headless", "--frames", "2", "--adapter", "software"], "Demo", game: null, EnginePlugins.None, baked: true));
         Assert.Equal("1", await File.ReadAllTextAsync(marker));
     }
 
@@ -171,7 +171,7 @@ public sealed class PublishedGameTests : IDisposable
 
         foreach (var title in new[] { "A", "B" })
             Assert.Equal(0, await PublishedDesktopGame.RunAsync(bundle,
-                ["--headless", "--frames", "1", "--adapter", "software", "--title", title], "Demo", () => game, [], baked: true));
+                ["--headless", "--frames", "1", "--adapter", "software", "--title", title], "Demo", () => game, EnginePlugins.None, baked: true));
         Assert.Equal(2, roots.Count);
         Assert.Equal(roots[0], roots[1]);
         Assert.Equal($"project-{TestProject.StorageId}", Path.GetFileName(roots[0]));

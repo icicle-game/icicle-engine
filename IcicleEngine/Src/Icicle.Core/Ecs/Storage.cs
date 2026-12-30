@@ -8,7 +8,49 @@ public abstract class HostStorage : IResource<HostStorage>
 {
     static ResourceDefinition<HostStorage> IResource<HostStorage>.Definition => StoragePlugin.Resource;
 
+    private readonly Lock _writing = new();
+    private Task _written = Task.CompletedTask;
+    private readonly Queue<string> _failures = [];
+
     public abstract string Backend { get; }
+
+    /// <summary>
+    /// Writes without waiting, which is how a System saves. Values go out in the order they were written, the game does not close
+    /// before they are out, and one that cannot be written is an error in the log.
+    /// </summary>
+    public void Write(string key, string value)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(value);
+        lock (_writing) _written = WriteAfterAsync(_written, key, value);
+    }
+
+    private async Task WriteAfterAsync(Task before, string key, string value)
+    {
+        await before.ConfigureAwait(false);
+        try
+        {
+            await SetAsync(key, value).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            lock (_writing) _failures.Enqueue($"\"{key}\" was not saved: {error.Message}");
+        }
+    }
+
+    /// <summary>Ends when everything written so far is out.</summary>
+    internal Task WrittenAsync()
+    {
+        lock (_writing) return _written;
+    }
+
+    internal void Report(SystemLogger log)
+    {
+        lock (_writing)
+        {
+            while (_failures.TryDequeue(out var failure)) log.Error(failure);
+        }
+    }
 
     /// <summary>Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.</summary>
     public virtual async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
@@ -77,6 +119,10 @@ public sealed class MemoryStorage : HostStorage
     }
 }
 
+/// <summary>What a <see cref="SaveStore{T}"/> holds in one slot.</summary>
+/// <param name="Version">The version of the save format, which is that of the store: older data has been migrated.</param>
+/// <param name="SavedAt">When it was saved, on the clock that the store was given; 0 without one.</param>
+/// <param name="Data">What the game saved.</param>
 public sealed record SaveSlot<T>(int Version, double SavedAt, T Data);
 
 public enum SaveFailure { Corrupt, NewerVersion, MigrationFailed, Conflict }
@@ -88,7 +134,7 @@ public sealed class SaveSlotException(string slot, SaveFailure failure, string m
     public SaveFailure Failure { get; } = failure;
 }
 
-/// <summary>AOT-safe versioned, namespaced JSON save slot wrapper over <see cref="HostStorage"/>.</summary>
+/// <summary>Saves of the game by the name of a slot, with a version so that a later release still reads them.</summary>
 public sealed class SaveStore<T>
 {
     private readonly HostStorage _storage;
@@ -119,6 +165,10 @@ public sealed class SaveStore<T>
         _now = now ?? (static () => 0.0);
     }
 
+    /// <summary>
+    /// Writes the slot and keeps what was there for <see cref="RestorePreviousAsync"/>; throws a <see cref="SaveSlotException"/>
+    /// rather than overwrite a slot that cannot be read, comes from a newer release, or changed during the save.
+    /// </summary>
     public ValueTask<SaveSlot<T>> SaveAsync(string slot, T data, CancellationToken cancellationToken = default) =>
         WriteAsync(slot, data, reset: false, cancellationToken);
 
@@ -145,6 +195,10 @@ public sealed class SaveStore<T>
         return new SaveSlot<T>(_version, savedAt, data);
     }
 
+    /// <summary>
+    /// What is in the slot, or null when nothing is; throws a <see cref="SaveSlotException"/> when it cannot be read, comes from
+    /// a newer release, or is older and there is no migration.
+    /// </summary>
     public async ValueTask<SaveSlot<T>?> LoadAsync(string slot, CancellationToken cancellationToken = default)
     {
         var raw = await _storage.GetAsync(_prefix + slot, cancellationToken).ConfigureAwait(false);
@@ -233,6 +287,9 @@ public static class StoragePlugin
     public static ResourceDefinition<HostStorage> Resource { get; } =
         ResourceDefinition.DefineObject<HostStorage>("icicle.Storage", state: false);
 
+    private static readonly SystemDefinition ReportSystem = SystemDefinition.Define(
+        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, run: static (HostStorage storage, SystemLogger log) => storage.Report(log));
+
     /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>
     public static PluginDefinition Instance { get; } = Create(static storage => storage);
 
@@ -241,6 +298,10 @@ public static class StoragePlugin
 
     private static PluginDefinition Create(Func<HostStorage, HostStorage> scope) => new(
         "icicle.storage",
-        register: [Resource],
-        startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, scope(ctx.Host.Storage ?? new MemoryStorage())));
+        register: [Resource, ReportSystem],
+        startSync: (ctx, _) => ctx.World.InsertObjectResource(Resource, scope(ctx.Host.Storage ?? new MemoryStorage())),
+        dispose: static async (ctx, _) =>
+        {
+            if (ctx.World.GetObjectResource(Resource) is { } storage) await storage.WrittenAsync().ConfigureAwait(false);
+        });
 }

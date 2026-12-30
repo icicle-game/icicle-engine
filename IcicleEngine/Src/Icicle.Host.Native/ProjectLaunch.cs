@@ -131,6 +131,7 @@ public sealed class OpenedLaunch : IDisposable
     internal string? StartScenePath { get; }
     internal string GameLabel { get; }
     internal JsonObject? SceneDocument => _request.SceneDocument;
+    internal EnginePlugins Engine => _request.Engine;
 
     internal bool HasGame =>
         !string.IsNullOrEmpty(_request.GamePath) || _request.GamePlugin is not null || _request.GameFactory is not null;
@@ -186,7 +187,7 @@ public sealed class OpenedLaunch : IDisposable
         {
             launch = await OpenAsync(request, cancellationToken).ConfigureAwait(false);
             var opened = launch;
-            var (app, revision) = await launch.StartAppAsync(new AppStart
+            var (app, _, revision) = await launch.StartAppAsync(new AppStart
             {
                 GpuDevice = GetGpuDeviceAsync,
                 BuildOnly = buildOnly,
@@ -205,8 +206,12 @@ public sealed class OpenedLaunch : IDisposable
         }
     }
 
+    /// <summary>The launch of the same request with the Project Manifest as its file is now, or with <paramref name="manifest"/> in its place.</summary>
+    internal Task<OpenedLaunch> ReopenAsync(ProjectManifest? manifest, CancellationToken ct) => OpenAsync(_request, ct, manifest);
+
     /// <summary>Resolves the Game source, Content Packs, mounts, root and start Scene of <paramref name="request"/>, and checks its worker count.</summary>
-    internal static async Task<OpenedLaunch> OpenAsync(AppLaunchInputs request, CancellationToken ct)
+    /// <param name="manifest">What to go by instead of the Project Manifest in the Project's directory.</param>
+    internal static async Task<OpenedLaunch> OpenAsync(AppLaunchInputs request, CancellationToken ct, ProjectManifest? manifest = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (request.Threads is { } threads && WorkerThreads.Refusal(threads) is { } why)
@@ -236,6 +241,7 @@ public sealed class OpenedLaunch : IDisposable
                 GameSource.OfFile(file), Path.GetFileName(file));
         }
 
+        if (manifest is not null) project = project.With(manifest);
         try
         {
             if (request.Baked == true && !project.Baked)
@@ -276,7 +282,7 @@ public sealed class OpenedLaunch : IDisposable
     }
 
     /// <summary>Builds and starts one App; an App that fails to start is disposed and its code revision unloaded.</summary>
-    internal async Task<(App App, LoadedGameRevision? Revision)> StartAppAsync(AppStart start, CancellationToken ct)
+    internal async Task<(App App, IPlugin Game, LoadedGameRevision? Revision)> StartAppAsync(AppStart start, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(start);
         LoadedGameRevision? revision = null;
@@ -337,24 +343,27 @@ public sealed class OpenedLaunch : IDisposable
             if (_request.Inspection is { } inspection) plugins.Insert(0, inspection);
             if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
-            plugins.AddRange(PluginRef.WithGame(plugin, game ? _request.ExtraPlugins ?? [] : []));
+            var chosen = game
+                ? _request.Engine.Choose(plugin, Project?.Manifest, plugins)
+                : new ChosenPlugins([.. plugins, PluginRef.From(plugin)], new Dictionary<string, JsonObject>());
 
             app = App.Create(new AppOptions(
-                plugins,
+                chosen.Plugins,
                 Host: _request.WrapHost?.Invoke(host) ?? host,
                 ExecutorMode: game ? start.ExecutorMode ?? ExecutorModeOf(_request) : ExecutorMode.Single,
                 Workers: game ? _request.Threads : null,
                 Without: game ? _request.Without : null,
-                Configure: MergeConfigure(game ? _request.Configure : null, _request.Seed),
+                Configure: MergeConfigure(chosen.Options, game ? _request.Configure : null, _request.Seed),
                 Mode: mode,
-                EcsPreference: game && _request.EcsPreference));
+                EcsPreference: game && _request.EcsPreference,
+                OffPluginsOf: chosen.OffPluginsOf));
             revision?.LogWarnings(app);
             if (start.BuildOnly)
-                return (app, revision);
+                return (app, plugin, revision);
             await app.StartAsync(ct).ConfigureAwait(false);
             if (start.Adopt is not null)
                 await start.Adopt(app).ConfigureAwait(false);
-            return (app, revision);
+            return (app, plugin, revision);
         }
         catch
         {
@@ -422,7 +431,14 @@ public sealed class OpenedLaunch : IDisposable
                     }
                 }).ConfigureAwait(false);
         }
-        SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
+        try
+        {
+            SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
+        }
+        catch (SceneError ex)
+        {
+            throw ex.InScene(baseRoot is null ? displayName : PackedScenePath(baseRoot, displayName));
+        }
     }
 
     public void Dispose() => _packSet?.Dispose();
@@ -475,20 +491,14 @@ public sealed class OpenedLaunch : IDisposable
             : ContentDirectoryPlugin.Create(_mounts);
     }
 
-    private static Dictionary<string, JsonObject> MergeConfigure(IReadOnlyDictionary<string, JsonObject>? configure, uint seed)
+    /// <summary>The options of the launch over those of the Project Manifest, key by key.</summary>
+    private static Dictionary<string, JsonObject> MergeConfigure(IReadOnlyDictionary<string, JsonObject> manifest, IReadOnlyDictionary<string, JsonObject>? configure, uint? seed)
     {
-        var merged = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        if (configure is not null)
-        {
-            foreach (var (key, value) in configure)
-                merged[key] = (JsonObject)value.DeepClone();
-        }
-        if (!merged.TryGetValue("icicle.app", out var appCfg))
-        {
-            appCfg = new JsonObject();
-            merged["icicle.app"] = appCfg;
-        }
-        appCfg["seed"] = seed;
+        var merged = new Dictionary<string, JsonObject>(manifest, StringComparer.Ordinal);
+        foreach (var (key, value) in configure ?? new Dictionary<string, JsonObject>())
+            merged[key] = JsonUtil.ShallowMerge(merged.GetValueOrDefault(key), value);
+        if (seed is { } asked)
+            merged["icicle.app"] = JsonUtil.ShallowMerge(merged.GetValueOrDefault("icicle.app"), new JsonObject { ["seed"] = asked });
         return merged;
     }
 }

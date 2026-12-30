@@ -6,6 +6,7 @@ public sealed partial class World
     public T Get<T>(Entity entity) where T : unmanaged, IComponent<T> =>
         TryGet(entity, T.Definition, out var value) ? value : throw new InvalidOperationException($"Entity {entity} has no Component \"{T.Definition.Id}\".");
 
+    /// <summary>Reads the <typeparamref name="T"/> of <paramref name="entity"/>; false when the Entity is gone or has none.</summary>
     public bool TryGet<T>(Entity entity, out T value) where T : unmanaged, IComponent<T> => TryGet(entity, T.Definition, out value);
 
     /// <summary>Writes the <typeparamref name="T"/> of <paramref name="entity"/>, which gains one when it has none.</summary>

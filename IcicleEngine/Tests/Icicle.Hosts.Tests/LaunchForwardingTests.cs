@@ -50,7 +50,7 @@ public sealed class LaunchForwardingTests : IDisposable
         await using var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
         {
             GamePlugin = main,
-            ExtraPlugins = [optional],
+            Engine = new([optional], []),
             Mode = AppMode.Edit,
             Without = ["game.optional"],
             Configure = new Dictionary<string, JsonObject>

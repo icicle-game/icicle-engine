@@ -31,6 +31,83 @@ public sealed partial class WeslLinkerTests
     [GeneratedRegex(@"const path = (\du)")]
     private static partial Regex PathConstRegex();
 
+    // What WGSL's grammar takes, whatever the compiler of this machine does: a browser is strict.
+    [Theory]
+    [InlineData("a << 2u | b", "<<", "|")]
+    [InlineData("a | b << 20u", "|", "<<")]
+    [InlineData("vec4f(0.0) > vec4f(f32(a)) & vec4f(1.0) <= vec4f(f32(b))", ">", "&")]
+    [InlineData("a & b == c", "&", "==")]
+    [InlineData("a | b & c", "|", "&")]
+    [InlineData("a | b + c", "|", "+")]
+    [InlineData("a + b << c", "+", "<<")]
+    [InlineData("a << b + c", "<<", "+")]
+    [InlineData("a << b << c", "<<", "<<")]
+    [InlineData("a < b && b < c || c < a", "&&", "||")]
+    [InlineData("f(a, (a >> 1u) & b | c)", "&", "|")]
+    [InlineData("(a << 2u) | b | (c >> 1u)", null, null)]
+    [InlineData("a * b + c - a / b % c", null, null)]
+    [InlineData("a << 2u < b && c > a || b", "&&", "||")]
+    [InlineData("a << 2u < b && c > a", null, null)]
+    [InlineData("select(a, b, a < b) + select(c, a, b > c)", null, null)]
+    [InlineData("array<vec2<u32>, 2>(vec2<u32>(a, b), vec2<u32>(c))[a & 1u].x | b", null, null)]
+    [InlineData("bitcast<u32>(-f32(a)) & ~b", null, null)]
+    [InlineData("a != b && a >= c", null, null)]
+    public void AnExpressionThatABrowserRefusesIsRefusedEverywhere(string expression, string? first, string? second)
+    {
+        var libraries = new ShaderLibraries();
+        libraries.Add(new ShaderLibrary("mixed", new Dictionary<string, string>
+        {
+            ["./main.wesl"] = $"fn f(a: u32, b: u32) -> u32 {{ return a; }}\n@if(x_a && x_b || x_c) const unused = 1;\nfn g(a: u32, b: u32, c: u32) {{\n  let r = {expression};\n}}\n",
+        }));
+        var error = Record.Exception(() => WeslLinker.Link(new LinkShaderOptions { Libraries = libraries.All, Root = "mixed::main", Tier = CapabilityTier.T1 }));
+        if (first is null) Assert.Null(error);
+        else Assert.StartsWith($"Module 'mixed::main' line 4 mixes '{first}' and '{second}' without parentheses", Assert.IsType<InvalidOperationException>(error).Message);
+    }
+
+    /// <summary>Also those that no test links. The link of a shader refuses the same things, but only once a game uses it.</summary>
+    [Fact]
+    public void EveryShaderInTheSourcesIsWrittenAsABrowserTakesIt()
+    {
+        var root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "IcicleEngine.slnx"))) root = Path.GetDirectoryName(root)!;
+        var problems = new List<string>();
+        var shaders = 0;
+        foreach (var file in new[] { "Src", "Templates", "Examples" }.SelectMany(top => Directory.EnumerateFiles(Path.Combine(root, top), "*.cs", SearchOption.AllDirectories)))
+        {
+            foreach (Match text in RawTextRegex().Matches(File.ReadAllText(file)))
+            {
+                var source = InsertedRegex().Replace(text.Groups[1].Value, "inserted");
+                if (!ShaderRegex().IsMatch(source)) continue;
+                shaders++;
+                foreach (var line in Refused(source)) problems.Add($"{Path.GetRelativePath(root, file)}: {line}");
+            }
+        }
+        Assert.InRange(shaders, 100, int.MaxValue);
+        Assert.True(problems.Count == 0, string.Join('\n', problems));
+
+        // One line at a time after the first, so that all of them are told at once.
+        static IEnumerable<string> Refused(string source)
+        {
+            while (true)
+            {
+                var message = Record.Exception(() => WeslOperators.Check(WeslLexer.Tokenize(source, "source"), source, "source", WeslLexer.ComputeLineStarts(source)))?.Message;
+                if (message is null) yield break;
+                yield return message;
+                var line = message[(message.IndexOf(": ", StringComparison.Ordinal) + 2)..];
+                source = source.Replace(line, "", StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [GeneratedRegex("\"\"\"\\r?\\n(.*?)\\n\\s*\"\"\"", RegexOptions.Singleline)]
+    private static partial Regex RawTextRegex();
+
+    [GeneratedRegex(@"\{\{[^{}]*\}\}")]
+    private static partial Regex InsertedRegex();
+
+    [GeneratedRegex(@"\bfn \w+\(|@group\(|\bstruct \w+ \{")]
+    private static partial Regex ShaderRegex();
+
     [Fact]
     public void ShaderLibrariesValidatesNameIdempotencyConflictAndClone()
     {

@@ -1,0 +1,110 @@
+id = "sc6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"game.Basket" = 1
+"game.Spin" = 1
+"game.Star" = 1
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Sorting" = 1
+"icicle.Sprite" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.2d"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1000.0
+scaling = "fixedHeight"
+height = 10.0
+
+[[entities]]
+id = "background"
+
+[entities.components."icicle.Sorting"]
+order = -10
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:t21gr2d3ta"
+rect = [0.0, 0.0, 20.0, 10.0]
+size = [40.0, 20.0]
+
+[[entities]]
+id = "star"
+
+[entities.components."game.Spin"]
+speed = 0.8
+
+[entities.components."game.Star"]
+speed = 2.0
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:t25ta7r8ba"
+size = [1.2, 1.2]
+
+[entities.components."icicle.Transform"]
+translation = [-4.0, 5.0, 0.0]
+
+[[entities]]
+id = "star-2"
+
+[entities.components."game.Spin"]
+speed = -1.2
+
+[entities.components."game.Star"]
+speed = 2.8
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:t25ta7r8ba"
+size = [1.2, 1.2]
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 5.0, 0.0]
+
+[[entities]]
+id = "star-3"
+
+[entities.components."game.Spin"]
+speed = 1.6
+
+[entities.components."game.Star"]
+speed = 3.6
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:t25ta7r8ba"
+size = [1.2, 1.2]
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.0, 0.0]
+
+[[entities]]
+id = "basket"
+
+[entities.components."game.Basket"]
+speed = 9.0
+sound = "icicle.audio:sc4t2c8h3n"
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:sc5b4s8k2t"
+size = [2.4, 1.6]
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -4.0, 0.0]
+
+[[entities]]
+id = "hud-camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.ui"
+order = 100
+clear = "none"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1.0
+far = 1.0

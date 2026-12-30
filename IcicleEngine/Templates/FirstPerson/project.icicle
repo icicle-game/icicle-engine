@@ -6,3 +6,5 @@ startScene = "icicle.scene:fp1s2c3n4e"
 
 [settings]
 storageId = "0f6b1d3c8e2a4f59b7c4a1d09e83f652"
+
+[plugins."icicle.physics.jolt"]

@@ -160,6 +160,23 @@ public sealed class StateTree
             TransitionsOf(doc["transitions"], "the tree"));
     }
 
+    /// <summary>What keeps the State Tree of a file from running in an App with <paramref name="registry"/>, as far as the names in it tell.</summary>
+    internal static IEnumerable<SceneError> CheckComponents(JsonObject file, IRegistry registry)
+    {
+        var doc = (JsonObject)file.DeepClone();
+        doc.Remove("id");
+        StateTree tree;
+        try { tree = Parse(doc); }
+        catch (FormatException ex) { return [new SceneError(string.Empty, ex.Message)]; }
+
+        static IEnumerable<string> Named(IEnumerable<StateTreeCondition> conditions) => conditions.Select(static c => c.Component);
+        var names = tree.States.SelectMany(static s => s.Components.Keys.Concat(s.Set.Keys).Concat(Named(s.When)).Concat(Named(s.Transitions.SelectMany(static t => t.When))))
+            .Concat(Named(tree.Transitions.SelectMany(static t => t.When)));
+        return names.Distinct(StringComparer.Ordinal)
+            .Where(name => registry.GetEntry(ComponentDefinition.Kind, name) is null)
+            .Select(name => SceneError.NotRegistered("components", [name], registry, registry.GetEntries(ComponentDefinition.Kind).Select(static c => c.Value.Id)));
+    }
+
     public JsonObject ToJson()
     {
         static JsonArray When(IReadOnlyList<StateTreeCondition> conditions) => [.. conditions.Select(static c =>
@@ -351,6 +368,8 @@ internal sealed class StateTreePlan
         ComponentDefinition Find(string name, string of)
         {
             if (ctx.Registry.GetEntry(ComponentDefinition.Kind, name) is { } entry) return entry.Value;
+            if (ctx.Registry.OffPluginsOf(name) is [var plugin, ..] off)
+                throw new FormatException($"{of}: \"{name}\" is of the Plugin \"{plugin}\", which is not on. {EnginePlugins.HowToTurnOn(off)}");
             var close = RegistryRules.Closest(name, ctx.Registry.GetEntries(ComponentDefinition.Kind).Select(static c => c.Value.Id));
             throw new FormatException($"{of}: there is no Component \"{name}\"{(close.Count > 0 ? $"; did you mean {string.Join(", ", close)}?" : "")}");
         }

@@ -61,9 +61,11 @@ public record struct GlobalTransform : IComponent<GlobalTransform>
 
     public static ComponentDefinition<GlobalTransform> Definition { get; } = ComponentDefinition.Define<GlobalTransform>(
         "icicle.GlobalTransform",
-        ComponentSchema.Create(("matrix", FieldSchema.Mat3x4f)),
+        ComponentSchema.Create(("matrix", FieldSchema.Mat3x4f.Describe(ComponentSchema.KeepsDescriptions ? "Three rows, one for each axis of the world: the turned and scaled axes of the Entity, then its position." : null)))
+            .Describe(ComponentSchema.KeepsDescriptions ? "Where an Entity is in the world. The engine works it out from the Transform and the parents of the Entity." : null),
         derived: true);
 
+    /// <summary>The position in the world, in meters.</summary>
     public readonly Vector3 Translation => new(X.W, Y.W, Z.W);
 
     public static GlobalTransform ReadRow(ReadOnlySpan<uint> words, int baseWord) => MemoryMarshal.Read<GlobalTransform>(MemoryMarshal.AsBytes(words[baseWord..]));

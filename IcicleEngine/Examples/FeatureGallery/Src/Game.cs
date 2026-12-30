@@ -3,16 +3,22 @@ using System.Linq;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Physics.Jolt;
 using Icicle.Render;
 using Icicle.Render.Gi;
-using Icicle.UI;
 
 /// <summary>Turns its Entity about the world Y axis, in radians per second.</summary>
 [IcicleComponent("gallery.Spin")]
-public partial struct SpinComponent
+public partial struct Spin
 {
     public float Speed;
+}
+
+/// <summary>What the Scene of a hall shows, and its place among <see cref="Game.Halls"/>, from 1.</summary>
+[IcicleComponent("gallery.Hall")]
+public partial struct Hall
+{
+    public uint Order = 1;
+    public FixedString128 Title;
 }
 
 /// <summary>
@@ -28,27 +34,16 @@ public static class Game
         "icicle.scene:hac6k7xyb3", "icicle.scene:cr8s1t2v3w", "icicle.scene:ws6s1t2v3w", "icicle.scene:fg7w1v2w3x",
     ];
 
-    /// <summary>What the Scene of a hall shows, and its place among <see cref="Halls"/>, from 1.</summary>
-    public static ComponentDefinition Hall { get; } = ComponentDefinition.Define(
-        "gallery.Hall", ComponentSchema.Create(("order", FieldSchema.U32.Default(1u)), ("title", FieldSchema.FixedString(128))));
-
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
         "gallery.spin",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<Spin, Mut<Transform>> spinning) =>
         {
-            ["spinning"] = SystemParam.Query([QueryTerm.Read(SpinComponent.Definition), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var dt = ctx.Resource<TimeData>("time").Dt;
-            ctx.Query("spinning").ForEach((_, row) =>
+            foreach (var (spin, at) in spinning)
             {
-                var at = row.Get(CoreComponents.Transform);
-                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, row.Get(SpinComponent.Definition).Speed * dt);
-                row.Set(CoreComponents.Transform, at with { Rotation = Quaternion.Normalize(turn * at.Rotation.AsQuaternion()).AsVector4() });
-            });
+                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spin.Speed * time.Dt);
+                at.Value = at.Value with { Rotation = Quaternion.Normalize(turn * at.Value.Rotation) };
+            }
         });
 
     /// <summary>Left, Right or a digit asks for another hall; it takes over once its assets are there.</summary>
@@ -58,23 +53,15 @@ public static class Game
         return SystemDefinition.Define(
             "gallery.visit",
             on: CoreSchedules.Update,
-            paramsMap: new()
+            run: (World world, InputStateStore input, AssetStore assets, ScreenPrinter screen, Query<Hall> halls) =>
             {
-                ["world"] = SystemParam.World(),
-                ["input"] = SystemParam.Res(InputPlugin.InputState),
-                ["halls"] = SystemParam.Query([QueryTerm.Read(Hall)]),
-                ["screen"] = SystemParam.Screen(),
-            },
-            run: ctx =>
-            {
-                var (world, input) = (ctx.World, ctx.Resource<InputStateStore>("input"));
                 var (at, count) = (0, Halls.Length);
-                ctx.Query("halls").ForEach((_, row) =>
+                foreach (Hall hall in halls)
                 {
-                    at = (int)row.GetField<uint>(Hall, "order") - 1;
-                    ctx.Screen.Print($"{at + 1}/{count}  {row.GetField<string>(Hall, "title")}", Line("gallery.hall", new ScreenColor(1f, 0.86f, 0.62f)));
-                });
-                ctx.Screen.Print($"Left, Right or 1 to {count}: another hall", Line("gallery.keys"));
+                    at = (int)hall.Order - 1;
+                    screen.Print($"{hall.Order}/{count}  {hall.Title}", key: "gallery.hall", seconds: 0, color: new ScreenColor(1f, 0.86f, 0.62f));
+                }
+                screen.Print($"Left, Right or 1 to {count}: another hall", key: "gallery.keys", seconds: 0);
 
                 var to = at;
                 if (input.JustPressed("next")) to = (at + 1) % count;
@@ -83,7 +70,6 @@ public static class Game
                 {
                     if (input.JustPressed($"hall{i + 1}")) to = i;
                 }
-                var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
                 if (to != at) next = assets.Load(Halls[to]);
                 if (next == 0) return;
                 if (assets.GetInfo(next)?.State == AssetState.Failed) throw new InvalidOperationException(assets.GetInfo(next)!.Error);
@@ -99,14 +85,11 @@ public static class Game
         assets.GetInfo(scene)?.State == AssetState.Ready &&
         assets.DependsOn(scene).All(asset => assets.GetInfo(asset)?.State is AssetState.Ready or AssetState.Failed);
 
-    internal static ScreenPrintOptions Line(string key, ScreenColor? color = null) =>
-        new() { Key = key, Duration = Optional<double?>.Some(0.0), Color = color };
-
     /// <summary>The rotation of something at <paramref name="from"/> that looks at <paramref name="to"/>.</summary>
-    internal static Vector4 Look(Vector3 from, Vector3 to)
+    internal static Quaternion Look(Vector3 from, Vector3 to)
     {
         Matrix4x4.Invert(Matrix4x4.CreateLookAt(from, to, Vector3.UnitY), out var turn);
-        return Quaternion.CreateFromRotationMatrix(turn).AsVector4();
+        return Quaternion.CreateFromRotationMatrix(turn);
     }
 
     public static IPlugin CreatePlugin()
@@ -122,15 +105,10 @@ public static class Game
 
         return new PluginDefinition(
             "gallery",
-            requires:
-            [
-                PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 1280, ["height"] = 720 }),
-                RenderPlugins.Default, ToonPlugin.Plugin, UiPlugin.Plugin, InputPlugin.Instance,
-                PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { ["interpolate"] = false, ["workerThreads"] = 0 }),
-            ],
+            requires: [ToonPlugin.Plugin],
             register:
             [
-                Hall, SpinComponent.Definition, SpinSystem, VisitSystem(BakeProbes),
+                Hall.Definition, Spin.Definition, SpinSystem, VisitSystem(BakeProbes),
                 .. GlobalIllumination.Entries, .. VirtualGeometry.Entries, .. Particles.Entries, .. Reflections.Entries,
                 .. CharacterAnimation.Entries, .. WorldStreaming.Entries, .. WorldUi.Entries,
             ],
@@ -138,7 +116,7 @@ public static class Game
             {
                 context = ctx;
                 BakeProbes();
-                var actions = ctx.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)!;
+                var actions = ctx.World.Resource<InputActionsStore>();
                 actions.Bind("next", [new KeyBinding("ArrowRight"), new GamepadButtonBinding(GamepadButton.RightBumper)]);
                 actions.Bind("back", [new KeyBinding("ArrowLeft"), new GamepadButtonBinding(GamepadButton.LeftBumper)]);
                 for (var i = 1; i <= Halls.Length; i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i}")]);

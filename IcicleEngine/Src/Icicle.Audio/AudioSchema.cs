@@ -3,6 +3,7 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
+/// <summary>The group a sound belongs to; <see cref="AudioMixer"/> sets how loud each group is.</summary>
 public enum AudioBus : byte
 {
     /// <summary>The bus all others pass through: a source on it takes the Master gain alone.</summary>
@@ -13,6 +14,7 @@ public enum AudioBus : byte
     Ui = 4,
 }
 
+/// <summary>What an <see cref="AudioSource"/> does now.</summary>
 public enum AudioPlayState : byte
 {
     /// <summary>Silent. Time stays where it is, so set it to 0 to start from the beginning.</summary>
@@ -78,6 +80,7 @@ public static class AudioBuses
         bus is Master or Music or Sfx or Voice or Ui;
 }
 
+/// <summary>How an <see cref="AudioSource"/> plays; several can be combined.</summary>
 [Flags]
 public enum AudioSourceFlags : uint
 {
@@ -263,9 +266,33 @@ public partial struct AudioFinished
     public AssetHandle Clip;
 }
 
-/// <summary>Audio ECS Message definitions (<c>icicle.AudioFinished</c>).</summary>
+/// <summary>
+/// Send it to play a sound once: a click, a coin, a hit. It is heard at the same loudness everywhere, and nothing is left to stop.
+/// An Entity with an <see cref="AudioSource"/> plays one from a place, in a loop, or until it is told to stop.
+/// </summary>
+[IcicleMessage("icicle.PlaySound")]
+public partial struct PlaySound
+{
+    /// <summary>The sound.</summary>
+    [IcicleField(AssetKind = AudioAssets.AssetKindId)]
+    public AssetHandle Clip;
+
+    /// <summary>The bus of the mixer it goes through.</summary>
+    public AudioBus Bus = AudioBus.Sfx;
+
+    /// <summary>How loud: 1 is as recorded.</summary>
+    public float Gain = 1f;
+
+    /// <summary>How fast and how high: 2 is an octave up.</summary>
+    public float Pitch = 1f;
+
+    public PlaySound(AssetHandle clip) => Clip = clip;
+}
+
+/// <summary>Audio ECS Message definitions.</summary>
 public static class AudioMessages
 {
+    public static MessageDefinition<PlaySound> PlaySound => global::Icicle.Audio.PlaySound.Definition;
     public static MessageDefinition<AudioFinished> AudioFinished => global::Icicle.Audio.AudioFinished.Definition;
 }
 

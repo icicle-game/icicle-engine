@@ -18,10 +18,13 @@ public sealed class TileMap
             if (value.TileSetRef is { } reference) value.TileSetHandle = ctx.Load(reference);
         }, static value => value.TileSetRef is { } reference ? [reference] : []);
 
+    /// <summary>The Asset handle of the Tile Set that the map is painted with; 0 when it names none, or when code made the map.</summary>
     public uint TileSetHandle { get; private set; }
     private const int MaxBrush = 1_048_576;
     private readonly ImmutableDictionary<TileChunkKey, TileChunk> _chunks;
+    /// <summary>How many columns the map has.</summary>
     public int Width { get; }
+    /// <summary>How many rows the map has.</summary>
     public int Height { get; }
     public IReadOnlyList<string> Layers { get; }
     public string? TileSetRef { get; }

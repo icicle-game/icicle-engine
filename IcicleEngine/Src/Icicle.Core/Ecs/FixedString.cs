@@ -58,6 +58,27 @@ public struct FixedString64 : IEquatable<FixedString64>
     public static bool operator !=(FixedString64 left, FixedString64 right) => !left.Equals(right);
 }
 
+/// <summary>A text of at most 128 UTF-8 bytes, held in the value itself: how a Component, Resource or Message holds one.</summary>
+[InlineArray(128)]
+public struct FixedString128 : IEquatable<FixedString128>
+{
+    private byte _first;
+
+    public static implicit operator FixedString128(string text)
+    {
+        var value = default(FixedString128);
+        FixedText.Write(value, text);
+        return value;
+    }
+
+    public override readonly string ToString() => FixedText.Read(this);
+    public readonly bool Equals(FixedString128 other) => ((ReadOnlySpan<byte>)this).SequenceEqual(other);
+    public override readonly bool Equals(object? obj) => obj is FixedString128 other && Equals(other);
+    public override readonly int GetHashCode() => ToString().GetHashCode(StringComparison.Ordinal);
+    public static bool operator ==(FixedString128 left, FixedString128 right) => left.Equals(right);
+    public static bool operator !=(FixedString128 left, FixedString128 right) => !left.Equals(right);
+}
+
 /// <summary>A text of at most 256 UTF-8 bytes, held in the value itself: how a Component, Resource or Message holds one.</summary>
 [InlineArray(256)]
 public struct FixedString256 : IEquatable<FixedString256>

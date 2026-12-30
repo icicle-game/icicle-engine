@@ -331,6 +331,7 @@ internal sealed class WeslParser
     {
         var lineStarts = WeslLexer.ComputeLineStarts(source);
         var tokens = WeslLexer.Tokenize(source, modulePath);
+        WeslOperators.Check(tokens, source, modulePath, lineStarts);
         var constantRefs = ScanConstants(tokens, constants);
         var parser = new WeslParser(modulePath, source, tokens);
         var items = parser.ParseTopLevelItems(out var allDeclaredNames);

@@ -344,6 +344,10 @@ public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>
 /// <summary>Registers Sub-Scene streaming components, config/runtime resources, budgeted streaming system, and <c>scene.streaming_*</c> RPCs.</summary>
 public static class WorldStreamingPlugin
 {
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.PostUpdate"/> that loads the Sub-Scenes near a <see cref="StreamingSource"/>, or
+    /// near the Camera when there is none, and removes the others.
+    /// </summary>
     public const string UpdateSystemId = "icicle.streaming.update";
 
     private static readonly SchemaField SubSceneScene = WorldStreamingComponents.SubScene.Schema.GetField("scene");
@@ -880,7 +884,7 @@ public static class WorldStreamingPlugin
                 catch (Exception ex)
                 {
                     t.Fail(ex.Message);
-                    ctx.Logger.Error($"Sub-Scene {c.Entity} cannot spawn {info.Ref}: {ex.Message}");
+                    ctx.Logger.Error($"Sub-Scene {c.Entity} cannot spawn {info.Ref}: {SceneError.Tell(ex)}");
                 }
             }
 

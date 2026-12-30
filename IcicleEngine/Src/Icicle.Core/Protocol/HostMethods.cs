@@ -52,8 +52,8 @@ public sealed class HostMethodDefinition(
 }
 
 /// <summary>
-/// Callbacks supplied by a Host to build its standard 16 <c>host.*</c> methods.
-/// <see cref="Apps"/> and <see cref="Project"/> are required; the other 14 are omitted when unsupported.
+/// Callbacks supplied by a Host to build its standard <c>host.*</c> methods.
+/// <see cref="Apps"/> and <see cref="Project"/> are required; the others are omitted when unsupported.
 /// </summary>
 public sealed class HostHandlers
 {
@@ -64,6 +64,8 @@ public sealed class HostHandlers
     public Func<JsonFields, ValueTask<JsonNode?>>? CreateApp { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? DisposeApp { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? RebuildApp { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? Plugins { get; init; }
+    public Func<JsonFields, ValueTask<JsonNode?>>? SetPlugins { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? Window { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? WindowControl { get; init; }
     public Func<JsonFields, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
@@ -73,7 +75,7 @@ public sealed class HostHandlers
     public Func<JsonFields, ValueTask<JsonNode?>>? PickFiles { get; init; }
 }
 
-/// <summary>Builds the 16 standard <c>host.*</c> methods, <c>host.apps_changed</c> notifications, and <see cref="ServeHost"/> router.</summary>
+/// <summary>Builds the standard <c>host.*</c> methods, <c>host.apps_changed</c> notifications, and <see cref="ServeHost"/> router.</summary>
 public static class HostMethods
 {
     public static IReadOnlyList<string> StandardNames { get; } =
@@ -85,6 +87,8 @@ public static class HostMethods
         "host.create_app",
         "host.dispose_app",
         "host.rebuild_app",
+        "host.plugins",
+        "host.set_plugins",
         "host.window",
         "host.window_control",
         "host.set_input_focus",
@@ -97,7 +101,7 @@ public static class HostMethods
     public static IReadOnlyList<HostMethodDefinition> Create(HostHandlers h)
     {
         ArgumentNullException.ThrowIfNull(h);
-        var list = new List<HostMethodDefinition>(16)
+        var list = new List<HostMethodDefinition>(StandardNames.Count)
         {
             new("host.apps", "Lists the Host's Apps with mode, role, game, executor, generation, instance, and status.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), new JsonObject { ["type"] = "array" }, h.Apps),
@@ -161,6 +165,21 @@ public static class HostMethods
                     ["executor"] = executor,
                 }, ["appId"]),
                 open, h.RebuildApp));
+        }
+        if (h.Plugins is not null)
+        {
+            list.Add(new("host.plugins", "Lists the Optional Plugins of the open Project: whether each is on, its options and their schema, what it needs, what needs it, what it registers and which files use that.",
+                InspectionEffect.Read, empty, open, h.Plugins));
+        }
+        if (h.SetPlugins is not null)
+        {
+            list.Add(new("host.set_plugins", "Replaces the [plugins] of project.icicle, an object of options by Plugin id, and rebuilds the App main with it. When that fails, neither the file nor the App changes. Returns the previous content.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["plugins"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "object" } },
+                }, ["plugins"]),
+                open, h.SetPlugins));
         }
         if (h.Window is not null)
         {

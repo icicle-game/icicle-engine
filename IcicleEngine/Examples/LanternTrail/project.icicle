@@ -5,3 +5,9 @@ code = "Src"
 
 [settings]
 storageId = "4a91c4520a8c476b8171125e6563e050"
+
+[plugins."icicle.ui"]
+
+[plugins."icicle.render"]
+width = 960
+height = 540

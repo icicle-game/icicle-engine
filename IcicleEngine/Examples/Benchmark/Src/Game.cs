@@ -1,25 +1,21 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Physics;
-using Icicle.Physics.Jolt;
 using Icicle.Render;
-using Icicle.UI;
 
 /// <summary>Which of <see cref="Game.Loads"/> its Scene is for, from 1, and how much of it there is.</summary>
 [IcicleComponent("stress.Config")]
-public partial struct StressConfigComponent
+public partial struct StressConfig
 {
-    [IcicleField(Default = 1u, Min = 1, Max = 6)] public uint Load;
+    [IcicleField(Min = 1, Max = 6)] public uint Load = 1u;
     /// <summary>0 is a smoke test, 1 looks good, 2 is heavy and 3 extreme.</summary>
-    [IcicleField(Default = 1u, Min = 0, Max = 3)] public uint Tier;
+    [IcicleField(Min = 0, Max = 3)] public uint Tier = 1u;
 }
 
-/// <summary>A key of a <see cref="Load"/> and the message it sends.</summary>
-public sealed record LoadKey(string Code, string Does, MessageDefinition Sends);
+/// <summary>A key of a <see cref="Load"/> and how it sends its message.</summary>
+public sealed record LoadKey(string Code, string Does, Action<World> Send);
 
 /// <summary>One kind of work for the engine: a Scene in <c>Assets/Scenes</c> and the code in <c>Src/Loads</c> that fills it.</summary>
 public sealed class Load
@@ -48,8 +44,6 @@ public static class Game
     public static readonly Load[] Loads =
         [GeometryLoad.Load, ParticlesLoad.Load, PhysicsLoad.Load, SpritesLoad.Load, LightingLoad.Load, UiAnimationLoad.Load];
 
-    public static ComponentDefinition<StressConfigComponent> Config => StressConfigComponent.Definition;
-
     /// <summary>Sets up what the Scene that has just come needs, and clears away what the one before it left.</summary>
     private static SystemDefinition EnterSystem()
     {
@@ -58,20 +52,18 @@ public static class Game
             "stress.enter",
             on: CoreSchedules.First,
             edit: EditPolicy.Run,
-            paramsMap: new() { ["configs"] = SystemParam.Query([QueryTerm.Read(Config)]), ["world"] = SystemParam.World() },
-            run: ctx =>
+            run: (World world, RenderViews views, Query<StressConfig> configs) =>
             {
-                var (world, to) = (ctx.World, 0u);
-                ctx.Query("configs").ForEach((_, row) => to = row.Get(Config).Load);
+                var to = 0u;
+                foreach (StressConfig config in configs) to = config.Load;
                 if (to == entered) return;
                 entered = to;
                 foreach (var load in Loads) load.Reset(world);
-                var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
-                views?.SetMode("main", ViewMode.Lit);
-                views?.SetUpscaling("main", null);
+                views.SetMode("main", ViewMode.Lit);
+                views.SetUpscaling("main", null);
                 if (to == 0) return;
                 var now = Loads[to - 1];
-                if (now.Light is { } light) world.InsertObjectResource(SceneLightingResources.SceneLighting, light);
+                if (now.Light is { } light) world.SetResource(light);
                 now.Enter?.Invoke(world);
             });
     }
@@ -80,37 +72,28 @@ public static class Game
     private static SystemDefinition KeysSystem(Times times)
     {
         var (next, heading) = (0u, 0);
-        var parameters = new Dictionary<string, SystemParam>
-        {
-            ["world"] = SystemParam.World(),
-            ["input"] = SystemParam.Res(InputPlugin.InputState),
-            ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
-        };
-        foreach (var key in Loads.SelectMany(l => l.Keys)) parameters[key.Sends.Id] = SystemParam.WriteMessages(key.Sends);
         return SystemDefinition.Define(
             "stress.keys",
             on: CoreSchedules.First,
             after: [InputPlugin.StepSystemId],
             before: ["stress.enter"],
             edit: EditPolicy.Skip,
-            paramsMap: parameters,
-            run: ctx =>
+            run: (World world, InputStateStore input, AssetStore assets, Query<Mut<StressConfig>> configs) =>
             {
                 times.Begin();
-                var (world, input) = (ctx.World, ctx.Resource<InputStateStore>("input"));
-                StressConfigComponent now = default;
-                ctx.Query("configs").ForEach((_, row) =>
+                StressConfig now = default;
+                foreach (Mut<StressConfig> config in configs)
                 {
-                    now = row.Get(Config);
+                    now = config.Value;
                     var tier = (int)now.Tier + (input.IsKeyJustPressed("ArrowUp") ? 1 : 0) - (input.IsKeyJustPressed("ArrowDown") ? 1 : 0);
-                    if (tier == now.Tier) return;
+                    if (tier == now.Tier) continue;
                     now.Tier = (uint)Math.Clamp(tier, 0, TierNames.Length - 1);
-                    row.Set(Config, now);
-                });
+                    config.Value = now;
+                }
                 if (now.Load == 0) return;
                 foreach (var key in Loads[now.Load - 1].Keys)
                 {
-                    if (input.IsKeyJustPressed(key.Code)) ctx.MessagesWriter(key.Sends.Id).Write();
+                    if (input.IsKeyJustPressed(key.Code)) key.Send(world);
                 }
 
                 var (at, count) = ((int)now.Load - 1, Loads.Length);
@@ -121,7 +104,6 @@ public static class Game
                 {
                     if (input.IsKeyJustPressed($"Digit{i + 1}")) to = i;
                 }
-                var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
                 if (to != at) (next, heading) = (assets.Load(Loads[to].Scene), to);
                 if (next == 0) return;
                 if (assets.GetInfo(next)?.State == AssetState.Failed) throw new InvalidOperationException(assets.GetInfo(next)!.Error);
@@ -129,8 +111,8 @@ public static class Game
                 var scene = (JsonObject)assets.GetData<JsonObject>(next)!.DeepClone();
                 next = 0;
                 SceneCodec.LoadScene(world, scene, SceneLoadMode.Replace);
-                if (world.FindBySceneId("stress") is { } config)
-                    world.Set(config, Config, new StressConfigComponent { Load = (uint)heading + 1, Tier = now.Tier });
+                if (world.FindBySceneId("stress") is { } entity)
+                    world.Set(entity, new StressConfig { Load = (uint)heading + 1, Tier = now.Tier });
             });
     }
 
@@ -143,19 +125,21 @@ public static class Game
         "stress.status",
         on: CoreSchedules.PostUpdate,
         edit: EditPolicy.Skip,
-        paramsMap: new() { ["world"] = SystemParam.World(), ["configs"] = SystemParam.Query([QueryTerm.Read(Config)]), ["screen"] = SystemParam.Screen() },
-        run: ctx => ctx.Query("configs").ForEach((_, row) =>
+        run: (World world, ScreenPrinter screen, Query<StressConfig> configs) =>
         {
-            var (at, tier) = ((int)row.Get(Config).Load, (int)row.Get(Config).Tier);
-            var load = Loads[at - 1];
-            var took = times.Frame > 0 ? string.Create(CultureInfo.InvariantCulture, $" | frame {times.Frame:F1} ms | step {times.Step:F1} ms") : "";
-            var keys = string.Concat(load.Keys.Select(k => $" | {k.Code.Replace("Key", "", StringComparison.Ordinal)}: {k.Does}"));
-            void Say(string key, FormattableString line, ScreenColor? color = null) => ctx.Screen.Print(line.ToString(CultureInfo.InvariantCulture),
-                new ScreenPrintOptions { Key = key, Duration = Optional<double?>.Some(0.0), Color = color });
-            Say("stress.load", $"{at}/{Loads.Length}  {load.Title} | tier {tier} ({TierNames[tier]}){took}", new ScreenColor(1f, 0.86f, 0.62f));
-            Say("stress.tier", $"{load.Asks(ctx.World, tier)}");
-            Say("stress.keys", $"Up/Down: tier | Left/Right or 1 to {Loads.Length}: load{keys}");
-        }));
+            foreach (StressConfig config in configs)
+            {
+                var (at, tier) = ((int)config.Load, (int)config.Tier);
+                var load = Loads[at - 1];
+                var took = times.Frame > 0 ? string.Create(CultureInfo.InvariantCulture, $" | frame {times.Frame:F1} ms | step {times.Step:F1} ms") : "";
+                var keys = string.Concat(load.Keys.Select(k => $" | {k.Code.Replace("Key", "", StringComparison.Ordinal)}: {k.Does}"));
+                void Say(string key, FormattableString line, ScreenColor? color = null) => screen.Print(line.ToString(CultureInfo.InvariantCulture),
+                    key: key, seconds: 0, color: color);
+                Say("stress.load", $"{at}/{Loads.Length}  {load.Title} | tier {tier} ({TierNames[tier]}){took}", new ScreenColor(1f, 0.86f, 0.62f));
+                Say("stress.tier", $"{load.Asks(world, tier)}");
+                Say("stress.keys", $"Up/Down: tier | Left/Right or 1 to {Loads.Length}: load{keys}");
+            }
+        });
 
     /// <summary>How long a frame takes from one to the next, and a step from its start to its end, both smoothed.</summary>
     private sealed class Times
@@ -185,18 +169,8 @@ public static class Game
         var times = new Times();
         return new PluginDefinition(
             "stress",
-            requires:
-            [
-                RenderPlugins.Default, ToonPlugin.Plugin, UiPlugin.Plugin, InputPlugin.Instance, PhysicsPlugin.Instance,
-                PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject
-                {
-                    ["maxBodies"] = 20000,
-                    ["maxBodyPairs"] = 262144,
-                    ["maxContactConstraints"] = 65536,
-                    ["workerThreads"] = "auto",
-                }),
-            ],
-            register: [Config, EnterSystem(), KeysSystem(times), StatusSystem(times), .. Loads.SelectMany(l => l.Entries)],
+            requires: [ToonPlugin.Plugin],
+            register: [StressConfig.Definition, EnterSystem(), KeysSystem(times), StatusSystem(times), .. Loads.SelectMany(l => l.Entries)],
             startSync: (ctx, _) =>
             {
                 foreach (var load in Loads) load.Reset(ctx.World);

@@ -12,20 +12,28 @@ using Icicle.Core.Protocol;
 namespace Icicle.Core;
 
 /// <summary>Runtime handle for an Asset within one App (0 represents no asset).</summary>
+/// <param name="Value">The number of the Asset while the game runs, another one in the next run; 0 for none.</param>
 public readonly record struct AssetHandle(uint Value)
 {
+    /// <summary>No Asset.</summary>
     public static AssetHandle None => new(0u);
+    /// <summary>Whether it names no Asset.</summary>
     public bool IsNone => Value == 0u;
     public static implicit operator uint(AssetHandle handle) => handle.Value;
     public static implicit operator AssetHandle(uint value) => new(value);
     public override string ToString() => Value == 0u ? "AssetHandle(None)" : $"AssetHandle({Value})";
 }
 
+/// <summary>How far an Asset is.</summary>
 public enum AssetState
 {
+    /// <summary>It is still being read.</summary>
     Loading,
+    /// <summary>It can be used.</summary>
     Ready,
+    /// <summary>It could not be loaded: <see cref="AssetInfo.Error"/> says why.</summary>
     Failed,
+    /// <summary>It is no longer in memory.</summary>
     Released,
 }
 
@@ -193,6 +201,7 @@ public interface IAssetSource : IDefinedEntry
             : $"its prefix \"{s.Prefix}\" must end with \"/\"");
 
     string Prefix { get; }
+    /// <summary>Whether it holds the packed Assets of a published game, not the source files of a Project.</summary>
     bool IsBaked => false;
     bool CanWrite => false;
     bool CanMove => false;
@@ -904,6 +913,10 @@ public sealed record FileImport(ImporterDefinition Importer, JsonObject? Setting
 /// empty when no file is known, and starting with <c>#</c> for an anonymous Asset. While <c>Pending</c>, the latest
 /// request has yet to take effect and <c>State</c> is the earlier result.
 /// </summary>
+/// <param name="Handle">The number of the Asset while the game runs.</param>
+/// <param name="Ref">What it is asked for by: its kind and its Asset Id, or its path without one.</param>
+/// <param name="State">How far it is.</param>
+/// <param name="Error">Why the last load failed; null when it did not.</param>
 public sealed record AssetInfo(
     uint Handle,
     string Ref,
@@ -977,6 +990,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 {
     static ResourceDefinition<AssetStore> IResource<AssetStore>.Definition => CoreResources.Assets;
 
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.First"/> that makes loaded Assets ready: a System that runs after it can use them
+    /// in the same Step.
+    /// </summary>
     public const string ApplySystemId = "icicle.applyAssetLoads";
     public const int ChangesKept = 2000;
 
@@ -1540,6 +1557,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public string? IdHolderOf(string path) =>
         AssetId.IdHolderOf(path, FindKindForFile(path), FindImporterForFile(path) is not null);
 
+    /// <summary>Where the Asset at this path is read from, and its path there; null when nothing holds such paths.</summary>
     public (IAssetSource Source, string RelativePath)? FindSource(string fullPath)
     {
         foreach (var src in _sources)
@@ -1950,11 +1968,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
+    /// <summary>The loaded Asset, or null while it loads, after it failed, and when it is of another type.</summary>
     public T? GetData<T>(uint handle) where T : class =>
         TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
             ? slot.Data as T
             : null;
 
+    /// <summary>The loaded Asset whatever its type, or null while it loads and after it failed.</summary>
     public object? GetData(uint handle) =>
         TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
             ? slot.Data
@@ -1986,6 +2006,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public byte[]? GetEncodedBytes(uint handle) =>
         TryGetSlotLockFree(handle) is { } slot && _encodedPages.TryGetValue(slot.Handle, out var bytes) ? bytes : null;
 
+    /// <summary>How far the Asset is and what went wrong; null for 0 and for a handle that was never given out.</summary>
     public AssetInfo? GetInfo(uint handle)
     {
         if (handle == 0u) return null;
@@ -1995,6 +2016,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
+    /// <summary>How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it.</summary>
     public AssetInfo? GetInfo(string reference) =>
         Lookup(reference) is uint h ? GetInfo(h) : null;
 
@@ -2010,6 +2032,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
+    /// <summary>The Assets that this one loads itself, such as the meshes of a Scene; empty while that is not known.</summary>
     public IReadOnlyList<uint> DependsOn(uint handle)
     {
         lock (_gate)

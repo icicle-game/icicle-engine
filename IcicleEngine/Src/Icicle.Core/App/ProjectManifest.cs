@@ -5,7 +5,8 @@ namespace Icicle.Core;
 /// <summary>
 /// Parsed <c>project.icicle</c> manifest (<c>format = "icicle.project@2"</c>). <see cref="StorageId"/> is
 /// <c>settings.storageId</c>, the Project's fixed identity that names its player storage on every host;
-/// <see cref="Settings"/> holds the other project-level settings.
+/// <see cref="Settings"/> holds the other project-level settings. <see cref="Plugins"/> has one table for each Optional
+/// Plugin that is on, with its options.
 /// </summary>
 public sealed record ProjectManifest(
     string Format,
@@ -14,7 +15,8 @@ public sealed record ProjectManifest(
     string Code,
     string StorageId,
     string? StartScene = null,
-    JsonObject? Settings = null)
+    JsonObject? Settings = null,
+    JsonObject? Plugins = null)
 {
     public const string CurrentFormat = "icicle.project@2";
     public string AssetsDir => Assets;
@@ -33,6 +35,7 @@ public sealed record ProjectManifest(
         var settings = Settings is null ? new JsonObject() : (JsonObject)Settings.DeepClone();
         settings["storageId"] = StorageId;
         obj["settings"] = settings;
+        if (Plugins is not null) obj["plugins"] = Plugins.DeepClone();
         return obj;
     }
 }
@@ -68,6 +71,9 @@ public sealed class OpenedProject
     public string Root { get; }
     public ProjectManifest Manifest { get; }
     public bool Baked { get; }
+
+    /// <summary>The same Project as <paramref name="manifest"/> describes it.</summary>
+    public OpenedProject With(ProjectManifest manifest) => new(Root, manifest, _packed, Baked, _read, _ids);
 
     private async Task<List<(string Path, string Id)>> HeldAsync(string reference)
     {
@@ -148,7 +154,7 @@ public sealed class OpenedProject
 }
 
 /// <summary>Parsing, validation, canonical TOML serialization, and opening for <c>project.icicle</c>.</summary>
-public static class ProjectManifestCodec
+public static partial class ProjectManifestCodec
 {
     public const string FileName = "project.icicle";
     public const string NoProjectManifestHint = "A Project directory holds project.icicle.";
@@ -164,6 +170,7 @@ public static class ProjectManifestCodec
             ["code"] = new JsonObject { ["type"] = "string" },
             ["startScene"] = new JsonObject { ["type"] = "string" },
             ["settings"] = new JsonObject { ["type"] = "object" },
+            ["plugins"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "object" } },
         },
         ["required"] = JsonUtil.StringArray(["format", "game", "assets", "code"]),
         ["additionalProperties"] = false,
@@ -220,7 +227,8 @@ public static class ProjectManifestCodec
             code,
             storageId,
             startScene,
-            rest.Count == 0 ? null : rest);
+            rest.Count == 0 ? null : rest,
+            json["plugins"] is JsonObject { Count: > 0 } plugins ? (JsonObject)plugins.DeepClone() : null);
     }
 
     public static ProjectManifest FromToml(string text)

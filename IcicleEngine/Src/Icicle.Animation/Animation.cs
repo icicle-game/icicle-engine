@@ -110,6 +110,7 @@ public partial struct AnimationController
     /// <summary>Which parameters were set, one bit each, the lowest for Param0. One that is 0 and has no bit here starts at the default of the graph.</summary>
     public uint SetParams;
 
+    /// <summary>The value of a parameter of the graph by its place there, from 0 to 7; throws for any other number.</summary>
     public float GetParam(int index) => index switch
     {
         0 => Param0,
@@ -1360,6 +1361,10 @@ public static class PosePreview
 /// </summary>
 public static class AnimationPlugin
 {
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.PostUpdate"/> that write what Animation Clips drive: a System that changes an
+    /// animated pose runs after it and before <see cref="TransformPlugin.TransformSetId"/>.
+    /// </summary>
     public const string AnimationSetId = "icicle.animation";
     public const string BindSystemId = "icicle.animation.bind";
     public const string EnsureLayersSystemId = "icicle.animation.ensureLayers";
@@ -3097,7 +3102,6 @@ public static class AnimationPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
-        beforeGame: true,
         requires: [TransformPlugin.Instance, RigPlugin.Instance],
         register:
         [

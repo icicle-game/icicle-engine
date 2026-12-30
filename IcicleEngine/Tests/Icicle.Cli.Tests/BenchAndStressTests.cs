@@ -200,7 +200,7 @@ public sealed class BenchAndStressTests : IDisposable
         var baseJson = Path.Combine(_tempRoot, "base.json");
         var outJson = Path.Combine(_tempRoot, "cur.json");
         var outMd = Path.Combine(_tempRoot, "cur.md");
-        var pureOpts = new CliAppOptions { RuntimePlugins = [] };
+        var pureOpts = new CliAppOptions { Engine = EnginePlugins.None };
 
         var (c1, s1, _) = await ExecAsync(
             ["bench", gamePath, "--tier", "smoke", "--warmup", "1", "--frames", "4", "--out", baseJson],
@@ -504,7 +504,7 @@ public sealed class BenchAndStressTests : IDisposable
         {
             GamePath = Path.Combine(RepoRoot(), "Examples/Benchmark"),
             ScenePath = "Assets/Scenes/UiAnimation.scene",
-            ExtraPlugins = CliEnginePlugins.Default,
+            Engine = CliEnginePlugins.Default,
         });
         var app = started.App;
         await app.Assets.SettledAsync();

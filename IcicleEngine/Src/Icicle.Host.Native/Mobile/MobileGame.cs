@@ -44,7 +44,7 @@ public sealed class MobileGame : IAsyncDisposable
     }
 
     /// <summary>Starts the published Game in <paramref name="root"/>; <paramref name="audio"/> plays it through <see cref="MobileAudio"/>.</summary>
-    public async Task StartAsync(string root, string storage, IPlugin game, IReadOnlyList<PluginRef> extras, bool audio, CancellationToken ct)
+    public async Task StartAsync(string root, string storage, IPlugin game, EnginePlugins engine, bool audio, CancellationToken ct)
     {
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
         if (audio) Audio = new MobileAudio(Lifecycle);
@@ -54,12 +54,12 @@ public sealed class MobileGame : IAsyncDisposable
         {
             BundleDir = root,
             Game = game,
-            ExtraPlugins = extras,
+            Engine = engine,
             SettingsDir = RuntimeDirectory ?? storage,
             PlayerStorage = PlayerStorageOf,
         }, ct);
         var launch = _launch = await OpenedLaunch.OpenAsync(_published.Launch, ct);
-        (App, _) = await launch.StartAppAsync(new AppStart
+        (App, _, _) = await launch.StartAppAsync(new AppStart
         {
             GpuDevice = GetDevice,
             Lent = new LentHostOptions

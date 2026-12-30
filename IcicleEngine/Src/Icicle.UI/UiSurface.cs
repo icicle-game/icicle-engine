@@ -201,6 +201,7 @@ public sealed class UiSurface
     private string _signature = string.Empty;
     private int _revision;
 
+    /// <summary>The nodes that it shows.</summary>
     public UiTree Tree { get; }
     public string WindowId { get; }
     public IGpuTexture? SeparateOutput { get; }

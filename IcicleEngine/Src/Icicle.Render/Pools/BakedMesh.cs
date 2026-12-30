@@ -7,6 +7,9 @@ using System.Text.Json;
 namespace Icicle.Render.Pools;
 
 /// <summary>A section range inside a <see cref="MeshData"/>.</summary>
+/// <param name="FirstCluster">The number of its first cluster in the mesh.</param>
+/// <param name="ClusterCount">How many clusters it has, those of the coarser levels included.</param>
+/// <param name="LeafClusterCount">How many of them, from the first on, are the finest level; null when all are.</param>
 public readonly record struct MeshSection(int FirstCluster, int ClusterCount, int? LeafClusterCount = null);
 
 /// <summary>A section range inside a <see cref="BakedMesh"/> with its default material reference.</summary>
@@ -104,6 +107,7 @@ public record MeshData
 {
     /// <summary>Axis-aligned bounding box: min xyz, max xyz (6 floats).</summary>
     public required float[] Bounds { get; init; }
+    /// <summary>The parts of the mesh that each have a Material of their own.</summary>
     public required IReadOnlyList<MeshSection> Sections { get; init; }
     /// <summary>Per cluster (4 u32): vertexOffset, triangleOffset (bytes), vertexCount, triangleCount.</summary>
     public required uint[] Clusters { get; init; }
@@ -111,7 +115,9 @@ public record MeshData
     public required float[] ClusterBounds { get; init; }
     /// <summary>Optional per cluster (12 u32): LOD hierarchy metadata.</summary>
     public uint[]? ClusterLod { get; init; }
+    /// <summary>The numbers of the vertices that each cluster uses, one cluster after the other.</summary>
     public required uint[] ClusterVertices { get; init; }
+    /// <summary>Three bytes per triangle, each the place of a corner among the vertices of its cluster in <see cref="ClusterVertices"/>.</summary>
     public required byte[] ClusterTriangles { get; init; }
     /// <summary>Per vertex (3 f32): xyz.</summary>
     public required float[] Positions { get; init; }

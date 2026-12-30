@@ -5,6 +5,15 @@ namespace Icicle.Audio;
 
 public delegate void AudioListenerVisitor(in AudioListener listener, ReadOnlySpan<float> matrix, Entity entity);
 
+/// <summary>What <see cref="AudioRuntime.PlayTransient"/> plays: a sound without an Entity, the same everywhere in the world.</summary>
+/// <param name="Store">The Assets of the game, which hold the clip.</param>
+/// <param name="Mixer">How loud the groups of sounds are when it starts.</param>
+/// <param name="ClipHandle">The clip.</param>
+/// <param name="Bus">The group it belongs to.</param>
+/// <param name="Gain">How loud it is: 1 as recorded, 0 silent.</param>
+/// <param name="Pitch">How fast it plays, and with that how high: 1 as recorded.</param>
+/// <param name="Loop">Whether it starts over at its end.</param>
+/// <param name="Offset">Seconds of the clip that are skipped.</param>
 public readonly record struct TransientPlayOptions(
     AssetStore Store,
     AudioMixer Mixer,

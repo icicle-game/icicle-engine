@@ -171,7 +171,7 @@ public sealed class PatchCommandTests : IDisposable
     [Theory]
     [InlineData(PublishProfile.Split)]
     [InlineData(PublishProfile.Aot)]
-    public async Task APatchThatNeedsAModuleThePublishedGameLeftOutIsRefused(PublishProfile profile)
+    public async Task APatchOfAProjectWithOtherPluginsThanThePublishedGameIsRefused(PublishProfile profile)
     {
         var projDir = CreateProject($"needs-{profile}");
         var gameDll = ReadSampleDll(typeof(PluginDefinition).Assembly);
@@ -182,6 +182,10 @@ public sealed class PatchCommandTests : IDisposable
             await File.WriteAllBytesAsync(Path.Combine(outDir, args[0] == "build" ? "Demo.Game.dll" : OperatingSystem.IsWindows() ? "Demo.exe" : "Demo"), gameDll, ct);
             return new PublishProcessResult(0, "ok", string.Empty);
         };
+        var manifest = Path.Combine(projDir, "project.icicle");
+        var bare = await File.ReadAllTextAsync(manifest);
+        Task ListAsync(string tables) => File.WriteAllTextAsync(manifest, $"{bare}\n{tables}\n");
+        await ListAsync("[plugins.\"icicle.nav\"]\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000");
         var published = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = projDir,
@@ -193,36 +197,22 @@ public sealed class PatchCommandTests : IDisposable
             NativeBuildDir = CreateFakeNativeDir(),
             RunProcess = runner,
         });
-        Task<BuildPatchResult> PatchAsync(string name, params string[] only) => Patch.BuildPatchAsync(new BuildPatchOptions
+        Task<BuildPatchResult> PatchAsync(string name) => Patch.BuildPatchAsync(new BuildPatchOptions
         {
             ProjectDir = projDir,
             BasePath = published.OutputDir,
             OutPath = Path.Combine(_tempRoot, $"{name}-{profile}.icpak"),
             AssetsOnly = true,
-            IncludeAssets = only,
         });
 
-        // The Scene lies in the code folder, whose authored files a pack takes too.
-        var scene = Path.Combine(projDir, "Src", "Smoke.scene");
-        await File.WriteAllTextAsync(scene, """
-            format = "icicle.scene@1"
-            id = "sm0kesc3n3"
-
-            [components]
-            "icicle.ParticleSystem" = 1
-
-            [[entities]]
-            id = "smoke"
-            [entities.components."icicle.ParticleSystem"]
-            """);
-        var error = await Assert.ThrowsAsync<IcicleError>(() => PatchAsync("smoke"));
-        Assert.Equal("The patch needs Icicle.Particles, which the published Game does not carry.", error.Message);
+        await ListAsync("[plugins.\"icicle.particles\"]\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 3000");
+        var error = await Assert.ThrowsAsync<IcicleError>(() => PatchAsync("other"));
+        Assert.Equal("project.icicle has other [plugins] than the published Game: icicle.nav, icicle.particles, icicle.physics.jolt.", error.Message);
         Assert.Equal("Publish the Game again.", error.Hint);
 
-        // A patch without the Scene needs nothing new.
-        await PatchAsync("text", "Assets/msg.txt");
-        File.Delete(scene);
-        await PatchAsync("all");
+        // Neither the order of the tables nor that of what else the file says matters.
+        await ListAsync("[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000\n[plugins.\"icicle.nav\"]");
+        await PatchAsync("same");
     }
 
     [Fact]
@@ -256,7 +246,7 @@ public sealed class PatchCommandTests : IDisposable
         var uidSidecar = Path.Combine(uidProj, "Assets", "msg.txt.uid");
         await File.WriteAllBytesAsync(uidSidecar, "id = \"ms00000001\"\n"u8.ToArray());
         var baseStage = Path.Combine(_tempRoot, "uid-base");
-        await ProjectBaker.BakeAsync(uidProj, baseStage, CliEnginePlugins.OfflineAssets, buildTimestamp: 1_000L);
+        await ProjectBaker.BakeAsync(uidProj, baseStage, CliEnginePlugins.Default, buildTimestamp: 1_000L);
         File.Delete(uidSidecar);
         var uidPatchDir = Path.Combine(_tempRoot, "uid-patch");
         var uidRes = await Patch.BuildPatchAsync(new BuildPatchOptions
@@ -413,7 +403,7 @@ public sealed class PatchCommandTests : IDisposable
     {
         var dir = Path.Combine(_tempRoot, $"native-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
-        foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
+        foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text", "icicle_jolt" })
             File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
         return dir;
     }

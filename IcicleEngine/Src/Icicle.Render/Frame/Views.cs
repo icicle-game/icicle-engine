@@ -11,10 +11,7 @@ namespace Icicle.Render;
 
 public sealed record WindowSummary(int Width, int Height, bool Enabled, bool Presented);
 
-/// <summary>
-/// Manages extracted <see cref="CameraView"/>s, per-Window <see cref="ResolvedViewOverride"/>s,
-/// per-Window/per-Camera <see cref="ViewMode"/>s, Ground Grids, upscaling settings, and temporal history.
-/// </summary>
+/// <summary>What the Cameras show in each window, and how: the way it is drawn and the scaling.</summary>
 public sealed class RenderViews : IResource<RenderViews>
 {
     static ResourceDefinition<RenderViews> IResource<RenderViews>.Definition => Resource;
@@ -72,6 +69,7 @@ public sealed class RenderViews : IResource<RenderViews>
         _targets = initialTargets ?? new ViewTargets(new Dictionary<string, IGpuTexture>(StringComparer.Ordinal), []);
     }
 
+    /// <summary>The pictures that the Cameras draw into, such as that of the window <c>main</c>.</summary>
     public ViewTargets Targets
     {
         get => _targets;
@@ -83,6 +81,10 @@ public sealed class RenderViews : IResource<RenderViews>
     }
 
     public bool Enabled { get; set; } = true;
+    /// <summary>
+    /// What each Camera shows, in the order in which they are drawn; a System that runs before Extract sees those of the last
+    /// frame.
+    /// </summary>
     public IReadOnlyList<CameraView> Views => _views;
     public IReadOnlyDictionary<string, ViewMode> Modes => _resolvedModes;
     public IReadOnlyDictionary<string, GridSettings> Grids => _grids;
@@ -138,6 +140,10 @@ public sealed class RenderViews : IResource<RenderViews>
 
     public bool HasOverride(string window) => _overrides.ContainsKey(window);
 
+    /// <summary>
+    /// Shows the window in another way, such as lighting only, or just the View of <paramref name="camera"/>;
+    /// <see cref="ViewMode.Lit"/> goes back to normal.
+    /// </summary>
     public void SetMode(string window, ViewMode mode, Entity? camera = null)
     {
         if (camera is { } c)
@@ -159,6 +165,10 @@ public sealed class RenderViews : IResource<RenderViews>
         else _grids[window] = grid;
     }
 
+    /// <summary>
+    /// Draws the 3D picture of the window, or just that of <paramref name="camera"/>, smaller and scales it up; null goes back to
+    /// full size. When the GPU lacks the upscaler nothing happens, whereas <see cref="Upscale"/> throws.
+    /// </summary>
     public void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)
     {
         if (camera is { } c)

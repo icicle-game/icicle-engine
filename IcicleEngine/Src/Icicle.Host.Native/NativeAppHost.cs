@@ -65,7 +65,7 @@ public sealed record AppLaunchInputs(PluginRef? Inspection)
     public AppMode Mode { get; init; } = AppMode.Play;
     /// <summary>Plugin names to omit during resolution.</summary>
     public IReadOnlyList<string>? Without { get; init; }
-    /// <summary>Per-plugin configuration objects keyed by plugin name (<see cref="Seed"/> overrides <c>icicle.app.seed</c>).</summary>
+    /// <summary>Options by Plugin name, over those of the Project Manifest (<see cref="Seed"/> overrides <c>icicle.app.seed</c>).</summary>
     public IReadOnlyDictionary<string, JsonObject>? Configure { get; init; }
     /// <summary>Executor mode; left out, Parallel for more than one <see cref="Threads"/>, else Single.</summary>
     public ExecutorMode? ExecutorMode { get; init; }
@@ -73,14 +73,14 @@ public sealed record AppLaunchInputs(PluginRef? Inspection)
     public int? Threads { get; init; }
     /// <summary>Whether this launch takes its executor from the player's saved <see cref="EcsSettings"/>; forwarded to <see cref="AppOptions.EcsPreference"/> of each Game App.</summary>
     public bool EcsPreference { get; init; }
-    /// <summary>Deterministic RNG seed for <c>icicle.app</c>.</summary>
-    public uint Seed { get; init; }
+    /// <summary>Deterministic RNG seed for <c>icicle.app</c>; left out, the one its options give, else 0.</summary>
+    public uint? Seed { get; init; }
     /// <summary>GPU adapter preference for shared device creation.</summary>
     public GpuAdapterPreference GpuAdapter { get; init; } = GpuAdapterPreference.Software;
     /// <summary>Optional custom <see cref="IGpu"/> override (e.g. fake GPU in tests).</summary>
     public IGpu? Gpu { get; init; }
-    /// <summary>Optional additional plugins added to each Game App.</summary>
-    public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    /// <summary>The engine Plugins each Game App can have; a Project's manifest says which of the Optional ones it does.</summary>
+    public EnginePlugins Engine { get; init; } = EnginePlugins.None;
     /// <summary>Optional host wrapper (e.g. adapting <see cref="NativeHost"/> to render host capabilities).</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
@@ -149,6 +149,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         string gameLabel,
         int generation,
         LoadedCode code,
+        IPlugin game,
         LoadedGameRevision? loadedRevision,
         AppDriver driver,
         bool paused)
@@ -161,6 +162,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         public string GameLabel { get; } = gameLabel;
         public int Generation { get; } = generation;
         public LoadedCode Code { get; } = code;
+        public IPlugin Game { get; } = game;
         public LoadedGameRevision? LoadedRevision { get; } = loadedRevision;
         public AppDriver Driver { get; } = driver;
         public bool Paused = paused;
@@ -347,7 +349,45 @@ public sealed class NativeAppHost : IAsyncDisposable
         ExecutorMode? executor = null,
         bool keepWorld = true,
         CancellationToken cancellationToken = default) =>
-        TrackBuildAsync(ct => RebuildCoreAsync(appId, executor, keepWorld, ct), cancellationToken);
+        TrackBuildAsync(ct => RebuildCoreAsync(appId, executor, keepWorld, change: null, ct), cancellationToken);
+
+    /// <summary>
+    /// Gives the open Project the <c>[plugins]</c> <paramref name="plugins"/>: rebuilds <c>main</c> with them, then writes them to
+    /// <c>project.icicle</c>, then puts the new build in the place of the old one. When any of it fails, the file and the App stay.
+    /// </summary>
+    /// <returns>The previous content.</returns>
+    public async Task<JsonObject> SetPluginsAsync(JsonObject plugins, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(plugins);
+        var (project, main) = OpenGame();
+        if (project.Baked)
+            throw new IcicleError(IcicleErrorCodes.BadState, "The Plugins of a packaged Game are those it was published with.", hint: "Open the Project itself.");
+        var change = await ManifestChange.OfAsync(project.Root, _ => plugins, cancellationToken).ConfigureAwait(false);
+        if (!JsonNode.DeepEquals(change.Previous, project.Manifest.Plugins ?? new JsonObject()))
+            throw new IcicleError(IcicleErrorCodes.Conflict, $"{ProjectManifestCodec.FileName} has other [plugins] than the running App was built with.", hint: "Rebuild the App first.");
+        (await ReadPluginsAsync(project, main).ConfigureAwait(false)).CheckNoneInUse(plugins);
+        await TrackBuildAsync(ct => RebuildCoreAsync(main.AppId, executor: null, keepWorld: true, change, ct), cancellationToken).ConfigureAwait(false);
+        return change.Previous;
+    }
+
+    private Task<ProjectPlugins> ReadPluginsAsync(OpenedProject project, Entry main) =>
+        ProjectPlugins.ReadAsync(_keptBase.Engine, main.Game, project.Manifest, main.App);
+
+    private (OpenedProject Project, Entry Main) OpenGame()
+    {
+        lock (_gate)
+            return (RequireProjectLocked(), _table.TryGetValue("main", out var main) ? main : throw UnknownApp("main"));
+    }
+
+    private OpenedProject RequireProjectLocked()
+    {
+        if (_current.Opened.Project is { } project) return project;
+        if (!_current.Opened.HasGame) throw NoProjectError();
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            "The App was served from a Game, not a Project.",
+            hint: $"Serve a Project directory, one with {ProjectManifestCodec.FileName}, to have a Project.");
+    }
 
     /// <summary>Disposes and removes <paramref name="appId"/> from the host table.</summary>
     public async Task DisposeAppAsync(string appId, CancellationToken cancellationToken = default)
@@ -378,7 +418,8 @@ public sealed class NativeAppHost : IAsyncDisposable
     }
 
     /// <summary>Validates and opens the Project at <paramref name="dir"/>; rolls back to the previous Project if compilation or startup fails.</summary>
-    public async Task OpenProjectAsync(string dir, CancellationToken cancellationToken = default)
+    /// <param name="turnOn">Optional Plugins to turn on in its <c>project.icicle</c>, which is written once the Project has opened with them.</param>
+    public async Task OpenProjectAsync(string dir, IReadOnlyList<string>? turnOn = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
         var full = Path.GetFullPath(dir);
@@ -386,7 +427,12 @@ public sealed class NativeAppHost : IAsyncDisposable
         lock (_gate) before = _current.Opened.Project?.Root;
         try
         {
-            await OpenCoreAsync(full, cancellationToken).ConfigureAwait(false);
+            var change = turnOn is null ? null : await ManifestChange.OfAsync(full, plugins =>
+            {
+                foreach (var id in turnOn) plugins.TryAdd(id, new JsonObject());
+                return plugins;
+            }, cancellationToken).ConfigureAwait(false);
+            await OpenCoreAsync(full, change, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -396,11 +442,11 @@ public sealed class NativeAppHost : IAsyncDisposable
             {
                 try
                 {
-                    await OpenCoreAsync(before, CancellationToken.None).ConfigureAwait(false);
+                    await OpenCoreAsync(before, change: null, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
-                    try { await OpenCoreAsync(null, CancellationToken.None).ConfigureAwait(false); }
+                    try { await OpenCoreAsync(null, change: null, CancellationToken.None).ConfigureAwait(false); }
                     catch { /* Best-effort rollback on failed open. */ }
                 }
             }
@@ -410,7 +456,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
     /// <summary>Closes the current Project and disposes all Game Apps while keeping any Editor App alive.</summary>
     public Task CloseProjectAsync(CancellationToken cancellationToken = default) =>
-        OpenCoreAsync(null, cancellationToken);
+        OpenCoreAsync(null, change: null, cancellationToken);
 
     /// <summary>
     /// Returns a dynamic <see cref="ProtocolSend"/> bound to <paramref name="appId"/> that follows rebuilds,
@@ -713,17 +759,18 @@ public sealed class NativeAppHost : IAsyncDisposable
         string appId,
         ExecutorMode? executor,
         bool keepWorld,
+        ManifestChange? change,
         CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrEmpty(appId);
-        LaunchState launch;
+        LaunchState current;
         Entry old;
         lock (_gate)
         {
             if (!_table.TryGetValue(appId, out var found))
                 throw UnknownApp(appId);
             old = found;
-            launch = _current;
+            current = _current;
         }
 
         if (old.IsEditor)
@@ -745,9 +792,15 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
 
         IDisposable? held = null;
+        var written = false;
+        LaunchState launch;
         Entry next;
         try
         {
+            // What the Project Manifest says is part of the build.
+            launch = current.Opened.Project is { Baked: false }
+                ? new LaunchState(await current.Opened.ReopenAsync(change?.Manifest, ct).ConfigureAwait(false))
+                : current;
             var extraWindows = ExtraWindows(old.App);
             CheckSame();
 
@@ -776,8 +829,13 @@ public sealed class NativeAppHost : IAsyncDisposable
                     {
                         // What the earlier build stepped after the snapshot would be lost.
                         held = old.Driver.Hold();
-                        SceneCodec.LoadScene(newApp.World, SceneCodec.SaveScene(old.App).Scene, SceneLoadMode.Replace);
+                        try { SceneCodec.LoadScene(newApp.World, SceneCodec.ForBuild(SceneCodec.SaveScene(old.App).Scene, newApp.Registry), SceneLoadMode.Replace); }
+                        catch (SceneError ex) { throw ex.InScene(null); }
                     }
+                    if (change is null) return;
+                    await change.WriteAsync(ct).ConfigureAwait(false);
+                    written = true;
+                    _revisions.Wrote(revision, change.Path);
                 },
                 checkBeforeCommit: CheckSame,
                 ct).ConfigureAwait(false);
@@ -785,6 +843,9 @@ public sealed class NativeAppHost : IAsyncDisposable
         catch (Exception ex)
         {
             held?.Dispose();
+            if (written) await change!.RevertAsync().ConfigureAwait(false);
+            // The App still is what the file describes.
+            if (change is not null) throw;
             CheckSame();
             old.LastError = ex.Message;
             old.Code.AddRevision(revision);
@@ -796,6 +857,10 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
 
         launch.CurrentRevision = revision;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_current, current)) _current = launch;
+        }
         lock (_tickGate) old.Driver.Stop();
         try
         {
@@ -827,12 +892,13 @@ public sealed class NativeAppHost : IAsyncDisposable
         var isEditor = explicitPlugin is not null;
         LoadedGameRevision? loadedRev = null;
         App? app = null;
+        IPlugin game;
         AppDriver? driver = null;
         var committed = false;
         try
         {
             var lent = _options.Lend?.Invoke(request.AppId) ?? new LentHostOptions();
-            (app, loadedRev) = await launch.Opened.StartAppAsync(new AppStart
+            (app, game, loadedRev) = await launch.Opened.StartAppAsync(new AppStart
             {
                 GpuDevice = GetSharedGpuDeviceAsync,
                 Editor = explicitPlugin,
@@ -890,6 +956,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 isEditor ? explicitPlugin!.Name : launch.Opened.GameLabel,
                 generation,
                 code,
+                game,
                 loadedRev,
                 driver,
                 startPaused);
@@ -924,10 +991,10 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
     }
 
-    private async Task OpenCoreAsync(string? dir, CancellationToken ct)
+    private async Task OpenCoreAsync(string? dir, ManifestChange? change, CancellationToken ct)
     {
         var nextInputs = dir is null ? _keptBase : _keptBase with { GamePath = dir };
-        var next = new LaunchState(await OpenedLaunch.OpenAsync(nextInputs, ct).ConfigureAwait(false));
+        var next = new LaunchState(await OpenedLaunch.OpenAsync(nextInputs, ct, change?.Manifest).ConfigureAwait(false));
         if (dir is not null && next.Opened.Project is null)
         {
             next.Dispose();
@@ -968,6 +1035,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                 ScenePath = next.Opened.StartScenePath,
                 Paused = _options.Paused,
             }, ct).ConfigureAwait(false);
+            if (change is not null)
+            {
+                await change.WriteAsync(ct).ConfigureAwait(false);
+                _revisions.Wrote(next.CurrentRevision, change.Path);
+            }
         }
 
         TableChanged();
@@ -1058,15 +1130,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         OpenedProject RequireProject()
         {
-            lock (_gate)
-            {
-                if (_current.Opened.Project is not null) return _current.Opened.Project;
-                if (!_current.Opened.HasGame) throw NoProjectError();
-                throw new IcicleError(
-                    IcicleErrorCodes.BadState,
-                    "The App was served from a Game, not a Project.",
-                    hint: $"Serve a Project directory, one with {ProjectManifestCodec.FileName}, to have a Project.");
-            }
+            lock (_gate) return RequireProjectLocked();
         }
 
         async Task<JsonObject> ProjectInfoJsonAsync(OpenedProject known)
@@ -1097,7 +1161,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             Project = async _ => await ProjectInfoJsonAsync(RequireProject()).ConfigureAwait(false),
             OpenProject = async p =>
             {
-                await OpenProjectAsync(p.String("path"), CancellationToken.None).ConfigureAwait(false);
+                await OpenProjectAsync(p.String("path")).ConfigureAwait(false);
                 return await ProjectInfoJsonAsync(RequireProject()).ConfigureAwait(false);
             },
             CloseProject = async _ =>
@@ -1137,6 +1201,12 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var rebuilt = await RebuildAsync(p.String("appId"), ExecutorOf(p), p.Bool("keepWorld")).ConfigureAwait(false);
                 return rebuilt.ToJson();
             },
+            Plugins = async _ =>
+            {
+                var (project, main) = OpenGame();
+                return (await ReadPluginsAsync(project, main).ConfigureAwait(false)).ToJson();
+            },
+            SetPlugins = async p => new JsonObject { ["previous"] = await SetPluginsAsync((JsonObject)p.Json("plugins")!).ConfigureAwait(false) },
             Window = nw?.Window,
             WindowControl = nw?.WindowControl,
             SetInputFocus = nw?.SetInputFocus,

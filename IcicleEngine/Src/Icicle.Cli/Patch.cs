@@ -24,7 +24,7 @@ public sealed record BuildPatchOptions
     public bool IncludeFonts { get; init; }
     public string? RepoRoot { get; init; }
     public IPlugin? GamePlugin { get; init; }
-    public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
 }
 
@@ -123,6 +123,19 @@ public static class Patch
             }
         }
 
+        // A patch brings code and assets. What the engine consists of and the options of its Plugins stay as they were published.
+        if (baseManifest?.Plugins is { } published)
+        {
+            var listed = opened.Manifest.Plugins ?? new JsonObject();
+            var changed = listed.Concat(published).Select(static table => table.Key).Distinct(StringComparer.Ordinal)
+                .Where(id => !JsonNode.DeepEquals(listed[id], published[id])).Order(StringComparer.Ordinal).ToArray();
+            if (changed.Length > 0)
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    $"{ProjectManifestCodec.FileName} has other [plugins] than the published Game: {string.Join(", ", changed)}.",
+                    hint: "Publish the Game again.");
+        }
+
         var outPackPath = ResolveOutputPackPath(options.OutPath, buildTimestamp, basePackPaths);
 
         var bundleName = ResolveBundleName(options.Name, baseManifest, projectDir);
@@ -137,10 +150,9 @@ public static class Patch
         CollectedContent? collected = null;
         if (collectAssets)
         {
-            var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
             collected = await ProjectBaker.CollectContentAsync(
                 projectDir,
-                extraPlugins,
+                options.Engine ?? CliEnginePlugins.Default,
                 options.GamePlugin,
                 cancellationToken,
                 assetFilter,
@@ -171,22 +183,6 @@ public static class Patch
                 includeImporters: false,
                 includeFonts: options.IncludeFonts,
                 cancellationToken).ConfigureAwait(false);
-        }
-
-        // A patch brings code and assets, never an engine module.
-        if (baseManifest?.Modules is { } carried)
-        {
-            var features = Publish.DetectFeatures(
-                prepared?.ScanSources ?? [],
-                collectAssets ? PreparedProjectBuild.ContentDirs(projectDir, opened) : [],
-                includeFonts: options.IncludeFonts,
-                include: assetFilter is null ? null : file => assetFilter(Path.GetRelativePath(projectDir, file).Replace('\\', '/')));
-            var missing = Publish.OptionalModules(features).Except(carried, StringComparer.Ordinal).ToArray();
-            if (missing.Length > 0)
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"The patch needs {string.Join(", ", missing)}, which the published Game does not carry.",
-                    hint: "Publish the Game again.");
         }
 
         Dictionary<string, byte[]>? curAssemblies = null;

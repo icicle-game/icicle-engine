@@ -13,14 +13,17 @@ public sealed record PhysicsWorldOptions(
     int Substeps = 1);
 
 /// <summary>
-/// Deterministic narrow-phase physics queries and diagnostics.
-/// 3D queries inspect only 3D colliders; 2D queries inspect only 2D colliders.
-/// Ties in distance break by ascending <see cref="Entity.Raw"/>; entity lists are sorted ascending.
+/// Asks physics what is where, with rays, shapes and points: 3D queries find only 3D Colliders, 2D queries only 2D ones, and
+/// lists of Entities always come in the same order.
 /// </summary>
 public abstract class PhysicsQueries : IResource<PhysicsQueries>
 {
     static ResourceDefinition<PhysicsQueries> IResource<PhysicsQueries>.Definition => PhysicsResources.Queries;
 
+    /// <summary>
+    /// The nearest 3D Collider along <paramref name="direction"/> within <paramref name="maxDistance"/> meters, or null; sensors
+    /// count unless the filter leaves them out.
+    /// </summary>
     public abstract QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     public abstract QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     public abstract QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);

@@ -1,22 +1,42 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Numerics;
-using System.Text.Json.Nodes;
+using System.Runtime.CompilerServices;
 using Icicle.Core;
 using Icicle.Physics;
-using Icicle.Physics.Jolt;
 using Icicle.Render;
 
 /// <summary>A fired high-velocity CCD cannonball; lowest serial is oldest.</summary>
 [IcicleComponent("stress.physics.Cannonball")]
-public partial struct CannonballComponent
+public partial struct Cannonball
 {
     public uint Serial;
 }
 
+[IcicleComponent("stress.physics.Assets")]
+public partial struct PhysicsAssets
+{
+    [IcicleField(AssetKind = "icicle.mesh")] public AssetHandle Cube;
+    [IcicleField(AssetKind = "icicle.mesh")] public AssetHandle Plank;
+    [IcicleField(AssetKind = "icicle.mesh")] public AssetHandle Ball;
+    [IcicleField(AssetKind = "icicle.material")] public AssetHandle BallMaterial;
+    [IcicleField(AssetKind = "icicle.material")] public InlineArray6<AssetHandle> Materials;
+}
+
+/// <summary>A piece of a tower.</summary>
+[IcicleComponent("stress.physics.Body")]
+public partial struct TowerPiece;
+
+[IcicleMessage("stress.physics.FireSalvo")]
+public partial struct FireSalvo;
+
+/// <summary>Stacks the towers again.</summary>
+[IcicleMessage("stress.physics.Rebuild")]
+public partial struct Rebuild;
+
 /// <summary>Deterministic counters exposed for inspection and verification.</summary>
-public struct PhysicsLoadState
+[IcicleResource("stress.physics.State")]
+public partial struct PhysicsCounters
 {
     public uint Tier;
     public uint Bodies;
@@ -42,7 +62,6 @@ public static class PhysicsLoad
     private const float CapsuleHalfHeight = 0.28f;
     private const float SphereRadius = 0.25f;
     private const float Gap = 0.008f;
-    private const uint DynamicBodyKind = 1u;
 
     private readonly record struct TierSpec(string Name, uint Bodies, int QueriesPerStep, float CameraDist, float CameraHeight);
 
@@ -54,37 +73,10 @@ public static class PhysicsLoad
         new("extreme", 12000u, 8192, 78f, 44f),
     ];
 
-    private static readonly ColumnField<uint> RigidBodyKind = PhysicsComponents.RigidBody.Schema.Column<uint>("kind");
-
-    public static ComponentDefinition Assets { get; } = ComponentDefinition.Define(
-        "stress.physics.Assets",
-        ComponentSchema.Create(
-            ("cube", FieldSchema.AssetRef("icicle.mesh")),
-            ("plank", FieldSchema.AssetRef("icicle.mesh")),
-            ("ball", FieldSchema.AssetRef("icicle.mesh")),
-            ("ballMaterial", FieldSchema.AssetRef("icicle.material")),
-            ("materials", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), ColorCount))));
-
-    public static ComponentDefinition BodyTag { get; } = ComponentDefinition.DefineTag("stress.physics.Body");
-
-    public static ComponentDefinition<CannonballComponent> Cannonball => CannonballComponent.Definition;
-
-    public static MessageDefinition FireSalvo { get; } = MessageDefinition.Define("stress.physics.FireSalvo", ComponentSchema.Empty);
-
-    public static MessageDefinition Rebuild { get; } = MessageDefinition.Define("stress.physics.Rebuild", ComponentSchema.Empty);
-
-    public static ResourceDefinition<PhysicsLoadState> State { get; } = ResourceDefinition.Define<PhysicsLoadState>(
-        "stress.physics.State",
-        ComponentSchema.Create(
-            ("tier", FieldSchema.U32),
-            ("bodies", FieldSchema.U32),
-            ("salvos", FieldSchema.U32),
-            ("queriesExecuted", FieldSchema.U32),
-            ("raycastHits", FieldSchema.U32),
-            ("overlapHits", FieldSchema.U32)));
-
-    private sealed class Runtime
+    private sealed class Runtime : IResource<Runtime>
     {
+        public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.physics.Runtime", state: false);
+
         public uint BuiltTier = uint.MaxValue;
         public uint FixedTicks;
         public uint NextSerial;
@@ -93,9 +85,6 @@ public static class PhysicsLoad
         public QueryHit?[] RayResults = [];
         public OverlapShapeRequest[] OverlapRequests = [];
     }
-
-    private static readonly ResourceDefinition<Runtime> RuntimeRes =
-        ResourceDefinition.DefineObject<Runtime>("stress.physics.Runtime", state: false);
 
     private enum ShapeKind : byte { Cube, Plank, Capsule, Sphere }
 
@@ -191,38 +180,20 @@ public static class PhysicsLoad
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.physics.build",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, MessageReader<Rebuild> rebuilds, Query<StressConfig, PhysicsAssets> configs,
+            Query<With<TowerPiece>> pieces, Query<With<Cannonball>> balls, Query<Mut<Transform>, With<Camera>> cameras, Commands commands) =>
         {
-            ["runtime"] = SystemParam.ResMut(RuntimeRes),
-            ["state"] = SystemParam.ResMut(State),
-            ["rebuilds"] = SystemParam.ReadMessages(Rebuild),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Game.Config), QueryTerm.Read(Assets)]),
-            ["bodies"] = SystemParam.Query([], new QueryFilter(With: [BodyTag])),
-            ["balls"] = SystemParam.Query([], new QueryFilter(With: [Cannonball])),
-            ["cameras"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [CameraComponents.Camera])),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var rebuild = false;
-            foreach (var _ in ctx.MessagesReader("rebuilds").Read()) rebuild = true;
+            var rebuild = rebuilds.Any();
+            var rt = runtime.Value;
 
-            var rt = ctx.Resource<Runtime>("runtime");
-            var bodies = ctx.Query("bodies");
-            var balls = ctx.Query("balls");
-            var cameras = ctx.Query("cameras");
-            var cmd = ctx.Commands;
-
-            var cubeHalf = new[] { CubeSize * 0.5f, CubeSize * 0.5f, CubeSize * 0.5f };
-            var plankHalf = new[] { PlankX * 0.5f, PlankY * 0.5f, PlankZ * 0.5f };
+            // Colliders are scaled with the mesh, so their sizes below are the mesh's own.
             var capsuleScale = new Vector3((CapsuleRadius * 2f) / CubeSize, (2f * (CapsuleRadius + CapsuleHalfHeight)) / CubeSize, (CapsuleRadius * 2f) / CubeSize);
             var sphereScale = new Vector3(SphereRadius / 0.5f);
-            // Colliders are scaled with the mesh, so their sizes below are the mesh's own.
 
-            ctx.Query("configs").ForEach((_, row) =>
+            foreach (var (config, assets) in configs)
             {
-                var tier = row.Get(Game.Config).Tier;
-                if (rt.BuiltTier == tier && !rebuild) return;
+                var tier = config.Tier;
+                if (rt.BuiltTier == tier && !rebuild) continue;
 
                 rt.BuiltTier = tier;
                 rt.FixedTicks = 0u;
@@ -230,101 +201,74 @@ public static class PhysicsLoad
                 rt.PendingAutoSalvos = 0u;
 
                 var spec = Tiers[tier];
-                ctx.SetResource("state", new PhysicsLoadState { Tier = tier, Bodies = spec.Bodies });
+                counters.Value = new PhysicsCounters { Tier = tier, Bodies = spec.Bodies };
 
-                bodies.ForEach((e, _) => cmd.Despawn(e));
-                balls.ForEach((e, _) => cmd.Despawn(e));
+                foreach (var (entity, _) in pieces) commands.Despawn(entity);
+                foreach (var (entity, _) in balls) commands.Despawn(entity);
 
                 var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.72f, spec.CameraDist));
-                cameras.ForEach((_, crow) =>
-                {
-                    crow.Set(CoreComponents.Transform, new Transform(
-                        new Vector3(0f, spec.CameraHeight, spec.CameraDist),
-                        new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
-                        Vector3.One));
-                });
-
-                var cube = row.GetField<uint>(Assets, "cube");
-                var plank = row.GetField<uint>(Assets, "plank");
-                var ball = row.GetField<uint>(Assets, "ball");
-                var materials = row.GetField<uint[]>(Assets, "materials");
+                foreach (var (camera, _) in cameras) camera.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
 
                 foreach (var b in LayoutTowers((int)spec.Bodies))
                 {
-                    var rot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw);
-                    var mat = materials[b.Color % ColorCount];
                     var (mesh, scale, collider) = b.Kind switch
                     {
                         ShapeKind.Plank => (
-                            plank,
+                            assets.Plank,
                             Vector3.One,
-                            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", plankHalf), ("friction", 0.58f), ("density", 520f))),
+                            new Collider { HalfExtents = new(PlankX * 0.5f, PlankY * 0.5f, PlankZ * 0.5f), Friction = 0.58f, Density = 520f }),
                         ShapeKind.Capsule => (
-                            cube,
+                            assets.Cube,
                             capsuleScale,
-                            PhysicsComponents.Collider.Init(("shape", "capsule"), ("radius", CapsuleRadius / capsuleScale.X), ("halfHeight", CapsuleHalfHeight / capsuleScale.Y), ("friction", 0.55f), ("density", 600f))),
+                            new Collider { Shape = ColliderShapeKind.Capsule, Radius = CapsuleRadius / capsuleScale.X, HalfHeight = CapsuleHalfHeight / capsuleScale.Y, Friction = 0.55f, Density = 600f }),
                         ShapeKind.Sphere => (
-                            ball,
+                            assets.Ball,
                             sphereScale,
-                            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f), ("friction", 0.45f), ("restitution", 0.25f), ("density", 900f))),
+                            new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.5f, Friction = 0.45f, Restitution = 0.25f, Density = 900f }),
                         _ => (
-                            cube,
+                            assets.Cube,
                             Vector3.One,
-                            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", cubeHalf), ("friction", 0.58f), ("density", 520f))),
+                            new Collider { HalfExtents = new(CubeSize * 0.5f), Friction = 0.58f, Density = 520f }),
                     };
 
-                    cmd.Spawn(
-                        CoreComponents.Transform.Init(new Transform(new Vector3(b.X, b.Y, b.Z), new Vector4(rot.X, rot.Y, rot.Z, rot.W), scale)),
-                        MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", mat)),
-                        PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+                    commands.Spawn(
+                        new Transform(new Vector3(b.X, b.Y, b.Z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw), scale),
+                        new MeshRenderer { Mesh = mesh, Material = assets.Materials[b.Color % ColorCount] },
+                        new RigidBody { Kind = RigidBodyKind.Dynamic },
                         collider,
-                        BodyTag.Init());
+                        new TowerPiece());
                 }
-            });
+            }
         });
 
     private static readonly SystemDefinition SalvoSystem = SystemDefinition.Define(
         "stress.physics.salvo",
         on: CoreSchedules.Update,
         after: ["stress.physics.build"],
-        paramsMap: new()
+        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, MessageReader<FireSalvo> salvos,
+            Query<PhysicsAssets> configs, Query<Cannonball> balls, Commands commands) =>
         {
-            ["runtime"] = SystemParam.ResMut(RuntimeRes),
-            ["state"] = SystemParam.ResMut(State),
-            ["salvos"] = SystemParam.ReadMessages(FireSalvo),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Assets)]),
-            ["balls"] = SystemParam.Query([QueryTerm.Read(Cannonball)]),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var rt = ctx.Resource<Runtime>("runtime");
+            var rt = runtime.Value;
             if (rt.BuiltTier == uint.MaxValue) return;
 
             var asked = (int)rt.PendingAutoSalvos;
             rt.PendingAutoSalvos = 0u;
-            foreach (var _ in ctx.MessagesReader("salvos").Read()) asked++;
+            foreach (var _ in salvos) asked++;
             if (asked <= 0) return;
 
             var totalNew = asked * SalvoBallCount;
             var flying = new List<(Entity Entity, uint Serial)>();
-            ctx.Query("balls").ForEach((e, row) => flying.Add((e, row.Get(Cannonball).Serial)));
+            foreach (var (entity, ball) in balls) flying.Add((entity, ball.Serial));
             flying.Sort(static (a, b) => a.Serial.CompareTo(b.Serial));
 
-            var cmd = ctx.Commands;
             var drop = Math.Min(flying.Count, Math.Max(0, flying.Count + totalNew - MaxCannonballs));
-            for (var i = 0; i < drop; i++) cmd.Despawn(flying[i].Entity);
+            for (var i = 0; i < drop; i++) commands.Despawn(flying[i].Entity);
 
-            var ccdFlags = (uint)(RigidBodyFlags.Ccd | RigidBodyFlags.CanSleep);
             var radius = Tiers[rt.BuiltTier].CameraDist * 0.7f;
-            ctx.Query("configs").ForEach((_, row) =>
+            foreach (PhysicsAssets assets in configs)
             {
-                var ball = row.GetField<uint>(Assets, "ball");
-                var ballMat = row.GetField<uint>(Assets, "ballMaterial");
-                var state = ctx.Resource<PhysicsLoadState>("state");
-                var firstSalvo = state.Salvos;
-                state.Salvos += (uint)asked;
-                ctx.SetResource("state", in state);
+                var firstSalvo = counters.Value.Salvos;
+                counters.Value = counters.Value with { Salvos = firstSalvo + (uint)asked };
                 for (var s = 0; s < asked; s++)
                 {
                     var baseAngle = (firstSalvo + s) * 0.65f;
@@ -333,18 +277,16 @@ public static class PhysicsLoad
                         var angle = baseAngle + k * (MathF.PI * 2f / SalvoBallCount);
                         var origin = new Vector3(MathF.Cos(angle) * radius, 4.5f + (k % 2) * 2.2f, MathF.Sin(angle) * radius);
                         var target = new Vector3(0f, 2.2f + (k % 3) * 1.4f, 0f);
-                        var dir = Vector3.Normalize(target - origin) * SalvoSpeed;
-                        var serial = rt.NextSerial++;
-                        cmd.Spawn(
-                            CoreComponents.Transform.Init(new Transform { Translation = origin }),
-                            MeshRendererComponents.MeshRenderer.Init(("mesh", ball), ("material", ballMat)),
-                            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("flags", ccdFlags)),
-                            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f), ("density", 3200f), ("friction", 0.45f), ("restitution", 0.2f)),
-                            PhysicsComponents.Velocity.Init(("linear", new[] { dir.X, dir.Y, dir.Z })),
-                            Cannonball.Init(new CannonballComponent { Serial = serial }));
+                        commands.Spawn(
+                            new Transform(origin),
+                            new MeshRenderer { Mesh = assets.Ball, Material = assets.BallMaterial },
+                            new RigidBody { Kind = RigidBodyKind.Dynamic, Flags = RigidBodyFlags.Ccd | RigidBodyFlags.CanSleep },
+                            new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.5f, Density = 3200f, Friction = 0.45f, Restitution = 0.2f },
+                            new Velocity { Linear = Vector3.Normalize(target - origin) * SalvoSpeed },
+                            new Cannonball { Serial = rt.NextSerial++ });
                     }
                 }
-            });
+            }
         });
 
     private static readonly SystemDefinition QueryFanSystem = SystemDefinition.Define(
@@ -352,17 +294,11 @@ public static class PhysicsLoad
         on: CoreSchedules.FixedUpdate,
         after: [PhysicsPlugin.PhysicsSetId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
+        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, ResOpt<PhysicsQueries> physics) =>
         {
-            ["runtime"] = SystemParam.ResMut(RuntimeRes),
-            ["state"] = SystemParam.ResMut(State),
-            ["queries"] = SystemParam.Res(PhysicsResources.Queries),
-        },
-        run: static ctx =>
-        {
-            var rt = ctx.Resource<Runtime>("runtime");
+            var rt = runtime.Value;
             if (rt.BuiltTier == uint.MaxValue) return;
-            if (!ctx.TryResource<PhysicsQueries>("queries", out var queries)) return;
+            if (physics.Value is not { } queries) return;
 
             var tick = ++rt.FixedTicks;
             if (tick % SalvoIntervalTicks == 0u) rt.PendingAutoSalvos++;
@@ -403,41 +339,22 @@ public static class PhysicsLoad
             }
             var overlapHits = (uint)queries.OverlapShapeBatch(rt.OverlapRequests.AsSpan(0, overlapCount), Span<Entity>.Empty);
 
-            var state = ctx.Resource<PhysicsLoadState>("state");
-            state.QueriesExecuted += (uint)count;
-            state.RaycastHits += rayHits;
-            state.OverlapHits += overlapHits;
-            ctx.SetResource("state", in state);
+            var now = counters.Value;
+            now.QueriesExecuted += (uint)count;
+            now.RaycastHits += rayHits;
+            now.OverlapHits += overlapHits;
+            counters.Value = now;
         });
 
     private static readonly SystemDefinition FallSystem = SystemDefinition.Define(
         "stress.physics.fall",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (Query<RigidBody, Transform> bodies, Commands commands) =>
         {
-            ["bodies"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(CoreComponents.Transform)]),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var cmd = ctx.Commands;
-            ctx.Query("bodies").ForEachChunk((chunk, from, to) =>
+            foreach (var (entity, body, transform) in bodies)
             {
-                if (!chunk.TryGetColumn(PhysicsComponents.RigidBody, out var rbCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
-                {
-                    return;
-                }
-                var entities = chunk.Entities;
-                for (var i = from; i < to; i++)
-                {
-                    if (rbCol.Get(RigidBodyKind, i) == DynamicBodyKind &&
-                        txCol.Get<Transform>(i).Translation.Y < -30f)
-                    {
-                        cmd.Despawn(entities[i]);
-                    }
-                }
-            });
+                if (body.Kind == RigidBodyKind.Dynamic && transform.Translation.Y < -30f) commands.Despawn(entity);
+            }
         });
 
     public static readonly Load Load = new()
@@ -447,15 +364,19 @@ public static class PhysicsLoad
         Light = new Lighting([0.52f, 1.0f, 0.48f], [3.1f, 2.85f, 2.5f], [0.48f, 0.55f, 0.68f], [0.26f, 0.22f, 0.18f]),
         Keys =
         [
-            new("Space", "fire", FireSalvo),
-            new("KeyR", "rebuild", Rebuild),
+            new("Space", "fire", static world => world.Send(new FireSalvo())),
+            new("KeyR", "rebuild", static world => world.Send(new Rebuild())),
         ],
         Asks = static (world, tier) =>
         {
-            var state = world.GetResource(State);
-            return $"{Tiers[tier].Bodies:N0} bodies | {Tiers[tier].QueriesPerStep:N0} queries a step | {state.RaycastHits + state.OverlapHits:N0} hits";
+            var counters = world.Resource<PhysicsCounters>();
+            return $"{Tiers[tier].Bodies:N0} bodies | {Tiers[tier].QueriesPerStep:N0} queries a step | {counters.RaycastHits + counters.OverlapHits:N0} hits";
         },
-        Reset = static world => world.InsertObjectResource(RuntimeRes, new Runtime()),
-        Entries = [Assets, BodyTag, Cannonball, FireSalvo, Rebuild, State, RuntimeRes, BuildSystem, SalvoSystem, QueryFanSystem, FallSystem],
+        Reset = static world => world.SetResource(new Runtime()),
+        Entries =
+        [
+            PhysicsAssets.Definition, TowerPiece.Definition, Cannonball.Definition, FireSalvo.Definition, Rebuild.Definition, PhysicsCounters.Definition, Runtime.Definition,
+            BuildSystem, SalvoSystem, QueryFanSystem, FallSystem,
+        ],
     };
 }

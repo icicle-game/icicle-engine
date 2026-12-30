@@ -677,7 +677,15 @@ public static unsafe class TransformMath
 /// <summary>Registers Transform, GlobalTransform, the <c>icicle.transform</c> and <c>icicle.pose</c> sets, and sliced propagation.</summary>
 public static unsafe class TransformPlugin
 {
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.PostUpdate"/> that work out <see cref="GlobalTransform"/>: a System that sets a
+    /// <see cref="Transform"/> runs before it, one that reads places in the world after it.
+    /// </summary>
     public const string TransformSetId = "icicle.transform";
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.PostUpdate"/> that bend Joints once the places in the world are known, such as IK
+    /// and springs: a System that reads the final pose runs after it.
+    /// </summary>
     public const string PoseSetId = "icicle.pose";
     public const string EndPreviewSetId = "icicle.endPreview";
     public const string PropagateSystemId = "icicle.transform.propagate";

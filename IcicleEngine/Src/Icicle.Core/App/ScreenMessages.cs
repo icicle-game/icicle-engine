@@ -1,20 +1,13 @@
 namespace Icicle.Core;
 
+/// <summary>The color of a line on the screen: red, green and blue from 0 to 1.</summary>
 public readonly record struct ScreenColor(float R, float G, float B)
 {
     public static ScreenColor White => new(1f, 1f, 1f);
 }
 
-public sealed record ScreenPrintOptions
-{
-    public string? Key { get; init; }
-    /// <summary>
-    /// Seconds to show (default 2s). <c>Some(0)</c> shows until next Step; <c>Some(null)</c> persists until cleared.
-    /// </summary>
-    public Optional<double?> Duration { get; init; }
-    public ScreenColor? Color { get; init; }
-    public string? Window { get; init; }
-}
+/// <summary>One <see cref="ScreenPrinter.Print"/>, kept until the System that asked for it has ended.</summary>
+internal readonly record struct ScreenLine(string? Key, double? Seconds, ScreenColor? Color, string? Window);
 
 public sealed record ScreenMessage(
     string? Key,
@@ -23,12 +16,21 @@ public sealed record ScreenMessage(
     string? Window,
     double? Remaining);
 
+/// <summary>Writes lines of text over the game, for a System that takes it as a parameter.</summary>
 public abstract class ScreenPrinter : ISystemParam<ScreenPrinter>
 {
     static SystemParam? ISystemParam<ScreenPrinter>.Declare() => SystemParam.Screen();
     static ScreenPrinter ISystemParam<ScreenPrinter>.Bind(SystemContext context, string name) => context.Screen;
 
-    public abstract void Print(string text, ScreenPrintOptions? options = null);
+    /// <summary>Shows a line of text over the game.</summary>
+    /// <param name="text">What it says.</param>
+    /// <param name="key">Printing again with the same key replaces the line where it stands.</param>
+    /// <param name="seconds">How long it stays: 0 until the next Step, null until it is cleared.</param>
+    /// <param name="color">White by default.</param>
+    /// <param name="window">The window it is on: every one by default.</param>
+    public abstract void Print(string text, string? key = null, double? seconds = ScreenState.DefaultDuration, ScreenColor? color = null, string? window = null);
+
+    /// <summary>Takes away the line of <paramref name="key"/>, or every line.</summary>
     public abstract void Clear(string? key = null);
 }
 
@@ -157,22 +159,15 @@ public sealed class ScreenState : IDisposable
         if (notify) _changed();
     }
 
-    public void Print(string text, ScreenPrintOptions? options = null)
+    /// <inheritdoc cref="ScreenPrinter.Print"/>
+    public void Print(string text, string? key = null, double? seconds = DefaultDuration, ScreenColor? color = null, string? window = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         lock (_gate)
         {
             Settle();
             var shown = text.Length > MaxTextLength ? $"{text[..(MaxTextLength - 1)]}…" : text;
-            var key = options?.Key;
-            var durationOpt = options?.Duration ?? Optional<double?>.None;
-            var seconds = durationOpt.HasValue
-                ? (durationOpt.Value ?? double.PositiveInfinity)
-                : DefaultDuration;
-            var color = options?.Color ?? ScreenColor.White;
-            var window = options?.Window;
-
-            var entry = new Entry(key, shown, color, window, seconds);
+            var entry = new Entry(key, shown, color ?? ScreenColor.White, window, seconds ?? double.PositiveInfinity);
             if (key is null)
             {
                 _others.Insert(0, entry);

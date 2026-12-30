@@ -176,7 +176,7 @@ fn sun_places(view: View, world: vec3f, n: vec3f) -> SunPlaces {
   let x = (at.x + outward.x * s.normal_offset) * s.scale + s.offset_x;
   let y = (at.y + outward.y * s.normal_offset) * s.scale + s.offset_y;
   let z = (at.z + outward.z * s.normal_offset) * s.depth_scale + s.depth_offset;
-  return SunPlaces(x, y, z, select(vec4f(0.0), 1.0 - max(abs(x), abs(y)), z >= vec4f(0.0) & z <= vec4f(1.0)));
+  return SunPlaces(x, y, z, select(vec4f(0.0), 1.0 - max(abs(x), abs(y)), (z >= vec4f(0.0)) & (z <= vec4f(1.0))));
 }
 
 // How much of a shadow is left at a point: 1 near the camera, 0 at the shadow distance.

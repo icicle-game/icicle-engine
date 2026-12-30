@@ -5,6 +5,8 @@ namespace Icicle.Core;
 /// (up to <see cref="MaxGeneration"/>; once exhausted the index retires permanently).
 /// Bit 63 marks temporary entities allocated by deferred <see cref="Commands"/>.
 /// </summary>
+/// <param name="Raw">The whole handle as one number, which no other Entity of this World ever has: useful to vary something from
+/// Entity to Entity.</param>
 public readonly record struct Entity(ulong Raw)
 {
     public const uint MaxGeneration = (1u << 31) - 1u;

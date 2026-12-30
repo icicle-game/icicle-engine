@@ -16,8 +16,6 @@ internal sealed partial class Station
 
     internal readonly List<(Entity Entity, int Start, MeshData Mesh, Vertex[] Buffer)> Rotors = [];
     internal readonly Dictionary<Entity, (int Start, MeshData Mesh, float[] Matrix, bool Rotor)> Parts = [];
-    internal static readonly QuerySpec MeshQuery = new([QueryTerm.Read(MeshRendererComponents.MeshRenderer),
-        QueryTerm.Read(VisibilityComponents.InheritedVisibility), QueryTerm.Read(CoreComponents.GlobalTransform)]);
 
     internal BakedTexture Atlas { get; }
     internal BakedTexture Rock { get; }
@@ -25,33 +23,36 @@ internal sealed partial class Station
 
     internal Station(World world)
     {
-        var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-        Dictionary<string,object?>? displays = null;
-        world.Query(new QuerySpec([QueryTerm.Read(Game.Displays)])).ForEach((_, row) =>
-            displays = row.Read(Game.Displays));
-        BakedTexture Map(string field) => assets.GetData((uint)displays![field]!) as BakedTexture
-            ?? throw new InvalidOperationException($"Missing station texture {field}.");
-        Atlas = Map("atlas");
-        Rock = Map("rock");
-        Branches = Map("branches");
-        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
-        var renderer = MeshRendererComponents.MeshRenderer;
-        var visibility = VisibilityComponents.InheritedVisibility;
-        world.Query(MeshQuery).ForEach((entity, row) =>
+        var assets = world.Resource<AssetStore>();
+        Query<Displays>.In(world).TryFirst(out var displays);
+        BakedTexture Map(AssetHandle texture, string name) => assets.GetData<BakedTexture>(texture)
+            ?? throw new InvalidOperationException($"Missing station texture {name}.");
+        Atlas = Map(displays.Atlas, "atlas");
+        Rock = Map(displays.Rock, "rock");
+        Branches = Map(displays.Branches, "branches");
+        foreach (var (entity, renderer, _, rotor) in Drawn(world))
         {
-            if (!VisibilityComponents.Drawn((string)row.Read(visibility)!["state"]!, hidden, entity)) return;
-            var handle = (uint)row.Read(renderer)!["mesh"]!;
-            if (assets.GetData(handle) is not MeshData mesh)
+            if (assets.GetData<MeshData>(renderer.Mesh) is not { } mesh)
             {
-                var info = assets.GetInfo(handle);
-                throw new InvalidOperationException($"Missing station mesh {handle} {info?.Ref} {info?.State} {info?.Error}");
+                var info = assets.GetInfo(renderer.Mesh);
+                throw new InvalidOperationException($"Missing station mesh {renderer.Mesh.Value} {info?.Ref} {info?.State} {info?.Error}");
             }
             var matrix = TransformMath.CurrentGlobalMatrix(world, entity);
-            var rotor = row.Has(Game.Rotor);
             if (rotor) Rotors.Add((entity, Vertices.Count, mesh, new Vertex[mesh.Positions.Length / 3]));
             Parts.Add(entity, (Vertices.Count, mesh, matrix, rotor));
             Append(mesh, matrix);
-        });
+        }
+    }
+
+    /// <summary>The meshes that show, and whether each turns with a machine.</summary>
+    internal static IEnumerable<(Entity Entity, MeshRenderer Renderer, GlobalTransform Transform, bool Rotor)> Drawn(World world)
+    {
+        var hidden = world.GetObjectResource(VisibilityComponents.RenderHidden);
+        foreach (var (entity, renderer, visibility, transform, rotor) in Query<MeshRenderer, InheritedVisibility, GlobalTransform, Opt<Rotor>>.In(world))
+        {
+            if (VisibilityComponents.Drawn(visibility.State, hidden, entity))
+                yield return (entity, renderer, transform, rotor.HasValue);
+        }
     }
 
     private void Append(MeshData mesh, float[] m)
@@ -73,7 +74,8 @@ internal sealed partial class Station
             }
         }
     }
-    internal static void Transform(MeshData mesh, float[] m, Span<Vertex> vertices)
+
+    internal static void Transform(MeshData mesh, ReadOnlySpan<float> m, Span<Vertex> vertices)
     {
         Matrix4x4 transform = new(m[0], m[4], m[8], 0, m[1], m[5], m[9], 0,
             m[2], m[6], m[10], 0, m[3], m[7], m[11], 1);

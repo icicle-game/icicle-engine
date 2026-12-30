@@ -1,38 +1,65 @@
 using System;
-using System.Collections.Generic;
 using System.Numerics;
-using System.Text.Json.Nodes;
+using System.Runtime.CompilerServices;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Physics;
-using Icicle.Physics.Jolt;
 using Icicle.Physics.Nav;
 using Icicle.Render;
 
+[IcicleComponent("watch.Thief")]
+public partial struct Thief;
+
 [IcicleComponent("watch.Relic")]
-public partial struct RelicComponent
+public partial struct Relic
 {
     public bool Taken;
 }
 
+/// <summary>The places of a round, and which comes next.</summary>
+[IcicleComponent("watch.Route")]
+public partial struct Route
+{
+    public RoutePoints Points;
+    public uint Next;
+}
+
+[InlineArray(Count)]
+public struct RoutePoints
+{
+    public const int Count = 4;
+    private Vector3 _first;
+}
+
 /// <summary>What a guard sees: nothing behind a wall, too far off, or outside the angle to either side.</summary>
 [IcicleComponent("watch.Sight")]
-public partial struct SightComponent
+public partial struct Sight
 {
     public Entity Thief;
-    [IcicleField(Default = 8f)] public float Range;
-    [IcicleField(Default = 0.6f)] public float Angle;
+    public float Range = 8f;
+    public float Angle = 0.6f;
     public bool Sees;
 
     /// <summary>Where the thief was last seen or heard.</summary>
     public Vector3 Place;
 }
 
+/// <summary>How fast somebody really moves, whoever moves him.</summary>
+[IcicleComponent("watch.Stride")]
+public partial struct Stride
+{
+    public Vector3 Last;
+    public float Speed;
+}
+
+[IcicleComponent("watch.Lamp")]
+public partial struct Lamp;
+
 // The states of the tree give the rest.
 
 /// <summary>Where the guard goes: to the next place of his round, or to where the thief was last seen or heard.</summary>
 [IcicleComponent("watch.Goal")]
-public partial struct GoalComponent
+public partial struct Goal
 {
     public bool LastSeen;
     public bool Set;
@@ -40,24 +67,23 @@ public partial struct GoalComponent
 
 /// <summary>Turns on the spot, in radians per second.</summary>
 [IcicleComponent("watch.Turn")]
-public partial struct TurnComponent
+public partial struct Turn
 {
     public float Speed;
+}
+
+/// <summary>The color of the lamp that the guard carries.</summary>
+[IcicleComponent("watch.Lantern")]
+public partial struct Lantern
+{
+    [IcicleField(Color = true)] public Vector3 Color;
 }
 
 /// <summary>The thief is caught, and starts again.</summary>
 [IcicleComponent("watch.Caught")]
-public partial struct CaughtComponent
+public partial struct Caught
 {
     public bool Done;
-}
-
-/// <summary>How fast somebody really moves, whoever moves him.</summary>
-[IcicleComponent("watch.Stride")]
-public partial struct StrideComponent
-{
-    public Vector3 Last;
-    public float Speed;
 }
 
 /// <summary>
@@ -76,60 +102,30 @@ public static class Game
     private static readonly Vector3 Gate = new(-10, 0, 6);
     private static readonly Vector3 Pedestal = new(10, 0, -6);
 
-    public static ComponentDefinition Thief { get; } = ComponentDefinition.DefineTag("watch.Thief");
-
-    /// <summary>The places of a round, and which comes next.</summary>
-    public static ComponentDefinition Route { get; } = ComponentDefinition.Define(
-        "watch.Route", ComponentSchema.Create(("points", FieldSchema.Array(FieldSchema.Vec3f, 4)), ("next", FieldSchema.U32)));
-
-    /// <summary>The color of the lamp that the guard carries, which a state gives.</summary>
-    public static ComponentDefinition Lantern { get; } = ComponentDefinition.Define("watch.Lantern", ComponentSchema.Create(("color", FieldSchema.Vec3f.Color())));
-
-    public static ComponentDefinition Lamp { get; } = ComponentDefinition.DefineTag("watch.Lamp");
-
-    private static ComponentDefinition<Transform> Transform => CoreComponents.Transform;
-    private static ComponentDefinition<SightComponent> Sight => SightComponent.Definition;
-    private static ComponentDefinition<GoalComponent> Goal => GoalComponent.Definition;
-    private static ComponentDefinition<StrideComponent> Stride => StrideComponent.Definition;
-
     private static readonly SystemDefinition BakeSystem = SystemDefinition.Define(
         "watch.bake",
         on: CoreSchedules.First,
-        paramsMap: new()
+        run: static (World world, NavMeshStore store, Query<With<Collider>> walls) =>
         {
-            ["world"] = SystemParam.World(),
-            ["store"] = SystemParam.Res(NavResources.NavMeshResource),
-            ["walls"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.Collider])),
-        },
-        run: static ctx =>
-        {
-            if (ctx.Resource<NavMeshStore>("store").Mesh is null && ctx.Query("walls").Any()) NavPlugin.BakeFromWorld(ctx.World);
+            if (store.Mesh is null && walls.Any()) NavPlugin.BakeFromWorld(world);
         });
 
     private static readonly SystemDefinition WalkSystem = SystemDefinition.Define(
         "watch.walk",
         on: CoreSchedules.Update,
         before: [StateTreePlugin.StepSystemId],
-        paramsMap: new()
+        run: static (InputStateStore input, TimeData time, NavMeshStore store, Query<Mut<Transform>, With<Thief>> thieves) =>
         {
-            ["input"] = SystemParam.Res(InputPlugin.InputState),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["store"] = SystemParam.Res(NavResources.NavMeshResource),
-            ["thieves"] = SystemParam.Query([QueryTerm.Write(Transform)], new QueryFilter(With: [Thief])),
-        },
-        run: static ctx =>
-        {
-            var (x, z) = ctx.Resource<InputStateStore>("input").Axis2d("walk");
-            if ((x, z) == (0.0, 0.0) || ctx.Resource<NavMeshStore>("store").Mesh is not { } mesh) return;
-            var dt = ctx.Resource<TimeData>("time").Dt;
-            var step = new Vector3((float)x, 0, (float)z) * ThiefSpeed * dt;
-            ctx.Query("thieves").ForEach((_, row) =>
+            var (x, z) = input.Axis2d("walk");
+            if ((x, z) == (0.0, 0.0) || store.Mesh is not { } mesh) return;
+            var step = new Vector3((float)x, 0, (float)z) * ThiefSpeed * time.Dt;
+            foreach (var (at, _) in thieves)
             {
                 // The walkable ground ends before the walls, so the nearest point on it slides along them.
-                var at = row.Get(Transform);
-                var to = at.Translation + step;
-                if (mesh.NearestPoint(to.X, to.Y, to.Z) is { } on) row.Set(Transform, Turned(at, OffAhead(at, step), 14 * dt) with { Translation = new Vector3(on.X, 0, on.Z) });
-            });
+                var to = at.Value.Translation + step;
+                if (mesh.NearestPoint(to.X, to.Y, to.Z) is { } on)
+                    at.Value = Turned(at.Value, OffAhead(at.Value, step), 14 * time.Dt) with { Translation = new Vector3(on.X, 0, on.Z) };
+            }
         });
 
     private static readonly SystemDefinition SeeSystem = SystemDefinition.Define(
@@ -137,124 +133,91 @@ public static class Game
         on: CoreSchedules.Update,
         after: ["watch.walk"],
         before: [StateTreePlugin.StepSystemId],
-        paramsMap: new()
+        run: static (PhysicsQueries queries, Query<Mut<Sight>, Transform> guards, Query<Transform> places) =>
         {
-            ["world"] = SystemParam.World(),
-            ["queries"] = SystemParam.Res(PhysicsResources.Queries),
-            ["guards"] = SystemParam.Query([QueryTerm.Write(Sight), QueryTerm.Read(Transform)]),
-        },
-        run: static ctx =>
-        {
-            var (world, queries) = (ctx.World, ctx.Resource<PhysicsQueries>("queries"));
-            ctx.Query("guards").ForEach((_, row) =>
+            foreach (var (row, at) in guards)
             {
-                var (sight, at) = (row.Get(Sight), row.Get(Transform));
-                if (!world.TryGet(sight.Thief, Transform, out var thief)) return;
+                var sight = row.Value;
+                if (!places.TryGet(sight.Thief, out var thief)) continue;
                 var to = thief.Translation - at.Translation;
                 var far = to.Length();
                 sight.Sees = far > 0.01f && far < sight.Range && Vector3.Dot(to / far, Ahead(at)) > MathF.Cos(sight.Angle) &&
                     queries.Raycast(at.Translation + Vector3.UnitY * EyeHeight, to / far, far) is null;
                 if (sight.Sees) sight.Place = thief.Translation;
-                row.Set(Sight, sight);
-            });
+                row.Value = sight;
+            }
         });
 
     private static readonly SystemDefinition GoalSystem = SystemDefinition.Define(
         "watch.goal",
         on: CoreSchedules.Update,
         after: [StateTreePlugin.StepSystemId],
-        paramsMap: new()
+        run: static (Query<Mut<Goal>, Mut<NavAgent>, Mut<Route>, Sight> going) =>
         {
-            ["going"] = SystemParam.Query([QueryTerm.Write(Goal), QueryTerm.Write(NavComponents.NavAgent), QueryTerm.Write(Route), QueryTerm.Read(Sight)]),
-        },
-        run: static ctx => ctx.Query("going").ForEach(static (_, row) =>
-        {
-            var goal = row.Get(Goal);
-            if (goal.LastSeen)
+            foreach (var (goal, agent, route, sight) in going)
             {
-                var place = row.Get(Sight).Place;
-                row.SetField(NavComponents.NavAgent, "target", new[] { place.X, place.Y, place.Z });
-                return;
+                if (goal.Value.LastSeen)
+                {
+                    agent.Value = agent.Value with { Target = sight.Place };
+                    continue;
+                }
+                if (goal.Value.Set) continue;
+                goal.Value = goal.Value with { Set = true };
+                var next = route.Value.Next % RoutePoints.Count;
+                agent.Value = agent.Value with { Target = route.Value.Points[(int)next] };
+                route.Value = route.Value with { Next = next + 1 };
             }
-            if (goal.Set) return;
-            row.Set(Goal, goal with { Set = true });
-            var points = row.GetField<object[]>(Route, "points");
-            var next = row.GetField<uint>(Route, "next") % (uint)points.Length;
-            row.SetField(Route, "next", next + 1);
-            row.SetField(NavComponents.NavAgent, "target", points[next]);
-        }));
+        });
 
     private static readonly SystemDefinition FaceSystem = SystemDefinition.Define(
         "watch.face",
         on: CoreSchedules.Update,
         after: ["watch.goal"],
-        paramsMap: new()
+        run: static (TimeData time, Query<NavAgentState, Mut<Transform>> going, Query<Turn, Mut<Transform>> turning) =>
         {
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["going"] = SystemParam.Query([QueryTerm.Read(NavComponents.NavAgentState), QueryTerm.Write(Transform)]),
-            ["turning"] = SystemParam.Query([QueryTerm.Read(TurnComponent.Definition), QueryTerm.Write(Transform)]),
-        },
-        run: static ctx =>
-        {
-            var dt = ctx.Resource<TimeData>("time").Dt;
-            ctx.Query("going").ForEach((_, row) =>
+            foreach (var (agent, at) in going)
             {
-                if (row.GetField<string>(NavComponents.NavAgentState, "status") != "moving") return;
-                var at = row.Get(Transform);
-                row.Set(Transform, Turned(at, OffAhead(at, new Vector3(row.GetField<float[]>(NavComponents.NavAgentState, "nextWaypoint")) - at.Translation), 6 * dt));
-            });
-            ctx.Query("turning").ForEach((_, row) => row.Set(Transform, Turned(row.Get(Transform), MathF.PI, row.Get(TurnComponent.Definition).Speed * dt)));
+                if (agent.Status == NavAgentStatus.Moving)
+                    at.Value = Turned(at.Value, OffAhead(at.Value, agent.NextWaypoint - at.Value.Translation), 6 * time.Dt);
+            }
+            foreach (var (turn, at) in turning) at.Value = Turned(at.Value, MathF.PI, turn.Speed * time.Dt);
         });
 
     private static readonly SystemDefinition LampSystem = SystemDefinition.Define(
         "watch.lamp",
         on: CoreSchedules.Update,
         after: [StateTreePlugin.StepSystemId],
-        paramsMap: new()
+        run: static (Query<Mut<SpotLight>, ChildOf, With<Lamp>> lamps, Query<Lantern> lanterns) =>
         {
-            ["world"] = SystemParam.World(),
-            ["lamps"] = SystemParam.Query([QueryTerm.Write(LightingComponents.SpotLight), QueryTerm.Read(CoreComponents.ChildOf)], new QueryFilter(With: [Lamp])),
-        },
-        run: static ctx =>
-        {
-            var world = ctx.World;
-            ctx.Query("lamps").ForEach((_, row) =>
+            foreach (var (light, guard, _) in lamps)
             {
-                if (world.Get(row.GetField<Entity>(CoreComponents.ChildOf, "parent"), Lantern) is { } lantern) row.SetField(LightingComponents.SpotLight, "color", lantern["color"]!);
-            });
+                if (lanterns.TryGet(guard.Parent, out var lantern)) light.Value = light.Value with { Color = lantern.Color };
+            }
         });
 
     private static readonly SystemDefinition RulesSystem = SystemDefinition.Define(
         "watch.rules",
         on: CoreSchedules.Update,
         after: ["watch.goal"],
-        paramsMap: new()
-        {
-            ["thieves"] = SystemParam.Query([QueryTerm.Write(Transform)], new QueryFilter(With: [Thief])),
-            ["relics"] = SystemParam.Query([QueryTerm.Write(RelicComponent.Definition), QueryTerm.Write(Transform)]),
-            ["guards"] = SystemParam.Query([QueryTerm.Write(Sight)]),
-            ["caught"] = SystemParam.Query([QueryTerm.Write(CaughtComponent.Definition)]),
-            ["events"] = SystemParam.WriteMessages(StateTreePlugin.Event),
-            ["screen"] = SystemParam.Screen(),
-        },
-        run: static ctx =>
+        run: static (Query<Mut<Transform>, With<Thief>> thieves, Query<Mut<Relic>, Mut<Transform>> relics, Query<Mut<Sight>> guards, Query<Mut<Caught>> catches,
+            MessageWriter<StateTreeEvent> events, ScreenPrinter screen) =>
         {
             var again = false;
-            ctx.Query("caught").ForEach((_, row) =>
+            foreach (Mut<Caught> caught in catches)
             {
-                again |= !row.Get(CaughtComponent.Definition).Done;
-                row.Set(CaughtComponent.Definition, new CaughtComponent { Done = true });
-            });
+                again |= !caught.Value.Done;
+                caught.Value = new Caught { Done = true };
+            }
             var thief = Vector3.Zero;
-            ctx.Query("thieves").ForEach((_, row) =>
+            foreach (var (at, _) in thieves)
             {
-                if (again) row.Set(Transform, row.Get(Transform) with { Translation = Gate });
-                thief = row.Get(Transform).Translation;
-            });
+                if (again) at.Value = at.Value with { Translation = Gate };
+                thief = at.Value.Translation;
+            }
             string? said = again ? "Caught! Try again." : null;
-            ctx.Query("relics").ForEach((_, row) =>
+            foreach (var (relic, at) in relics)
             {
-                var taken = row.Get(RelicComponent.Definition).Taken && !again;
+                var taken = relic.Value.Taken && !again;
                 if (taken && Vector3.Distance(thief, Gate) < Reach)
                 {
                     taken = false;
@@ -265,17 +228,17 @@ public static class Game
                     taken = true;
                     said = "The alarm!";
                     // The guard hears it. What he does about it is up to the state he is in.
-                    ctx.Query("guards").ForEach((guard, sight) =>
+                    foreach (var (guard, sight) in guards)
                     {
-                        sight.Set(Sight, sight.Get(Sight) with { Place = Pedestal });
-                        ctx.MessagesWriter("events").Write(new Dictionary<string, object?> { ["entity"] = guard, ["name"] = "alarm" });
-                    });
+                        sight.Value = sight.Value with { Place = Pedestal };
+                        events.Write(new StateTreeEvent { Entity = guard, Name = "alarm" });
+                    }
                 }
-                row.Set(RelicComponent.Definition, new RelicComponent { Taken = taken });
-                row.Set(Transform, row.Get(Transform) with { Translation = taken ? thief + Vector3.UnitY * 2.5f : Pedestal + Vector3.UnitY * 0.7f });
-            });
-            if (said is not null) ctx.Screen.Print(said, new ScreenPrintOptions { Key = "watch.said", Duration = Optional<double?>.Some(2.5), Color = new ScreenColor(1f, 0.86f, 0.5f) });
-            ctx.Screen.Print("WASD or arrows: steal the relic and bring it back to the green mat", new ScreenPrintOptions { Key = "watch.keys", Duration = Optional<double?>.Some(0.0) });
+                relic.Value = new Relic { Taken = taken };
+                at.Value = at.Value with { Translation = taken ? thief + Vector3.UnitY * 2.5f : Pedestal + Vector3.UnitY * 0.7f };
+            }
+            if (said is not null) screen.Print(said, key: "watch.said", seconds: 2.5, color: new ScreenColor(1f, 0.86f, 0.5f));
+            screen.Print("WASD or arrows: steal the relic and bring it back to the green mat", key: "watch.keys", seconds: 0);
         });
 
     /// <summary>
@@ -286,31 +249,26 @@ public static class Game
         "watch.animate",
         on: CoreSchedules.Update,
         after: ["watch.rules", "watch.face"],
-        paramsMap: new()
+        run: static (TimeData time, Query<Relic> relics, Query<Mut<Stride>, Mut<AnimationController>, Transform, Opt<Thief>, Opt<Turn>> bodies) =>
         {
-            ["world"] = SystemParam.World(),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["relics"] = SystemParam.Query([QueryTerm.Read(RelicComponent.Definition)]),
-            ["bodies"] = SystemParam.Query([QueryTerm.Write(Stride), QueryTerm.Write(AnimationComponents.AnimationController), QueryTerm.Read(Transform)]),
-        },
-        run: static ctx =>
-        {
-            var (world, dt) = (ctx.World, ctx.Resource<TimeData>("time").Dt);
+            var dt = time.Dt;
             if (dt <= 0f) return;
             var taken = false;
-            ctx.Query("relics").ForEach((_, row) => taken |= row.Get(RelicComponent.Definition).Taken);
-            ctx.Query("bodies").ForEach((body, row) =>
+            foreach (Relic relic in relics) taken |= relic.Taken;
+            foreach (var (stride, graph, at, thief, turn) in bodies)
             {
-                var (stride, at, graph) = (row.Get(Stride), row.Get(Transform).Translation, row.Get(AnimationComponents.AnimationController));
                 // Whoever is set back to the gate has not run there.
-                var speed = MathF.Min(Vector3.Distance(at, stride.Last) / dt, 4f);
-                stride = new StrideComponent { Last = at, Speed = float.Lerp(stride.Speed, speed, 1f - MathF.Exp(-12f * dt)) };
-                var doing = world.Get(body, Thief) is not null
-                    ? graph.GetParam(Doing) + Math.Clamp((taken ? 1f : 0f) - graph.GetParam(Doing), -6f * dt, 6f * dt)
-                    : world.TryGet(body, TurnComponent.Definition, out _) ? 1f : 0f;
-                row.Set(Stride, stride);
-                row.Set(AnimationComponents.AnimationController, graph.WithParam(Speed, stride.Speed).WithParam(Doing, doing));
-            });
+                var speed = MathF.Min(Vector3.Distance(at.Translation, stride.Value.Last) / dt, 4f);
+                speed = float.Lerp(stride.Value.Speed, speed, 1f - MathF.Exp(-12f * dt));
+                stride.Value = new Stride { Last = at.Translation, Speed = speed };
+                var doing = turn.HasValue ? 1f : 0f;
+                if (thief.HasValue)
+                {
+                    doing = graph.Value.GetParam(Doing);
+                    doing += Math.Clamp((taken ? 1f : 0f) - doing, -6f * dt, 6f * dt);
+                }
+                graph.Value = graph.Value.WithParam(Speed, speed).WithParam(Doing, doing);
+            }
         });
 
     /// <summary>How far to the left of where somebody looks a direction is, in radians.</summary>
@@ -320,35 +278,27 @@ public static class Game
         return MathF.IEEERemainder(MathF.Atan2(-to.X, -to.Z) - MathF.Atan2(-ahead.X, -ahead.Z), MathF.Tau);
     }
 
-    private static Transform Turned(in Transform at, float angle, float most)
+    private static Transform Turned(in Transform at, float angle, float most) => at with
     {
-        var next = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, Math.Clamp(angle, -most, most)) * TurnOf(at));
-        return at with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) };
-    }
+        Rotation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, Math.Clamp(angle, -most, most)) * at.Rotation),
+    };
 
-    private static Quaternion TurnOf(in Transform at) => new(at.Rotation.X, at.Rotation.Y, at.Rotation.Z, at.Rotation.W);
-
-    private static Vector3 Ahead(in Transform at) => Vector3.Transform(-Vector3.UnitZ, TurnOf(at));
+    private static Vector3 Ahead(in Transform at) => Vector3.Transform(-Vector3.UnitZ, at.Rotation);
 
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "watch",
-        requires:
-        [
-            PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 960, ["height"] = 540 }),
-            RenderPlugins.Default, InputPlugin.Instance, NavPlugin.Instance, StateTreePlugin.Instance,
-            PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 0 }),
-        ],
         register:
         [
-            Thief, Route, Lantern, Lamp, RelicComponent.Definition, Sight, GoalComponent.Definition, TurnComponent.Definition, CaughtComponent.Definition, Stride,
+            Thief.Definition, Relic.Definition, Route.Definition, Sight.Definition, Stride.Definition, Lamp.Definition,
+            Goal.Definition, Turn.Definition, Lantern.Definition, Caught.Definition,
             BakeSystem, WalkSystem, SeeSystem, GoalSystem, FaceSystem, LampSystem, RulesSystem, AnimateSystem,
         ],
         startSync: static (ctx, _) =>
         {
-            var actions = ctx.World.GetObjectResource<InputActionsStore>(InputPlugin.InputActions)!;
+            var actions = ctx.World.Resource<InputActionsStore>();
             actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
             actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("ArrowDown"), new KeyBinding("KeyW", -1), new KeyBinding("ArrowUp", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
             actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));
-            ctx.World.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([0.4f, 1f, 0.5f], [0.25f, 0.32f, 0.5f], [0.10f, 0.13f, 0.22f], [0.05f, 0.05f, 0.07f]));
+            ctx.World.SetResource(new Lighting([0.4f, 1f, 0.5f], [0.25f, 0.32f, 0.5f], [0.10f, 0.13f, 0.22f], [0.05f, 0.05f, 0.07f]));
         });
 }

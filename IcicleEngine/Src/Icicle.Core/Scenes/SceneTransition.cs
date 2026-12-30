@@ -1,8 +1,15 @@
 namespace Icicle.Core;
 
+/// <summary>
+/// What a <see cref="SceneTransition"/> does: nothing yet, loading the next level, playing one, or failed for
+/// <see cref="SceneTransition.Error"/>.
+/// </summary>
 public enum SceneTransitionState { Empty, Loading, Active, Failed }
 
-/// <summary>Owns the entities of one level. Request and Update on the World thread after asset commits.</summary>
+/// <summary>
+/// Changes from one level to the next, and keeps the old one until the new one is loaded: call <see cref="Request"/> once, then
+/// <see cref="Update"/> in every Step.
+/// </summary>
 public sealed class SceneTransition(World world) : IDisposable
 {
     private readonly AssetStore _assets = AssetStore.Of(world) ?? throw new ArgumentException("Missing asset store.", nameof(world));
@@ -10,12 +17,18 @@ public sealed class SceneTransition(World world) : IDisposable
     private uint _pending;
     private bool _disposed;
 
+    /// <summary>Whether a level plays, the next one is loading, or that failed.</summary>
     public SceneTransitionState State { get; private set; }
     public string? Error { get; private set; }
+    /// <summary>The Entities of the level that plays; empty before the first one.</summary>
     public IReadOnlyList<Entity> Entities { get; private set; } = [];
     public int ReadyCount { get; private set; }
     public int TotalCount { get; private set; }
 
+    /// <summary>
+    /// Starts to load a level, given as its Asset Path or Asset Id, in place of one that is still loading; a level that cannot be
+    /// found shows as <see cref="SceneTransitionState.Failed"/>.
+    /// </summary>
     public void Request(string reference)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -33,6 +46,7 @@ public sealed class SceneTransition(World world) : IDisposable
         }
     }
 
+    /// <summary>Gives up the level that is loading and keeps the one that plays.</summary>
     public void Cancel()
     {
         if (_pending != _active) Release(_pending);
@@ -89,7 +103,7 @@ public sealed class SceneTransition(World world) : IDisposable
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Retire(candidate);
-            Fail(ex.Message);
+            Fail(SceneError.Tell(ex));
         }
     }
 
@@ -114,6 +128,7 @@ public sealed class SceneTransition(World world) : IDisposable
             AssetReferrers.CascadeReleaseHandles(world, _assets, [handle], references);
     }
 
+    /// <summary>Removes the level and lets go of its Assets.</summary>
     public void Dispose()
     {
         if (_disposed) return;

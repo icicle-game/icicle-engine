@@ -103,6 +103,8 @@ public sealed class ConsoleCommand : IDefinedEntry
     public void Apply(IAppBuilder app) => app.Add(Kind, this);
 }
 
+/// <summary>One call of a <see cref="ConsoleCommand"/>.</summary>
+/// <param name="World">The World of the game that the command reads and changes.</param>
 /// <param name="Arguments">One value per parameter, as its field reads it: a float, uint, bool, string or float[].</param>
 /// <param name="Print">Adds a line to what the Dev Console shows.</param>
 public sealed record ConsoleCall(World World, IReadOnlyList<object> Arguments, Action<string> Print);

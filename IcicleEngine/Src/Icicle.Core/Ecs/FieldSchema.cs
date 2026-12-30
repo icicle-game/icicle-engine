@@ -170,6 +170,10 @@ public sealed class FieldSchema
         return WithJson(WithMeta(_json, meta), animateMode: mode);
     }
 
+    /// <summary>
+    /// The least and the greatest value of the number, or of each number of a vector; Scenes, the Inspector and the Dev Console
+    /// refuse others, but a System that writes the field is not checked.
+    /// </summary>
     public FieldSchema Bounds(double? min = null, double? max = null) =>
         EachItem(json =>
         {
@@ -206,6 +210,7 @@ public sealed class FieldSchema
         return WithJson(WithMeta(_json, new JsonObject { ["color"] = color }));
     }
 
+    /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c> or <c>°</c>.</summary>
     public FieldSchema Unit(string symbol) =>
         WithJson(WithMeta(_json, new JsonObject { ["unit"] = symbol }));
 
@@ -311,6 +316,7 @@ public sealed class FieldSchema
     public static ulong DoubleToCanonicalBits(double d) =>
         double.IsNaN(d) ? CanonicalNanBits64 : BitConverter.DoubleToUInt64Bits(d);
 
+    /// <summary>A number with a fraction, a <c>float</c> in C#.</summary>
     public static FieldSchema F32 { get; } = new(
         FieldKind.F32,
         4,
@@ -340,6 +346,7 @@ public sealed class FieldSchema
         (words, at, value) => words[at] = unchecked((uint)ToInt(value)),
         (words, at) => unchecked((int)words[at]));
 
+    /// <summary>A whole number from 0, a <c>uint</c> in C#.</summary>
     public static FieldSchema U32 { get; } = new(
         FieldKind.U32,
         4,

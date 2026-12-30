@@ -36,6 +36,7 @@ public sealed class NavMeshStore : IResource<NavMeshStore>
     internal int PathSearches;
     private NavMesh? _mesh;
 
+    /// <summary>Where agents can walk; null, and no agent finds a way, until the game bakes or sets it.</summary>
     public NavMesh? Mesh
     {
         get => _mesh;
@@ -231,6 +232,10 @@ public static class NavPlugin
         state.Set(StateNextWaypoint, row, waypoint);
     }
 
+    /// <summary>
+    /// Works out where agents can walk from the static Colliders that are there now, and lets every <see cref="NavAgent"/> use
+    /// it: call it again when the level has changed.
+    /// </summary>
     public static NavMesh BakeFromWorld(World world, NavBakeParams? parameters = null)
     {
         ArgumentNullException.ThrowIfNull(world);
@@ -395,7 +400,7 @@ public static class NavPlugin
             {
                 if (entities.BinarySearch(key, ByRaw) < 0) store.PathCache.Remove(key);
             }
-        });
+        }).MayLack(PhysicsComponents.CharacterMove); // Without physics an agent moves its Transform itself.
 
     private static readonly JsonObject NumberArraySchema = JsonSchemaValidator.ArraySchema(JsonSchemaValidator.NumberSchema());
     private static readonly NavBakeParams BakeDefaults = new();
@@ -567,6 +572,10 @@ public static class NavPlugin
             return new JsonObject { ["cleared"] = had };
         });
 
+    /// <summary>
+    /// Moves every <see cref="NavAgent"/> to its target once the game has baked a NavMesh; a Project turns it on with
+    /// <c>[plugins."icicle.nav"]</c> in <c>project.icicle</c>.
+    /// </summary>
     public static PluginDefinition Instance { get; } = new(
         Name,
         requires: [TransformPlugin.Instance, VolumePlugin.Instance],

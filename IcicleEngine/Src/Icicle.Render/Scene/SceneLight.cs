@@ -93,6 +93,11 @@ fn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {
     public float SourceRadius { get; private init; }
     public float ShadowBias { get; private init; }
 
+    /// <summary>A light as from the sun, the same everywhere.</summary>
+    /// <param name="toward">The direction from the Scene to the light; its length does not matter.</param>
+    /// <param name="color">Its linear color times its intensity.</param>
+    /// <param name="castShadows">Whether things throw shadows in it.</param>
+    /// <param name="sunShadow">How it casts them; null leaves it to the renderer.</param>
     public static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, SunShadowSettings? sunShadow = null, ulong entity = 0) => new()
     {
         Entity = entity,

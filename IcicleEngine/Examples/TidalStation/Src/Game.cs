@@ -1,36 +1,44 @@
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
-using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.UI;
+
+/// <summary>The boot recordings of each surface: four takes, each of the left foot and then the right.</summary>
+[IcicleComponent("tide.Footsteps")]
+public partial struct Footsteps
+{
+    [IcicleField(AssetKind = "icicle.audio")] public InlineArray8<AssetHandle> Concrete;
+    [IcicleField(AssetKind = "icicle.audio")] public InlineArray8<AssetHandle> Steel;
+}
+
+/// <summary>The textures that the station's own shader draws with.</summary>
+[IcicleComponent("tide.Displays")]
+public partial struct Displays
+{
+    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Atlas;
+    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Rock;
+    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Branches;
+}
+
+/// <summary>Turns with the machine <see cref="Unit"/>, counted from 0.</summary>
+[IcicleComponent("tide.Rotor")]
+public partial struct Rotor
+{
+    public uint Unit;
+    public Vector3 Axis;
+}
 
 public static class Game
 {
-    internal static readonly ComponentDefinition Footsteps = ComponentDefinition.Define("tide.Footsteps",
-        ComponentSchema.Create(("concrete", FieldSchema.Array(FieldSchema.AssetRef("icicle.audio"), 8)),
-            ("steel", FieldSchema.Array(FieldSchema.AssetRef("icicle.audio"), 8))));
-    internal static readonly ComponentDefinition Displays = ComponentDefinition.Define("tide.Displays",
-        ComponentSchema.Create(("atlas", FieldSchema.AssetRef("icicle.texture")),
-            ("rock", FieldSchema.AssetRef("icicle.texture")), ("branches", FieldSchema.AssetRef("icicle.texture"))));
-    internal static readonly ComponentDefinition Rotor = ComponentDefinition.Define("tide.Rotor",
-        ComponentSchema.Create(("unit", FieldSchema.U32), ("axis", FieldSchema.Vec3f)));
-    private static readonly ResourceDefinition State = ResourceDefinition.DefineObject<Visitor>("tide.Visitor", state: false);
-    internal static Visitor Player(World world) => world.GetObjectResource<Visitor>(State)!;
-
     public static IPlugin CreatePlugin() => new PluginDefinition("tide",
-        requires:
-        [
-            PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 1280, ["height"] = 720 }),
-            RenderPlugins.Default, UiPlugin.Plugin, InputPlugin.Instance, AudioPlugin.Instance,
-        ],
         register:
         [
-            State, Rotor, Displays, Footsteps,
+            Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
             new RenderFeatureEntry("tide.render", ctx => new StationView(ctx.World, ctx.Session.Device)),
             new RenderPathEntry(new RenderPath("tide.station", ["tide.render"],
                 new System.Collections.Generic.Dictionary<string, object?>
@@ -39,49 +47,40 @@ public static class Game
                 })),
             new RenderPathEntry(new RenderPath("tide.scene",
                 ["icicle.cull", "icicle.prepass", "tide.render", "icicle.grid", "icicle.highlight", "icicle.debug_draw"])),
+            // It takes the World because the visitor spawns and despawns the sounds and the menu.
             SystemDefinition.Define("tide.walk", on: CoreSchedules.Update, pinned: true,
-                paramsMap: new()
+                run: static (World _, Visitor visitor, Query<Rotor, Mut<Transform>> rotors, Query<Mut<Transform>, With<Camera>, With<Footsteps>> eyes) =>
                 {
-                    ["world"] = SystemParam.World(),
-                    ["rotors"] = SystemParam.Query([QueryTerm.Read(Rotor), QueryTerm.Write(CoreComponents.Transform)]),
-                    ["visitor"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)],
-                        new QueryFilter(With: [CameraComponents.Camera, Footsteps])),
-                }, run: ctx =>
-                {
-                    var player = Player(ctx.World);
-                    var transform = player.Step();
-                    ctx.Query("rotors").ForEach((_, row) =>
+                    var eye = visitor.Step();
+                    foreach (var (rotor, transform) in rotors)
                     {
-                        var rotor = row.Read(Rotor)!;
-                        uint unit = (uint)rotor["unit"]!;
-                        if (unit >= player.Angles.Length) return;
-                        var axis = new Vector3((float[])rotor["axis"]!);
-                        var q = Quaternion.CreateFromAxisAngle(axis, player.Angles[unit]);
-                        var tx = row.Get(CoreComponents.Transform);
-                        row.Set(CoreComponents.Transform, tx with { Rotation = new(q.X, q.Y, q.Z, q.W) });
-                    });
-                    ctx.Query("visitor").ForEach((_, row) => row.Set(CoreComponents.Transform, transform));
+                        if (rotor.Unit >= visitor.Angles.Length) continue;
+                        transform.Value = transform.Value with { Rotation = Quaternion.CreateFromAxisAngle(rotor.Axis, visitor.Angles[rotor.Unit]) };
+                    }
+                    foreach (var (transform, _, _) in eyes) transform.Value = eye;
                 }),
             InspectionMethodDefinition.DefineSync("tide.status", "Inspect the visitor and the station.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
-                (_, ctx) => Player(ctx.App.World).Status()),
+                (_, ctx) => ctx.App.World.Resource<Visitor>().Status()),
         ],
         start: async (ctx, _, _) =>
         {
-            var player = new Visitor(ctx.World);
-            ctx.World.InsertObjectResource(State, player);
-            await player.Graphics.LoadAsync();
+            var visitor = new Visitor(ctx.World);
+            ctx.World.SetResource(visitor);
+            await visitor.Graphics.LoadAsync();
         },
-        dispose: (ctx, _) => Player(ctx.World).DisposeAsync());
+        dispose: (ctx, _) => ctx.World.Resource<Visitor>().DisposeAsync());
 }
 
-internal sealed class Visitor(World world) : IAsyncDisposable
+internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposable
 {
+    public static ResourceDefinition<Visitor> Definition { get; } = ResourceDefinition.DefineObject<Visitor>("tide.Visitor", state: false);
+
     private static readonly Vector3 Entrance = new(0, 1.68f, 32);
     private readonly Soundscape _sounds = new(world);
-    private readonly GameClock _clock = world.GetObjectResource<GameClock>(CoreResources.Clock)!;
-    private readonly InputStateStore _input = world.GetObjectResource<InputStateStore>(InputPlugin.InputState)!;
-    private readonly InputFrameStore _frame = world.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!;
+    private readonly GameClock _clock = world.Resource<GameClock>();
+    private readonly InputStateStore _input = world.Resource<InputStateStore>();
+    private readonly InputFrameStore _frame = world.Resource<InputFrameStore>();
     private Vector3 _eye = Entrance;
     private float _yaw, _pitch = 0.11f, _stride, _height = Entrance.Y, _lift, _speed;
     private static readonly string[] Bookmarks =
@@ -214,8 +213,7 @@ internal sealed class Visitor(World world) : IAsyncDisposable
             _sample = sample;
         }
         _sounds.Update(_eye, dt, Running, Speeds, _lift > 0, reset);
-        var q = Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0);
-        return new Transform(_eye, new(q.X, q.Y, q.Z, q.W), Vector3.One);
+        return new Transform(_eye, Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0));
     }
 
     private int NearbyUnit()

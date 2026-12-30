@@ -1,8 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
-using System.Text.Json.Nodes;
+using System.Runtime.CompilerServices;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Render;
@@ -11,7 +10,7 @@ using Icicle.UI;
 
 /// <summary>Per-character orbital kinematics and clip blending parameters.</summary>
 [IcicleComponent("stress.uiAnimation.Rig")]
-public partial struct RigAgentComponent
+public partial struct RigAgent
 {
     public uint Index;
     public uint Mode;
@@ -22,8 +21,27 @@ public partial struct RigAgentComponent
     public float Scale;
 }
 
+/// <summary>The figure, its clips, and the materials to dress it with in place of those it comes <see cref="From"/>.</summary>
+[IcicleComponent("stress.uiAnimation.Assets")]
+public partial struct UiAnimationAssets
+{
+    [IcicleField(AssetKind = "icicle.scene")] public AssetHandle Character;
+    [IcicleField(AssetKind = "icicle.animationClip")] public AssetHandle Walk;
+    [IcicleField(AssetKind = "icicle.animationClip")] public AssetHandle Run;
+    [IcicleField(AssetKind = "icicle.animationClip")] public AssetHandle Dance;
+    [IcicleField(AssetKind = "icicle.material")] public InlineArray4<AssetHandle> From;
+    [IcicleField(AssetKind = "icicle.material")] public AssetHandle Skin;
+    [IcicleField(AssetKind = "icicle.material")] public AssetHandle Bottom;
+    [IcicleField(AssetKind = "icicle.material")] public AssetHandle Hair;
+    [IcicleField(AssetKind = "icicle.material")] public InlineArray3<AssetHandle> Tops;
+}
+
+[IcicleMessage("stress.uiAnimation.ToggleMemo")]
+public partial struct ToggleMemo;
+
 /// <summary>Deterministic counters exposed for inspection and verification.</summary>
-public struct UiAnimationState
+[IcicleResource("stress.uiAnimation.State")]
+public partial struct UiAnimationCounters
 {
     public uint Tier;
     public uint Rigs;
@@ -76,43 +94,16 @@ public static class UiAnimationLoad
     private static readonly UiColor TextMono = new(0.58, 0.88, 0.96, 1.0);
     private static readonly UiColor TextCjk = new(0.98, 0.84, 0.56, 1.0);
 
-    public static ComponentDefinition Assets { get; } = ComponentDefinition.Define(
-        "stress.uiAnimation.Assets",
-        ComponentSchema.Create(
-            ("character", FieldSchema.AssetRef("icicle.scene")),
-            ("walk", FieldSchema.AssetRef("icicle.animationClip")),
-            ("run", FieldSchema.AssetRef("icicle.animationClip")),
-            ("dance", FieldSchema.AssetRef("icicle.animationClip")),
-            ("from", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), 4)),
-            ("skin", FieldSchema.AssetRef("icicle.material")),
-            ("bottom", FieldSchema.AssetRef("icicle.material")),
-            ("hair", FieldSchema.AssetRef("icicle.material")),
-            ("tops", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), 3))));
-
-    public static ComponentDefinition<RigAgentComponent> Rig => RigAgentComponent.Definition;
-
-    public static MessageDefinition ToggleMemo { get; } = MessageDefinition.Define("stress.uiAnimation.ToggleMemo", ComponentSchema.Empty);
-
-    public static ResourceDefinition<UiAnimationState> State { get; } = ResourceDefinition.Define<UiAnimationState>(
-        "stress.uiAnimation.State",
-        ComponentSchema.Create(
-            ("tier", FieldSchema.U32),
-            ("rigs", FieldSchema.U32),
-            ("joints", FieldSchema.U32),
-            ("uiNodes", FieldSchema.U32),
-            ("memoEnabled", FieldSchema.U32)));
-
-    private sealed class Runtime
+    private sealed class Runtime : IResource<Runtime>
     {
+        public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.uiAnimation.Runtime", state: false);
+
         public uint BuiltTier = uint.MaxValue;
         public bool MemoEnabled = true;
         public uint FrameTick;
         public readonly int[] ChunkPulses = new int[MaxChunks];
         public UiTree? HudTree;
     }
-
-    private static readonly ResourceDefinition<Runtime> RuntimeRes =
-        ResourceDefinition.DefineObject<Runtime>("stress.uiAnimation.Runtime", state: false);
 
     private readonly record struct Grid(int Across, double ChunkWidth, double ChunkHeight, int Rows);
 
@@ -328,51 +319,29 @@ public static class UiAnimationLoad
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.uiAnimation.build",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (ResMut<Runtime> runtime, ResMut<UiAnimationCounters> counters, MessageReader<ToggleMemo> toggles, Query<StressConfig, UiAnimationAssets> configs,
+            Query<With<RigAgent>> rigs, Query<Camera, Mut<Transform>> cameras, Commands commands) =>
         {
-            ["runtime"] = SystemParam.ResMut(RuntimeRes),
-            ["state"] = SystemParam.ResMut(State),
-            ["toggles"] = SystemParam.ReadMessages(ToggleMemo),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Game.Config), QueryTerm.Read(Assets)]),
-            ["rigs"] = SystemParam.Query([], new QueryFilter(With: [Rig])),
-            ["cameras"] = SystemParam.Query([QueryTerm.Read(CameraComponents.Camera), QueryTerm.Write(CoreComponents.Transform)]),
-            ["world"] = SystemParam.World(),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var rt = ctx.Resource<Runtime>("runtime");
-            foreach (var _ in ctx.MessagesReader("toggles").Read())
-            {
-                rt.MemoEnabled = !rt.MemoEnabled;
-            }
+            var rt = runtime.Value;
+            foreach (var _ in toggles) rt.MemoEnabled = !rt.MemoEnabled;
 
-            var rigs = ctx.Query("rigs");
-            var cameras = ctx.Query("cameras");
-            var cmd = ctx.Commands;
-
-            ctx.Query("configs").ForEach((_, row) =>
+            foreach (var (config, assets) in configs)
             {
-                var tier = row.Get(Game.Config).Tier;
+                var tier = config.Tier;
                 var spec = Tiers[tier];
                 if (rt.BuiltTier != tier)
                 {
                     rt.BuiltTier = tier;
                     Array.Clear(rt.ChunkPulses);
 
-                    rigs.ForEach((e, _) => cmd.Despawn(e));
+                    foreach (var (entity, _) in rigs) commands.Despawn(entity);
 
                     var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.65f, spec.CameraDist));
-                    cameras.ForEach((_, crow) =>
+                    foreach (var (camera, transform) in cameras)
                     {
-                        if (crow.GetField<int>(CameraComponents.Camera, "order") != 0) return;
-                        crow.Set(CoreComponents.Transform, new Transform(
-                            new Vector3(0f, spec.CameraHeight, spec.CameraDist),
-                            new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
-                            Vector3.One));
-                    });
+                        if (camera.Order == 0) transform.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
+                    }
 
-                    var character = row.GetField<uint>(Assets, "character");
                     for (uint i = 0; i < spec.Rigs; i++)
                     {
                         var mode = i % 3u;
@@ -381,22 +350,20 @@ public static class UiAnimationLoad
                         var linearSpeed = mode == 0u ? 1.3f : mode == 1u ? 3.2f : 0f;
                         var angularSpeed = radius > 0.25f ? (linearSpeed / radius) * ((i & 1u) == 0u ? 1f : -1f) : 0f;
                         var scale = 0.92f + 0.16f * ((i * 0.7549f) % 1f);
-                        var agent = new RigAgentComponent
-                        {
-                            Index = i,
-                            Mode = mode,
-                            Radius = radius,
-                            BaseAngle = baseAngle,
-                            AngularSpeed = angularSpeed,
-                            Phase = (i * 0.618034f) % 1f,
-                            Scale = scale,
-                        };
-                        var pos = new Vector3(MathF.Sin(baseAngle) * radius, 0f, MathF.Cos(baseAngle) * radius);
-                        cmd.Spawn(
-                            Rig.Init(in agent),
-                            CoreComponents.Transform.Init(new Transform(pos, new Vector4(0f, 0f, 0f, 1f), new Vector3(scale))),
-                            SceneComponents.SceneInstance.Init(("scene", character)),
-                            AnimationComponents.AnimationPlayer.Init(new AnimationPlayer()));
+                        commands.Spawn(
+                            new RigAgent
+                            {
+                                Index = i,
+                                Mode = mode,
+                                Radius = radius,
+                                BaseAngle = baseAngle,
+                                AngularSpeed = angularSpeed,
+                                Phase = (i * 0.618034f) % 1f,
+                                Scale = scale,
+                            },
+                            new Transform(new Vector3(MathF.Sin(baseAngle) * radius, 0f, MathF.Cos(baseAngle) * radius)) { Scale = new Vector3(scale) },
+                            new SceneInstance { Scene = assets.Character },
+                            new AnimationPlayer());
                     }
                 }
 
@@ -407,146 +374,87 @@ public static class UiAnimationLoad
                 }
                 rt.HudTree?.Invalidate();
 
-                ctx.SetResource("state", new UiAnimationState
+                counters.Value = new UiAnimationCounters
                 {
                     Tier = tier,
                     Rigs = spec.Rigs,
                     Joints = spec.Rigs * JointsPerRig,
                     UiNodes = spec.UiNodes,
                     MemoEnabled = rt.MemoEnabled ? 1u : 0u,
-                });
-            });
+                };
+            }
         });
 
     private static readonly SystemDefinition AnimateRigsSystem = SystemDefinition.Define(
         "stress.uiAnimation.animate",
         on: CoreSchedules.Update,
         after: ["stress.uiAnimation.build"],
-        paramsMap: new()
+        parallel: true,
+        run: static (Query<RigAgent, Mut<Transform>, Mut<AnimationPlayer>> rigs, Query<UiAnimationAssets> configs, TimeData time) =>
         {
-            ["rigs"] = SystemParam.ParallelQuery(
-            [
-                QueryTerm.Read(Rig),
-                QueryTerm.Write(CoreComponents.Transform),
-                QueryTerm.Write(AnimationComponents.AnimationPlayer),
-            ]),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Assets)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            var rigs = ctx.Query("rigs");
-            ctx.Query("configs").ForEach((_, arow) =>
+            var elapsed = time.Elapsed;
+            foreach (UiAnimationAssets assets in configs)
             {
-                var walk = arow.GetField<uint>(Assets, "walk");
-                var run = arow.GetField<uint>(Assets, "run");
-                var dance = arow.GetField<uint>(Assets, "dance");
-
-                rigs.ForEachChunk((chunk, from, to) =>
+                foreach (var (a, transform, animation) in rigs)
                 {
-                    if (!chunk.TryGetColumn(Rig, out var rCol) ||
-                        !chunk.TryGetColumn(CoreComponents.Transform, out var tCol) ||
-                        !chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
-                    {
-                        return;
-                    }
-                    for (var i = from; i < to; i++)
-                    {
-                        var a = rCol.Get<RigAgentComponent>(i);
-                        var angle = a.BaseAngle + elapsed * a.AngularSpeed;
-                        var x = MathF.Sin(angle) * a.Radius;
-                        var z = MathF.Cos(angle) * a.Radius;
-                        var heading = a.Mode == 2u
-                            ? angle + MathF.PI
-                            : angle + (a.AngularSpeed >= 0f ? MathF.PI * 0.5f : -MathF.PI * 0.5f);
-                        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, heading);
-                        tCol.Set(i, new Transform(
-                            new Vector3(x, 0f, z),
-                            new Vector4(q.X, q.Y, q.Z, q.W),
-                            new Vector3(a.Scale)));
+                    var angle = a.BaseAngle + elapsed * a.AngularSpeed;
+                    var x = MathF.Sin(angle) * a.Radius;
+                    var z = MathF.Cos(angle) * a.Radius;
+                    var heading = a.Mode == 2u
+                        ? angle + MathF.PI
+                        : angle + (a.AngularSpeed >= 0f ? MathF.PI * 0.5f : -MathF.PI * 0.5f);
+                    transform.Value = new Transform(new Vector3(x, 0f, z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, heading), new Vector3(a.Scale));
 
-                        var wt = (elapsed + a.Phase * WalkDuration) % WalkDuration;
-                        var rtTime = (elapsed + a.Phase * RunDuration) % RunDuration;
-                        var dtTime = (elapsed + a.Phase * DanceDuration) % DanceDuration;
-                        var weights = a.Mode switch
-                        {
-                            0u => new Vector4(1f, 0f, 0f, 0f),
-                            1u => new Vector4(0f, 1f, 0f, 0f),
-                            _ => new Vector4(0f, 0f, 1f, 0f),
-                        };
-                        var prev = pCol.Get<AnimationPlayer>(i);
-                        pCol.Set(i, prev with
-                        {
-                            Clip0 = walk,
-                            Clip1 = run,
-                            Clip2 = dance,
-                            Clip3 = 0u,
-                            Time = new Vector4(wt, rtTime, dtTime, 0f),
-                            Speed = Vector4.Zero,
-                            Weight = weights,
-                        });
-                    }
-                });
-            });
+                    // The clip of its Mode plays alone; the others keep time beside it.
+                    var player = animation.Value;
+                    player.Clip = default;
+                    player.Clip[0] = assets.Walk;
+                    player.Clip[1] = assets.Run;
+                    player.Clip[2] = assets.Dance;
+                    player.Time = default;
+                    player.Time[0] = (elapsed + a.Phase * WalkDuration) % WalkDuration;
+                    player.Time[1] = (elapsed + a.Phase * RunDuration) % RunDuration;
+                    player.Time[2] = (elapsed + a.Phase * DanceDuration) % DanceDuration;
+                    player.Speed = default;
+                    player.Weight = default;
+                    player.Weight[(int)a.Mode] = 1f;
+                    animation.Value = player;
+                }
+            }
         });
+
+    /// <summary>The figure that <paramref name="part"/> is a part of.</summary>
+    private static bool TryFigureOf(Entity part, Query<ChildOf> parents, Query<RigAgent> rigs, out RigAgent rig)
+    {
+        while (!rigs.TryGet(part, out rig))
+        {
+            if (!parents.TryGet(part, out var above)) return false;
+            part = above.Parent;
+        }
+        return true;
+    }
 
     private static readonly SystemDefinition DressRigsSystem = SystemDefinition.Define(
         "stress.uiAnimation.dress",
         on: CoreSchedules.Update,
         after: ["stress.uiAnimation.build"],
-        paramsMap: new()
+        run: static (Query<SkinnedMesh, Without<MaterialOverrides>> bare, Query<ChildOf> parents, Query<RigAgent> rigs, Query<UiAnimationAssets> configs, Commands commands) =>
         {
-            ["bare"] = SystemParam.Query(
-                [QueryTerm.Read(RigComponents.SkinnedMesh)],
-                new QueryFilter(Without: [MeshRendererComponents.MaterialOverrides])),
-            ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
-            ["rigs"] = SystemParam.Query([QueryTerm.Read(Rig)]),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Assets)]),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var bare = ctx.Query("bare");
             if (!bare.Any()) return;
-            var parents = ctx.Query("parents");
-            var rigs = ctx.Query("rigs");
-            var cmd = ctx.Commands;
-
-            ctx.Query("configs").ForEach((_, arow) =>
+            foreach (UiAnimationAssets assets in configs)
             {
-                var from = arow.GetField<uint[]>(Assets, "from");
-                var skin = arow.GetField<uint>(Assets, "skin");
-                var bottom = arow.GetField<uint>(Assets, "bottom");
-                var hair = arow.GetField<uint>(Assets, "hair");
-                var tops = arow.GetField<uint[]>(Assets, "tops");
-
-                var fromFull = new uint[]
+                foreach (var (entity, _, _) in bare)
                 {
-                    from.Length > 0 ? from[0] : 0u,
-                    from.Length > 1 ? from[1] : 0u,
-                    from.Length > 2 ? from[2] : 0u,
-                    from.Length > 3 ? from[3] : 0u,
-                    0u, 0u, 0u, 0u,
-                };
-
-                bare.ForEach((e, _) =>
-                {
-                    Entity? cur = e;
-                    while (cur.HasValue && !rigs.Has(cur.Value))
-                    {
-                        var prow = parents.Get(cur.Value);
-                        cur = prow is null ? null : prow.GetField<Entity>(CoreComponents.ChildOf, "parent");
-                    }
-                    if (!cur.HasValue) return;
-                    var rrow = rigs.Get(cur.Value);
-                    if (rrow is null) return;
-                    var idx = rrow.Get(Rig).Index;
-                    var top = tops.Length > 0 ? tops[idx % (uint)tops.Length] : 0u;
-                    var toFull = new uint[] { skin, top, bottom, hair, 0u, 0u, 0u, 0u };
-                    cmd.Insert(e, MeshRendererComponents.MaterialOverrides.Init(("from", fromFull), ("to", toFull)));
-                });
-            });
+                    if (!TryFigureOf(entity, parents, rigs, out var rig)) continue;
+                    var overrides = new MaterialOverrides();
+                    for (var i = 0; i < 4; i++) overrides.From[i] = assets.From[i];
+                    overrides.To[0] = assets.Skin;
+                    overrides.To[1] = assets.Tops[(int)(rig.Index % 3u)];
+                    overrides.To[2] = assets.Bottom;
+                    overrides.To[3] = assets.Hair;
+                    commands.Set(entity, overrides);
+                }
+            }
         });
 
     public static readonly Load Load = new()
@@ -556,30 +464,35 @@ public static class UiAnimationLoad
         Light = new Lighting([0.58f, 0.85f, 0.45f], [3.2f, 2.85f, 2.4f], [0.34f, 0.4f, 0.54f], [0.16f, 0.14f, 0.14f]),
         Keys =
         [
-            new("KeyB", "Memo", ToggleMemo),
+            new("KeyB", "Memo", static world => world.Send(new ToggleMemo())),
         ],
         Asks = static (world, tier) =>
         {
             var spec = Tiers[tier];
-            var memo = world.GetResource(State).MemoEnabled != 0u ? "on" : "off";
+            var memo = world.Resource<UiAnimationCounters>().MemoEnabled != 0u ? "on" : "off";
             return $"{spec.Rigs} figures ({spec.Rigs * JointsPerRig:N0} joints) | {spec.UiNodes:N0} UI nodes | Memo {memo}";
         },
         Reset = static world =>
         {
-            var ui = world.GetObjectResource<UiRuntime>(UiRuntime.Resource);
-            if (world.GetObjectResource(RuntimeRes)?.HudTree is { } shown && ui?.WindowSurface("main")?.Tree == shown) ui.RemoveWindowUi("main");
-            world.InsertObjectResource(RuntimeRes, new Runtime());
+            var ui = world.Resource<UiRuntime>();
+            // There is no Runtime yet when the game starts.
+            if (world.GetObjectResource(Runtime.Definition)?.HudTree is { } shown && ui.WindowSurface("main")?.Tree == shown) ui.RemoveWindowUi("main");
+            world.SetResource(new Runtime());
         },
         Enter = static world =>
         {
             var (width, height) = (640, 360);
-            var views = world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+            var views = world.Resource<RenderViews>();
             if (views.Targets.Windows.TryGetValue("main", out var window)) (width, height) = ((int)window.Width, (int)window.Height);
             views.SetUpscaling("main", new UpscalingSettings("tsr", UpscaleQuality.Quality, Sharpness: 0.25f));
-            var runtime = world.GetObjectResource(RuntimeRes)!;
+            var runtime = world.Resource<Runtime>();
             runtime.HudTree = CreateHudTree(runtime, width, height);
-            world.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.SetWindowUi("main", runtime.HudTree);
+            world.Resource<UiRuntime>().SetWindowUi("main", runtime.HudTree);
         },
-        Entries = [Assets, Rig, ToggleMemo, State, RuntimeRes, BuildSystem, AnimateRigsSystem, DressRigsSystem],
+        Entries =
+        [
+            UiAnimationAssets.Definition, RigAgent.Definition, ToggleMemo.Definition, UiAnimationCounters.Definition, Runtime.Definition,
+            BuildSystem, AnimateRigsSystem, DressRigsSystem,
+        ],
     };
 }

@@ -340,6 +340,10 @@ public sealed class Query
         return true;
     }
 
+    /// <summary>
+    /// Calls <paramref name="visitor"/> with every Chunk that matches, its first row and the row after its last; the Components
+    /// that the Query writes count as changed there.
+    /// </summary>
     public void ForEachChunk(Action<Chunk, int, int> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
@@ -484,6 +488,23 @@ public sealed class Query
         _anyRevision = rev;
         _anyStamps = stampSum;
         return found;
+    }
+
+    /// <summary>How many rows there are now. Counting marks nothing as changed.</summary>
+    public int Count()
+    {
+        if (!_hasRun) Begin();
+        if (Only is { } only) return MatchOf(only.Archetype) is { } part && PassesChanged(only.Chunk, part) ? Math.Max(0, only.To - only.From) : 0;
+        SyncMatches();
+        var rows = 0;
+        foreach (var match in _matches)
+        {
+            foreach (var chunk in match.Archetype.ChunkList)
+            {
+                if (PassesChanged(chunk, match)) rows += chunk.Length;
+            }
+        }
+        return rows;
     }
 
     /// <summary>

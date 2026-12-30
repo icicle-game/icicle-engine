@@ -9,6 +9,10 @@ namespace Icicle.Physics;
 public static class PhysicsPlugin
 {
     public const string Name = "icicle.physics";
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.FixedUpdate"/> that move bodies and characters: a System that writes a
+    /// <see cref="CharacterMove"/> or a force runs before it, one that reads what came of it after it.
+    /// </summary>
     public const string PhysicsSetId = "icicle.physics";
     public const string PhysicsVolumeSetId = "icicle.physics.volume";
 
@@ -18,6 +22,10 @@ public static class PhysicsPlugin
         PhysicsVolumeSetId,
         new Anchors(Before: [PhysicsSetId]));
 
+    /// <summary>
+    /// Physics without the engine that computes it; <c>JoltPhysicsPlugin.Instance</c> brings both, and a Project turns that one
+    /// on with <c>[plugins."icicle.physics.jolt"]</c> in <c>project.icicle</c>.
+    /// </summary>
     public static PluginDefinition Instance { get; } = new(
         Name,
         requires: [PhysicsContracts.BackendContractId, TransformPlugin.Instance, VolumePlugin.Instance],

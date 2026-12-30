@@ -2,9 +2,15 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
+/// <summary>
+/// Whether a System also runs while the game does not play: in Edit Mode, and in <see cref="CoreSchedules.PostUpdate"/> and
+/// <see cref="CoreSchedules.Last"/> while the game is paused.
+/// </summary>
 public enum EditPolicy
 {
+    /// <summary>It runs then too, as something that only shows the World has to.</summary>
     Run,
+    /// <summary>It runs only while the game plays.</summary>
     Skip,
 }
 
@@ -17,13 +23,21 @@ public enum AmbiguityPolicy
 /// <summary>Built-in Schedule identifiers forming the Step's main sequence.</summary>
 public static class CoreSchedules
 {
+    /// <summary>Once, in the first Step of the game, before First: sets things up.</summary>
     public const string Startup = "icicle.startup";
+    /// <summary>At the start of every Step, also while the game is paused: takes in input, loaded Assets and Scenes.</summary>
     public const string First = "icicle.first";
+    /// <summary>Not at all, once or several times in a Step, each for the same short time: physics and characters move here.</summary>
     public const string FixedUpdate = "icicle.fixedUpdate";
+    /// <summary>Once in every Step while the game is not paused, after FixedUpdate: the rules of the game.</summary>
     public const string Update = "icicle.update";
+    /// <summary>After Update: animation, the places of Entities in the world, poses and sounds follow what the game did.</summary>
     public const string PostUpdate = "icicle.postUpdate";
+    /// <summary>At the end of the game part of a Step, before anything is drawn.</summary>
     public const string Last = "icicle.last";
+    /// <summary>Copies what will be drawn out of the World.</summary>
     public const string Extract = "icicle.extract";
+    /// <summary>Draws the frame.</summary>
     public const string Render = "icicle.render";
 
     public static IReadOnlyList<string> Main { get; } =
@@ -105,13 +119,15 @@ public sealed class SystemParam
         QuerySpec? querySpec = null,
         ResourceDefinition? resource = null,
         MessageDefinition? message = null,
-        bool isWrite = false)
+        bool isWrite = false,
+        bool isOptional = false)
     {
         Kind = kind;
         QuerySpec = querySpec;
         Resource = resource;
         Message = message;
         IsWrite = isWrite;
+        IsOptional = isOptional;
     }
 
     public SystemParamKind Kind { get; }
@@ -119,6 +135,9 @@ public sealed class SystemParam
     public ResourceDefinition? Resource { get; }
     public MessageDefinition? Message { get; }
     public bool IsWrite { get; }
+
+    /// <summary>Whether no Plugin of the App has to register the Resource.</summary>
+    public bool IsOptional { get; }
 
     public static SystemParam Query(IReadOnlyList<QueryTerm> terms, QueryFilter? filter = null) =>
         new(SystemParamKind.Query, querySpec: new QuerySpec(terms, filter));
@@ -133,6 +152,10 @@ public sealed class SystemParam
 
     public static SystemParam Res(ResourceDefinition resource) =>
         new(SystemParamKind.Resource, resource: resource, isWrite: false);
+
+    /// <summary>A Resource to read that no Plugin of the App may register.</summary>
+    public static SystemParam ResOpt(ResourceDefinition resource) =>
+        new(SystemParamKind.Resource, resource: resource, isWrite: false, isOptional: true);
 
     public static SystemParam ResMut(ResourceDefinition resource) =>
         new(SystemParamKind.Resource, resource: resource, isWrite: true);
@@ -401,6 +424,31 @@ public sealed partial class SystemDefinition : IDefinedEntry
     public string? Schedule { get; }
     public SystemPlacementOptions? Placement { get; }
 
+    private IReadOnlyList<IIdentified> _mayLack = [];
+
+    /// <summary>
+    /// This System, for an App in which no Plugin may register <paramref name="definitions"/> either: there its Queries of such a
+    /// Component match nothing. Without this, an App with a System that names what nobody registers is not built.
+    /// </summary>
+    public SystemDefinition MayLack(params IReadOnlyList<IIdentified> definitions)
+    {
+        var copy = (SystemDefinition)MemberwiseClone();
+        copy._mayLack = [.. _mayLack, .. definitions];
+        return copy;
+    }
+
+    /// <summary>The Components, Resources and Messages that some Plugin has to register for this System, each with the name of its kind.</summary>
+    internal IEnumerable<(string Kind, IIdentified Definition)> Needs() => Params.Values.SelectMany(static param => param switch
+    {
+        { QuerySpec: { } query } => query.Terms.Select(static term => term.Component)
+            .Concat(query.Filter?.With ?? []).Concat(query.Filter?.Without ?? []).Concat(query.Filter?.Changed ?? [])
+            .Select(static c => ("Component", (IIdentified)c)),
+        { Resource: { } resource, IsOptional: false } => [("Resource", resource)],
+        { Message.Tracks: { } component } => [("Component", component)],
+        { Message: { } message } => [("Message", message)],
+        _ => Enumerable.Empty<(string, IIdentified)>(),
+    }).Where(need => !_mayLack.Contains(need.Item2)).Distinct();
+
     IRegistryKind IDefinedEntry.Kind => Kind;
 
     public void Apply(IAppBuilder app)
@@ -528,6 +576,12 @@ public static class ScheduleBuilder
             issues.Add(CycleIssue(ScheduleDefinition.Kind.Id, "Step", ids, ids));
         }
 
+        HashSet<string> registered =
+        [
+            .. registry.GetEntries(ComponentDefinition.Kind).Select(static e => e.Id),
+            .. registry.GetEntries(ResourceDefinition.Kind).Select(static e => e.Id),
+            .. registry.GetEntries(MessageDefinition.Kind).Select(static e => e.Id),
+        ];
         foreach (var entry in systems)
         {
             if (!placements.TryGetValue(entry.Id, out var placement))
@@ -566,6 +620,21 @@ public static class ScheduleBuilder
                             [entry.Plugin]));
                     }
                 }
+            }
+
+            foreach (var (kind, definition) in entry.Enabled ? entry.Value.Needs() : [])
+            {
+                if (registered.Contains(definition.Id)) continue;
+                var off = registry.OffPluginsOf(definition.Id);
+                issues.Add(new BuildIssue(
+                    "system/unregistered",
+                    $"System \"{entry.Id}\" uses the {kind} \"{definition.Id}\", which no Plugin of this App registers.",
+                    entry.Plugin,
+                    entry.Id,
+                    SystemDefinition.Kind.Id,
+                    [entry.Plugin],
+                    off.Count > 0 ? EnginePlugins.HowToTurnOn(off) : null)
+                { TurnOn = off });
             }
 
             var slicingError = ValidateSlicing(entry.Value);
@@ -740,7 +809,7 @@ public static class ScheduleBuilder
                     fs.Access.Exclusive,
                     fs.Access.Pinned,
                     fs.Edit,
-                    fs.Entry.Value.ParallelParam,
+                    fs.Entry.Value.ParallelParam is { } split ? string.Join(", ", fs.Entry.Value.Params[split].QuerySpec!.Terms.Select(static term => term.Component.Id)) : null,
                     fs.Entry.Value.SlicePartitions)).ToArray(),
                 conflicts,
                 ambiguities));

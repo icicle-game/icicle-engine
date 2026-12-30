@@ -5,9 +5,12 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+/// <summary>What happens to the Entities that are there when a Scene is loaded.</summary>
 public enum SceneLoadMode
 {
+    /// <summary>They are all removed first.</summary>
     Replace,
+    /// <summary>They stay; loading fails when the Scene has an id that one of them has.</summary>
     Additive,
     /// <summary>Alias for <see cref="Additive"/> (merges scene entities alongside existing ones).</summary>
     Merge = Additive,
@@ -353,6 +356,61 @@ public static class SceneCodec
 {
     public const string SpawnSceneInstancesSystemId = "icicle.spawnSceneInstances";
 
+    /// <summary>
+    /// The Resources that a Scene lists and gives no value. A saved Scene lists every state Resource of the App it was saved in,
+    /// so these are the ones that were at their defaults.
+    /// </summary>
+    internal static IEnumerable<string> IdleResources(JsonObject scene) => (scene["resourceVersions"] as JsonObject ?? [])
+        .Select(static entry => entry.Key).Where(id => (scene["resources"] as JsonObject)?[id] is null or JsonObject { Count: 0 });
+
+    /// <summary>The Scene without the <see cref="IdleResources"/> that the App does not have, where there is nothing to put back to its defaults.</summary>
+    private static JsonObject WithoutIdleResources(JsonObject scene, IRegistry registry)
+    {
+        var idle = IdleResources(scene).Where(id => registry.GetEntry(ResourceDefinition.Kind, id) is null).ToArray();
+        if (idle.Length == 0) return scene;
+        scene = (JsonObject)scene.DeepClone();
+        foreach (var id in idle)
+        {
+            ((JsonObject)scene["resourceVersions"]!).Remove(id);
+            (scene["resources"] as JsonObject)?.Remove(id);
+        }
+        return scene;
+    }
+
+    /// <summary>
+    /// The Scene of <paramref name="saved"/> for a build of the same App: without the Resources of Plugins that are off in it.
+    /// These hold the settings of such a Plugin, which go with it; a Component of one stays, and keeps the Scene from loading.
+    /// </summary>
+    public static SceneDocument ForBuild(SceneDocument saved, IRegistry registry)
+    {
+        var off = (saved.Resources ?? []).Select(static entry => entry.Key).Where(id => registry.OffPluginsOf(id).Count > 0).ToArray();
+        if (off.Length == 0) return saved;
+        var resources = (JsonObject)saved.Resources!.DeepClone();
+        foreach (var id in off) resources.Remove(id);
+        return saved with { Resources = resources, ResourceVersions = saved.ResourceVersions!.ExceptBy(off, static entry => entry.Key).ToDictionary() };
+    }
+
+    /// <summary>What of the version tables of a Scene file an App with <paramref name="registry"/> cannot load.</summary>
+    internal static IEnumerable<SceneError> CheckVersions(JsonObject scene, IRegistry registry)
+    {
+        scene = WithoutIdleResources(scene, registry);
+        var overrides = (scene["entities"] as JsonArray ?? []).Select(static entity => ((entity as JsonObject)?["components"] as JsonObject)?[SceneComponents.SceneOverrides.Id])
+            .Prepend(scene["overrides"]).Select(static set => (set as JsonObject)?["versions"]);
+        return ((JsonNode?[])[scene["components"], .. overrides]).SelectMany(table => Check(table, "components", ValueCodec.ValidateComponentVersions))
+            .Concat(Check(scene["resourceVersions"], "resourceVersions", ValueCodec.ValidateResourceVersions));
+
+        IEnumerable<SceneError> Check<T>(JsonNode? table, string path, Func<JsonNode?, string, IRegistry, T> validate)
+        {
+            foreach (var (id, version) in table as JsonObject ?? [])
+            {
+                SceneError? error = null;
+                try { _ = validate(new JsonObject { [id] = version?.DeepClone() }, path, registry); }
+                catch (SceneError wrong) { error = wrong; }
+                if (error is not null) yield return error;
+            }
+        }
+    }
+
     private sealed class HandleBox(uint value)
     {
         public uint Value { get; } = value;
@@ -466,7 +524,7 @@ public static class SceneCodec
                 catch (Exception ex)
                 {
                     SceneSpawn.RecordUnspawned(world, e);
-                    ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: {ex.Message}");
+                    ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: {SceneError.Tell(ex)}");
                 }
             }
         });
@@ -721,6 +779,7 @@ public static class SceneCodec
     {
         if (!JsonSchemaValidator.TryGetString(doc["format"], out var fmt) || fmt != SceneDocument.CurrentFormat)
             throw new SceneError("format", $"must be \"{SceneDocument.CurrentFormat}\"");
+        doc = WithoutIdleResources(doc, world.Registry);
 
         var hasBase = doc.TryGetPropertyValue("base", out var baseNode) && baseNode is not null;
         if (!hasBase)
@@ -794,12 +853,10 @@ public static class SceneCodec
 
     private static void MergeVariantExtras(World world, JsonObject merged, JsonObject variantDoc)
     {
-        var cov = WorldHasher.GetCoverage(world.Registry);
-
         // Merge top-level variant entities on top of base entities (can parent under base entity IDs).
         if (variantDoc["entities"] is JsonArray varEnts && varEnts.Count > 0)
         {
-            var varCompVersions = ValueCodec.ValidateComponentVersions(variantDoc["components"], "components", cov.Components);
+            var varCompVersions = ValueCodec.ValidateComponentVersions(variantDoc["components"], "components", world.Registry);
             var outComps = merged["components"] as JsonObject ?? new JsonObject();
             var outEnts = merged["entities"] as JsonArray ?? new JsonArray();
 
@@ -846,8 +903,8 @@ public static class SceneCodec
         // Merge top-level variant resources on top of base resources.
         if (variantDoc["resources"] is JsonObject varRes && varRes.Count > 0)
         {
-            var baseResVersions = ValueCodec.ValidateResourceVersions(merged["resourceVersions"], "resourceVersions", cov.Resources);
-            var varResVersions = ValueCodec.ValidateResourceVersions(variantDoc["resourceVersions"], "resourceVersions", cov.Resources);
+            var baseResVersions = ValueCodec.ValidateResourceVersions(merged["resourceVersions"], "resourceVersions", world.Registry);
+            var varResVersions = ValueCodec.ValidateResourceVersions(variantDoc["resourceVersions"], "resourceVersions", world.Registry);
             var outResVers = new JsonObject();
             var outRes = new JsonObject();
 
@@ -924,6 +981,7 @@ public static class SceneCodec
 
         if (!JsonSchemaValidator.TryGetString(scene["format"], out var fmt) || fmt != SceneDocument.CurrentFormat)
             throw new SceneError("format", $"must be \"{SceneDocument.CurrentFormat}\"");
+        scene = WithoutIdleResources(scene, world.Registry);
 
         string? prefix = localScope ? null : string.Empty;
         if (under.HasValue)
@@ -934,9 +992,8 @@ public static class SceneCodec
         }
         string? MapSceneId(string id) => id.StartsWith('~') || prefix is null ? null : prefix + id;
 
-        var cov = WorldHasher.GetCoverage(world.Registry);
-        var compVersions = ValueCodec.ValidateComponentVersions(scene["components"], "components", cov.Components);
-        var resVersions = ValueCodec.ValidateResourceVersions(scene["resourceVersions"], "resourceVersions", cov.Resources);
+        var compVersions = ValueCodec.ValidateComponentVersions(scene["components"], "components", world.Registry);
+        var resVersions = ValueCodec.ValidateResourceVersions(scene["resourceVersions"], "resourceVersions", world.Registry);
 
         var entitiesNode = scene["entities"];
         var eArr = entitiesNode is null

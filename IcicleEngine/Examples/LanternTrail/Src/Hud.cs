@@ -40,8 +40,8 @@ internal sealed partial class Trail
             });
         }
 
-        var playing = _mode == "playing";
-        var night = _mode == "complete" || (_mode != "menu" && _level == 2);
+        var playing = _mode == Mode.Playing;
+        var night = _mode == Mode.Complete || (_mode != Mode.Menu && _level == 2);
         Add("sky", 0, 0, w, h, art: night ? Art.Peaks : Art.Coast);
         if (playing)
         {
@@ -83,16 +83,16 @@ internal sealed partial class Trail
         {
             var title = _mode switch
             {
-                "paused" => T("paused"), "settings" => T("controls"), "loading" => T("loading"),
-                "complete" => T("complete"), "failed" => T("failed"), _ => T("title"),
+                Mode.Paused => T("paused"), Mode.Settings => T("controls"), Mode.Loading => T("loading"),
+                Mode.Complete => T("complete"), Mode.Failed => T("failed"), _ => T("title"),
             };
             (string Text, string Action)[] options = _mode switch
             {
-                "paused" => [(T("resume"), "accept"), (T("restart"), "retry"), (T("controls"), "options"), (T("menu"), "menu")],
-                "settings" => [(_alternate ? "I J K L" : "W A S D", "accept"), (T("language"), "language"), (T("back"), "pause")],
-                "loading" => [(T("cancel"), "pause")],
-                "failed" => [(T("retry"), "retry"), (T("goBack"), "pause"), (T("menu"), "menu")],
-                "complete" => [(T("menu"), "accept")],
+                Mode.Paused => [(T("resume"), "accept"), (T("restart"), "retry"), (T("controls"), "options"), (T("menu"), "menu")],
+                Mode.Settings => [(_alternate ? "I J K L" : "W A S D", "accept"), (T("language"), "language"), (T("back"), "pause")],
+                Mode.Loading => [(T("cancel"), "pause")],
+                Mode.Failed => [(T("retry"), "retry"), (T("goBack"), "pause"), (T("menu"), "menu")],
+                Mode.Complete => [(T("menu"), "accept")],
                 _ when _checkpoint.Level != 1 || _checkpoint.Taken != 0 =>
                     [(T("continue"), "accept"), (T("newGame"), "new"), (T("controls"), "options")],
                 _ => [(T("play"), "accept"), (T("controls"), "options")],

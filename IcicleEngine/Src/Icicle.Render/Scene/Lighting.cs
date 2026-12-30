@@ -408,6 +408,7 @@ public partial struct FogVolume
 /// <summary>Light, sky, and post-processing ECS components plus deterministic extraction with <see cref="VolumeMath"/> blending.</summary>
 public static class LightingComponents
 {
+    /// <summary>The most Point and Spot Lights that are drawn at once; those beyond stay dark, and the log says so.</summary>
     public const int MaxDynamicLights = 256;
     public const uint KindDirectional = 0u;
     public const uint KindPoint = 1u;
@@ -977,8 +978,7 @@ public static class LightingComponents
             {
                 foreach (var e in chunk.Entities)
                 {
-                    var vis = world.Get(e, VisibilityComponents.InheritedVisibility);
-                    if (vis is not null && !VisibilityComponents.Drawn((string)vis["state"]!, hidden, e)) continue;
+                    if (world.TryGet<InheritedVisibility>(e, out var visible) && !VisibilityComponents.Drawn(visible.State, hidden, e)) continue;
                     if (e.Raw < bestEntity)
                     {
                         bestEntity = e.Raw;

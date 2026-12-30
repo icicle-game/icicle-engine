@@ -77,6 +77,7 @@ public readonly struct Mut<T> : IQueryTerm<Mut<T>> where T : unmanaged, ICompone
         _row = row;
     }
 
+    /// <summary>A copy of the Component: take it, change it and set it to write it back.</summary>
     public T Value
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -106,6 +107,7 @@ public readonly struct Opt<T> : IQueryTerm<Opt<T>> where T : unmanaged, ICompone
         HasValue = true;
     }
 
+    /// <summary>Whether the Entity has the Component.</summary>
     public bool HasValue { get; }
 
     public bool TryGet(out T value)
@@ -153,6 +155,7 @@ public readonly struct ResMut<T> : ISystemParam<ResMut<T>> where T : IResource<T
 
     private ResMut(World world) => _world = world;
 
+    /// <summary>The Resource; setting it replaces it, and reading it throws while nothing has been inserted.</summary>
     public T Value
     {
         get => T.Definition.Of(_world) ?? throw new InvalidOperationException($"Resource \"{T.Definition.Id}\" has not been inserted.");
@@ -168,9 +171,10 @@ public readonly struct ResOpt<T> : ISystemParam<ResOpt<T>> where T : class, IRes
 {
     private ResOpt(T? value) => Value = value;
 
+    /// <summary>The Resource, or null when nobody inserted it or no Plugin of the game registers it.</summary>
     public T? Value { get; }
 
-    static SystemParam? ISystemParam<ResOpt<T>>.Declare() => SystemParam.Res(T.Definition);
+    static SystemParam? ISystemParam<ResOpt<T>>.Declare() => SystemParam.ResOpt(T.Definition);
     static ResOpt<T> ISystemParam<ResOpt<T>>.Bind(SystemContext context, string name) => new(context.UndeclaredWorld.FindObjectResource<T>(T.Definition));
 }
 
@@ -197,6 +201,7 @@ public readonly struct MessageWriter<T> : ISystemParam<MessageWriter<T>> where T
 
     private MessageWriter(MessageWriter writer) => _writer = writer;
 
+    /// <summary>Sends the Message: Systems that run later read it in this Step, the others in the next.</summary>
     public void Write(in T message) => _writer.Write(T.Definition, in message);
 
     static SystemParam? ISystemParam<MessageWriter<T>>.Declare() => SystemParam.WriteMessages(T.Definition);

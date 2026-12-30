@@ -4,28 +4,22 @@ using Icicle.Render;
 
 /// <summary>Turns the sky of its Entity, in radians per second.</summary>
 [IcicleComponent("gallery.RotateSky")]
-public partial struct RotateSkyComponent
+public partial struct RotateSky
 {
-    [IcicleField(Default = 0.28f)] public float Speed;
+    public float Speed = 0.28f;
 }
 
 /// <summary>Metals under an HDRI sky, and an alcove whose Reflection Probe shows its own walls instead.</summary>
 public static class Reflections
 {
-    public static IDefinedEntry[] Entries => [RotateSkyComponent.Definition, RotateSkySystem];
+    public static IDefinedEntry[] Entries => [RotateSky.Definition, RotateSkySystem];
 
     private static readonly SystemDefinition RotateSkySystem = SystemDefinition.Define(
         "gallery.rotateSky",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<RotateSky, Mut<SkyEnvironment>> skies) =>
         {
-            ["skies"] = SystemParam.Query([QueryTerm.Read(RotateSkyComponent.Definition), QueryTerm.Write(LightingComponents.SkyEnvironment)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("skies").ForEach((_, row) => row.SetField(LightingComponents.SkyEnvironment, "envRotation",
-                MathF.IEEERemainder(elapsed * row.Get(RotateSkyComponent.Definition).Speed, MathF.Tau)));
+            foreach (var (turn, sky) in skies)
+                sky.Value = sky.Value with { EnvRotation = MathF.IEEERemainder(time.Elapsed * turn.Speed, MathF.Tau) };
         });
 }

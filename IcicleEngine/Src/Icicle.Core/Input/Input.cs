@@ -1,5 +1,6 @@
 namespace Icicle.Core;
 
+/// <summary>The buttons of a gamepad, named as on an Xbox controller; a value holds every button that is down at once.</summary>
 [Flags]
 public enum GamepadButton
 {
@@ -21,6 +22,7 @@ public enum GamepadButton
     DpadLeft = 16384,
 }
 
+/// <summary>The sticks and triggers of a gamepad: a stick goes from -1 to 1 with right and down positive, a trigger from 0 to 1.</summary>
 public enum GamepadAxis
 {
     LeftX = 0,
@@ -41,14 +43,20 @@ public enum InputModifier
     Meta = 8,
 }
 
+/// <summary>What a mouse, pen or finger did.</summary>
 public enum PointerPhase
 {
+    /// <summary>A button was pressed, or a finger touched.</summary>
     Down,
+    /// <summary>It moved, with or without a button held.</summary>
     Move,
+    /// <summary>A button was released, or the finger left.</summary>
     Up,
+    /// <summary>The press ended without a release, as when the window loses focus.</summary>
     Cancel,
 }
 
+/// <summary>Whether a key went down or up.</summary>
 public enum KeyPhase
 {
     Down,
@@ -63,11 +71,13 @@ public enum ImePhase
     Cancel,
 }
 
+/// <summary>What a finger on the screen did.</summary>
 public enum TouchPhase
 {
     Start,
     Move,
     End,
+    /// <summary>The system took the touch away, as when the window loses focus.</summary>
     Cancel,
 }
 
@@ -78,9 +88,21 @@ public sealed record HostImeState(
     (int Start, int End)? Selection = null,
     bool Latin = false);
 
-/// <summary>Normalized input event delivered from a Host (9 variants).</summary>
+/// <summary>Something the player did in a window, with a key, the pointer, a finger or a gamepad.</summary>
+/// <param name="Window">The id of the window it happened in: <c>main</c> for the main one.</param>
 public abstract record HostInputEvent(string Window);
 
+/// <summary>A mouse, pen or finger moved, or one of its buttons went down or up.</summary>
+/// <param name="Window">The id of the window it happened in: <c>main</c> for the main one.</param>
+/// <param name="Phase">What it did.</param>
+/// <param name="PointerId">Tells several fingers and pens apart.</param>
+/// <param name="X">Pixels from the left edge of the window; it stays put while the pointer is locked.</param>
+/// <param name="Y">Pixels from the top edge of the window; it stays put while the pointer is locked.</param>
+/// <param name="Button">The button that changed: 0 left, 1 middle, 2 right, 3 and 4 the side buttons, -1 for a move.</param>
+/// <param name="Buttons">Every button held after the event, added up: 1 left, 2 right, 4 middle, 8 and 16 the side buttons.</param>
+/// <param name="Modifiers">The modifier keys held.</param>
+/// <param name="Dx">Pixels moved to the right while the pointer is locked, otherwise null.</param>
+/// <param name="Dy">Pixels moved down while the pointer is locked, otherwise null.</param>
 public sealed record PointerInputEvent(
     string Window,
     PointerPhase Phase,
@@ -101,6 +123,14 @@ public sealed record WheelInputEvent(
     double Dy,
     InputModifier Modifiers = InputModifier.None) : HostInputEvent(Window);
 
+/// <summary>A key went down or up.</summary>
+/// <param name="Window">The id of the window it happened in: <c>main</c> for the main one.</param>
+/// <param name="Phase">Whether it went down or up.</param>
+/// <param name="Code">The place of the key, named after a US keyboard and the same on every layout: <c>KeyA</c>, <c>ArrowUp</c>,
+/// <c>Space</c>.</param>
+/// <param name="Key">What the key types on the layout of the player: <c>a</c>, <c>Enter</c>.</param>
+/// <param name="Repeat">True for the further <see cref="KeyPhase.Down"/> events that a held key sends.</param>
+/// <param name="Modifiers">The modifier keys held.</param>
 public sealed record KeyInputEvent(
     string Window,
     KeyPhase Phase,
@@ -123,6 +153,10 @@ public sealed record DropInputEvent(
     double Y,
     IReadOnlyList<string> Paths) : HostInputEvent(Window);
 
+/// <summary>A window got or lost the keyboard.</summary>
+/// <param name="Window">The id of the window it happened in: <c>main</c> for the main one.</param>
+/// <param name="Focused">Whether the keys of the player go to this window.</param>
+/// <param name="Background">Whether the game is out of sight, as in a hidden browser tab or after the player left the app on a phone.</param>
 public sealed record FocusInputEvent(string Window, bool Focused, bool Background = false) : HostInputEvent(Window);
 
 public sealed record GamepadInputEvent(
@@ -132,6 +166,12 @@ public sealed record GamepadInputEvent(
     GamepadButton Buttons,
     float[] Axes) : HostInputEvent(Window);
 
+/// <summary>A finger touched the screen, moved on it or left it; phones and browsers send it, the desktop does not.</summary>
+/// <param name="Window">The id of the window it happened in: <c>main</c> for the main one.</param>
+/// <param name="Phase">What the finger did.</param>
+/// <param name="TouchId">The number of the finger, the same from its <see cref="TouchPhase.Start"/> to its <see cref="TouchPhase.End"/>.</param>
+/// <param name="X">Pixels from the left edge of the window.</param>
+/// <param name="Y">Pixels from the top edge of the window.</param>
 public sealed record TouchInputEvent(
     string Window,
     TouchPhase Phase,
@@ -145,6 +185,10 @@ public interface IHostInput
     IReadOnlyList<HostInputEvent> Drain();
     void SetImeState(string window, HostImeState? state) { }
     void SetCursor(string window, string cursor) { }
+    /// <summary>
+    /// Hides the mouse cursor and holds it in place, so that <see cref="InputStateStore.MouseDelta"/> goes on without end; false
+    /// frees it, and so does a window that loses focus.
+    /// </summary>
     void SetPointerLock(string window, bool locked) { }
     Task<string> ReadClipboardAsync(CancellationToken cancellationToken = default) => Task.FromResult(string.Empty);
     Task WriteClipboardAsync(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;

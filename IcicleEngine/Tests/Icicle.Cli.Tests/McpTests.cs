@@ -157,7 +157,7 @@ public sealed class McpTests : IDisposable
         new()
         {
             GamePlugin = MakeProbePlugin(),
-            ExtraPlugins = [PluginRef.From(MakeFakeRenderPlugin())],
+            Engine = new([PluginRef.From(MakeFakeRenderPlugin())], []),
             Root = root,
         };
 

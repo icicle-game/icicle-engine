@@ -8,12 +8,17 @@ namespace Icicle.Core;
 /// <summary>A stable positive id and normalized texture rectangle (u, v, width, height).</summary>
 public readonly record struct Tile(int Id, Vector4 Rect, bool Solid = false);
 
+/// <summary>
+/// The tiles that a <see cref="TileMap"/> is painted with: for each the part of one texture that it shows, and whether it is
+/// solid.
+/// </summary>
 public sealed class TileSet
 {
     public static AssetKindDefinition Kind { get; } = AuthoredAsset.Define<TileSet>(
         "icicle.tileSet", AssetSuffixes.TileSet, new("Tile Set", "image", "texture"), Parse, static value => value.ToJson(),
         static (value, ctx) => value.TextureHandle = ctx.Load(value.Texture), static value => [value.Texture]);
 
+    /// <summary>The Asset handle of the texture; 0 when code made the Tile Set.</summary>
     public uint TextureHandle { get; private set; }
     public string Texture { get; }
     public IReadOnlyDictionary<int, Tile> Tiles { get; }

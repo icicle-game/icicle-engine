@@ -50,6 +50,8 @@ public sealed record InspectionConnection(
 }
 
 /// <summary>Invocation context supplied to an <see cref="InspectionMethodDefinition"/> handler.</summary>
+/// <param name="App">The running game: its World, Assets and clock.</param>
+/// <param name="Connection">Who called, to send notifications back.</param>
 public sealed record InspectionContext(
     App App,
     InspectionConnection Connection)
@@ -189,6 +191,16 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
     IRegistryKind IDefinedEntry.Kind => Kind;
     public void Apply(IAppBuilder app) => app.Add(Kind, this);
 
+    /// <summary>
+    /// A method of the game that the Editor, <c>icicle rpc</c> and an MCP client call by name between two Steps, to read the game
+    /// or to change it.
+    /// </summary>
+    /// <param name="id">Its name, with a namespace: <c>game.restart</c>.</param>
+    /// <param name="summary">What it does, for whoever looks for a method.</param>
+    /// <param name="effect">Whether it only reads or also changes something.</param>
+    /// <param name="paramsSchema">The JSON Schema of the parameters; a call that does not match it is refused before the handler runs.</param>
+    /// <param name="resultSchema">The JSON Schema of the result.</param>
+    /// <param name="handler">Does the work and returns the result.</param>
     public static InspectionMethodDefinition DefineSync(
         string id,
         string summary,

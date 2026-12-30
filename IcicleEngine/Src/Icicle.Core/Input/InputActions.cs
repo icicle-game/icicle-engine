@@ -2,11 +2,16 @@ using System.Runtime.InteropServices;
 
 namespace Icicle.Core;
 
-/// <summary>Current window activity and transitions observed during this Step.</summary>
+/// <summary>Whether the player is at a window, and what changed about that in this Step.</summary>
+/// <param name="Focused">Whether the keys of the player go to this window.</param>
+/// <param name="Background">Whether the game is out of sight, as in a hidden browser tab or after the player left the app on a phone.</param>
+/// <param name="LostFocus">True only in the Step in which the window lost focus: the moment to pause.</param>
+/// <param name="RegainedFocus">True only in the Step in which the window got focus back.</param>
+/// <param name="EnteredBackground">True only in the Step in which the game went out of sight.</param>
 public readonly record struct WindowFocus(bool Focused, bool Background = false, bool LostFocus = false,
     bool RegainedFocus = false, bool EnteredBackground = false);
 
-/// <summary>Per-Step shared Host Input intake with priority consumption marks.</summary>
+/// <summary>The input events of this Step in their order, and which of them the UI or another System has used.</summary>
 public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<InputFrameStore>
 {
     static ResourceDefinition<InputFrameStore> IResource<InputFrameStore>.Definition => HostInputPlugin.InputFrame;
@@ -18,8 +23,14 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
 
     private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Whether the window has focus, and what changed about that in this Step; a window that never sent a
+    /// <see cref="FocusInputEvent"/> counts as focused.
+    /// </summary>
     public WindowFocus Focus(string window = "main") => _focus.GetValueOrDefault(window, new WindowFocus(true));
+    /// <summary>What the player did since the last Step, in order; empty when nothing happened.</summary>
     public IReadOnlyList<HostInputEvent> Events => _current;
+    /// <summary>Locks the pointer and reaches the cursor and the clipboard; null when the game runs without a window.</summary>
     public IHostInput? HostInput { get; } = hostInput;
 
     public int Queue(IEnumerable<HostInputEvent> events)
@@ -33,6 +44,10 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         if (index >= 0 && index < _current.Length) _consumed.Add(index);
     }
 
+    /// <summary>
+    /// Whether the UI or another System has used the event at this index of <see cref="Events"/>, as with a click on a button:
+    /// the game leaves such an event alone.
+    /// </summary>
     public bool IsConsumed(int index) => _consumed.Contains(index);
 
     /// <summary>Consumes it for all of the game: its UI does not see it and a recording does not keep it.</summary>
@@ -78,8 +93,16 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
 /// <summary>Registers <c>icicle.InputFrame</c>, <c>icicle.input.consume_first</c>, <c>icicle.input.consume</c>, and <c>icicle.input.drain</c>.</summary>
 public static class HostInputPlugin
 {
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.First"/> that use input before the game does, the UI among them: a System that
+    /// reads <see cref="InputFrameStore.IsConsumed"/> runs after it.
+    /// </summary>
     public const string ConsumeSetId = "icicle.input.consume";
     public const string ConsumeFirstSetId = "icicle.input.consume_first";
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.First"/> that fills <see cref="InputFrameStore.Events"/>: a System that reads them
+    /// in First runs after it.
+    /// </summary>
     public const string DrainSystemId = "icicle.input.drain";
 
     public static ResourceDefinition<InputFrameStore> InputFrame { get; } =
@@ -99,6 +122,7 @@ public static class HostInputPlugin
         paramsMap: new() { ["frame"] = SystemParam.Res(InputFrame) },
         run: ctx => ctx.Resource<InputFrameStore>("frame").Step());
 
+    /// <summary>Brings <see cref="InputFrameStore"/>, the raw input events; every game has it without asking.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.hostInput",
         register: [InputFrame, ConsumeSet, ConsumeFirstSet, DrainSystem],
@@ -107,12 +131,33 @@ public static class HostInputPlugin
 
 public enum InputDevice { None, KeyboardMouse, Gamepad, Touch }
 
+/// <summary>A control that drives an action.</summary>
+/// <param name="Scale">What the control adds to the action when it is fully pressed: -1 for the opposite direction.</param>
 public abstract record InputBinding(double Scale = 1.0);
 
+/// <summary>Any finger on the screen drives the action.</summary>
+/// <param name="Scale">What it adds to the action while a finger is down.</param>
 public sealed record TouchBinding(double Scale = 1.0) : InputBinding(Scale);
+/// <summary>A key drives the action.</summary>
+/// <param name="Code">The place of the key, named after a US keyboard and the same on every layout: <c>KeyA</c>, <c>ArrowUp</c>,
+/// <c>Space</c>.</param>
+/// <param name="Scale">What the key adds to the action while it is down: -1 for the opposite direction.</param>
 public sealed record KeyBinding(string Code, double Scale = 1.0) : InputBinding(Scale);
+/// <summary>A mouse button drives the action.</summary>
+/// <param name="Button">0 left, 1 middle, 2 right.</param>
+/// <param name="Scale">What the button adds to the action while it is down.</param>
 public sealed record MouseButtonBinding(int Button, double Scale = 1.0) : InputBinding(Scale);
+/// <summary>A button of a gamepad drives the action.</summary>
+/// <param name="Button">The button; with several of them, any one is enough.</param>
+/// <param name="GamepadId">The gamepad; null for any.</param>
+/// <param name="Scale">What the button adds to the action while it is down: -1 for the opposite direction.</param>
 public sealed record GamepadButtonBinding(GamepadButton Button, int? GamepadId = null, double Scale = 1.0) : InputBinding(Scale);
+/// <summary>A stick or trigger of a gamepad drives the action.</summary>
+/// <param name="Axis">The stick direction or the trigger.</param>
+/// <param name="GamepadId">The gamepad; null for the one that is pushed farthest.</param>
+/// <param name="Deadzone">How far the stick moves before it counts, from 0 to 0.95; what is left still reaches the full value.</param>
+/// <param name="Scale">What the stick is multiplied by.</param>
+/// <param name="Invert">Turns the direction around.</param>
 public sealed record GamepadAxisBinding(
     GamepadAxis Axis,
     int? GamepadId = null,
@@ -120,8 +165,15 @@ public sealed record GamepadAxisBinding(
     double Scale = 1.0,
     bool Invert = false) : InputBinding(Scale);
 
+/// <summary>Two actions that together are a direction, as for walking.</summary>
+/// <param name="X">The action for left (-1) and right (1).</param>
+/// <param name="Y">The action for the other direction.</param>
+/// <param name="Normalize">Keeps the length at 1 at most, so that walking diagonally is not faster.</param>
 public sealed record Axis2dBinding(string X, string Y, bool Normalize = true);
 
+/// <summary>All bindings of a game as data, to save the controls that a player chose and to load them again.</summary>
+/// <param name="Actions">The controls of each action by its name.</param>
+/// <param name="Axes2d">The directions by their names.</param>
 public sealed partial record ActionMapConfig(
     IReadOnlyDictionary<string, IReadOnlyList<InputBinding>>? Actions = null,
     IReadOnlyDictionary<string, Axis2dBinding>? Axes2d = null);
@@ -129,7 +181,7 @@ public sealed partial record ActionMapConfig(
 public sealed record GamepadSnapshot(int GamepadId, GamepadButton Buttons, float[] Axes);
 public sealed record TouchPoint(int TouchId, double X, double Y);
 
-/// <summary>Runtime action and 2D axis binding registry.</summary>
+/// <summary>The actions of the game by name, and the controls that drive each of them.</summary>
 public sealed class InputActionsStore : IResource<InputActionsStore>
 {
     static ResourceDefinition<InputActionsStore> IResource<InputActionsStore>.Definition => InputPlugin.InputActions;
@@ -142,6 +194,7 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
         if (config is not null) Load(config);
     }
 
+    /// <summary>Sets the controls of an action in place of those it had; their values add up, within -1 to 1.</summary>
     public void Bind(string action, IReadOnlyList<InputBinding> bindings) =>
         _actions[action] = [.. bindings];
 
@@ -192,6 +245,7 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
         _axes2d.Remove(name);
     }
 
+    /// <summary>Gives two actions one name, under which <see cref="InputStateStore.Axis2d"/> reads them as a direction.</summary>
     public void BindAxis2d(string name, Axis2dBinding binding) => _axes2d[name] = binding;
 
     public IReadOnlyList<InputBinding> BindingsOf(string action) =>
@@ -216,6 +270,10 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
 
     internal uint Generation { get; private set; }
 
+    /// <summary>
+    /// Replaces every action and direction by those of <paramref name="config"/>; a control that is held down counts again after
+    /// it is let go and pressed.
+    /// </summary>
     public void Load(ActionMapConfig config)
     {
         Generation++;
@@ -233,6 +291,8 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
 }
 
 /// <summary>A change in the pressed state of an action across all of its bindings.</summary>
+/// <param name="Action">The name of the action.</param>
+/// <param name="Pressed">True when it was pressed, false when it was let go.</param>
 public readonly record struct InputActionTransition(string Action, bool Pressed);
 
 /// <summary>
@@ -571,13 +631,27 @@ public sealed class InputStateStore : IResource<InputStateStore>
         return best;
     }
 
+    /// <summary>Whether the key is held; <paramref name="code"/> is its place on a US keyboard, as <c>KeyW</c> or <c>Escape</c>.</summary>
     public bool IsKeyDown(string code) => _keysDown.Contains(code);
+    /// <summary>
+    /// Whether the key went down in this Step, or in FixedUpdate since the previous fixed update; <paramref name="code"/> as in
+    /// <see cref="IsKeyDown"/>.
+    /// </summary>
     public bool IsKeyJustPressed(string code) => Current.KeysPressed.Contains(code);
     public bool IsKeyJustReleased(string code) => Current.KeysReleased.Contains(code);
+    /// <summary>Whether the mouse button is held: 0 left, 1 middle, 2 right.</summary>
     public bool IsMouseDown(int button) => _mouseDown.Contains(button);
+    /// <summary>
+    /// Whether the mouse button went down in this Step, or in FixedUpdate since the previous fixed update: 0 left, 1 middle, 2
+    /// right.
+    /// </summary>
     public bool IsMouseJustPressed(int button) => Current.MousePressed.Contains(button);
     public bool IsMouseJustReleased(int button) => Current.MouseReleased.Contains(button);
     public (double X, double Y) MousePosition => (_mouseX, _mouseY);
+    /// <summary>
+    /// Pixels the mouse moved to the right and down in this Step, or in FixedUpdate since the previous fixed update; it goes on
+    /// at the edge of the screen while the pointer is locked.
+    /// </summary>
     public (double Dx, double Dy) MouseDelta => (Current.MouseDx, Current.MouseDy);
     public (double Dx, double Dy) WheelDelta => (Current.WheelDx, Current.WheelDy);
     public GamepadSnapshot? Gamepad(int gamepadId = 0) => _gamepads.TryGetValue(gamepadId, out var gp) ? gp : null;
@@ -585,14 +659,24 @@ public sealed class InputStateStore : IResource<InputStateStore>
     public IReadOnlyList<TouchPoint> Touches() => _touches.Values.OrderBy(t => t.TouchId).ToArray();
     public IReadOnlyList<string> PressedKeys() => _keysDown.OrderBy(k => k, StringComparer.Ordinal).ToArray();
     public IReadOnlyList<int> PressedMouseButtons() => _mouseDown.OrderBy(b => b).ToArray();
+    /// <summary>How far the action is pressed, from -1 to 1: the sum of its controls, and 0 for an action that nothing is bound to.</summary>
     public double ActionValue(string action) => _actionValues.GetValueOrDefault(action, 0.0);
+    /// <summary>Whether the action is held: its value is beyond 0.5 in either direction.</summary>
     public bool IsPressed(string action) => Math.Abs(ActionValue(action)) > 0.5;
+    /// <summary>
+    /// Whether the action was pressed in this Step, or in FixedUpdate since the previous fixed update, so that no press is missed
+    /// there.
+    /// </summary>
     public bool JustPressed(string action) => Current.Actions.Contains(new(action, true));
     public bool JustReleased(string action) => Current.Actions.Contains(new(action, false));
 
     /// <summary>Ordered changes, including repeated taps. Valid only within the current update.</summary>
     public ReadOnlySpan<InputActionTransition> ActionTransitions => CollectionsMarshal.AsSpan(Current.Actions);
 
+    /// <summary>
+    /// The direction that <see cref="InputActionsStore.BindAxis2d"/> named, each side from -1 to 1; (0, 0) for a name that is not
+    /// bound.
+    /// </summary>
     public (double X, double Y) Axis2d(string name)
     {
         var def = _lastActions?.Axis2dOf(name);
@@ -611,6 +695,10 @@ public sealed class InputStateStore : IResource<InputStateStore>
 /// <summary>Registers <c>icicle.InputActions</c>, <c>icicle.InputState</c>, and per-Step <c>icicle.input.step</c>.</summary>
 public static class InputPlugin
 {
+    /// <summary>
+    /// The System of <see cref="CoreSchedules.First"/> that updates <see cref="InputStateStore"/>: a System of First that reads
+    /// the input runs after it.
+    /// </summary>
     public const string StepSystemId = "icicle.input.step";
 
     public static ResourceDefinition<InputActionsStore> InputActions { get; } =
@@ -635,6 +723,7 @@ public static class InputPlugin
             ctx.Resource<InputFrameStore>("frame"),
             ctx.Resource<InputActionsStore>("actions")));
 
+    /// <summary>Brings <see cref="InputActionsStore"/> and <see cref="InputStateStore"/>; every game has it without asking.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.input",
         requires: [HostInputPlugin.Instance],

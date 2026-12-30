@@ -7,7 +7,7 @@ using Icicle.Render;
 
 /// <summary>Declarative texture handle baked with the scene.</summary>
 [IcicleComponent("stress.sprites.Assets")]
-public partial struct SpriteAssetsComponent
+public partial struct SpriteAssets
 {
     [IcicleField(AssetKind = "icicle.texture")]
     public AssetHandle Creatures;
@@ -15,7 +15,7 @@ public partial struct SpriteAssetsComponent
 
 /// <summary>Per-sprite boids/vortex simulation state.</summary>
 [IcicleComponent("stress.sprites.Boid")]
-public partial struct BoidComponent
+public partial struct Boid
 {
     public Vector2 Velocity;
     public float Depth;
@@ -23,6 +23,22 @@ public partial struct BoidComponent
     public float Fright;
     public uint Species;
     public uint Index;
+}
+
+public enum PointerMode
+{
+    None,
+    Gather,
+    Scatter,
+}
+
+/// <summary>What the pointer does to the swarms, and where.</summary>
+[IcicleResource("stress.sprites.Pointer")]
+public partial struct SwarmPointer
+{
+    public PointerMode State;
+    public float X;
+    public float Y;
 }
 
 /// <summary>Up to half a million sprites that swim as swarms, sorted by layer and height every frame.</summary>
@@ -49,30 +65,16 @@ public static class SpritesLoad
     private static readonly Vector3 Frightened = new(1.0f, 0.88f, 0.64f);
     private static readonly Vector3 Deep = new(0.03f, 0.16f, 0.28f);
 
-    public static ComponentDefinition<SpriteAssetsComponent> Assets => SpriteAssetsComponent.Definition;
-    public static ComponentDefinition<BoidComponent> Boid => BoidComponent.Definition;
-
-    /// <summary>What <see cref="Pointer"/> holds: 0 for none, 1 to gather or 2 to scatter, and where.</summary>
-    public readonly record struct PointerState(uint State, float X, float Y);
-
-    public static ResourceDefinition<PointerState> Pointer { get; } = ResourceDefinition.Define<PointerState>(
-        "stress.sprites.Pointer",
-        ComponentSchema.Create(
-            ("state", FieldSchema.EnumOf("none", "gather", "scatter")),
-            ("x", FieldSchema.F32),
-            ("y", FieldSchema.F32)));
-
-    private sealed class State
+    private sealed class State : IResource<State>
     {
+        public static ResourceDefinition<State> Definition { get; } = ResourceDefinition.DefineObject<State>("stress.sprites.State", state: false, threadSafe: true);
+
         public readonly float[] Grid = new float[Rows * Columns * CellStride];
         public int BuiltTier = -1;
         public float LureX;
         public float LureY;
         public bool Scatters;
     }
-
-    private static readonly ResourceDefinition<State> StateRes =
-        ResourceDefinition.DefineObject<State>("stress.sprites.State", state: false, threadSafe: true);
 
     private static float Trait(uint index, uint salt)
     {
@@ -91,31 +93,26 @@ public static class SpritesLoad
         on: CoreSchedules.First,
         after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
+        run: static (InputFrameStore input, RenderViews views, ResMut<SwarmPointer> pointer) =>
         {
-            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
-            ["views"] = SystemParam.Res(RenderViews.Resource),
-            ["pointer"] = SystemParam.ResMut(Pointer),
-        },
-        run: static ctx =>
-        {
-            var input = ctx.Resource<InputFrameStore>("input");
             for (var i = 0; i < input.Events.Count; i++)
             {
                 if (input.IsConsumed(i)) continue;
                 if (input.Events[i] is FocusInputEvent { Focused: false })
                 {
-                    ctx.SetResource("pointer", ctx.Resource<PointerState>("pointer") with { State = 0u });
+                    pointer.Value = pointer.Value with { State = PointerMode.None };
                 }
                 else if (input.Events[i] is PointerInputEvent at &&
-                    ctx.Resource<RenderViews>("views").Views.FirstOrDefault(v => v.Window == at.Window) is { } view)
+                    views.Views.FirstOrDefault(v => v.Window == at.Window) is { } view)
                 {
                     var (vx, vy, vw, vh) = view.Viewport;
                     var (p, t) = (view.Projection, view.Transform);
-                    ctx.SetResource("pointer", new PointerState(
-                        at.Buttons != 0 ? 2u : 1u,
-                        (float)((((at.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]),
-                        (float)((1.0 - ((at.Y - vy) / vh) * 2.0) / p[5] + t[7])));
+                    pointer.Value = new SwarmPointer
+                    {
+                        State = at.Buttons != 0 ? PointerMode.Scatter : PointerMode.Gather,
+                        X = (float)((((at.X - vx) / vw) * 2.0 - 1.0) / p[0] + t[3]),
+                        Y = (float)((1.0 - ((at.Y - vy) / vh) * 2.0) / p[5] + t[7]),
+                    };
                 }
             }
         });
@@ -125,38 +122,16 @@ public static class SpritesLoad
         on: CoreSchedules.Update,
         before: ["stress.sprites.sense"],
         pinned: true,
-        paramsMap: new()
+        run: static (World world, State state, Query<StressConfig, SpriteAssets> configs, Query<With<Boid>> boids) =>
         {
-            ["state"] = SystemParam.Res(StateRes),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Game.Config), QueryTerm.Read(Assets)]),
-            ["boids"] = SystemParam.Query([QueryTerm.Read(Boid)]),
-            ["w"] = SystemParam.World(),
-        },
-        run: static ctx =>
-        {
-            var state = ctx.Resource<State>("state");
-            var targetTier = -1;
-            uint texture = 0u;
+            if (!configs.TryFirst(out var config, out var assets) || config.Tier == state.BuiltTier) return;
+            var targetTier = (int)config.Tier;
 
-            ctx.Query("configs").ForEach((_, row) =>
-            {
-                if (targetTier >= 0) return;
-                targetTier = (int)row.Get(Game.Config).Tier;
-                texture = row.Get(Assets).Creatures.Value;
-            });
-
-            if (targetTier < 0 || targetTier == state.BuiltTier) return;
-
-            var w = ctx.World;
             var doomed = new List<Entity>();
-            ctx.Query("boids").ForEachChunk((chunk, from, to) =>
+            foreach (var (entity, _) in boids) doomed.Add(entity);
+            foreach (var entity in doomed)
             {
-                var ents = chunk.Entities;
-                for (var i = from; i < to; i++) doomed.Add(ents[i]);
-            });
-            for (var i = 0; i < doomed.Count; i++)
-            {
-                if (w.Alive(doomed[i])) w.Despawn(doomed[i]);
+                if (world.Alive(entity)) world.Despawn(entity);
             }
 
             var count = SpriteCounts[targetTier];
@@ -178,32 +153,20 @@ public static class SpritesLoad
                 var species = pick < 0.42f ? 0u : pick < 0.68f ? 3u : pick < 0.86f ? 1u : 2u;
                 // Layers 1..3 ("deep", "mid", "surface") all sort dynamically along -Y; layer 0 holds backdrop water.
                 var layer = 1u + (uint)Math.Min(2, (int)(depth * 3.0f));
-                var sortGroupOrder = (int)(i % SortGroupCount);
                 var size = (0.18f + 0.22f * depth) * sizeScale;
 
-                var sprite = new Sprite();
-                sprite.Texture = texture;
-                sprite.Size = new Vector2(size);
-                sprite.Rect = new Vector4(0f, species * 0.25f, 0.25f, 0.25f);
-
-                w.Spawn(
-                    CoreComponents.Transform.Init(new Transform() with
-                    {
-                        Translation = new Vector3(
-                            MathF.Cos(around) * outR * ReachX,
-                            MathF.Sin(around) * outR * ReachY,
-                            depth),
-                    }),
-                    SpriteComponents.Sorting.Init(("layer", layer), ("order", sortGroupOrder)),
-                    SpriteComponents.Sprite.Init(in sprite),
-                    Boid.Init(new BoidComponent
+                world.Spawn(
+                    new Transform(new Vector3(MathF.Cos(around) * outR * ReachX, MathF.Sin(around) * outR * ReachY, depth)),
+                    new Sorting { Layer = layer, Order = (int)(i % SortGroupCount) },
+                    new Sprite { Texture = assets.Creatures, Size = new Vector2(size), Rect = new Vector4(0f, species * 0.25f, 0.25f, 0.25f) },
+                    new Boid
                     {
                         Velocity = new Vector2(MathF.Cos(angle), MathF.Sin(angle)),
                         Depth = depth,
                         Stroke = Trait(i, 5u) * 4.0f,
                         Species = species,
                         Index = i,
-                    }));
+                    });
             }
 
             state.BuiltTier = targetTier;
@@ -212,19 +175,11 @@ public static class SpritesLoad
     private static readonly SystemDefinition SenseSystem = SystemDefinition.Define(
         "stress.sprites.sense",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (ResMut<State> written, SwarmPointer pointer, TimeData time, Query<Boid, Transform> boids) =>
         {
-            ["state"] = SystemParam.ResMut(StateRes),
-            ["pointer"] = SystemParam.Res(Pointer),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["boids"] = SystemParam.Query([QueryTerm.Read(Boid), QueryTerm.Read(CoreComponents.Transform)]),
-        },
-        run: static ctx =>
-        {
-            var state = ctx.Resource<State>("state");
-            var t = ctx.Resource<TimeData>("time").Elapsed;
-            var pointer = ctx.Resource<PointerState>("pointer");
-            if (pointer.State == 0u)
+            var state = written.Value;
+            var t = time.Elapsed;
+            if (pointer.State == PointerMode.None)
             {
                 state.Scatters = (t % 9.0f) > 8.4f;
                 state.LureX = 11.5f * MathF.Sin(t * 0.23f);
@@ -232,7 +187,7 @@ public static class SpritesLoad
             }
             else
             {
-                state.Scatters = pointer.State == 2u;
+                state.Scatters = pointer.State == PointerMode.Scatter;
                 state.LureX = pointer.X;
                 state.LureY = pointer.Y;
             }
@@ -240,44 +195,27 @@ public static class SpritesLoad
             var grid = state.Grid;
             Array.Clear(grid, 0, grid.Length);
 
-            ctx.Query("boids").ForEachChunk((chunk, from, to) =>
+            foreach (var (boid, transform) in boids)
             {
-                if (!chunk.TryGetColumn(Boid, out var bCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var tCol))
-                {
-                    return;
-                }
-                for (var i = from; i < to; i++)
-                {
-                    var vel = bCol.Get<BoidComponent>(i).Velocity;
-                    var pos = tCol.Get<Transform>(i).Translation;
-                    var cx = Math.Clamp((int)((pos.X + ReachX) * InvCellX), 0, Columns - 1);
-                    var cy = Math.Clamp((int)((pos.Y + ReachY) * InvCellY), 0, Rows - 1);
-                    var at = (cy * Columns + cx) * CellStride;
-                    grid[at] += 1.0f;
-                    grid[at + 1] += vel.X;
-                    grid[at + 2] += vel.Y;
-                }
-            });
+                var pos = transform.Translation;
+                var cx = Math.Clamp((int)((pos.X + ReachX) * InvCellX), 0, Columns - 1);
+                var cy = Math.Clamp((int)((pos.Y + ReachY) * InvCellY), 0, Rows - 1);
+                var at = (cy * Columns + cx) * CellStride;
+                grid[at] += 1.0f;
+                grid[at + 1] += boid.Velocity.X;
+                grid[at + 2] += boid.Velocity.Y;
+            }
         });
 
     private static readonly SystemDefinition SimSystem = SystemDefinition.Define(
         "stress.sprites.sim",
         on: CoreSchedules.Update,
         after: ["stress.sprites.sense"],
-        paramsMap: new()
+        parallel: true,
+        slicePartitions: 16,
+        run: static (Query<Mut<Boid>, Mut<Transform>, Mut<Sprite>> boids, State state, TimeData time) =>
         {
-            ["state"] = SystemParam.Res(StateRes),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["boids"] = SystemParam.ParallelQuery(
-                [QueryTerm.Write(Boid), QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(SpriteComponents.Sprite)],
-                slicePartitions: 16),
-        },
-        run: static ctx =>
-        {
-            var state = ctx.Resource<State>("state");
             var tier = Math.Max(state.BuiltTier, 0);
-            var time = ctx.Resource<TimeData>("time");
             var dt = MathF.Min(time.Dt, 1.0f / 30.0f);
             var lureX = state.LureX;
             var lureY = state.LureY;
@@ -286,119 +224,109 @@ public static class SpritesLoad
             var crowd = (SpriteCounts[tier] / (float)(Columns * Rows)) * 2.8f + 1.0f;
             var invCrowd = 1.0f / crowd;
 
-            ctx.Query("boids").ForEachChunk((chunk, from, to) =>
+            foreach (var (row, transform, sprite) in boids)
             {
-                if (!chunk.TryGetColumn(Boid, out var bCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var tCol) ||
-                    !chunk.TryGetColumn(SpriteComponents.Sprite, out var sCol))
+                var boid = row.Value;
+                var tx = transform.Value;
+                var sp = sprite.Value;
+
+                var vx = boid.Velocity.X;
+                var vy = boid.Velocity.Y;
+                var px = tx.Translation.X;
+                var py = tx.Translation.Y;
+                var depth = boid.Depth;
+                var idx = boid.Index;
+                var nerve = (idx * 0.618034f) % 1.0f;
+
+                var cx = Math.Clamp((int)((px + ReachX) * InvCellX), 1, Columns - 2);
+                var cy = Math.Clamp((int)((py + ReachY) * InvCellY), 1, Rows - 2);
+                var cAt = (cy * Columns + cx) * CellStride;
+                var near = grid[cAt];
+                var slopeX = (grid[cAt + CellStride] - grid[cAt - CellStride]) * invCrowd;
+                var slopeY = (grid[cAt + Columns * CellStride] - grid[cAt - Columns * CellStride]) * invCrowd;
+
+                var press = near > crowd ? -8.5f : 2.0f;
+                var ax = press * slopeX;
+                var ay = press * slopeY;
+
+                var fright = boid.Fright * (1.0f - 1.1f * dt);
+                if (near > 0.5f)
                 {
-                    return;
+                    var invNear = 1.0f / near;
+                    var calm = 2.2f * (1.0f - 0.75f * boid.Fright);
+                    ax += (grid[cAt + 1] * invNear - vx) * calm;
+                    ay += (grid[cAt + 2] * invNear - vy) * calm;
                 }
 
-                for (var i = from; i < to; i++)
+                var dx = lureX - px;
+                var dy = lureY - py;
+                var distSq = dx * dx + dy * dy;
+                var dist = MathF.Sqrt(distSq) + 1e-3f;
+                var ux = dx / dist;
+                var uy = dy / dist;
+
+                if (scatters)
                 {
-                    var boid = bCol.Get<BoidComponent>(i);
-                    var tx = tCol.Get<Transform>(i);
-                    var sp = sCol.Get<Sprite>(i);
-
-                    var vx = boid.Velocity.X;
-                    var vy = boid.Velocity.Y;
-                    var px = tx.Translation.X;
-                    var py = tx.Translation.Y;
-                    var depth = boid.Depth;
-                    var idx = boid.Index;
-                    var nerve = (idx * 0.618034f) % 1.0f;
-
-                    var cx = Math.Clamp((int)((px + ReachX) * InvCellX), 1, Columns - 2);
-                    var cy = Math.Clamp((int)((py + ReachY) * InvCellY), 1, Rows - 2);
-                    var cAt = (cy * Columns + cx) * CellStride;
-                    var near = grid[cAt];
-                    var slopeX = (grid[cAt + CellStride] - grid[cAt - CellStride]) * invCrowd;
-                    var slopeY = (grid[cAt + Columns * CellStride] - grid[cAt - Columns * CellStride]) * invCrowd;
-
-                    var press = near > crowd ? -8.5f : 2.0f;
-                    var ax = press * slopeX;
-                    var ay = press * slopeY;
-
-                    var fright = boid.Fright * (1.0f - 1.1f * dt);
-                    if (near > 0.5f)
-                    {
-                        var invNear = 1.0f / near;
-                        var calm = 2.2f * (1.0f - 0.75f * boid.Fright);
-                        ax += (grid[cAt + 1] * invNear - vx) * calm;
-                        ay += (grid[cAt + 2] * invNear - vy) * calm;
-                    }
-
-                    var dx = lureX - px;
-                    var dy = lureY - py;
-                    var distSq = dx * dx + dy * dy;
-                    var dist = MathF.Sqrt(distSq) + 1e-3f;
-                    var ux = dx / dist;
-                    var uy = dy / dist;
-
-                    if (scatters)
-                    {
-                        var dr = dist * (1.0f / 7.0f);
-                        var force = MathF.Exp(-(dr * dr)) * (0.4f + nerve);
-                        ax -= ux * force * 56.0f;
-                        ay -= uy * force * 56.0f;
-                        fright = MathF.Max(fright, MathF.Min(1.0f, force * 1.5f));
-                    }
-                    else
-                    {
-                        var pull = 7.5f * MathF.Min(1.0f, dist * 0.35f) * (1.0f - 0.65f * fright);
-                        var dr = dist * 0.16f;
-                        var swirl = 6.2f * MathF.Exp(-(dr * dr));
-                        ax += ux * pull - uy * swirl;
-                        ay += uy * pull + ux * swirl;
-                    }
-
-                    var rx = px * (1.0f / ReachX);
-                    var ry = py * (1.0f / ReachY);
-                    var rSq = rx * rx + ry * ry;
-                    if (rSq > 0.92f)
-                    {
-                        var push = (rSq - 0.92f) * 48.0f;
-                        ax -= rx * push;
-                        ay -= ry * push;
-                    }
-
-                    vx += ax * dt;
-                    vy += ay * dt;
-                    var speed = MathF.Sqrt(vx * vx + vy * vy) + 1e-5f;
-                    var maxSpeed = (2.8f + 3.0f * depth) * (1.0f + 1.4f * fright);
-                    var kept = Math.Clamp(speed, 0.75f, maxSpeed);
-                    var invS = kept / speed;
-                    vx *= invS;
-                    vy *= invS;
-                    px += vx * dt;
-                    py += vy * dt;
-
-                    var stroke = (boid.Stroke + (3.2f + 2.4f * kept) * dt) % 4.0f;
-                    boid.Velocity = new Vector2(vx, vy);
-                    boid.Fright = fright;
-                    boid.Stroke = stroke;
-                    bCol.Set(i, in boid);
-
-                    var cos = vx / kept;
-                    var rz = MathF.Sqrt(MathF.Max(0f, (1.0f - cos) * 0.5f)) * (vy < 0f ? -1.0f : 1.0f);
-                    var rw = MathF.Sqrt(MathF.Max(0f, (1.0f + cos) * 0.5f));
-                    tCol.Set(i, tx with
-                    {
-                        Translation = new Vector3(px, py, tx.Translation.Z),
-                        Rotation = new Vector4(0f, 0f, rz, rw),
-                    });
-
-                    var tint = Tints[boid.Species & 3u];
-                    var light = 0.28f + 0.72f * depth;
-                    var glow = 0.78f + 0.42f / (1.0f + distSq * 0.04f) + 0.02f * py;
-                    var own = Vector3.Lerp(tint, Frightened, fright);
-                    var rgb = Vector3.Max(Vector3.Zero, Vector3.Lerp(Deep, own, light) * glow);
-                    sp.Color = new Vector4(rgb, 0.58f + 0.42f * depth);
-                    sp.Rect = new Vector4((int)stroke * 0.25f, boid.Species * 0.25f, 0.25f, 0.25f);
-                    sCol.Set(i, in sp);
+                    var dr = dist * (1.0f / 7.0f);
+                    var force = MathF.Exp(-(dr * dr)) * (0.4f + nerve);
+                    ax -= ux * force * 56.0f;
+                    ay -= uy * force * 56.0f;
+                    fright = MathF.Max(fright, MathF.Min(1.0f, force * 1.5f));
                 }
-            });
+                else
+                {
+                    var pull = 7.5f * MathF.Min(1.0f, dist * 0.35f) * (1.0f - 0.65f * fright);
+                    var dr = dist * 0.16f;
+                    var swirl = 6.2f * MathF.Exp(-(dr * dr));
+                    ax += ux * pull - uy * swirl;
+                    ay += uy * pull + ux * swirl;
+                }
+
+                var rx = px * (1.0f / ReachX);
+                var ry = py * (1.0f / ReachY);
+                var rSq = rx * rx + ry * ry;
+                if (rSq > 0.92f)
+                {
+                    var push = (rSq - 0.92f) * 48.0f;
+                    ax -= rx * push;
+                    ay -= ry * push;
+                }
+
+                vx += ax * dt;
+                vy += ay * dt;
+                var speed = MathF.Sqrt(vx * vx + vy * vy) + 1e-5f;
+                var maxSpeed = (2.8f + 3.0f * depth) * (1.0f + 1.4f * fright);
+                var kept = Math.Clamp(speed, 0.75f, maxSpeed);
+                var invS = kept / speed;
+                vx *= invS;
+                vy *= invS;
+                px += vx * dt;
+                py += vy * dt;
+
+                var stroke = (boid.Stroke + (3.2f + 2.4f * kept) * dt) % 4.0f;
+                boid.Velocity = new Vector2(vx, vy);
+                boid.Fright = fright;
+                boid.Stroke = stroke;
+                row.Value = boid;
+
+                var cos = vx / kept;
+                var rz = MathF.Sqrt(MathF.Max(0f, (1.0f - cos) * 0.5f)) * (vy < 0f ? -1.0f : 1.0f);
+                var rw = MathF.Sqrt(MathF.Max(0f, (1.0f + cos) * 0.5f));
+                transform.Value = tx with
+                {
+                    Translation = new Vector3(px, py, tx.Translation.Z),
+                    Rotation = new Quaternion(0f, 0f, rz, rw),
+                };
+
+                var tint = Tints[boid.Species & 3u];
+                var light = 0.28f + 0.72f * depth;
+                var glow = 0.78f + 0.42f / (1.0f + distSq * 0.04f) + 0.02f * py;
+                var own = Vector3.Lerp(tint, Frightened, fright);
+                var rgb = Vector3.Max(Vector3.Zero, Vector3.Lerp(Deep, own, light) * glow);
+                sp.Color = new Vector4(rgb, 0.58f + 0.42f * depth);
+                sp.Rect = new Vector4((int)stroke * 0.25f, boid.Species * 0.25f, 0.25f, 0.25f);
+                sprite.Value = sp;
+            }
         });
 
     public static readonly Load Load = new()
@@ -406,7 +334,7 @@ public static class SpritesLoad
         Title = "Sprites",
         Scene = "icicle.scene:r2a4756fy5",
         Asks = static (_, tier) => $"{SpriteCounts[tier]:N0} sprites | 4 layers | {SortGroupCount} sort orders | the pointer gathers them, a press scatters them",
-        Reset = static world => world.InsertObjectResource(StateRes, new State()),
-        Entries = [Assets, Boid, Pointer, StateRes, PointSystem, PopulateSystem, SenseSystem, SimSystem],
+        Reset = static world => world.SetResource(new State()),
+        Entries = [SpriteAssets.Definition, Boid.Definition, SwarmPointer.Definition, State.Definition, PointSystem, PopulateSystem, SenseSystem, SimSystem],
     };
 }

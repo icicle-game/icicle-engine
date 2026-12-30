@@ -56,16 +56,15 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     public GraphicsMenu(World world)
     {
         _world = world;
-        _ui = world.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+        _ui = world.Resource<UiRuntime>();
         _tree = new UiTree(Build, 1280, 720);
         Touch = new TouchControls(_tree);
-        var baked = world.GetObjectResource<AssetStore>(CoreResources.Assets)!
-            .FindSource("Assets/Station.scene")?.Source.IsBaked == true;
+        var baked = world.Resource<AssetStore>().FindSource("Assets/Station.scene")?.Source.IsBaked == true;
         _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Effects = _defaults;
-        _hasThreads = world.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource)?.EcsPreference == true;
-        _storage = world.GetObjectResource<HostStorage>(CoreResources.Storage) ?? new MemoryStorage();
+        _hasThreads = world.Resource<LaunchPolicy>().EcsPreference;
+        _storage = world.GetObjectResource(CoreResources.Storage) ?? new MemoryStorage();
         var player = new PlayerStorage(_storage);
         _store = new(player.Settings, "tidal", 1, value => value, node => node!.AsObject());
     }
@@ -176,7 +175,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         }
         if ((Open || Touch.Active) && _ui.WindowSurface("main") is null)
         {
-            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(new Transform())]);
+            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), new Transform()]);
             _ui.SetWindowUi("main", _tree);
         }
         else if (toggle && !Open && !Touch.Active)

@@ -32,16 +32,12 @@ internal sealed class StationView(World world, IGpuDevice device) : IViewFeature
         // A packaged Desktop game can present before the asynchronous content loads commit.
         if (!_loaded)
         {
-            var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-            bool pending = false;
-            void Check(ComponentDefinition component, string field) =>
-                world.Query(new QuerySpec([QueryTerm.Read(component)])).ForEach((_, row) =>
-                    pending |= assets.GetState((uint)row.Read(component)![field]!) == AssetState.Loading);
-            Check(Game.Displays, "atlas");
-            Check(Game.Displays, "rock");
-            Check(Game.Displays, "branches");
-            Check(MeshRendererComponents.MeshRenderer, "mesh");
-            if (pending) return;
+            var assets = world.Resource<AssetStore>();
+            bool Loading(AssetHandle asset) => assets.GetState(asset) == AssetState.Loading;
+            foreach (Displays displays in Query<Displays>.In(world))
+                if (Loading(displays.Atlas) || Loading(displays.Rock) || Loading(displays.Branches)) return;
+            foreach (MeshRenderer renderer in Query<MeshRenderer>.In(world))
+                if (Loading(renderer.Mesh)) return;
             _loaded = true;
         }
         var cache = graph.PerView("plant", static () => new Cache());
@@ -51,7 +47,7 @@ internal sealed class StationView(World world, IGpuDevice device) : IViewFeature
             cache.Renderer = null;
         }
         cache.Renderer ??= new StationRenderer(device, new Station(world));
-        cache.Renderer.Draw(graph, view, camera, world, Game.Player(world));
+        cache.Renderer.Draw(graph, view, camera, world, world.Resource<Visitor>());
     }
 }
 
@@ -236,24 +232,16 @@ internal sealed partial class StationRenderer : IDisposable
     // Only the Scene view needs to track arbitrary edits. Rebuild on membership or mesh changes.
     public bool SyncScene(World world)
     {
-        var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets)!;
-        var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
+        var assets = world.Resource<AssetStore>();
         int count = 0;
-        bool valid = true;
-        world.Query(Station.MeshQuery).ForEach((entity, row) =>
+        foreach (var (entity, renderer, transform, rotor) in Station.Drawn(world))
         {
-            if (!valid || !VisibilityComponents.Drawn(
-                    row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, entity)) return;
             count++;
-            if (!_parts.TryGetValue(entity, out var part) || part.Rotor != row.Has(Game.Rotor) ||
-                !ReferenceEquals(assets.GetData(row.GetField<uint>(MeshRendererComponents.MeshRenderer, "mesh")), part.Mesh))
-            {
-                valid = false;
-                return;
-            }
-            if (part.Rotor) return;
-            var matrix = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-            if (part.Matrix.AsSpan().SequenceEqual(matrix)) return;
+            if (!_parts.TryGetValue(entity, out var part) || part.Rotor != rotor || !ReferenceEquals(assets.GetData(renderer.Mesh), part.Mesh))
+                return false;
+            if (rotor) continue;
+            var matrix = MemoryMarshal.Cast<GlobalTransform, float>([transform]);
+            if (matrix.SequenceEqual(part.Matrix)) continue;
             int size = part.Mesh.Positions.Length / 3;
             var buffer = ArrayPool<Vertex>.Shared.Rent(size);
             try
@@ -261,12 +249,12 @@ internal sealed partial class StationRenderer : IDisposable
                 var vertices = buffer.AsSpan(0, size);
                 Station.Transform(part.Mesh, matrix, vertices);
                 _device.Queue.WriteBuffer(_vertices, (ulong)(part.Start * Marshal.SizeOf<Vertex>()), MemoryMarshal.AsBytes(vertices));
-                matrix.CopyTo(part.Matrix, 0);
+                matrix.CopyTo(part.Matrix);
                 _ready = false;
             }
             finally { ArrayPool<Vertex>.Shared.Return(buffer); }
-        });
-        return valid && count == _parts.Count;
+        }
+        return count == _parts.Count;
     }
 
     public void Draw(IGraphBuilder graph, ViewContext view, CameraView camera, World world, Visitor visitor)

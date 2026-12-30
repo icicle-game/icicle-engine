@@ -35,16 +35,14 @@ public sealed record CliAppOptions
     public HttpClient? HttpClient { get; init; }
     public IDesktopNativeAddon? DesktopAddon { get; init; }
     public IGpu? Gpu { get; init; }
-    /// <summary>The engine Plugins every Game App a command opens gets.</summary>
-    public IReadOnlyList<PluginRef> RuntimePlugins { get; init; } = CliEnginePlugins.Default;
-    /// <summary>The Plugins <c>bake</c>, <c>ids</c>, <c>patch</c> and <c>publish</c> read a Project's Assets with.</summary>
-    public IReadOnlyList<PluginRef> OfflineAssetPlugins { get; init; } = CliEnginePlugins.OfflineAssets;
+    /// <summary>The engine Plugins every App a command opens can have.</summary>
+    public EnginePlugins Engine { get; init; } = CliEnginePlugins.Default;
     /// <summary>Optional override host wrapper; defaults to passing <see cref="NativeHost"/> directly.</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
 
     /// <summary>Adds what every Game App a command opens gets: the engine Plugins, the GPU and the host wrapper.</summary>
     internal AppLaunchInputs Equip(AppLaunchInputs launch) =>
-        launch with { ExtraPlugins = RuntimePlugins, WrapHost = WrapHost, Gpu = Gpu };
+        launch with { Engine = Engine, WrapHost = WrapHost, Gpu = Gpu };
 }
 
 /// <summary>Command dispatcher implementing the <c>icicle</c> CLI.</summary>
@@ -368,13 +366,12 @@ public static class CliApp
 
         var a = bag.Positionals[0];
         var b = bag.Positionals[1];
-        var extraPlugins = opts.RuntimePlugins;
         var wrapHost = opts.WrapHost;
 
         if (Directory.Exists(a) && Directory.Exists(b))
-            return await DiffDirectoriesAsync(a, b, extraPlugins, wrapHost, io, ct).ConfigureAwait(false);
+            return await DiffDirectoriesAsync(a, b, opts.Engine, wrapHost, io, ct).ConfigureAwait(false);
 
-        var divergence = await HeadlessRunner.DiffRunFilesAsync(a, b, extraPlugins, wrapHost, ct).ConfigureAwait(false);
+        var divergence = await HeadlessRunner.DiffRunFilesAsync(a, b, opts.Engine, wrapHost, ct).ConfigureAwait(false);
         var exitCode = divergence.Frame is null ? 0 : 1;
         var obj = new JsonObject
         {
@@ -390,7 +387,7 @@ public static class CliApp
     private static async Task<int> DiffDirectoriesAsync(
         string dirA,
         string dirB,
-        IReadOnlyList<PluginRef> extraPlugins,
+        EnginePlugins engine,
         Func<NativeHost, IHost>? wrapHost,
         CliIo io,
         CancellationToken ct)
@@ -404,7 +401,7 @@ public static class CliApp
         IReadOnlyList<WorldDifference>? worldDiffs = [];
         if (File.Exists(reportA) && File.Exists(reportB))
         {
-            var div = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, extraPlugins, wrapHost, ct).ConfigureAwait(false);
+            var div = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, engine, wrapHost, ct).ConfigureAwait(false);
             partedFrame = div.Frame;
             worldDiffs = div.Differences;
         }
@@ -496,8 +493,7 @@ public static class CliApp
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "dist");
         var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
-        var extraPlugins = opts.OfflineAssetPlugins;
-        var result = await ProjectBaker.BakeAsync(dir, outDir, extraPlugins, cancellationToken: ct, buildTimestamp: buildTimestamp).ConfigureAwait(false);
+        var result = await ProjectBaker.BakeAsync(dir, outDir, opts.Engine, cancellationToken: ct, buildTimestamp: buildTimestamp).ConfigureAwait(false);
         if (result.Problems.Count > 0)
         {
             foreach (var p in result.Problems)
@@ -555,7 +551,7 @@ public static class CliApp
             DevConsole = bag.GetBool("dev-console"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
-            ExtraPlugins = opts.OfflineAssetPlugins,
+            Engine = opts.Engine,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
@@ -591,7 +587,7 @@ public static class CliApp
             AssetsOnly = bag.GetBool("assets-only"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
-            ExtraPlugins = opts.OfflineAssetPlugins,
+            Engine = opts.Engine,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
@@ -632,10 +628,9 @@ public static class CliApp
         if (selected > 1)
             throw CliFlagParser.UsageError("Give one of --list, --check and --fix.");
 
-        var extraPlugins = opts.OfflineAssetPlugins;
         if (isList)
         {
-            var items = await ProjectIds.ListAssetIdsAsync(dir, extraPlugins: extraPlugins, cancellationToken: ct).ConfigureAwait(false);
+            var items = await ProjectIds.ListAssetIdsAsync(dir, engine: opts.Engine, cancellationToken: ct).ConfigureAwait(false);
             foreach (var (id, path) in items)
                 await io.Stdout.WriteLineAsync($"{id} {path}").ConfigureAwait(false);
             return 0;
@@ -643,13 +638,13 @@ public static class CliApp
 
         if (isCheck)
         {
-            var problems = await ProjectIds.CheckProjectIdsAsync(dir, extraPlugins: extraPlugins, cancellationToken: ct).ConfigureAwait(false);
+            var problems = await ProjectIds.CheckProjectIdsAsync(dir, engine: opts.Engine, cancellationToken: ct).ConfigureAwait(false);
             foreach (var p in problems)
                 await io.Stderr.WriteLineAsync(p).ConfigureAwait(false);
             return problems.Count > 0 ? 1 : 0;
         }
 
-        var assigned = await ProjectIds.AssignProjectIdsAsync(dir, fix: isFix, extraPlugins: extraPlugins, cancellationToken: ct).ConfigureAwait(false);
+        var assigned = await ProjectIds.AssignProjectIdsAsync(dir, fix: isFix, engine: opts.Engine, cancellationToken: ct).ConfigureAwait(false);
         foreach (var line in assigned.Changes)
             await io.Stdout.WriteLineAsync(line).ConfigureAwait(false);
         foreach (var line in assigned.Problems)

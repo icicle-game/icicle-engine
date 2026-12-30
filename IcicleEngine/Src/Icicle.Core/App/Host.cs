@@ -111,6 +111,7 @@ public interface IHost
     bool Threads { get; }
     bool CanBlock { get; }
     int CoreBudget { get; }
+    /// <summary>Milliseconds of a clock that only runs forward, to measure how long something takes; null when the Host has none.</summary>
     double? Now() => null;
     double? TimeOrigin => null;
     IHostFiles? Files => null;

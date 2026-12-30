@@ -22,26 +22,40 @@ public sealed record LightmapBakeMaterial
     public bool Transparent { get; init; }
 }
 
+/// <summary>One mesh in the Scene that a bake computes light for, or that stands in its way.</summary>
 public sealed record LightmapBakeInstance
 {
+    /// <summary>A number of your own by which <see cref="LightmapBakeResult.Allocations"/> names the instance.</summary>
     public required ulong Id { get; init; }
+    /// <summary>Its shape.</summary>
     public required MeshData Mesh { get; init; }
+    /// <summary>The world matrix as three rows of four numbers, with the position in 3, 7 and 11.</summary>
     public required float[] World { get; init; }
+    /// <summary>The linear color of its surface, when it has no <see cref="SectionMaterials"/>.</summary>
     public (float R, float G, float B) Albedo { get; init; } = (0.8f, 0.8f, 0.8f);
+    /// <summary>The linear light that its surface gives off, when it has no <see cref="SectionMaterials"/>.</summary>
     public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
     public IReadOnlyList<LightmapBakeMaterial>? SectionMaterials { get; init; }
     public bool CastShadow { get; init; } = true;
+    /// <summary>Whether it gets a lightmap; without one it only blocks and reflects light for the others.</summary>
     public bool ReceiveLightmap { get; init; } = true;
     public float Scale { get; init; } = 1f;
 }
 
+/// <summary>A box in the Scene where the bake is finer.</summary>
+/// <param name="Bounds">Its least X, Y and Z, then its greatest, in meters.</param>
+/// <param name="TexelScale">How many times finer lightmaps are in it, from 0.1; where boxes overlap the greatest counts.</param>
+/// <param name="ProbeSpacing">Meters between light probes, from 0.25, and 0 for no wish; the smallest of all boxes holds for every probe.</param>
 public sealed record LightmapImportanceRegion(float[] Bounds, float TexelScale, float ProbeSpacing);
 
+/// <summary>How fine a bake is, and how long it takes.</summary>
 public sealed record LightmapBakeSettings
 {
     public int AtlasSize { get; init; } = 256;
     public float TexelsPerUnit { get; init; } = 4f;
+    /// <summary>Rays that each texel of a lightmap sends out, from 1 to 512; a light probe sends 8 to 32 of them.</summary>
     public int Samples { get; init; } = 32;
+    /// <summary>How often light is reflected on its way to a lightmap, from 0 to 6; light probes always take it once.</summary>
     public int Bounces { get; init; } = 2;
     public bool BakeDirect { get; init; }
     public float ProbeSpacing { get; init; } = 2f;
@@ -51,13 +65,23 @@ public sealed record LightmapBakeSettings
     public bool Denoise { get; init; } = true;
 }
 
+/// <summary>What <see cref="LightmapBaker"/> computes lightmaps and light probes from.</summary>
 public sealed record LightmapBakeInput
 {
+    /// <summary>The meshes of the Scene.</summary>
     public required IReadOnlyList<LightmapBakeInstance> Instances { get; init; }
+    /// <summary>The lights of the Scene.</summary>
     public IReadOnlyList<SceneLight> Lights { get; init; } = [];
+    /// <summary>
+    /// The linear light that comes from straight above where nothing is in the way; it blends into <see cref="GroundColor"/>
+    /// below.
+    /// </summary>
     public (float R, float G, float B) SkyColor { get; init; } = (0.2f, 0.25f, 0.35f);
+    /// <summary>The linear light that comes from straight below where nothing is in the way.</summary>
     public (float R, float G, float B) GroundColor { get; init; } = (0.08f, 0.07f, 0.06f);
+    /// <summary>Boxes that are baked finer; when there are any, light probes stand only in them.</summary>
     public IReadOnlyList<LightmapImportanceRegion> ImportanceVolumes { get; init; } = [];
+    /// <summary>How fine the bake is.</summary>
     public LightmapBakeSettings Settings { get; init; } = new();
 }
 
@@ -70,6 +94,10 @@ public readonly record struct LightmapAllocation(
 public sealed record BakedLightmapAtlas(int Size, float[] Linear, byte[] Rgbm, BakedTexture Texture);
 
 /// <summary>Uniform 3D volumetric irradiance probe grid (<c>E / pi</c> linear RGB per probe).</summary>
+/// <param name="Origin">The place of the first probe in the world.</param>
+/// <param name="Spacing">Meters between two probes on each axis.</param>
+/// <param name="Dims">How many probes there are on each axis.</param>
+/// <param name="Irradiance">Red, green and blue for each probe, first along X, then Y, then Z.</param>
 public sealed record LightmapProbeGrid(
     (float X, float Y, float Z) Origin,
     (float X, float Y, float Z) Spacing,
@@ -86,6 +114,11 @@ public sealed record LightmapBakeStats(
     double AverageIrradiance,
     bool BakeDirect);
 
+/// <summary>What a bake computed.</summary>
+/// <param name="Atlases">The lightmaps.</param>
+/// <param name="Allocations">Where in the lightmaps each instance is, by its <see cref="LightmapBakeInstance.Id"/>.</param>
+/// <param name="Probes">The light probes; null when there was no mesh.</param>
+/// <param name="Stats">How large it all became.</param>
 public sealed record LightmapBakeResult(
     IReadOnlyList<BakedLightmapAtlas> Atlases,
     IReadOnlyDictionary<ulong, LightmapAllocation> Allocations,

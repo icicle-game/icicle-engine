@@ -3,9 +3,8 @@ using System.Runtime.InteropServices;
 namespace Icicle.Core;
 
 /// <summary>
-/// Deferred structural command buffer replayed deterministically at Sync Points.
-/// Supports temporary entities resolved in scalar <see cref="FieldSchema.EntityRef"/> fields,
-/// with per-Slice <see cref="Mark"/> boundaries keeping temporary IDs independent across Slices.
+/// Spawns, changes and removes Entities from a System; what it asks for happens in order at the next Sync Point, when the running
+/// Schedule ends.
 /// </summary>
 public sealed class Commands : ISystemParam<Commands>
 {
@@ -95,6 +94,7 @@ public sealed class Commands : ISystemParam<Commands>
     public void Remove(Entity entity, ComponentDefinition component) =>
         _records.Add(new Record(OpKind.Remove, entity, component, null));
 
+    /// <summary>Removes the Entity and everything below it at the next Sync Point; nothing happens when it is gone by then.</summary>
     public void Despawn(Entity entity) =>
         _records.Add(new Record(OpKind.Despawn, entity, null, null));
 

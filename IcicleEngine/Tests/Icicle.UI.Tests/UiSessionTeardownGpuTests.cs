@@ -46,4 +46,31 @@ public sealed class UiSessionTeardownGpuTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task AWindowUiThatNoCameraDrawsIsReportedOnce()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 32 });
+        var ui = app.World.Resource<UiRuntime>();
+        string[] Warnings() => [.. app.Log.Read().Records.Where(static r => r.Level == LogLevel.Warn && r.Message.Contains("no camera draws it", StringComparison.Ordinal)).Select(static r => r.Message)];
+
+        ui.SetWindowUi("main", new UiNode { Key = "score", Text = new UiText("1", new TextStyle("ui", 12, 16)) });
+        var surface = ui.WindowSurface("main");
+        for (var i = 0; i < 5; i++) app.Step(0.5);
+        Assert.Contains("\"main\"", Assert.Single(Warnings()), StringComparison.Ordinal);
+
+        app.World.Spawn([.. UiPlugin.UiHudCamera(), new ComponentInit(CoreComponents.Transform)]);
+        ui.SetWindowUi("main", new UiNode { Key = "score", Text = new UiText("2", new TextStyle("ui", 12, 16)) });
+        for (var i = 0; i < 5; i++) app.Step(0.5);
+        Assert.Single(Warnings());
+        Assert.Same(surface, ui.WindowSurface("main"));
+        Assert.Equal("2", ui.WindowSurface("main")!.Tree.Root.Text!.Text);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(0.5);
+        Assert.True(host.CurrentDevice!.ActiveLabeled("icicle.ui.layout") > 0, "The UI drew nothing.");
+    }
 }

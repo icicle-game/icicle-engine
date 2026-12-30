@@ -10,7 +10,7 @@ public sealed record PublishStageOptions(
     string? Name = null,
     bool Bake = true,
     IPlugin? GamePlugin = null,
-    IReadOnlyList<PluginRef>? ExtraPlugins = null);
+    EnginePlugins? Engine = null);
 
 public sealed class PublishStageContext(
     string projectDir,
@@ -21,7 +21,7 @@ public sealed class PublishStageContext(
     string stagingDir,
     bool shouldBake,
     IPlugin? gamePlugin,
-    IReadOnlyList<PluginRef>? extraPlugins)
+    EnginePlugins? engine)
 {
     public string ProjectDir { get; } = projectDir;
     public OpenedProject Opened { get; } = opened;
@@ -33,31 +33,35 @@ public sealed class PublishStageContext(
     public string StagingDir { get; } = stagingDir;
     public bool ShouldBake { get; } = shouldBake;
 
-    /// <param name="features">What the published Game carries, so that a patch can tell whether it needs more.</param>
+    /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
     public async Task<BakeResult> BakeIntoAsync(
         string destDir,
-        PublishFeatures features,
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
-        IReadOnlyDictionary<string, byte[]>? assemblies = null,
-        ContentGameEntry? gameEntry = null,
+        Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
         bool writePackIndex = false)
     {
         var result = await ProjectBaker.BakeAsync(
             ProjectDir,
             destDir,
-            extraPlugins,
+            engine,
             gamePlugin,
             cancellationToken,
             buildTimestamp,
-            assemblies,
-            gameEntry,
-            writePackIndex: writePackIndex,
-            openedProject: Opened,
-            modules: [.. Publish.OptionalModules(features)]).ConfigureAwait(false);
-        if (result.Problems.Count > 0)
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', result.Problems));
+            buildCode,
+            writePackIndex,
+            Opened).ConfigureAwait(false);
+        Refuse(result.Problems);
         return result;
+    }
+
+    /// <summary>Fails for a Scene or a State Tree that the Game cannot load, for a publish that does not bake.</summary>
+    public async Task CheckContentAsync(CancellationToken cancellationToken) =>
+        Refuse(await ProjectBaker.CheckAsync(ProjectDir, engine, gamePlugin, Opened, cancellationToken).ConfigureAwait(false));
+
+    private static void Refuse(IReadOnlyList<string> problems)
+    {
+        if (problems.Count > 0) throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', problems));
     }
 }
 
@@ -118,7 +122,7 @@ public static class PublishStage
         var hadOutRoot = Directory.Exists(outRoot);
         var stagingDir = Path.Combine(outRoot, StagingName($"{name}-{options.Suffix}"));
         var stage = new PublishStageContext(
-            projectDir, opened, name, outRoot, outputDir, stagingDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
+            projectDir, opened, name, outRoot, outputDir, stagingDir, options.Bake, options.GamePlugin, options.Engine);
 
         try
         {
@@ -186,7 +190,7 @@ public static class PublishStage
     }
 }
 
-/// <summary>Prepared Project source scan, user <c>&lt;ProjectReference&gt;</c> list, and detected engine features shared by <see cref="Publish"/> and <see cref="Patch"/>.</summary>
+/// <summary>What <see cref="Publish"/> and <see cref="Patch"/> build the code of a Project from: its sources, library projects and entry, and what of the engine goes along.</summary>
 public sealed class PreparedProjectBuild
 {
     private readonly GameSource _game;
@@ -197,7 +201,8 @@ public sealed class PreparedProjectBuild
         GameSource game,
         IReadOnlyList<string> sources,
         IReadOnlyList<string> userProjectRefs,
-        PublishFeatures features)
+        PublishFeatures features,
+        GameEntry entry)
     {
         ProjectDir = projectDir;
         RepoRoot = repoRoot;
@@ -205,6 +210,7 @@ public sealed class PreparedProjectBuild
         Sources = sources;
         UserProjectRefs = userProjectRefs;
         Features = features;
+        Entry = entry;
     }
 
     public string ProjectDir { get; }
@@ -213,6 +219,7 @@ public sealed class PreparedProjectBuild
     public IReadOnlyList<string> Sources { get; }
     public IReadOnlyList<string> UserProjectRefs { get; }
     public PublishFeatures Features { get; }
+    public GameEntry Entry { get; }
 
     public static async Task<PreparedProjectBuild> PrepareAsync(
         string projectDir,
@@ -233,20 +240,16 @@ public sealed class PreparedProjectBuild
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
 
         var sources = game.CollectFiles();
-        var userRefs = game.CollectLibraries().Select(static library => library.ProjectFile).ToArray();
-        var allScanSources = Publish.CollectScanSources(sources, userRefs);
-        var features = Publish.DetectFeatures(allScanSources, ContentDirs(projectDir, opened), includeImporters, includeFonts, devConsole);
-        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, userRefs, features) { ScanSources = allScanSources };
+        var libraries = game.CollectLibraries();
+        var features = new PublishFeatures(
+            opened.Manifest.Plugins?.Select(static table => table.Key).ToArray() ?? [],
+            Text: includeFonts || Publish.PrintsText(sources.Concat(libraries.SelectMany(static library => GameSource.FilesUnder(library.Directory)))),
+            includeImporters,
+            devConsole);
+        var entry = RoslynGameLoader.FindEntry(game);
+        CliEnginePlugins.CheckCode(entry, features);
+        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, [.. libraries.Select(static library => library.ProjectFile)], features, entry);
     }
-
-    /// <summary>The folders whose files a pack takes: all of the assets, and the authored files among the code.</summary>
-    public static string[] ContentDirs(string projectDir, OpenedProject opened) =>
-        [Path.Combine(projectDir, opened.Manifest.AssetsDir), Path.Combine(projectDir, opened.Manifest.CodeDir)];
-
-    /// <summary>The Game's code and that of the library projects it references.</summary>
-    public required IReadOnlyList<string> ScanSources { get; init; }
-
-    public GameEntry FindEntry() => RoslynGameLoader.FindEntry(_game);
 
     public Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
         string bundleName,

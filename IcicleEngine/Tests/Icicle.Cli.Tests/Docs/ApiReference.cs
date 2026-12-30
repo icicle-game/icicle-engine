@@ -46,25 +46,26 @@ internal static class ApiReference
 
     public static string Page(string engineRoot, string module, IReadOnlyDictionary<string, SortedSet<string>> use)
     {
-        var types = TypesIn(Compile(engineRoot, module).Assembly.GlobalNamespace)
+        var compilation = Compile(engineRoot, module);
+        var types = TypesIn(compilation.Assembly.GlobalNamespace)
             .Where(type => use.ContainsKey(type.GetDocumentationCommentId()!))
             .OrderBy(static type => type.ToDisplayString(TypeName), StringComparer.Ordinal).ToArray();
 
         var text = new StringBuilder($"# {module}\n\nThe types of `{module}` that a Game uses. Written by a test from the comments in the sources, do not edit.\n\n");
-        foreach (var type in types) text.Append($"- [{Escape(type.ToDisplayString(TypeName))}](#{Anchor(type)}): {FirstSentence(Summary(type) ?? "")}\n");
-        foreach (var type in types) Append(text, type, use[type.GetDocumentationCommentId()!]);
+        foreach (var type in types) text.Append($"- [{Escape(type.ToDisplayString(TypeName))}](#{Anchor(type)}): {FirstSentence(Summary(type, compilation) ?? "")}\n");
+        foreach (var type in types) Append(text, type, use[type.GetDocumentationCommentId()!], compilation);
         return text.ToString();
     }
 
-    private static void Append(StringBuilder text, INamedTypeSymbol type, SortedSet<string> projects)
+    private static void Append(StringBuilder text, INamedTypeSymbol type, SortedSet<string> projects, Compilation compilation)
     {
-        text.Append($"\n## {Escape(type.ToDisplayString(TypeName))}\n\n`{Declaration(type)}`\n\n{Summary(type)}\n\nUsed in: {string.Join(", ", projects)}.\n");
+        text.Append($"\n## {Escape(type.ToDisplayString(TypeName))}\n\n`{Declaration(type)}`\n\n{Summary(type, compilation)}\n\nUsed in: {string.Join(", ", projects)}.\n");
         if (type.TypeKind == TypeKind.Delegate) return;
         var members = type.GetMembers().Where(static m => IsPublic(m) && !m.IsImplicitlyDeclared && !m.IsOverride && m is not INamedTypeSymbol &&
             m is not IMethodSymbol { MethodKind: not (MethodKind.Ordinary or MethodKind.Constructor) }).ToArray();
         var lines = new List<string>();
         // Overloads that say the same are one entry: Define and Query exist once for every number of parameters.
-        foreach (var group in members.GroupBy(m => (m.Name, Text: Summary(m))))
+        foreach (var group in members.GroupBy(m => (m.Name, Text: Summary(m, compilation))))
         {
             var first = group.First();
             var more = group.Count() - 1;
@@ -97,16 +98,19 @@ internal static class ApiReference
     private static bool IsPublic(ISymbol symbol) =>
         symbol.DeclaredAccessibility is Accessibility.Public or Accessibility.Protected && (symbol.ContainingType is null || IsPublic(symbol.ContainingType));
 
-    /// <summary>The summary of a symbol as Markdown on one line, or null.</summary>
-    public static string? Summary(ISymbol symbol)
+    /// <summary>The summary of a symbol as Markdown on one line, or null. That of a record's property may be a parameter of the record.</summary>
+    public static string? Summary(ISymbol symbol, Compilation compilation)
     {
-        var xml = symbol.GetDocumentationCommentXml();
-        if (string.IsNullOrWhiteSpace(xml)) return null;
-        var root = XElement.Parse(xml.StartsWith("<member", StringComparison.Ordinal) ? xml : $"<member>{xml}</member>");
-        if (root.Element("summary") is not { } summary) return null;
+        var said = Comment(symbol);
+        if (said?.Element("inheritdoc")?.Attribute("cref")?.Value is { } from && DocumentationCommentId.GetFirstSymbolForDeclarationId(from, compilation) is { } source) return Summary(source, compilation);
+        if ((said?.Element("summary") ?? (symbol is IPropertySymbol { ContainingType: { IsRecord: true } record }
+                ? Comment(record)?.Elements("param").FirstOrDefault(param => param.Attribute("name")?.Value == symbol.Name) : null)) is not { } summary) return null;
         var text = string.Join(' ', string.Concat(summary.Nodes().Select(Markdown)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         return text.Length == 0 ? null : text;
     }
+
+    private static XElement? Comment(ISymbol symbol) => symbol.GetDocumentationCommentXml() is { Length: > 0 } xml
+        ? XElement.Parse(xml.StartsWith("<member", StringComparison.Ordinal) ? xml : $"<member>{xml}</member>") : null;
 
     private static string Markdown(XNode node) => node switch
     {

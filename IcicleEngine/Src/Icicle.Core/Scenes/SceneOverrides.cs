@@ -807,11 +807,10 @@ public static partial class SceneOverrides
         if (overrides.IsEmpty) return (JsonObject)baseDoc.DeepClone();
 
         var compById = BuildComponentMap(world.Registry);
-        var cov = WorldHasher.GetCoverage(world.Registry);
         ValidateSyntax(compById, overrides, path);
 
         var doc = (JsonObject)baseDoc.DeepClone();
-        var baseCompVersions = ValueCodec.ValidateComponentVersions(doc["components"], "components", cov.Components);
+        var baseCompVersions = ValueCodec.ValidateComponentVersions(doc["components"], "components", world.Registry);
 
         var eArr = doc["entities"] as JsonArray ?? new JsonArray();
         var baseIds = new List<string>(eArr.Count);

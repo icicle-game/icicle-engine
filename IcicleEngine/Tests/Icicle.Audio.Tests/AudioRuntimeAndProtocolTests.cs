@@ -124,6 +124,26 @@ public sealed class AudioRuntimeAndProtocolTests
     }
 
     [Fact]
+    public async Task ASoundIsPlayedOnceBySendingAMessage()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+
+        app.World.Send(new PlaySound(clip));
+        app.World.Send(new PlaySound(clip) { Gain = 0.5f, Pitch = 2f });
+        app.Step(0.1);
+        app.Step(0.1);
+
+        Assert.Equal([(1f, 1f, false), (0.5f, 2f, false)], fake.Played.Select(static voice => (voice.Params.Gain, voice.Params.Pitch, voice.Params.Loop)));
+    }
+
+    [Fact]
     public void AudioStatusAndPlaybackResultsKeepHighGenerationEntityIdsExact()
     {
         const ulong raw = 9_007_199_254_740_993UL;

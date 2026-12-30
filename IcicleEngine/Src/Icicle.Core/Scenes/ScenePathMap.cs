@@ -404,7 +404,7 @@ internal sealed class ScenePathMap
             if (_entities is not null) return _entities;
             var entities = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
             var (doc, variantOwn) = load();
-            _versions = ValueCodec.ValidateComponentVersions(doc["components"], "components", WorldHasher.GetCoverage(world.Registry).Components);
+            _versions = ValueCodec.ValidateComponentVersions(doc["components"], "components", world.Registry);
             _variantOwn = variantOwn;
             if (doc["entities"] is JsonArray items)
             {

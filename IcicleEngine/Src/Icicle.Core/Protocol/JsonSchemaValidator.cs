@@ -515,6 +515,7 @@ public static class JsonSchemaValidator
         };
     }
 
+    /// <summary>The JSON Schema of an object with any fields, for a result that needs no list of them.</summary>
     public static JsonObject OpenObjectSchema() => new() { ["type"] = "object" };
     public static JsonObject StringSchema() => new() { ["type"] = "string" };
     public static JsonObject BoolSchema() => new() { ["type"] = "boolean" };

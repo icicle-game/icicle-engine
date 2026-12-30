@@ -6,3 +6,18 @@ startScene = "icicle.scene:h30hrqv6qs"
 
 [settings]
 storageId = "1377bbd2ffd341b5b3d7cad6db3e3f81"
+
+[plugins."icicle.animation"]
+
+[plugins."icicle.footIk"]
+
+[plugins."icicle.particles"]
+
+[plugins."icicle.physics.jolt"]
+interpolate = false
+
+[plugins."icicle.ui"]
+
+[plugins."icicle.render"]
+width = 1280
+height = 720

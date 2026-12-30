@@ -42,7 +42,7 @@ public sealed record ResolvedUpscaling(
     int JitterPhaseCount,
     bool Temporal);
 
-/// <summary>Per-frame extracted camera view backed by a <see cref="RenderView"/>.</summary>
+/// <summary>What a Camera shows in this frame: where it looks from, how, and into which picture.</summary>
 public sealed record CameraView
 {
     public static readonly Entity NoCamera = Entity.None;
@@ -51,14 +51,19 @@ public sealed record CameraView
 
     public required string Id { get; init; }
     public required Entity Camera { get; init; }
+    /// <summary>The id of the window that the Camera draws into; null when it draws into an image.</summary>
     public string? Window { get; init; }
+    /// <summary>The Render Path that draws the View.</summary>
     public required RenderPath Path { get; init; }
     public required IGpuTexture Target { get; init; }
     public int Order { get; init; }
+    /// <summary>The part of the window or image that the Camera fills, in pixels from the top left.</summary>
     public required (int X, int Y, int Width, int Height) Viewport { get; init; }
     public float[]? ClearColor { get; init; }
     public uint Layers { get; init; } = 1u;
+    /// <summary>The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.</summary>
     public required float[] Projection { get; init; }
+    /// <summary>The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.</summary>
     public required float[] Transform { get; init; }
     public IReadOnlyList<string>? Ties { get; init; }
     public (uint Width, uint Height)? RenderSize { get; init; }
@@ -96,6 +101,7 @@ public sealed record CameraView
             ? cv
             : throw new InvalidOperationException($"View \"{ctx.View.Id}\" is not a Camera's.");
 
+    /// <summary>The Camera whose View is drawn now; false when no Camera is behind it, as with a preview.</summary>
     public static bool TryFromContext(ViewContext ctx, out CameraView? cv) =>
         Attachments.TryGetValue(ctx.View, out cv);
 
@@ -107,6 +113,10 @@ public sealed record CameraView
     }
 }
 
+/// <summary>The pictures that Cameras draw into.</summary>
+/// <param name="Windows">The picture of each window by its id.</param>
+/// <param name="Paths">The Render Paths that Cameras may ask for.</param>
+/// <param name="Images">The pictures of Cameras that draw into an image, by the number of the image; null without any.</param>
 public sealed record ViewTargets(
     IReadOnlyDictionary<string, IGpuTexture> Windows,
     IReadOnlyList<RenderPath> Paths,

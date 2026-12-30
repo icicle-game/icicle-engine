@@ -526,6 +526,9 @@ public sealed record AssetDelete(
 /// <summary>The file an Asset was extracted to, the documents whose references name it now, and the Import Settings of its source file when they do.</summary>
 public sealed record AssetExtract(string Path, string Ref, string Id, IReadOnlyList<string> Rewritten, JsonObject? Settings);
 
+/// <summary>Everything an authored Asset names, and the Asset Kind it is of; empty when it does not say.</summary>
+public sealed record AuthoredNames(string File, string Kind, IReadOnlySet<string> Names);
+
 /// <summary>High-level authoring helpers: read document, broken refs, configure, move, copy, delete, and extract.</summary>
 public static class AssetAuthoring
 {
@@ -561,6 +564,59 @@ public static class AssetAuthoring
     /// an Asset, the files that share an Asset Id, and the documents that cannot be read.
     /// </summary>
     public static Task<IReadOnlyList<BrokenAssetRef>> FindBrokenRefsAsync(AssetStore store) => AssetRefScan.FindBrokenAsync(store);
+
+    /// <summary>What each authored Asset names, for finding those that use a Component, a Resource or an Asset Kind.</summary>
+    public static async Task<IReadOnlyList<AuthoredNames>> FindNamesAsync(AssetStore store)
+    {
+        var found = new List<AuthoredNames>();
+        foreach (var holder in await RefHolder.ReadAllAsync(store).ConfigureAwait(false))
+        {
+            if (holder.Document is not { } document || holder.File == ProjectManifestCodec.FileName) continue;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            AssetReference.CollectStrings(document, names);
+            names.UnionWith(holder.Refs.Select(static reference => AssetReference.TryParseParts(reference)!.Kind));
+            Keys(document);
+            names.ExceptWith(SceneCodec.IdleResources(document));
+            var format = JsonSchemaValidator.TryGetString(document["format"], out var text) ? text : "";
+            found.Add(new(holder.File, format[..Math.Max(0, format.IndexOf('@'))], names));
+
+            void Keys(JsonNode? node)
+            {
+                if (node is JsonArray items)
+                {
+                    foreach (var item in items) Keys(item);
+                }
+                foreach (var (key, value) in node as JsonObject ?? [])
+                {
+                    names.Add(key);
+                    Keys(value);
+                }
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// What the Scenes and State Trees that <paramref name="include"/> takes name and <paramref name="app"/> cannot load: a line
+    /// for each Component and Resource that no Plugin registers or that has another version, and one for each Plugin that is off.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> FindUnregisteredAsync(App app, Func<string, bool> include)
+    {
+        var problems = new List<string>();
+        foreach (var holder in await RefHolder.ReadAllAsync(app.Assets).ConfigureAwait(false))
+        {
+            if (holder.Document is not { } document || !include(holder.File)) continue;
+            var (what, errors) = AssetId.EndsIn(holder.File, AssetSuffixes.Scene) ? ("Scene", SceneCodec.CheckVersions(document, app.Registry))
+                : AssetId.EndsIn(holder.File, AssetSuffixes.StateTree) ? ("State Tree", StateTree.CheckComponents(document, app.Registry))
+                : default;
+            foreach (var error in (errors ?? []).DistinctBy(static e => (object?)e.TurnOn.FirstOrDefault() ?? e))
+            {
+                var told = error.InFile($"{what} \"{holder.File}\"");
+                problems.Add(told.Hint is { } hint ? $"{told.Message} {hint}" : told.Message);
+            }
+        }
+        return problems;
+    }
 
     /// <summary>
     /// Gives files their Asset Ids, then makes the references by path in every document that can be written ones by id.

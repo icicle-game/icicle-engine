@@ -47,13 +47,15 @@ public static class VisibilityComponents
 
     public static ComponentDefinition<InheritedVisibility> InheritedVisibility => global::Icicle.Render.InheritedVisibility.Definition;
 
+    /// <summary>What the Editor keeps from being drawn while someone works on the Scene; it is not part of the game.</summary>
     public static ResourceDefinition<RenderHiddenState> RenderHidden { get; } =
         ResourceDefinition.DefineObject<RenderHiddenState>("icicle.RenderHidden", state: false);
 
     private static readonly ColumnField<uint> InheritedState = InheritedVisibility.Schema.Column<uint>("state");
 
-    public static bool Drawn(string inheritedState, RenderHiddenState? hidden, Entity entity) =>
-        inheritedState == "visible" && !IsHidden(hidden, entity);
+    /// <summary>Whether the Entity is drawn: neither it nor an Entity above it is hidden, and the Editor does not hide it either.</summary>
+    public static bool Drawn(VisibilityState inherited, RenderHiddenState? hidden, Entity entity) =>
+        inherited == VisibilityState.Visible && !IsHidden(hidden, entity);
 
     /// <summary>The same for a row of the <see cref="InheritedVisibility"/> column.</summary>
     public static bool Drawn(in ColumnView inherited, int row, RenderHiddenState? hidden, Entity entity) =>

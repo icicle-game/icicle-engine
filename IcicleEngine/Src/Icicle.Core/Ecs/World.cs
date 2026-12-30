@@ -27,7 +27,7 @@ public sealed record WorldOptions(int ChunkRows = 256)
     }
 }
 
-/// <summary>View over one Component's 16-byte aligned SoA column inside a <see cref="Chunk"/>.</summary>
+/// <summary>The values of one Component for the rows of a <see cref="Chunk"/>, one after the other in memory.</summary>
 public readonly unsafe struct ColumnView
 {
     private readonly byte* _ptr;
@@ -45,9 +45,14 @@ public readonly unsafe struct ColumnView
 
     public ComponentDefinition Component { get; }
     public int StrideWords { get; }
+    /// <summary>False when the Component has no values, as with a tag, or when the Chunk does not have it.</summary>
     public bool IsValid => _ptr is not null;
 
     public Span<uint> Words => new(_ptr, _capacity * StrideWords);
+    /// <summary>
+    /// All values as numbers, <see cref="StrideWords"/> of them per row, also for rows that hold no Entity; writing here changes
+    /// the World at once.
+    /// </summary>
     public Span<float> Floats => new(_ptr, _capacity * StrideWords);
     public Span<int> Ints => new(_ptr, _capacity * StrideWords);
     internal float* FloatPointer => (float*)_ptr;
@@ -156,6 +161,10 @@ public sealed unsafe class Chunk : IDisposable
     internal Span<Entity> AllEntities => new(_base, Capacity);
     public Span<uint> Ticks => new(_base + _ticksOffset, Archetype.Components.Count);
 
+    /// <summary>
+    /// The values of <paramref name="component"/> for every row; false when the Entities here lack it, or when it holds an object
+    /// or nothing.
+    /// </summary>
     public bool TryGetColumn(ComponentDefinition component, out ColumnView view)
     {
         if (Archetype.TryGetSlot(component, out var slot) && _columnOffsets[slot] >= 0)
@@ -538,6 +547,10 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
             ? id
             : throw new KeyNotFoundException($"Resource \"{r.Id}\" is not registered.");
 
+    /// <summary>
+    /// Whether the Entity still exists; false for <see cref="Entity.None"/> and for one that <see cref="Commands"/> has yet to
+    /// spawn.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Alive(Entity entity)
     {
@@ -898,6 +911,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         }
     }
 
+    /// <summary>The Entity that has this id in a Scene file, the last one spawned when there are several, or null.</summary>
     public Entity? FindBySceneId(string sceneId) =>
         _sceneIdIndex.TryGetValue(sceneId, out var list) && list.Count > 0 ? list[^1] : null;
 
@@ -1023,6 +1037,10 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         }
     }
 
+    /// <summary>
+    /// Makes an Entity at once with these Components and those that they require; most Systems take <see cref="Commands"/> for
+    /// that.
+    /// </summary>
     public Entity Spawn(params ComponentInit[] components) => Spawn(components.AsSpan());
 
     internal Entity Spawn(ReadOnlySpan<ComponentInit> components)
@@ -1370,6 +1388,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         }
     }
 
+    /// <summary>Removes the Entity and everything below it at once; throws when it is already gone.</summary>
     public void Despawn(Entity entity)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -1619,6 +1638,10 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
         Revision++;
     }
 
+    /// <summary>
+    /// The object that the Resource holds, or null while nothing has been inserted; throws when no Plugin of the game registers
+    /// the Resource.
+    /// </summary>
     public T? GetObjectResource<T>(ResourceDefinition<T> resource) where T : class =>
         GetObjectResource<T>((ResourceDefinition)resource);
 

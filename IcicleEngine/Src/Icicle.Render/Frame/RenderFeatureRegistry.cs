@@ -3,7 +3,10 @@ using Icicle.Gpu;
 
 namespace Icicle.Render;
 
-/// <summary>Context passed to a <see cref="RenderFeatureEntry"/> factory when building a <see cref="RenderGraph"/>.</summary>
+/// <summary>What a render feature of the game is made with.</summary>
+/// <param name="Session">The GPU, on which it makes its buffers and pipelines.</param>
+/// <param name="World">The World of the game.</param>
+/// <param name="Host">What the device offers; null when it is not known.</param>
 public sealed record RenderFeatureContext(GpuSession Session, World World, IHost? Host = null);
 
 /// <summary>

@@ -6,3 +6,7 @@ startScene = "icicle.scene:jd5jtew29q"
 
 [settings]
 storageId = "f9afd86f5f7345a09157dcb448e0a169"
+
+[plugins."icicle.audio"]
+
+[plugins."icicle.physics.jolt"]

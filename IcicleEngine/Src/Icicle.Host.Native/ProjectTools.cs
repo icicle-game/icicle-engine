@@ -50,9 +50,9 @@ public static class ProjectIds
     public static Task<IReadOnlyList<(string Id, string Path)>> ListAssetIdsAsync(
         string dir,
         IPlugin? gamePlugin = null,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         CancellationToken cancellationToken = default) =>
-        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        WithProjectAppAsync(dir, gamePlugin, engine, async (app, own) =>
         {
             var files = await app.Assets.ListFilesAsync(cancellationToken).ConfigureAwait(false);
             var list = new List<(string Id, string Path)>();
@@ -71,7 +71,7 @@ public static class ProjectIds
         string dir,
         bool fix = false,
         IPlugin? gamePlugin = null,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         CancellationToken cancellationToken = default)
     {
         string? gave = null;
@@ -80,7 +80,7 @@ public static class ProjectIds
             await AtomicFile.WriteWholeAsync(added.Path, Utf8NoBom.GetBytes(added.Text), cancellationToken).ConfigureAwait(false);
             gave = $"Gave {ProjectManifestCodec.FileName} its settings.storageId";
         }
-        var result = await AssignAssetIdsAsync(dir, fix, gamePlugin, extraPlugins, cancellationToken).ConfigureAwait(false);
+        var result = await AssignAssetIdsAsync(dir, fix, gamePlugin, engine, cancellationToken).ConfigureAwait(false);
         return gave is null ? result : result with { Changes = [gave, .. result.Changes] };
     }
 
@@ -88,9 +88,9 @@ public static class ProjectIds
         string dir,
         bool fix,
         IPlugin? gamePlugin,
-        IReadOnlyList<PluginRef>? extraPlugins,
+        EnginePlugins? engine,
         CancellationToken cancellationToken) =>
-        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        WithProjectAppAsync(dir, gamePlugin, engine, async (app, own) =>
         {
             var res = await AssetAuthoring.AssignIdsAsync(app.Assets, new AssignIdsOptions(Fix: fix)).ConfigureAwait(false);
 
@@ -116,12 +116,12 @@ public static class ProjectIds
     public static async Task<IReadOnlyList<string>> CheckProjectIdsAsync(
         string dir,
         IPlugin? gamePlugin = null,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         CancellationToken cancellationToken = default)
     {
         if (await WithStorageIdAsync(dir, cancellationToken).ConfigureAwait(false) is not null)
             return [$"{ProjectManifestCodec.FileName}: has no settings.storageId."];
-        return await CheckAssetIdsAsync(dir, gamePlugin, extraPlugins, cancellationToken).ConfigureAwait(false);
+        return await CheckAssetIdsAsync(dir, gamePlugin, engine, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>The Project Manifest's path and its text with a fresh storage ID, when it has none.</summary>
@@ -136,9 +136,9 @@ public static class ProjectIds
     private static Task<IReadOnlyList<string>> CheckAssetIdsAsync(
         string dir,
         IPlugin? gamePlugin,
-        IReadOnlyList<PluginRef>? extraPlugins,
+        EnginePlugins? engine,
         CancellationToken cancellationToken) =>
-        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        WithProjectAppAsync(dir, gamePlugin, engine, async (app, own) =>
         {
             var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(DryRun: true)).ConfigureAwait(false);
             var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
@@ -173,7 +173,7 @@ public static class ProjectIds
     internal static async Task<T> WithProjectAppAsync<T>(
         string dir,
         IPlugin? gamePlugin,
-        IReadOnlyList<PluginRef>? extraPlugins,
+        EnginePlugins? engine,
         Func<App, Func<string, bool>, Task<T>> use,
         CancellationToken cancellationToken,
         OpenedProject? openedProject = null)
@@ -208,14 +208,11 @@ public static class ProjectIds
                 plugin = loaded.Plugin;
             }
 
-            PluginRef[] plugins =
-            [
-                AssetDirectoryPlugin.Create(AssetMounts.ProjectMounts(project.Root, project.Manifest)),
-                .. PluginRef.WithGame(plugin, extraPlugins ?? []),
-            ];
-
+            var chosen = (engine ?? EnginePlugins.None).Choose(plugin, project.Manifest, StoragePlugin.Instance, AssetDirectoryPlugin.Create(AssetMounts.ProjectMounts(project.Root, project.Manifest)));
             await using var app = App.Create(new AppOptions(
-                plugins,
+                chosen.Plugins,
+                Configure: chosen.Options,
+                OffPluginsOf: chosen.OffPluginsOf,
                 Host: new NativeHost(new NativeHostOptions { Root = project.Root }),
                 ExecutorMode: ExecutorMode.Single));
             await app.Assets.StartIdsAsync(cancellationToken).ConfigureAwait(false);
@@ -258,7 +255,7 @@ public static class ProjectBaker
     /// <summary>Imports and collects Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>
     public static async Task<CollectedContent> CollectContentAsync(
         string dir,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         IPlugin? gamePlugin = null,
         CancellationToken cancellationToken = default,
         Func<string, bool>? includeAsset = null,
@@ -271,19 +268,17 @@ public static class ProjectBaker
                 $"\"{dir}\" is not a Project directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
-        return await ProjectIds.WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        return await ProjectIds.WithProjectAppAsync(dir, gamePlugin, engine, async (app, own) =>
         {
-            var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
-                .Where(b => own(b.File) && (includeAsset is null || includeAsset(b.File)))
-                .ToArray();
-            if (broken.Length > 0)
-            {
-                return new CollectedContent(
-                    broken.Select(BrokenRefText).ToArray(),
-                    new Dictionary<string, byte[]>(),
-                    new Dictionary<string, byte[]>(),
-                    new Dictionary<string, string>());
-            }
+            bool Included(string file) => own(file) && (includeAsset is null || includeAsset(file));
+            static CollectedContent Wrong(IReadOnlyList<string> problems) =>
+                new(problems, new Dictionary<string, byte[]>(), new Dictionary<string, byte[]>(), new Dictionary<string, string>());
+
+            // First, for what a Plugin that is off does not register also breaks references.
+            if (await AssetAuthoring.FindUnregisteredAsync(app, Included).ConfigureAwait(false) is { Count: > 0 } unregistered)
+                return Wrong(unregistered);
+            var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false)).Where(b => Included(b.File)).ToArray();
+            if (broken.Length > 0) return Wrong(broken.Select(BrokenRefText).ToArray());
 
             var store = app.Assets;
             var allFiles = await store.ListFilesAsync(cancellationToken).ConfigureAwait(false);
@@ -411,14 +406,7 @@ public static class ProjectBaker
                 }
             }
 
-            if (problems.Count > 0)
-            {
-                return new CollectedContent(
-                    problems,
-                    new Dictionary<string, byte[]>(),
-                    new Dictionary<string, byte[]>(),
-                    new Dictionary<string, string>());
-            }
+            if (problems.Count > 0) return Wrong(problems);
 
             var ids = new SortedDictionary<string, string>(StringComparer.Ordinal);
             foreach (var key in collectedAssets.Keys)
@@ -435,18 +423,22 @@ public static class ProjectBaker
         }, cancellationToken, project).ConfigureAwait(false);
     }
 
+    /// <summary>What the Scenes and State Trees of a Project name that its App cannot load, for a publish that ships the files as they are.</summary>
+    public static Task<IReadOnlyList<string>> CheckAsync(
+        string dir, EnginePlugins? engine, IPlugin? gamePlugin, OpenedProject openedProject, CancellationToken cancellationToken) =>
+        ProjectIds.WithProjectAppAsync(dir, gamePlugin, engine, static (app, own) => AssetAuthoring.FindUnregisteredAsync(app, own), cancellationToken, openedProject);
+
+    /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
     public static async Task<BakeResult> BakeAsync(
         string dir,
         string? outDir = null,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         IPlugin? gamePlugin = null,
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
-        IReadOnlyDictionary<string, byte[]>? assemblies = null,
-        ContentGameEntry? gameEntry = null,
+        Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
         bool writePackIndex = false,
-        OpenedProject? openedProject = null,
-        IReadOnlyList<string>? modules = null)
+        OpenedProject? openedProject = null)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
@@ -459,9 +451,10 @@ public static class ProjectBaker
                 $"\"{dir}\" is not a Project directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
-        var collected = await CollectContentAsync(dir, extraPlugins, gamePlugin, cancellationToken, openedProject: project).ConfigureAwait(false);
+        var collected = await CollectContentAsync(dir, engine, gamePlugin, cancellationToken, openedProject: project).ConfigureAwait(false);
         if (collected.Problems.Count > 0)
             return new BakeResult(collected.Problems, 0);
+        var code = buildCode is null ? default : await buildCode().ConfigureAwait(false);
 
         var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
         var contentDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
@@ -480,9 +473,9 @@ public static class ProjectBaker
                 Assets = collected.Assets,
                 Ids = collected.Ids,
                 Chunks = collected.Chunks.Count > 0 ? collected.Chunks : null,
-                Assemblies = assemblies is { Count: > 0 } ? assemblies : null,
-                GameEntry = gameEntry,
-                Modules = modules,
+                Assemblies = code.Assemblies,
+                GameEntry = code.GameEntry,
+                Plugins = project.Manifest.Plugins ?? new JsonObject(),
             },
             cancellationToken).ConfigureAwait(false);
 

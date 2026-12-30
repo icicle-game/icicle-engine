@@ -849,7 +849,7 @@ public static class PhysicsStep
         {
             if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
             var dt = ctx.Resource<FixedTimeData>("fixed").Step;
-            var steps = (int)Math.Max(1u, ctx.Resource<uint>("settings"));
+            var steps = (int)Math.Max(1u, ctx.Resource<PhysicsSettings>("settings").CollisionSteps);
             if (dt > 0f) pw.Step(dt, steps);
         });
 

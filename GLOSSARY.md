@@ -124,12 +124,12 @@ _Avoid_: Scene（Scene 是数据描述）, Registry, Database
 _Avoid_: GameObject, Actor, Node, eid, Handle
 
 **Component**:
-挂在 Entity 上的一类数据，以带命名空间的注册名加版本号标识。
+挂在 Entity 上的一类数据，以带命名空间的注册名加版本号标识。用 C# 写成一个 `partial struct`，字段的初始值就是默认值，`///` 注释就是说明。
 _Avoid_: Property, Attribute, Trait
 
 **Component Schema**:
-一个 Component 的字段声明，是它的内存布局、C# 类型和 JSON Schema 的唯一来源。
-_Avoid_: Struct, Type definition, Descriptor
+一个 Component 的字段、默认值、范围、单位和说明。由它的结构体生成，内存布局和 JSON Schema 都从它得出。
+_Avoid_: Type definition, Descriptor
 
 **Tag**:
 没有字段的 Component，只表示"有"或"没有"。
@@ -168,7 +168,7 @@ _Avoid_: Hook, Observer, Trigger
 _Avoid_: Scene graph, Parenting, Tree
 
 **System**:
-声明了 Access 的一段逻辑，由 Executor 在某个 Schedule 里运行；以注册名标识。
+声明了 Access 的一段逻辑，由 Executor 在某个 Schedule 里运行；以注册名标识。Access 由它的参数类型说明。
 _Avoid_: Job, Behavior, Script, Processor
 
 **Access**:

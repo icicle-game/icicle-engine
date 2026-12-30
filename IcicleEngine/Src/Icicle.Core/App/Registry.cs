@@ -169,6 +169,12 @@ public interface IRegistry
     RegistryEntry<T>? GetEntry<T>(RegistryKind<T> kind, string id) where T : class, IIdentified;
     IReadOnlyList<IRegistryKind> GetKinds();
     IReadOnlyList<UntypedRegistryEntry> GetUntypedEntries(IRegistryKind kind);
+
+    /// <summary>
+    /// The Optional Plugins that are off in the App's Project and with which <paramref name="id"/>, a Component, Resource, Message
+    /// or Asset Kind, would be registered: the one that does it, then those it needs. Empty when there is none.
+    /// </summary>
+    IReadOnlyList<string> OffPluginsOf(string id) => [];
 }
 
 /// <summary>One problem found while assembling or validating an App.</summary>
@@ -181,6 +187,9 @@ public sealed record BuildIssue(
     IReadOnlyList<string>? Plugins = null,
     string? Hint = null)
 {
+    /// <summary>The Optional Plugins with whose tables in the Project Manifest the problem would be gone; empty when that is not what is wrong.</summary>
+    public IReadOnlyList<string> TurnOn { get; init; } = [];
+
     public IReadOnlyList<string> AllPlugins => Plugins ?? (Plugin is null ? [] : [Plugin]);
 }
 
@@ -364,9 +373,13 @@ public sealed class RegistryBuilder
     private readonly IReadOnlyDictionary<string, IReadOnlyList<string>> _requires;
     private readonly List<Op> _ops = [];
 
-    public RegistryBuilder(IReadOnlyDictionary<string, IReadOnlyList<string>>? requires = null)
+    private readonly Func<string, IReadOnlyList<string>>? _offPluginsOf;
+
+    /// <param name="offPluginsOf">Answers <see cref="IRegistry.OffPluginsOf"/>.</param>
+    public RegistryBuilder(IReadOnlyDictionary<string, IReadOnlyList<string>>? requires = null, Func<string, IReadOnlyList<string>>? offPluginsOf = null)
     {
         _requires = requires ?? new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        _offPluginsOf = offPluginsOf;
     }
 
     public void Add<T>(string plugin, RegistryKind<T> kind, T value) where T : class, IIdentified =>
@@ -654,14 +667,17 @@ public sealed class RegistryBuilder
             frozenById[kind] = map;
         }
 
-        return new FrozenRegistry(kindOrder, frozen, frozenById);
+        return new FrozenRegistry(kindOrder, frozen, frozenById, _offPluginsOf);
     }
 
     private sealed class FrozenRegistry(
         List<IRegistryKind> kinds,
         Dictionary<IRegistryKind, List<UntypedRegistryEntry>> entries,
-        Dictionary<IRegistryKind, Dictionary<string, UntypedRegistryEntry>> byId) : IRegistry
+        Dictionary<IRegistryKind, Dictionary<string, UntypedRegistryEntry>> byId,
+        Func<string, IReadOnlyList<string>>? offPluginsOf) : IRegistry
     {
+        public IReadOnlyList<string> OffPluginsOf(string id) => offPluginsOf?.Invoke(id) ?? [];
+
         public IReadOnlyList<IRegistryKind> GetKinds() => kinds;
 
         public IReadOnlyList<UntypedRegistryEntry> GetUntypedEntries(IRegistryKind kind) =>

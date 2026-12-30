@@ -10,10 +10,14 @@ public enum AppMode
     Edit,
 }
 
+/// <summary>Whether the Systems of a game share several threads.</summary>
 public enum ExecutorMode
 {
+    /// <summary>Several threads where the device can, one otherwise.</summary>
     Auto,
+    /// <summary>Every System runs on one thread, one after the other.</summary>
     Single,
+    /// <summary>Several threads; the game does not start where the device cannot.</summary>
     Parallel,
 }
 
@@ -28,7 +32,8 @@ public sealed record AppOptions(
     AmbiguityPolicy Ambiguity = AmbiguityPolicy.Warn,
     AppMode Mode = AppMode.Play,
     WorldOptions? WorldOptions = null,
-    bool EcsPreference = false);
+    bool EcsPreference = false,
+    Func<string, IReadOnlyList<string>>? OffPluginsOf = null);
 
 public sealed record AssembledApp(
     PluginResolution Resolution,
@@ -52,7 +57,7 @@ public sealed class App : IAsyncDisposable
 
     private const int ProfileHistoryCapacity = 300;
 
-    private static readonly PluginDefinition CoreAppPlugin = CreateCoreAppPlugin();
+    internal static readonly PluginDefinition CoreAppPlugin = CreateCoreAppPlugin();
 
     private static PluginDefinition CreateCoreAppPlugin()
     {
@@ -178,6 +183,7 @@ public sealed class App : IAsyncDisposable
     public IHost Host { get; }
     public int Threads { get; }
     public IRegistry Registry { get; }
+    /// <summary>The World with every Entity and Resource of the game.</summary>
     public World World { get; }
     public AssetStore Assets { get; }
 
@@ -238,13 +244,14 @@ public sealed class App : IAsyncDisposable
         IReadOnlyList<PluginRef> plugins,
         IReadOnlyList<string>? without = null,
         IReadOnlyDictionary<string, JsonObject>? configure = null,
-        AmbiguityPolicy ambiguity = AmbiguityPolicy.Warn)
+        AmbiguityPolicy ambiguity = AmbiguityPolicy.Warn,
+        Func<string, IReadOnlyList<string>>? offPluginsOf = null)
     {
         var roots = new List<PluginRef>(plugins.Count + 1) { CoreAppPlugin };
         roots.AddRange(plugins);
 
         var resolution = PluginResolver.Resolve(roots, new PluginResolveOptions(without, configure));
-        var regBuilder = new RegistryBuilder(resolution.Graph);
+        var regBuilder = new RegistryBuilder(resolution.Graph, offPluginsOf);
         var placements = new Dictionary<string, SystemPlacement>(StringComparer.Ordinal);
         var added = new Dictionary<IRegistryKind, List<object>>(ReferenceEqualityComparer.Instance);
 
@@ -285,7 +292,7 @@ public sealed class App : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options), $"workers {why}.");
         var workers = options.Workers ?? Math.Clamp(host.CoreBudget - 2, 1, WorkerThreads.Max);
 
-        var assembled = Assemble(options.Plugins, options.Without, options.Configure, options.Ambiguity);
+        var assembled = Assemble(options.Plugins, options.Without, options.Configure, options.Ambiguity, options.OffPluginsOf);
         var world = new World(assembled.Registry, options.WorldOptions);
         try
         {

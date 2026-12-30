@@ -308,8 +308,7 @@ public static class LightmapPlugin
             : new[] { QueryTerm.Read(MeshRendererComponents.MeshRenderer), QueryTerm.Read(LightmapStatic) };
         world.Query(new QuerySpec(meshTerms)).ForEach((e, row) =>
         {
-            var visRec = world.Get(e, VisibilityComponents.InheritedVisibility);
-            if (visRec is not null && !VisibilityComponents.Drawn((string)visRec["state"]!, hidden, e)) return;
+            if (world.TryGet<InheritedVisibility>(e, out var visible) && !VisibilityComponents.Drawn(visible.State, hidden, e)) return;
             var mr = row.Read(MeshRendererComponents.MeshRenderer)!;
             var meshH = (uint)mr["mesh"]!;
             if (meshH == 0u || assets.GetData(meshH) is not BakedMesh baked) return;

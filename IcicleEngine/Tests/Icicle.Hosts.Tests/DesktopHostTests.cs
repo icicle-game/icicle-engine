@@ -921,7 +921,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GamePlugin = capture,
-                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
+                    Engine = new([Icicle.Render.RenderPlugins.Default], []),
                     GpuAdapter = GpuAdapterPreference.Software,
                 },
                 Window = new DesktopWindowOptions { Title = "Upscale Test", Width = 160, Height = 100, Headless = true },
@@ -951,7 +951,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GamePlugin = capture,
-                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
+                    Engine = new([Icicle.Render.RenderPlugins.Default], []),
                     GpuAdapter = GpuAdapterPreference.Software,
                 },
                 Window = new DesktopWindowOptions { Title = "Upscale Off Test", Width = 160, Height = 100, Headless = true },
@@ -1015,7 +1015,7 @@ public sealed class DesktopHostTests
                 App = new AppLaunchInputs
                 {
                     GameFactory = static _ => new PluginDefinition("test.game"),
-                    ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
+                    Engine = new([Icicle.Render.RenderPlugins.Default], []),
                     GpuAdapter = GpuAdapterPreference.Software,
                     Mode = AppMode.Edit,
                 },
@@ -1088,7 +1088,7 @@ public sealed class DesktopHostTests
                     App = new AppLaunchInputs(Inspection: null)
                     {
                         GamePlugin = capture,
-                        ExtraPlugins = [Icicle.Render.RenderPlugins.Default],
+                        Engine = new([Icicle.Render.RenderPlugins.Default], []),
                         GpuAdapter = GpuAdapterPreference.Software,
                     },
                     Window = new DesktopWindowOptions { Title = "Named Upscaler Test", Width = 160, Height = 100, Headless = true },

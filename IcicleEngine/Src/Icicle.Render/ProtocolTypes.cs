@@ -94,6 +94,13 @@ public sealed record GridSettings(
     float Cell = 1f,
     int Subdivisions = 10);
 
+/// <summary>How the 3D picture is drawn smaller and scaled up to the window.</summary>
+/// <param name="Backend">The upscaler: <c>none</c>, <c>tsr</c>, <c>wgsl-fsr1</c>, <c>wgsl-fsr</c>, one that needs a certain GPU such
+/// as <c>dlss</c>, or <c>auto</c> for that of the GPU where it has one and <c>tsr</c> elsewhere.</param>
+/// <param name="Quality">How much smaller it is drawn.</param>
+/// <param name="Sharpness">How much the result is sharpened, from 0 to 1.</param>
+/// <param name="RenderScale">The share of the width and height that is drawn, from 0.1 to 1, instead of what
+/// <paramref name="Quality"/> says; null for that.</param>
 public sealed record UpscalingSettings(
     string Backend = "auto",
     UpscaleQuality Quality = UpscaleQuality.Quality,

@@ -421,8 +421,7 @@ public static class ParticlePlugin
                 var emissionScale = (float)sys["emissionScale"]!;
                 var subLinks = BuildSubEmitterLinks(effect, entry.EmitterHandles);
                 burstsByEntity.TryGetValue(entity, out var entityBursts);
-                var vis = row.Read(VisibilityComponents.InheritedVisibility)!;
-                var isVisible = VisibilityComponents.Drawn((string)vis["state"]!, hidden, entity);
+                var isVisible = VisibilityComponents.Drawn(world.Get<InheritedVisibility>(entity).State, hidden, entity);
                 var worldMat = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray();
 
                 for (var i = 0; i < effect.Emitters.Count; i++)
@@ -702,7 +701,6 @@ public static class ParticlePlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particles",
-        beforeGame: true,
         requires: [RenderPlugin.Plugin, ParticleEcsPlugin.Plugin, RenderAssetsPlugin.Plugin, AssetResidencyPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["budget"] = JsonSchemaValidator.IntegerSchema(1, long.MaxValue) }),
         register:

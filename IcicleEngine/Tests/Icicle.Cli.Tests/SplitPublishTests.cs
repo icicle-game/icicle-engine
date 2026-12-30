@@ -75,15 +75,15 @@ public sealed class SplitPublishTests : IDisposable
     [Fact]
     public void PublishedProgramsOnlyNameTheGameItsPluginsAndTitle()
     {
-        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo"));
-        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", features: new PublishFeatures(Physics: true));
+        Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([])));
+        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
         Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
         Assert.Contains("HostInputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
-        Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", includeImporters: true));
-        var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", features: new PublishFeatures(Physics: true));
+        Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true)));
+        var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("[JSExport]", web);
         Assert.Contains("HostInputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
@@ -91,36 +91,115 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Theory]
-    [InlineData("Game.cs", "using Icicle.Core;", "")]
-    [InlineData("Game.cs", "using Icicle.Animation;", "AnimationPlugin")]
-    [InlineData("Game.cs", "\"icicle.AnimationPlayer\"", "AnimationPlugin")]
-    [InlineData("Game.cs", "using Icicle.Vrm;", "VrmMaterialsPlugin")]
-    [InlineData("Game.cs", "using Icicle.Particles;", "ParticlePlugin")]
-    [InlineData("Main.scene", "[entities.components.\"icicle.AnimationTarget\"]", "")]
-    [InlineData("Main.SCENE", "[entities.components.\"icicle.ParticleSystem\"]", "ParticlePlugin")]
-    [InlineData("Main.scene", "[entities.components.\"icicle.AnimationController\"]", "AnimationPlugin")]
-    [InlineData("Main.scene", "[entities.components.\"icicle.vrm.LookAt\"]", "VrmMaterialsPlugin")]
-    [InlineData("Main.scene", "[entities.components.\"icicle.ParticleSystem\"]", "ParticlePlugin")]
-    [InlineData("Main.scene", "[entities.components.\"icicle.FootIk\"]", "AnimationPlugin PhysicsPlugin JoltPhysicsPlugin FootIk")]
-    [InlineData("Guard.statetree", "\"icicle.AnimationController\" = { param0 = 1 }", "AnimationPlugin")]
-    [InlineData("Door.logic", "component = \"icicle.RigidBody\"", "PhysicsPlugin JoltPhysicsPlugin")]
-    [InlineData("Hero.vrm", "glTF", "VrmMaterialsPlugin")]
-    public void APublishedGameCarriesOnlyTheModulesItsCodeAndAssetsUse(string file, string text, string plugins)
+    [InlineData("", "", "")]
+    [InlineData("icicle.animation", "AnimationPlugin", "Icicle.Animation")]
+    [InlineData("icicle.logic icicle.stateTree", "LogicPlugin StateTreePlugin", "")]
+    [InlineData("icicle.nav", "NavPlugin", "Icicle.Physics")]
+    [InlineData("icicle.physics.jolt", "JoltPhysicsPlugin", "Icicle.Physics.Jolt")]
+    [InlineData("icicle.particles icicle.vrm.materials", "ParticlePlugin VrmMaterialsPlugin", "Icicle.Particles Icicle.Vrm")]
+    [InlineData("icicle.ui", "UiPlugin", "Icicle.UI Icicle.Text.Fonts")]
+    [InlineData("acme.weather", "", "")]
+    public void APublishedGameCarriesThePluginsItsProjectTurnsOnAndNoOthers(string on, string plugins, string projects)
     {
-        var assets = Directory.CreateDirectory(Path.Combine(_tempRoot, $"features-{Guid.NewGuid():N}")).FullName;
-        var path = Path.Combine(assets, file);
-        File.WriteAllText(path, text);
-        var features = Publish.DetectFeatures(file.EndsWith(".cs", StringComparison.Ordinal) ? [path] : [], [assets]);
+        static string[] Words(string text) => text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        static IEnumerable<string> Projects(PublishFeatures features) =>
+            Regex.Matches(Publish.GenerateWebCsproj("Demo", "/repo", "/code", [], features), @"([\w.]+)\.csproj").Select(static m => m.Groups[1].Value);
+        var features = new PublishFeatures(Words(on));
 
-        string[] always = ["RenderPlugins", "HostInputPlugin"];
-        foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features: features) })
+        foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features) })
         {
             var named = Regex.Matches(program, @"^ +(\w+)\.(?:Instance|Plugin|Default),$", RegexOptions.Multiline).Select(static m => m.Groups[1].Value);
-            Assert.Equal(plugins.Split(' ', StringSplitOptions.RemoveEmptyEntries).Order(), named.Except(always).Order());
+            Assert.Equal(["RenderPlugins", "HostInputPlugin", .. Words(plugins)], named);
         }
-        var csproj = Publish.GenerateWebCsproj("Demo", "/repo", assets, [], features: features);
-        foreach (var (plugin, project) in new[] { ("AnimationPlugin", "Icicle.Animation"), ("VrmMaterialsPlugin", "Icicle.Vrm"), ("ParticlePlugin", "Icicle.Particles") })
-            Assert.Equal(plugins.Contains(plugin, StringComparison.Ordinal), csproj.Contains($"{project}.csproj", StringComparison.Ordinal));
+        Assert.Equal(Words(projects).Order(), Projects(features).Except(Projects(new PublishFeatures([]))).Order());
+    }
+
+    [Theory]
+    [InlineData("using Icicle.Core;", false)]
+    [InlineData("static void Say(ScreenPrinter screen) => screen.Print(\"hello\");", true)]
+    [InlineData("static void Say(Ctx ctx) => ctx.Screen.Print(\"hello\");", true)]
+    [InlineData("using Icicle.Text;", true)]
+    public void AGameWithoutTheUiGetsTheFontsWhenItsCodePrintsText(string code, bool fonts)
+    {
+        var file = Path.Combine(_tempRoot, "Game.cs");
+        File.WriteAllText(file, code);
+        Assert.Equal(fonts, Publish.PrintsText([file]));
+    }
+
+    [Theory]
+    [InlineData("using Icicle.UI;", "", "Icicle.UI", "\"icicle.ui\", but project.icicle does not turn it on.")]
+    [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "", "Icicle.Physics",
+        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\", but project.icicle does not turn one of them on.")]
+    [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "icicle.physics.jolt", null, null)]
+    [InlineData("class Uses { Type _ = typeof(Icicle.Render.RenderPlugins); }", "", null, null)]
+    public async Task CodeThatUsesAPluginThatIsOffDoesNotPublish(string code, string on, string? project, string? comesWith)
+    {
+        var dir = CreateMinimalProject($"uses-{Guid.NewGuid():N}");
+        File.WriteAllText(Path.Combine(dir, "Src", "Uses.cs"), $"{code}");
+        if (on.Length > 0) File.AppendAllText(Path.Combine(dir, "project.icicle"), $"\n[plugins.\"{on}\"]\n");
+        Task PrepareAsync() => PreparePublishAsync(dir);
+
+        if (project is null)
+        {
+            await PrepareAsync();
+            return;
+        }
+        var error = await Assert.ThrowsAsync<IcicleError>(PrepareAsync);
+        Assert.Equal($"The Game's code uses {project}, which comes with {comesWith}", error.Message);
+        Assert.StartsWith("Add [plugins.\"icicle.", error.Hint);
+    }
+
+    [Fact]
+    public async Task ScenesAndStateTreesThatNameWhatIsOffStopAPublishBeforeAnythingIsBuilt()
+    {
+        var dir = CreateMinimalProject("names-off");
+        File.AppendAllText(Path.Combine(dir, "project.icicle"), "\n[plugins.\"icicle.stateTree\"]\n");
+        File.WriteAllText(Path.Combine(dir, "Assets", "Scenes", "main.scene"), """
+            id = "sc00000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.AudioSource" = 1
+            "icicle.Collider" = 1
+            "icicle.RigidBody" = 1
+            "game.Gone" = 1
+
+            [resourceVersions]
+            "icicle.Gravity" = 1
+
+            [[entities]]
+            id = "crate"
+            [entities.components."icicle.RigidBody"]
+            """);
+        File.WriteAllText(Path.Combine(dir, "Assets", "Guard.statetree"), """
+            id = "gd00000001"
+            format = "icicle.stateTree@1"
+
+            [[states]]
+            name = "walk"
+
+            [states.components."icicle.NavAgent"]
+            speed = 2
+            """);
+
+        foreach (var (profile, bake) in new[] { (PublishProfile.Split, true), (PublishProfile.Aot, true), (PublishProfile.Aot, false) })
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
+            {
+                ProjectDir = dir,
+                OutDir = Path.Combine(_tempRoot, "never"),
+                Profile = profile,
+                Bake = bake,
+                NativeBuildDir = CreateFakeNativeDir(),
+                RunProcess = static (_, _, _, _) => throw new InvalidOperationException("Nothing is built."),
+            }));
+            Assert.Equal("""
+                State Tree "Assets/Guard.statetree" has "icicle.NavAgent" of the Plugin "icicle.nav", which is not on. Add [plugins."icicle.nav"] to project.icicle, or turn it on in Project Settings.
+                Scene "Assets/Scenes/main.scene" has "icicle.AudioSource" of the Plugin "icicle.audio", which is not on. Add [plugins."icicle.audio"] to project.icicle, or turn it on in Project Settings.
+                Scene "Assets/Scenes/main.scene" has "icicle.Collider" of the Plugin "icicle.physics.jolt", which is not on. Add [plugins."icicle.physics.jolt"] to project.icicle, or turn it on in Project Settings.
+                Scene "Assets/Scenes/main.scene" has "game.Gone", which no Plugin of this App registers.
+                """, error.Message);
+        }
     }
 
     [Fact]
@@ -128,14 +207,13 @@ public sealed class SplitPublishTests : IDisposable
     {
         static string[] Programs(PublishFeatures features) =>
         [
-            Publish.GenerateDesktopProgram("game", "demo", features: features),
+            Publish.GenerateDesktopProgram("game", "demo", features),
             Publish.GenerateDesktopSplitProgram("demo", features),
-            Publish.GenerateWebProgram("game", features: features),
+            Publish.GenerateWebProgram("game", features),
             Publish.GenerateMobileBoot("game", features, "content/base-7.icpak", digest: null),
         ];
-        Assert.All(Programs(Publish.DetectFeatures([])), static program => Assert.DoesNotContain("DevConsolePlugin", program));
-        Assert.All(Programs(PublishFeatures.All()), static program => Assert.DoesNotContain("DevConsolePlugin", program));
-        Assert.All(Programs(Publish.DetectFeatures([], devConsole: true)), static program =>
+        Assert.All(Programs(new PublishFeatures(["icicle.ui"], Text: true)), static program => Assert.DoesNotContain("DevConsolePlugin", program));
+        Assert.All(Programs(new PublishFeatures([], DevConsole: true)), static program =>
         {
             Assert.Contains("DevConsolePlugin.Instance,", program);
             Assert.Contains("BuiltInFonts.Register();", program);
@@ -150,7 +228,7 @@ public sealed class SplitPublishTests : IDisposable
         string[] sources = ["/proj/Src/Game.cs"];
         string[] userRefs = ["/proj/Shared/Shared.csproj"];
 
-        var gameCsproj = Publish.GenerateDesktopSplitGameCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
+        var gameCsproj = Publish.GenerateDesktopSplitGameCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]), userProjectRefs: userRefs);
         Assert.Contains("<OutputType>Library</OutputType>", gameCsproj);
         Assert.Contains("<AssemblyName>MyGame.Game</AssemblyName>", gameCsproj);
         Assert.Contains("<PublishReadyToRun>false</PublishReadyToRun>", gameCsproj);
@@ -160,7 +238,7 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("Icicle.Generators.csproj", gameCsproj);
         Assert.Contains("Link=\"game/Game.cs\"", gameCsproj);
 
-        var hostDefault = Publish.GenerateDesktopSplitHostCsproj("MyGame", repo);
+        var hostDefault = Publish.GenerateDesktopSplitHostCsproj("MyGame", repo, new PublishFeatures([]));
         Assert.Contains("<OutputType>Exe</OutputType>", hostDefault);
         Assert.Contains("<SelfContained>true</SelfContained>", hostDefault);
         Assert.Contains("<PublishReadyToRun>true</PublishReadyToRun>", hostDefault);
@@ -171,11 +249,11 @@ public sealed class SplitPublishTests : IDisposable
         Assert.DoesNotContain("Shared.csproj", hostDefault);
         Assert.DoesNotContain("UseInterpreter", hostDefault);
 
-        var aotWithRefs = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
+        var aotWithRefs = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]), userProjectRefs: userRefs);
         Assert.Contains("<PublishAot>true</PublishAot>", aotWithRefs);
         Assert.Contains("/proj/Shared/Shared.csproj", aotWithRefs);
 
-        var webWithRefs = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
+        var webWithRefs = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, new PublishFeatures([]), userProjectRefs: userRefs);
         Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", webWithRefs);
         Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webWithRefs);
         Assert.Contains("/proj/Shared/Shared.csproj", webWithRefs);
@@ -186,7 +264,7 @@ public sealed class SplitPublishTests : IDisposable
     {
         var projDir = CreateMinimalProject("web-reject");
         var errGen = Assert.Throws<IcicleError>(() =>
-            Publish.GenerateWebCsproj("WebDemo", "/repo", Path.Combine(projDir, "Src"), [], profile: PublishProfile.Split));
+            Publish.GenerateWebCsproj("WebDemo", "/repo", Path.Combine(projDir, "Src"), [], new PublishFeatures([]), profile: PublishProfile.Split));
         Assert.Equal(IcicleErrorCodes.InvalidInput, errGen.Code);
 
         var errSplit = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
@@ -441,6 +519,9 @@ public sealed class SplitPublishTests : IDisposable
             File.WriteAllBytes(Path.Combine(dir, Publish.SharedLibFileName(lib)), NativeLibraryFixture.Library());
         return dir;
     }
+
+    private static async Task PreparePublishAsync(string project) => await PreparedProjectBuild.PrepareAsync(
+        project, (await GameLoader.OpenProjectAsync(project, baked: false))!, Publish.FindRepoRoot()!, includeImporters: false, includeFonts: false);
 
     private string CreateMinimalProject(string name) => TestProject.WriteWithIds(Path.Combine(_tempRoot, name));
 

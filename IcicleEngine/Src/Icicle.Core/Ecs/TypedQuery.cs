@@ -35,6 +35,9 @@ public readonly struct Row<T1>(Entity entity, T1 item1)
     public T1 Item1 => item1;
 
     public void Deconstruct(out Entity owner, out T1 value1) => (owner, value1) = (entity, item1);
+
+    /// <summary>Lets a loop that needs no Entity name the term alone: <c>foreach (Transform place in places)</c>.</summary>
+    public static implicit operator T1(Row<T1> row) => row.Item1;
 }
 
 /// <summary>
@@ -54,21 +57,39 @@ public readonly struct Query<T1> : ISystemParam<Query<T1>>
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1> In(World world) => new(world.Query(Spec));
 
+    /// <summary>Whether any Entity matches now.</summary>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <summary>Whether the Entity is one of those that match now.</summary>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            value1 = default!;
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row));
+        value1 = T1.At(TypedQuery.Column(chunk, T1.Component), at.Row);
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1)
+    {
+        foreach (var row in this)
+        {
+            value1 = row.Item1;
+            return true;
+        }
+        value1 = default!;
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);
@@ -137,21 +158,39 @@ public readonly struct Query<T1, T2> : ISystemParam<Query<T1, T2>>
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1, T2> In(World world) => new(world.Query(Spec));
 
+    /// <inheritdoc cref="Query{T1}.Any"/>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <inheritdoc cref="Query{T1}.Has"/>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1, T2> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1, out T2 value2)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            (value1, value2) = (default(T1)!, default(T2)!);
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row));
+        (value1, value2) = (T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row));
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1, out T2 value2)
+    {
+        foreach (var row in this)
+        {
+            (value1, value2) = (row.Item1, row.Item2);
+            return true;
+        }
+        (value1, value2) = (default(T1)!, default(T2)!);
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);
@@ -224,21 +263,39 @@ public readonly struct Query<T1, T2, T3> : ISystemParam<Query<T1, T2, T3>>
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1, T2, T3> In(World world) => new(world.Query(Spec));
 
+    /// <inheritdoc cref="Query{T1}.Any"/>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <inheritdoc cref="Query{T1}.Has"/>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1, T2, T3> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            (value1, value2, value3) = (default(T1)!, default(T2)!, default(T3)!);
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row));
+        (value1, value2, value3) = (T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row));
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1, out T2 value2, out T3 value3)
+    {
+        foreach (var row in this)
+        {
+            (value1, value2, value3) = (row.Item1, row.Item2, row.Item3);
+            return true;
+        }
+        (value1, value2, value3) = (default(T1)!, default(T2)!, default(T3)!);
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);
@@ -315,21 +372,39 @@ public readonly struct Query<T1, T2, T3, T4> : ISystemParam<Query<T1, T2, T3, T4
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1, T2, T3, T4> In(World world) => new(world.Query(Spec));
 
+    /// <inheritdoc cref="Query{T1}.Any"/>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <inheritdoc cref="Query{T1}.Has"/>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1, T2, T3, T4> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            (value1, value2, value3, value4) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!);
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row));
+        (value1, value2, value3, value4) = (T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row));
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4)
+    {
+        foreach (var row in this)
+        {
+            (value1, value2, value3, value4) = (row.Item1, row.Item2, row.Item3, row.Item4);
+            return true;
+        }
+        (value1, value2, value3, value4) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!);
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);
@@ -410,21 +485,39 @@ public readonly struct Query<T1, T2, T3, T4, T5> : ISystemParam<Query<T1, T2, T3
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1, T2, T3, T4, T5> In(World world) => new(world.Query(Spec));
 
+    /// <inheritdoc cref="Query{T1}.Any"/>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <inheritdoc cref="Query{T1}.Has"/>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1, T2, T3, T4, T5> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            (value1, value2, value3, value4, value5) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!, default(T5)!);
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row), T5.At(TypedQuery.Column(chunk, T5.Component), at.Row));
+        (value1, value2, value3, value4, value5) = (T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row), T5.At(TypedQuery.Column(chunk, T5.Component), at.Row));
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5)
+    {
+        foreach (var row in this)
+        {
+            (value1, value2, value3, value4, value5) = (row.Item1, row.Item2, row.Item3, row.Item4, row.Item5);
+            return true;
+        }
+        (value1, value2, value3, value4, value5) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!, default(T5)!);
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);
@@ -509,21 +602,39 @@ public readonly struct Query<T1, T2, T3, T4, T5, T6> : ISystemParam<Query<T1, T2
     /// <summary>A Query of its own over <paramref name="world"/>. Keep it when it is asked again: finding the Archetypes is what it costs.</summary>
     public static Query<T1, T2, T3, T4, T5, T6> In(World world) => new(world.Query(Spec));
 
+    /// <inheritdoc cref="Query{T1}.Any"/>
     public bool Any() => Rows.Any();
+
+    /// <summary>How many rows there are now.</summary>
+    public int Count() => Rows.Count();
+
+    /// <inheritdoc cref="Query{T1}.Has"/>
     public bool Has(Entity entity) => Rows.Has(entity);
 
-    /// <summary>The row of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
-    public bool TryGet(Entity entity, out Row<T1, T2, T3, T4, T5, T6> row)
+    /// <summary>The terms of <paramref name="entity"/>; false when it is not one of this Query's.</summary>
+    public bool TryGet(Entity entity, out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5, out T6 value6)
     {
         var at = default(RowLocation);
         if (!Rows.Locate(entity, ref at))
         {
-            row = default;
+            (value1, value2, value3, value4, value5, value6) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!, default(T5)!, default(T6)!);
             return false;
         }
         var chunk = at.Chunk!;
-        row = new(entity, T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row), T5.At(TypedQuery.Column(chunk, T5.Component), at.Row), T6.At(TypedQuery.Column(chunk, T6.Component), at.Row));
+        (value1, value2, value3, value4, value5, value6) = (T1.At(TypedQuery.Column(chunk, T1.Component), at.Row), T2.At(TypedQuery.Column(chunk, T2.Component), at.Row), T3.At(TypedQuery.Column(chunk, T3.Component), at.Row), T4.At(TypedQuery.Column(chunk, T4.Component), at.Row), T5.At(TypedQuery.Column(chunk, T5.Component), at.Row), T6.At(TypedQuery.Column(chunk, T6.Component), at.Row));
         return true;
+    }
+
+    /// <summary>The terms of the first row, for what a World has one of; false when it has none.</summary>
+    public bool TryFirst(out T1 value1, out T2 value2, out T3 value3, out T4 value4, out T5 value5, out T6 value6)
+    {
+        foreach (var row in this)
+        {
+            (value1, value2, value3, value4, value5, value6) = (row.Item1, row.Item2, row.Item3, row.Item4, row.Item5, row.Item6);
+            return true;
+        }
+        (value1, value2, value3, value4, value5, value6) = (default(T1)!, default(T2)!, default(T3)!, default(T4)!, default(T5)!, default(T6)!);
+        return false;
     }
 
     public Enumerator GetEnumerator() => new(Rows);

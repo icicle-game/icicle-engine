@@ -203,7 +203,7 @@ public static class HeadlessRunner
         return obj;
     }
 
-    private static RunResult RunResultFromJson(JsonFields file, IReadOnlyList<PluginRef>? extraPlugins, Func<NativeHost, IHost>? wrapHost) =>
+    private static RunResult RunResultFromJson(JsonFields file, EnginePlugins? engine, Func<NativeHost, IHost>? wrapHost) =>
         new(
             Ok: file.Bool("ok"),
             ExitCode: file.Integer("exitCode"),
@@ -221,7 +221,7 @@ public static class HeadlessRunner
             Executor: file.StringOrNull("executor"),
             Threads: file.IntegerOrNull("threads"),
             Hashes: file.ObjectsOrNull("hashes")?.Select(static h => new FrameHash(h.Integer("frame"), h.String("hash"))).ToArray(),
-            Inputs: file.ObjectOrNull("inputs") is { } inputs ? RunInputsFromJson(inputs, extraPlugins, wrapHost) : null);
+            Inputs: file.ObjectOrNull("inputs") is { } inputs ? RunInputsFromJson(inputs, engine, wrapHost) : null);
 
     private static uint SeedOf(JsonFields file) =>
         file.Long("seed") is >= 0 and <= uint.MaxValue and var seed ? (uint)seed : throw file.Invalid("seed", "must be an unsigned 32-bit integer");
@@ -230,18 +230,18 @@ public static class HeadlessRunner
     public static async Task<RunDivergence> DiffRunFilesAsync(
         string pathA,
         string pathB,
-        IReadOnlyList<PluginRef>? extraPlugins = null,
+        EnginePlugins? engine = null,
         Func<NativeHost, IHost>? wrapHost = null,
         CancellationToken cancellationToken = default)
     {
-        var a = await ReadRunResultFileAsync(pathA, extraPlugins, wrapHost, cancellationToken).ConfigureAwait(false);
-        var b = await ReadRunResultFileAsync(pathB, extraPlugins, wrapHost, cancellationToken).ConfigureAwait(false);
+        var a = await ReadRunResultFileAsync(pathA, engine, wrapHost, cancellationToken).ConfigureAwait(false);
+        var b = await ReadRunResultFileAsync(pathB, engine, wrapHost, cancellationToken).ConfigureAwait(false);
         return await DiffRunsAsync(a, b, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<RunResult> ReadRunResultFileAsync(
         string path,
-        IReadOnlyList<PluginRef>? extraPlugins,
+        EnginePlugins? engine,
         Func<NativeHost, IHost>? wrapHost,
         CancellationToken ct)
     {
@@ -276,7 +276,7 @@ public static class HeadlessRunner
 
         var fields = new JsonFields(parsed, error: (key, why) =>
             new IcicleError(IcicleErrorCodes.InvalidInput, $"The Run Result \"{path}\" is wrong: \"{key}\" {why}."));
-        return RunResultFromJson(fields, extraPlugins, wrapHost);
+        return RunResultFromJson(fields, engine, wrapHost);
     }
 
     private static JsonObject RunInputsToJson(RunOptions o)
@@ -315,7 +315,7 @@ public static class HeadlessRunner
         return obj;
     }
 
-    private static RunOptions RunInputsFromJson(JsonFields inputs, IReadOnlyList<PluginRef>? extraPlugins, Func<NativeHost, IHost>? wrapHost) =>
+    private static RunOptions RunInputsFromJson(JsonFields inputs, EnginePlugins? engine, Func<NativeHost, IHost>? wrapHost) =>
         new()
         {
             Launch = new AppLaunchInputs
@@ -339,7 +339,7 @@ public static class HeadlessRunner
                     "software" => GpuAdapterPreference.Software,
                     _ => throw inputs.Invalid("gpu", "must be hardware or software"),
                 },
-                ExtraPlugins = extraPlugins,
+                Engine = engine ?? EnginePlugins.None,
                 WrapHost = wrapHost,
             },
             ScriptPath = inputs.StringOrNull("script"),
@@ -583,11 +583,12 @@ public static class HeadlessRunner
             ? options.Launch.GamePath
             : (options.Launch.GamePlugin?.Name ?? string.Empty);
 
+        var seed = app?.Seed ?? options.Launch.Seed ?? 0;
         return new RunResult(
             Ok: exitCode == 0,
             ExitCode: exitCode,
             Game: gameLabel,
-            Seed: options.Launch.Seed,
+            Seed: seed,
             Dt: options.Dt,
             Frames: runner?.Frame ?? 0,
             WorldHash: endHash?.Hash,
@@ -600,7 +601,7 @@ public static class HeadlessRunner
             Executor: executorKind,
             Threads: threads,
             Hashes: options.HashEvery.HasValue ? hashes : null,
-            Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options) : null);
+            Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options with { Launch = options.Launch with { Seed = seed } }) : null);
     }
 
     /// <summary>

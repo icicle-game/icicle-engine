@@ -97,6 +97,7 @@ public sealed class ParticleSimulator : IDisposable
     public const int EmitterConfigBytes = 656;
     private const int ForceFieldBytes = 64;
     private const int SubEmitterEventBytes = 48;
+    /// <summary>The most <see cref="ParticleForceField"/>s that work at once; those beyond do nothing.</summary>
     public const int MaxForceFields = 64;
     private const int EventsPerEmitter = 256;
     public const int EmitterDispatchStride = 256;

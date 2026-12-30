@@ -298,15 +298,15 @@ public sealed class SpatialInputAndWorldHashTests
         var screen = new ScreenState(() => now, () => false, () => false, () => { });
         using (screen)
         {
-            screen.Print(new string('x', 1200), new ScreenPrintOptions { Key = "k1" });
+            screen.Print(new string('x', 1200), key: "k1");
             var first = screen.Read()[0];
             Assert.Equal(1000, first.Text.Length);
             Assert.EndsWith("…", first.Text, StringComparison.Ordinal);
             Assert.Equal(2.0, first.Remaining);
 
             // Keyed replace in place keeps original order.
-            screen.Print("k2-v1", new ScreenPrintOptions { Key = "k2", Duration = Optional<double?>.Some(null) });
-            screen.Print("k1-v2", new ScreenPrintOptions { Key = "k1" });
+            screen.Print("k2-v1", key: "k2", seconds: null);
+            screen.Print("k1-v2", key: "k1");
             screen.Print("u1");
             screen.Print("u2");
             Assert.Equal(["k1-v2", "k2-v1", "u2", "u1"], screen.Read().Select(m => m.Text));
@@ -319,7 +319,7 @@ public sealed class SpatialInputAndWorldHashTests
             Assert.Equal("k2-v1", all[1].Text);
 
             // Step ages timed entries; duration null stays forever.
-            screen.Print("oneshot", new ScreenPrintOptions { Duration = Optional<double?>.Some(0.0) });
+            screen.Print("oneshot", seconds: 0);
             screen.Step(2.5);
             var after = screen.Read();
             Assert.Single(after);

@@ -4,9 +4,9 @@ using System.Numerics;
 using Icicle.Animation;
 using Icicle.Core;
 
-/// <summary>Moves an IK target orb deterministically along a smooth reachable Lissajous arc.</summary>
+/// <summary>Moves its Entity along a closed curve around a center, for a limb to reach after.</summary>
 [IcicleComponent("gallery.OrbitTarget")]
-public partial struct OrbitTargetComponent
+public partial struct OrbitTarget
 {
     public float CenterX;
     public float CenterY;
@@ -20,72 +20,67 @@ public partial struct OrbitTargetComponent
     public float Phase;
 }
 
+/// <summary>What the Animation Events of its Entity told so far.</summary>
+[IcicleComponent("gallery.EventStats")]
+public partial struct EventStats
+{
+    public uint FootstepCount;
+    public uint WaveCount;
+    public uint TotalEvents;
+    public uint LastLayer;
+    public FixedString64 LastEventName;
+    public FixedString64 LastEventPayload;
+}
+
+/// <summary>The limbs to measure, and what they reach for.</summary>
+[IcicleComponent("gallery.IkRigRefs")]
+public partial struct IkRigRefs
+{
+    public Entity Hand;
+    public Entity HandTarget;
+    public Entity TailTip;
+    public Entity TailTarget;
+    public Entity LeftFoot;
+    public Entity RightFoot;
+}
+
+/// <summary>How far hand and tail are from their targets and how high the feet stand, in meters; -1 without the Entity.</summary>
+[IcicleComponent("gallery.IkMetrics")]
+public partial struct IkMetrics
+{
+    public float HandError;
+    public float TailError;
+    public float LeftFootY;
+    public float RightFootY;
+}
+
 /// <summary>
 /// A figure whose Animation Graph blends its gait, waves with the arms alone and breathes on top; its hand reaches for an
 /// orb, its tail for a beacon, and its feet stand on two steps of different heights.
 /// </summary>
 public static class CharacterAnimation
 {
-    public static IDefinedEntry[] Entries => [OrbitTarget, EventStats, IkRigRefs, IkMetrics, DriveTargetsSystem, ConsumeEventsSystem, MeasureIkSystem];
-
-    private static ComponentDefinition<OrbitTargetComponent> OrbitTarget => OrbitTargetComponent.Definition;
-
-    public static ComponentDefinition EventStats { get; } = ComponentDefinition.Define(
-        "gallery.EventStats",
-        ComponentSchema.Create(
-            ("footstepCount", FieldSchema.U32),
-            ("waveCount", FieldSchema.U32),
-            ("totalEvents", FieldSchema.U32),
-            ("lastLayer", FieldSchema.U32),
-            ("lastEventName", FieldSchema.FixedString(64)),
-            ("lastEventPayload", FieldSchema.FixedString(64))));
-
-    public static ComponentDefinition IkRigRefs { get; } = ComponentDefinition.Define(
-        "gallery.IkRigRefs",
-        ComponentSchema.Create(
-            ("hand", FieldSchema.EntityRef),
-            ("handTarget", FieldSchema.EntityRef),
-            ("tailTip", FieldSchema.EntityRef),
-            ("tailTarget", FieldSchema.EntityRef),
-            ("leftFoot", FieldSchema.EntityRef),
-            ("rightFoot", FieldSchema.EntityRef)));
-
-    public static ComponentDefinition IkMetrics { get; } = ComponentDefinition.Define(
-        "gallery.IkMetrics",
-        ComponentSchema.Create(
-            ("handError", FieldSchema.F32),
-            ("tailError", FieldSchema.F32),
-            ("leftFootY", FieldSchema.F32),
-            ("rightFootY", FieldSchema.F32)));
+    public static IDefinedEntry[] Entries =>
+    [
+        OrbitTarget.Definition, EventStats.Definition, IkRigRefs.Definition, IkMetrics.Definition,
+        DriveTargetsSystem, ConsumeEventsSystem, MeasureIkSystem,
+    ];
 
     private static readonly SystemDefinition DriveTargetsSystem = SystemDefinition.Define(
         "gallery.driveTargets",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<OrbitTarget, Mut<Transform>> targets) =>
         {
-            ["targets"] = SystemParam.Query([QueryTerm.Read(OrbitTarget), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("targets").ForEachChunk((chunk, from, to) =>
+            foreach (var (orbit, at) in targets)
             {
-                if (!chunk.TryGetColumn(OrbitTarget, out var oCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
+                at.Value = at.Value with
                 {
-                    return;
-                }
-                for (var i = from; i < to; i++)
-                {
-                    var o = oCol.Get<OrbitTargetComponent>(i);
-                    var x = o.CenterX + o.AmpX * MathF.Sin(elapsed * o.FreqX + o.Phase);
-                    var y = o.CenterY + o.AmpY * MathF.Cos(elapsed * o.FreqY + o.Phase);
-                    var z = o.CenterZ + o.AmpZ * MathF.Sin(elapsed * o.FreqZ + o.Phase);
-                    var tx = txCol.Get<Transform>(i);
-                    txCol.Set(i, tx with { Translation = new Vector3(x, y, z) });
-                }
-            });
+                    Translation = new Vector3(
+                        orbit.CenterX + orbit.AmpX * MathF.Sin(time.Elapsed * orbit.FreqX + orbit.Phase),
+                        orbit.CenterY + orbit.AmpY * MathF.Cos(time.Elapsed * orbit.FreqY + orbit.Phase),
+                        orbit.CenterZ + orbit.AmpZ * MathF.Sin(time.Elapsed * orbit.FreqZ + orbit.Phase)),
+                };
+            }
         });
 
     private static readonly SystemDefinition ConsumeEventsSystem = SystemDefinition.Define(
@@ -94,105 +89,46 @@ public static class CharacterAnimation
         after: [AnimationPlugin.AnimationSetId],
         before: [TransformPlugin.TransformSetId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
+        run: static (MessageReader<AnimationEvent> events, Query<Mut<EventStats>> players) =>
         {
-            ["events"] = SystemParam.ReadMessages(AnimationComponents.AnimationEvent),
-            ["stats"] = SystemParam.Query([QueryTerm.Write(EventStats)]),
-        },
-        run: static ctx =>
-        {
-            var reader = ctx.MessagesReader("events");
-            var stats = ctx.Query("stats");
-            foreach (var ev in reader.Read())
+            foreach (var told in events)
             {
-                var player = (Entity)ev["player"]!;
-                var name = (string)ev["name"]!;
-                var payload = (string)ev["payload"]!;
-                var layer = (uint)ev["layer"]!;
-                stats.ForEach((e, row) =>
-                {
-                    if (e != player) return;
-                    var footsteps = row.GetField<uint>(EventStats, "footstepCount");
-                    var waves = row.GetField<uint>(EventStats, "waveCount");
-                    var total = row.GetField<uint>(EventStats, "totalEvents");
-                    if (string.Equals(name, "footstep", StringComparison.Ordinal)) footsteps++;
-                    else if (string.Equals(name, "wave", StringComparison.Ordinal)) waves++;
-                    total++;
-                    row.SetField(EventStats, "footstepCount", footsteps);
-                    row.SetField(EventStats, "waveCount", waves);
-                    row.SetField(EventStats, "totalEvents", total);
-                    row.SetField(EventStats, "lastLayer", layer);
-                    row.SetField(EventStats, "lastEventName", name);
-                    row.SetField(EventStats, "lastEventPayload", payload);
-                });
+                if (!players.TryGet(told.Player, out var player)) continue;
+                var stats = player.Value;
+                if (told.Name == "footstep") stats.FootstepCount++;
+                if (told.Name == "wave") stats.WaveCount++;
+                stats.TotalEvents++;
+                stats.LastLayer = told.Layer;
+                stats.LastEventName = told.Name;
+                stats.LastEventPayload = told.Payload;
+                player.Value = stats;
             }
         });
-
-    private static bool TryWorldPos(Query globals, Entity e, out Vector3 pos)
-    {
-        if (e.IsNone)
-        {
-            pos = default;
-            return false;
-        }
-        var row = globals.Get(e);
-        if (row is null)
-        {
-            pos = default;
-            return false;
-        }
-        var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-        pos = new Vector3(m[3], m[7], m[11]);
-        return true;
-    }
 
     private static readonly SystemDefinition MeasureIkSystem = SystemDefinition.Define(
         "gallery.measureIk",
         on: CoreSchedules.PostUpdate,
         after: [TransformPlugin.PoseSetId],
         edit: EditPolicy.Skip,
-        paramsMap: new()
+        run: static (ScreenPrinter screen, Query<IkRigRefs, EventStats, Mut<IkMetrics>> rigs, Query<GlobalTransform> places) =>
         {
-            ["rigs"] = SystemParam.Query([QueryTerm.Read(IkRigRefs), QueryTerm.Read(EventStats), QueryTerm.Write(IkMetrics)]),
-            ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
-            ["screen"] = SystemParam.Screen(),
-        },
-        run: static ctx =>
-        {
-            var globals = ctx.Query("globals");
-            ctx.Query("rigs").ForEach((_, row) =>
+            Vector3? PlaceOf(Entity entity) => places.TryGet(entity, out var place) ? place.Translation : null;
+            float Between(Entity limb, Entity target) => PlaceOf(limb) is { } from && PlaceOf(target) is { } to ? Vector3.Distance(from, to) : -1f;
+            foreach (var (rig, stats, metrics) in rigs)
             {
-                var hand = row.GetField<Entity>(IkRigRefs, "hand");
-                var handTarget = row.GetField<Entity>(IkRigRefs, "handTarget");
-                var tailTip = row.GetField<Entity>(IkRigRefs, "tailTip");
-                var tailTarget = row.GetField<Entity>(IkRigRefs, "tailTarget");
-                var leftFoot = row.GetField<Entity>(IkRigRefs, "leftFoot");
-                var rightFoot = row.GetField<Entity>(IkRigRefs, "rightFoot");
-
-                var handErr = TryWorldPos(globals, hand, out var pHand) && TryWorldPos(globals, handTarget, out var pHandTgt)
-                    ? Vector3.Distance(pHand, pHandTgt)
-                    : -1f;
-                var tailErr = TryWorldPos(globals, tailTip, out var pTail) && TryWorldPos(globals, tailTarget, out var pTailTgt)
-                    ? Vector3.Distance(pTail, pTailTgt)
-                    : -1f;
-                var leftY = TryWorldPos(globals, leftFoot, out var pLeft) ? pLeft.Y : -1f;
-                var rightY = TryWorldPos(globals, rightFoot, out var pRight) ? pRight.Y : -1f;
-
-                row.SetField(IkMetrics, "handError", handErr);
-                row.SetField(IkMetrics, "tailError", tailErr);
-                row.SetField(IkMetrics, "leftFootY", leftY);
-                row.SetField(IkMetrics, "rightFootY", rightY);
-
-                var footsteps = row.GetField<uint>(EventStats, "footstepCount");
-                var waves = row.GetField<uint>(EventStats, "waveCount");
-                var label = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"Events: {footsteps} steps, {waves} waves | IK err: hand {handErr:F3}m, chain {tailErr:F3}m | Feet Y: L={leftY:F2}m R={rightY:F2}m");
-                ctx.Screen.Print(label, new ScreenPrintOptions
+                var measured = new IkMetrics
                 {
-                    Key = "gallery.status",
-                    Duration = Optional<double?>.Some(0.0),
-                });
-            });
+                    HandError = Between(rig.Hand, rig.HandTarget),
+                    TailError = Between(rig.TailTip, rig.TailTarget),
+                    LeftFootY = PlaceOf(rig.LeftFoot)?.Y ?? -1f,
+                    RightFootY = PlaceOf(rig.RightFoot)?.Y ?? -1f,
+                };
+                metrics.Value = measured;
+                screen.Print(
+                    string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Events: {stats.FootstepCount} steps, {stats.WaveCount} waves | IK err: hand {measured.HandError:F3}m, chain {measured.TailError:F3}m | Feet Y: L={measured.LeftFootY:F2}m R={measured.RightFootY:F2}m"),
+                    key: "gallery.status", seconds: 0);
+            }
         });
 }

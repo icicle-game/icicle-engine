@@ -43,7 +43,7 @@ public sealed class CliCommandsTests : IDisposable
     private static CliAppOptions PureEcsOptions(string? configDir = null) =>
         new()
         {
-            RuntimePlugins = [],
+            Engine = EnginePlugins.None,
             ConfigDir = configDir,
         };
 
@@ -284,7 +284,7 @@ public sealed class CliCommandsTests : IDisposable
         var run = CliApp.RunAsync(
             ["serve", gameFile, transport, .. transport == "--http" ? ["0"] : Array.Empty<string>()],
             new CliIo(stdout, stderr, stdin),
-            new CliAppOptions { RuntimePlugins = [gate.Plugin] },
+            new CliAppOptions { Engine = new([gate.Plugin], []) },
             cts.Token);
         try
         {

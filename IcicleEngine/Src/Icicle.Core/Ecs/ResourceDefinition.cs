@@ -71,6 +71,11 @@ public class ResourceDefinition : IDefinedEntry
             (world, resource, value) => world.WriteResource(resource, codec, in value));
     }
 
+    /// <summary>A Resource that holds an object of the game, and nothing until someone inserts it.</summary>
+    /// <param name="state">Whether the World Hash covers it, which tells whether two runs of the game went the same way; an
+    /// object needs <paramref name="serializer"/> for that.</param>
+    /// <param name="serializer">Turns the object into JSON and back.</param>
+    /// <param name="threadSafe">Whether Systems on several threads may read the object at once; without it they all run on the main thread.</param>
     public static ResourceDefinition<T> DefineObject<T>(
         string id,
         int version = 1,

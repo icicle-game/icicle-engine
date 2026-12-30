@@ -12,17 +12,17 @@ public sealed class DocsTests
 
     public static TheoryData<string> Modules => new(ApiReference.Modules);
 
-    /// <summary>What an author copies from has to be explained: every engine type and member a Template or an Example names has a summary.</summary>
+    /// <summary>What an author copies from has to be explained: every type and member of the manual that a Template or an Example names has a summary.</summary>
     [Fact]
     public void WhatTheTemplatesAndExamplesNameIsExplained()
     {
         var missing = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var module in Directory.GetDirectories(Path.Combine(EngineRoot, "Src")).Select(static dir => Path.GetFileName(dir)))
+        foreach (var module in ApiReference.Modules)
         {
             var compilation = ApiReference.Compile(EngineRoot, module);
             foreach (var id in Use.Value.Keys)
                 // What a generator adds is not in the sources, and says for itself what it is.
-                if (DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is { } symbol && SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) && ApiReference.Summary(symbol) is null)
+                if (DocumentationCommentId.GetFirstSymbolForDeclarationId(id, compilation) is { } symbol && SymbolEqualityComparer.Default.Equals(symbol.ContainingAssembly, compilation.Assembly) && ApiReference.Summary(symbol, compilation) is null)
                     missing.Add($"{module} {id} ({string.Join(", ", Use.Value[id].Take(3))})");
         }
         Assert.True(missing.Count == 0, $"{missing.Count} of {Use.Value.Count} have no summary:\n{string.Join('\n', missing)}");

@@ -48,5 +48,9 @@ public static class LogicPlugin
             });
         });
 
+    /// <summary>
+    /// Evaluates Logic Graphs in every Update; a Project turns it on with <c>[plugins."icicle.logic"]</c> in
+    /// <c>project.icicle</c>.
+    /// </summary>
     public static PluginDefinition Instance { get; } = new("icicle.logic", register: [LogicGraph.Kind, State, Evaluate]);
 }

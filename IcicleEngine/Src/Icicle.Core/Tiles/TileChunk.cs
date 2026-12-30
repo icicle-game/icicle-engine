@@ -1,5 +1,10 @@
 namespace Icicle.Core;
 
+/// <summary>A rectangle of cells of a <see cref="TileMap"/>, such as those near the camera.</summary>
+/// <param name="X">Its leftmost column.</param>
+/// <param name="Y">Its lowest row: rows count upwards.</param>
+/// <param name="Width">How many columns it has.</param>
+/// <param name="Height">How many rows it has.</param>
 public readonly record struct TileArea(int X, int Y, int Width, int Height);
 public readonly record struct TileChunkKey(int Layer, int X, int Y);
 

@@ -81,6 +81,7 @@ public static partial class Launch
     /// <summary>The Examples they offer.</summary>
     public static IReadOnlyList<OfferedProject> Examples { get; } =
     [
+        new("star-catch", IconName.Sprite, IsExample: true),
         new("tidal-station", IconName.Scene, IsExample: true),
         new("dawn-cloister", IconName.LightDirectional, IsExample: true),
         new("night-watch", IconName.Avatar, IsExample: true),

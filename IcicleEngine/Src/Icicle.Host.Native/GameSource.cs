@@ -72,6 +72,9 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
         if (ProjectDir is not null)
         {
             directories.Add((ProjectDir, false));
+            // It says which Plugins and options the Game is built with.
+            var manifest = Path.Combine(ProjectDir, ProjectManifestCodec.FileName);
+            files[manifest] = FileStamp.Of(manifest);
             var projects = new List<string>();
             try { LibraryProject.ReferencedBy(ProjectDir, projects); }
             catch (Exception ex) when (ex is IcicleError or IOException) { /* The compile reports it; the project files read until then are what a repair changes. */ }

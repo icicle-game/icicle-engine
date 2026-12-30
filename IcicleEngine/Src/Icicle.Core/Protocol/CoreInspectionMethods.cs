@@ -422,13 +422,12 @@ public static class CoreInspectionMethods
         static (p, ctx) =>
         {
             var screen = ctx.App.World.GetObjectResource<ScreenState>(CoreResources.ScreenMessages)!;
-            screen.Print(p.String("text"), new ScreenPrintOptions
-            {
-                Key = p.StringOrNull("key"),
-                Duration = Optional<double?>.Some(p.NumberOrNull("duration")),
-                Color = p.FloatsOrNull("color", 3) is { } c ? new ScreenColor(c[0], c[1], c[2]) : null,
-                Window = p.StringOrNull("window"),
-            });
+            screen.Print(
+                p.String("text"),
+                p.StringOrNull("key"),
+                p.NumberOrNull("duration"),
+                p.FloatsOrNull("color", 3) is { } c ? new ScreenColor(c[0], c[1], c[2]) : null,
+                p.StringOrNull("window"));
             return new JsonObject { ["ok"] = true };
         });
 
@@ -1075,7 +1074,7 @@ public static class CoreInspectionMethods
             }
             catch (SceneError ex)
             {
-                throw ex.ToInvalidParams("scene");
+                throw path is null ? ex.ToInvalidParams("scene") : ex.InScene(path);
             }
             var arr = new JsonArray();
             foreach (var e in spawned) arr.Add((JsonNode?)ValueCodec.EncodeEntityId(e));

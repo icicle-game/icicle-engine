@@ -22,7 +22,11 @@ public readonly record struct NavPoly(
     float MaxZ,
     float Y);
 
-/// <summary>Result of projecting a 3D query point onto the nearest walkable polygon.</summary>
+/// <summary>The point of the NavMesh that is nearest to a place.</summary>
+/// <param name="X">Its place in the world on X.</param>
+/// <param name="Y">Its height in the world.</param>
+/// <param name="Z">Its place in the world on Z.</param>
+/// <param name="PolyIndex">The number of the polygon of the NavMesh that it lies on.</param>
 public readonly record struct NavNearestResult(
     float X,
     float Y,

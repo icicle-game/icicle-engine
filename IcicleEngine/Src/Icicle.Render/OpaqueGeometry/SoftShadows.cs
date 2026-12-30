@@ -64,7 +64,7 @@ fn find_blockers(map: texture_depth_2d_array, nearest: sampler, place: ShadowPla
       let nearer = textureGather(map, nearest, middle * texel, place.layer) - max(place.z + place.slope.x * away_x + place.slope.y * away_y, vec4f(0.0));
       let weight = saturate(search_reach - abs(away_x)) * saturate(search_reach - abs(away_y));
       every = every && all(nearer > vec4f(0.0));
-      let counted = select(vec4f(0.0), weight, nearer > vec4f(0.0) & max(abs(away_x), abs(away_y)) <= nearer * blur + 1.0);
+      let counted = select(vec4f(0.0), weight, (nearer > vec4f(0.0)) & (max(abs(away_x), abs(away_y)) <= nearer * blur + 1.0));
       sum += dot(counted, nearer);
       weights += dot(counted, vec4f(1.0));
     }
@@ -135,7 +135,7 @@ fn lamp_shadow(map: texture_depth_2d_array, compare: sampler_comparison, nearest
     let away_x = middle.x - place.at.x + gathered_x;
     let away_y = middle.y - place.at.y + gathered_y;
     let nearer = textureGather(map, nearest, middle * texel, place.layer) - max(place.z + place.slope.x * away_x + place.slope.y * away_y, vec4f(0.0));
-    let blocks = nearer > vec4f(0.0) & sqrt(away_x * away_x + away_y * away_y) <= nearer * blur + 1.5;
+    let blocks = (nearer > vec4f(0.0)) & (sqrt(away_x * away_x + away_y * away_y) <= nearer * blur + 1.5);
     let counted = select(vec4f(0.0), vec4f(1.0), blocks);
     sum += dot(counted, nearer);
     count += dot(counted, vec4f(1.0));

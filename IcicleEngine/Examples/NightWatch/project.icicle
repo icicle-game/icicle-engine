@@ -6,3 +6,15 @@ startScene = "icicle.scene:nw6s1t2v3w"
 
 [settings]
 storageId = "cc1f3818d6784eff8383c607032756be"
+
+[plugins."icicle.animation"]
+
+[plugins."icicle.nav"]
+
+[plugins."icicle.physics.jolt"]
+
+[plugins."icicle.stateTree"]
+
+[plugins."icicle.render"]
+width = 960
+height = 540

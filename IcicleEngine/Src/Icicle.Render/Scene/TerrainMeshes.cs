@@ -4,7 +4,7 @@ using Icicle.Render.Pools;
 
 namespace Icicle.Render;
 
-/// <summary>One owner per unique terrain name. Mesh slots are reused across camera travel.</summary>
+/// <summary>Draws the patches of a <see cref="TerrainStream"/>; two of them in one game need different names.</summary>
 public sealed class TerrainMeshes
 {
     private readonly World _world;
@@ -43,6 +43,10 @@ public sealed class TerrainMeshes
         return BakedMesh.FromMeshData(Primitives.BuildMeshData(positions, normals, uvs, patch.Indices));
     }
 
+    /// <summary>
+    /// Shows the ground of a patch, and its plants when it was given a mesh for them, until the result is disposed; it is made to
+    /// be the <c>acquire</c> of a <see cref="TerrainStream"/>.
+    /// </summary>
     public TerrainMesh Acquire(TerrainPatch patch)
     {
         var baked = Bake(patch);

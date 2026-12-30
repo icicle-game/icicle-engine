@@ -16,9 +16,9 @@ public static class PublishedWebGame
 
     /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, then starts.</summary>
     /// <param name="textWasmUrl"><c>icicle-text.wasm</c>, or <see langword="null"/> when the bundle links no text.</param>
-    /// <param name="extras">The engine Plugins the bundle links: Render and the features the Game uses.</param>
+    /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     [SupportedOSPlatform("browser")]
-    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, IPlugin game, IReadOnlyList<PluginRef> extras)
+    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, IPlugin game, EnginePlugins engine)
     {
         var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
         if (textWasmUrl is not null)
@@ -26,13 +26,13 @@ public static class PublishedWebGame
             var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
             TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
         }
-        s_host = await StartAsync(bridge, rootUrl, game, extras, BrowserInterop.ReportFailure).ConfigureAwait(false);
+        s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
     }
 
     /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game, paused until its start Scene is loaded.</summary>
     /// <param name="onFailure">Receives the safe failure code of a failed Step.</param>
     public static async Task<BrowserAppHost> StartAsync(IBrowserBridge bridge, string rootUrl, IPlugin game,
-        IReadOnlyList<PluginRef> extras, Action<string>? onFailure)
+        EnginePlugins engine, Action<string>? onFailure)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         ArgumentNullException.ThrowIfNull(game);
@@ -47,14 +47,13 @@ public static class PublishedWebGame
             ReadAsync);
         var manifest = project.Manifest;
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
+        var chosen = (engine with { Published = true }).Choose(game, manifest,
+            StoragePlugin.ForProject(manifest.StorageId), content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir));
 
         var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             browserHost => App.Create(new AppOptions(
-            [
-                StoragePlugin.ForProject(manifest.StorageId),
-                content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir),
-                .. PluginRef.WithGame(game, extras),
-            ],
+            chosen.Plugins,
+            Configure: chosen.Options,
             Host: new BrowserRenderHostAdapter(browserHost),
             Mode: AppMode.Play,
             // A Web Game reads no saved settings: it starts with the browser's fixed ones.
@@ -71,7 +70,8 @@ public static class PublishedWebGame
             var raw = await ProjectManifestCodec.ReadSceneRawAsync(
                 startScene,
                 () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
-            SceneCodec.LoadScene(host.App.World, raw, SceneLoadMode.Replace);
+            try { SceneCodec.LoadScene(host.App.World, raw, SceneLoadMode.Replace); }
+            catch (SceneError ex) { throw ex.InScene(startScene); }
             host.Resume();
             return host;
         }

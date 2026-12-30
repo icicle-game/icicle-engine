@@ -1,13 +1,11 @@
 using System;
-using System.Globalization;
 using System.Numerics;
-using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render;
 
 /// <summary>Asset references required by the GI &amp; lighting stress spawner.</summary>
 [IcicleComponent("stress.lighting.Assets")]
-public partial struct LightingAssetsComponent
+public partial struct LightingAssets
 {
     [IcicleField(AssetKind = "icicle.mesh")]
     public AssetHandle Box;
@@ -36,7 +34,7 @@ public partial struct LightingAssetsComponent
 
 /// <summary>Moving SDF occluder parameters for dynamic Global SDF updates.</summary>
 [IcicleComponent("stress.lighting.Occluder")]
-public partial struct OccluderMotionComponent
+public partial struct OccluderMotion
 {
     public Vector3 Origin;
     public float Amplitude;
@@ -47,7 +45,7 @@ public partial struct OccluderMotionComponent
 
 /// <summary>Orbiting dynamic point or spot light parameters.</summary>
 [IcicleComponent("stress.lighting.DynamicLight")]
-public partial struct DynamicLightMotionComponent
+public partial struct DynamicLightMotion
 {
     public Vector3 Origin;
     public float DriftRadius;
@@ -56,8 +54,16 @@ public partial struct DynamicLightMotionComponent
     public uint IsSpot;
 }
 
+/// <summary>The sun that turns.</summary>
+[IcicleComponent("stress.lighting.SunOrbit")]
+public partial struct SunOrbit;
+
+[IcicleMessage("stress.lighting.ToggleTsr")]
+public partial struct ToggleTsr;
+
 /// <summary>Deterministic counters exposed for inspection and verification.</summary>
-public struct LightingLoadState
+[IcicleResource("stress.lighting.State")]
+public partial struct LightingCounters
 {
     public uint Tier;
     public uint Occluders;
@@ -72,7 +78,7 @@ public static class LightingLoad
 
     private readonly record struct TierSpec(
         string Name,
-        string Preset,
+        GiPreset Preset,
         int Probes,
         int RaysPerProbe,
         uint Occluders,
@@ -84,36 +90,21 @@ public static class LightingLoad
 
     private static readonly TierSpec[] Tiers =
     [
-        new("smoke", "test", 256, 32, 16u, 8u, false, 6.5f, 11.5f, 4.4f),
-        new("default", "medium", 4096, 128, 64u, 64u, false, 11.0f, 15.0f, 5.8f),
-        new("heavy", "high", 6144, 192, 256u, 128u, true, 13.5f, 17.5f, 6.8f),
-        new("extreme", "high", 6144, 192, 1024u, 256u, true, 14.5f, 19.5f, 7.6f),
+        new("smoke", GiPreset.Test, 256, 32, 16u, 8u, false, 6.5f, 11.5f, 4.4f),
+        new("default", GiPreset.Medium, 4096, 128, 64u, 64u, false, 11.0f, 15.0f, 5.8f),
+        new("heavy", GiPreset.High, 6144, 192, 256u, 128u, true, 13.5f, 17.5f, 6.8f),
+        new("extreme", GiPreset.High, 6144, 192, 1024u, 256u, true, 14.5f, 19.5f, 7.6f),
     ];
 
-    public static ComponentDefinition<LightingAssetsComponent> Assets => LightingAssetsComponent.Definition;
-    public static ComponentDefinition<OccluderMotionComponent> Occluder => OccluderMotionComponent.Definition;
-    public static ComponentDefinition<DynamicLightMotionComponent> DynamicLight => DynamicLightMotionComponent.Definition;
-    public static ComponentDefinition SunOrbit { get; } = ComponentDefinition.DefineTag("stress.lighting.SunOrbit");
-    public static MessageDefinition ToggleTsr { get; } = MessageDefinition.Define("stress.lighting.ToggleTsr", ComponentSchema.Empty);
-
-    public static ResourceDefinition<LightingLoadState> State { get; } = ResourceDefinition.Define<LightingLoadState>(
-        "stress.lighting.State",
-        ComponentSchema.Create(
-            ("tier", FieldSchema.U32),
-            ("occluders", FieldSchema.U32),
-            ("dynamicLights", FieldSchema.U32),
-            ("tsrEnabled", FieldSchema.U32)));
-
-    private sealed class Runtime
+    private sealed class Runtime : IResource<Runtime>
     {
+        public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.lighting.Runtime", state: false);
+
         public uint BuiltTier = uint.MaxValue;
         public bool TsrEnabled;
     }
 
-    private static readonly ResourceDefinition<Runtime> RuntimeRes =
-        ResourceDefinition.DefineObject<Runtime>("stress.lighting.Runtime", state: false);
-
-    private static float[] LightColor(int index)
+    private static Vector3 LightColor(int index)
     {
         var hue = ((index * 0.61803399f) % 1f) * 6f;
         var sector = (int)hue;
@@ -128,82 +119,44 @@ public static class LightingLoad
             4 => (f, 0.18f, 1f),
             _ => (1f, 0.18f, q),
         };
-        return [r, g, b];
+        return new(r, g, b);
     }
 
-    private static void ApplyTsr(World world, Runtime rt, bool enabled)
+    private static void ApplyTsr(RenderViews views, Runtime rt, bool enabled)
     {
-        var rv = world.GetObjectResource<RenderViews>(RenderViews.Resource);
-        if (rv is not null)
-        {
-            rv.SetUpscaling("main", enabled ? new UpscalingSettings("tsr", UpscaleQuality.Quality, Sharpness: 0.25f) : null);
-        }
+        views.SetUpscaling("main", enabled ? new UpscalingSettings("tsr", UpscaleQuality.Quality, Sharpness: 0.25f) : null);
         rt.TsrEnabled = enabled;
     }
 
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.lighting.build",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (ResMut<Runtime> runtime, ResMut<LightingCounters> counters, ResMut<GlobalIllumination> illumination, RenderViews views, MessageReader<ToggleTsr> toggles,
+            Query<StressConfig, LightingAssets> configs, Query<With<OccluderMotion>> occluders, Query<With<DynamicLightMotion>> lights,
+            Query<Mut<Transform>, With<Camera>> cameras, Commands commands) =>
         {
-            ["runtime"] = SystemParam.ResMut(RuntimeRes),
-            ["state"] = SystemParam.ResMut(State),
-            ["toggles"] = SystemParam.ReadMessages(ToggleTsr),
-            ["configs"] = SystemParam.Query([QueryTerm.Read(Game.Config), QueryTerm.Read(Assets)]),
-            ["occluders"] = SystemParam.Query([], new QueryFilter(With: [Occluder])),
-            ["lights"] = SystemParam.Query([], new QueryFilter(With: [DynamicLight])),
-            ["cameras"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [CameraComponents.Camera])),
-            ["world"] = SystemParam.World(),
-            ["cmd"] = SystemParam.Commands(),
-        },
-        run: static ctx =>
-        {
-            var rt = ctx.Resource<Runtime>("runtime");
+            var rt = runtime.Value;
             var toggleTsr = false;
-            foreach (var _ in ctx.MessagesReader("toggles").Read()) toggleTsr = !toggleTsr;
+            foreach (var _ in toggles) toggleTsr = !toggleTsr;
 
-            var occluders = ctx.Query("occluders");
-            var lights = ctx.Query("lights");
-            var cameras = ctx.Query("cameras");
-            var cmd = ctx.Commands;
-            var world = ctx.World;
-
-            ctx.Query("configs").ForEach((_, row) =>
+            foreach (var (config, assets) in configs)
             {
-                var tier = row.Get(Game.Config).Tier;
+                var tier = config.Tier;
                 if (rt.BuiltTier != tier)
                 {
                     rt.BuiltTier = tier;
                     var spec = Tiers[tier];
 
-                    world.InsertResource(
-                        GiPlugin.GlobalIllumination,
-                        ("enabled", true),
-                        ("preset", spec.Preset),
-                        ("giIntensity", 1.0f),
-                        ("hysteresis", 0.96f),
-                        ("normalBias", 0.2f),
-                        ("viewBias", 0.1f),
-                        ("bounceIntensity", 1.0f),
-                        ("relocationEnabled", true),
-                        ("cascadeRadii", new[] { 0f, 0f, 0f, 0f }),
-                        ("debugProbeRadius", 0.15f));
+                    illumination.Value = new GlobalIllumination { Enabled = true, Preset = spec.Preset, Hysteresis = 0.96f };
 
-                    ApplyTsr(world, rt, spec.DefaultTsr);
+                    ApplyTsr(views, rt, spec.DefaultTsr);
 
-                    occluders.ForEach((e, _) => cmd.Despawn(e));
-                    lights.ForEach((e, _) => cmd.Despawn(e));
+                    foreach (var (entity, _) in occluders) commands.Despawn(entity);
+                    foreach (var (entity, _) in lights) commands.Despawn(entity);
 
                     var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.45f, spec.CameraDist));
-                    cameras.ForEach((_, crow) =>
-                    {
-                        crow.Set(CoreComponents.Transform, new Transform(
-                            new Vector3(0f, spec.CameraHeight, spec.CameraDist),
-                            new Vector4(pitch.X, pitch.Y, pitch.Z, pitch.W),
-                            Vector3.One));
-                    });
+                    foreach (var (camera, _) in cameras) camera.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
 
-                    var assets = row.Get(Assets);
                     var occCount = (int)spec.Occluders;
                     var scaleBase = occCount >= 1024 ? 0.42f : occCount >= 256 ? 0.58f : 0.85f;
                     for (var i = 0; i < occCount; i++)
@@ -216,19 +169,16 @@ public static class LightingLoad
                         var oz = MathF.Sin(angle) * (radius * 0.78f) - 1.2f;
                         var oy = 0.8f + layer * 1.45f;
 
+                        // The mascot wears the materials of its own mesh.
                         var variant = i % 8;
-                        var mesh = variant switch
+                        var renderer = variant switch
                         {
-                            0 or 3 or 6 => assets.Sphere.Value,
-                            7 => assets.Mascot.Value,
-                            _ => assets.Box.Value,
-                        };
-                        var mat = variant switch
-                        {
-                            0 => assets.ChromeMaterial.Value,
-                            3 => assets.ToonMaterial.Value,
-                            5 => (i & 8) == 0 ? assets.EmissiveWarm.Value : assets.EmissiveCool.Value,
-                            _ => assets.OccluderMaterial.Value,
+                            0 => new MeshRenderer { Mesh = assets.Sphere, Material = assets.ChromeMaterial },
+                            3 => new MeshRenderer { Mesh = assets.Sphere, Material = assets.ToonMaterial },
+                            5 => new MeshRenderer { Mesh = assets.Box, Material = (i & 8) == 0 ? assets.EmissiveWarm : assets.EmissiveCool },
+                            6 => new MeshRenderer { Mesh = assets.Sphere, Material = assets.OccluderMaterial },
+                            7 => new MeshRenderer { Mesh = assets.Mascot },
+                            _ => new MeshRenderer { Mesh = assets.Box, Material = assets.OccluderMaterial },
                         };
                         var scale = variant == 7
                             ? new Vector3(scaleBase * 0.85f)
@@ -237,20 +187,17 @@ public static class LightingLoad
                                 : new Vector3(scaleBase);
 
                         var origin = new Vector3(ox, oy, oz);
-                        var rendererInit = variant == 7
-                            ? MeshRendererComponents.MeshRenderer.Init(("mesh", mesh))
-                            : MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", mat));
-                        cmd.Spawn(
-                            CoreComponents.Transform.Init(new Transform(origin, new Vector4(0f, 0f, 0f, 1f), scale)),
-                            rendererInit,
-                            Occluder.Init(new OccluderMotionComponent
+                        commands.Spawn(
+                            new Transform(origin, Quaternion.Identity, scale),
+                            renderer,
+                            new OccluderMotion
                             {
                                 Origin = origin,
                                 Amplitude = 0.65f + (i % 4) * 0.35f,
                                 Speed = 0.7f + (i % 7) * 0.18f,
                                 Phase = i * 0.37f,
                                 Spin = (i % 2 == 0 ? 1f : -1f) * (0.4f + (i % 5) * 0.16f),
-                            }));
+                            });
                     }
 
                     var lightCount = (int)spec.DynamicLights;
@@ -270,157 +217,107 @@ public static class LightingLoad
                         var ly = isSpot ? 7.8f + (i % 3) * 0.8f : 1.8f + (i % 4) * 1.55f;
                         var color = LightColor(i);
                         var origin = new Vector3(lx, ly, lz);
-                        var motion = DynamicLight.Init(new DynamicLightMotionComponent
+                        var motion = new DynamicLightMotion
                         {
                             Origin = origin,
                             DriftRadius = 0.6f + (i % 3) * 0.4f,
                             Speed = 0.6f + (i % 5) * 0.2f,
                             Phase = i * 0.53f,
                             IsSpot = isSpot ? 1u : 0u,
-                        });
+                        };
 
                         if (isSpot)
                         {
-                            cmd.Spawn(
-                                CoreComponents.Transform.Init(new Transform(origin, new Vector4(downRot.X, downRot.Y, downRot.Z, downRot.W), Vector3.One)),
-                                LightingComponents.SpotLight.Init(
-                                    ("color", color),
-                                    ("intensity", lightCount >= 128 ? 16f : 26f),
-                                    ("range", 14f),
-                                    ("innerAngle", 0.28f),
-                                    ("outerAngle", 0.58f)),
+                            commands.Spawn(
+                                new Transform(origin, downRot),
+                                new SpotLight { Color = color, Intensity = lightCount >= 128 ? 16f : 26f, Range = 14f, InnerAngle = 0.28f, OuterAngle = 0.58f },
                                 motion);
                         }
                         else
                         {
-                            cmd.Spawn(
-                                CoreComponents.Transform.Init(new Transform { Translation = origin }),
-                                LightingComponents.PointLight.Init(
-                                    ("color", color),
-                                    ("intensity", lightCount >= 128 ? 8f : 14f),
-                                    ("range", lightCount >= 128 ? 7.5f : 10.5f)),
+                            commands.Spawn(
+                                new Transform(origin),
+                                new PointLight { Color = color, Intensity = lightCount >= 128 ? 8f : 14f, Range = lightCount >= 128 ? 7.5f : 10.5f },
                                 motion);
                         }
                     }
 
-                    ctx.SetResource("state", new LightingLoadState
+                    counters.Value = new LightingCounters
                     {
                         Tier = tier,
                         Occluders = spec.Occluders,
                         DynamicLights = spec.DynamicLights,
                         TsrEnabled = rt.TsrEnabled ? 1u : 0u,
-                    });
+                    };
                 }
 
                 if (toggleTsr)
                 {
-                    ApplyTsr(world, rt, !rt.TsrEnabled);
-                    var state = ctx.Resource<LightingLoadState>("state");
-                    state.TsrEnabled = rt.TsrEnabled ? 1u : 0u;
-                    ctx.SetResource("state", in state);
+                    ApplyTsr(views, rt, !rt.TsrEnabled);
+                    counters.Value = counters.Value with { TsrEnabled = rt.TsrEnabled ? 1u : 0u };
                 }
-            });
+            }
         });
 
     private static readonly SystemDefinition AnimateOccludersSystem = SystemDefinition.Define(
         "stress.lighting.animateOccluders",
         on: CoreSchedules.Update,
         after: ["stress.lighting.build"],
-        paramsMap: new()
+        parallel: true,
+        run: static (Query<OccluderMotion, Mut<Transform>> occluders, TimeData time) =>
         {
-            ["q"] = SystemParam.ParallelQuery([QueryTerm.Read(Occluder), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("q").ForEachChunk((chunk, from, to) =>
+            var elapsed = time.Elapsed;
+            foreach (var (o, transform) in occluders)
             {
-                if (!chunk.TryGetColumn(Occluder, out var occCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
+                var t = elapsed * o.Speed + o.Phase;
+                transform.Value = transform.Value with
                 {
-                    return;
-                }
-                for (var i = from; i < to; i++)
-                {
-                    var o = occCol.Get<OccluderMotionComponent>(i);
-                    var t = elapsed * o.Speed + o.Phase;
-                    var pos = new Vector3(
+                    Translation = new Vector3(
                         o.Origin.X + MathF.Sin(t) * o.Amplitude,
                         o.Origin.Y + MathF.Cos(t * 0.7f) * (o.Amplitude * 0.35f),
-                        o.Origin.Z + MathF.Cos(t * 0.5f) * (o.Amplitude * 0.5f));
-                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * o.Spin + o.Phase);
-                    var prev = txCol.Get<Transform>(i);
-                    txCol.Set(i, prev with
-                    {
-                        Translation = pos,
-                        Rotation = new Vector4(q.X, q.Y, q.Z, q.W),
-                    });
-                }
-            });
+                        o.Origin.Z + MathF.Cos(t * 0.5f) * (o.Amplitude * 0.5f)),
+                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * o.Spin + o.Phase),
+                };
+            }
         });
 
     private static readonly SystemDefinition AnimateLightsSystem = SystemDefinition.Define(
         "stress.lighting.animateLights",
         on: CoreSchedules.Update,
         after: ["stress.lighting.build"],
-        paramsMap: new()
+        parallel: true,
+        run: static (Query<DynamicLightMotion, Mut<Transform>> lights, TimeData time) =>
         {
-            ["lights"] = SystemParam.ParallelQuery([QueryTerm.Read(DynamicLight), QueryTerm.Write(CoreComponents.Transform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            ctx.Query("lights").ForEachChunk((chunk, from, to) =>
+            var elapsed = time.Elapsed;
+            foreach (var (l, transform) in lights)
             {
-                if (!chunk.TryGetColumn(DynamicLight, out var lCol) ||
-                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
+                var a = elapsed * l.Speed + l.Phase;
+                var next = transform.Value with
                 {
-                    return;
-                }
-                for (var i = from; i < to; i++)
-                {
-                    var l = lCol.Get<DynamicLightMotionComponent>(i);
-                    var a = elapsed * l.Speed + l.Phase;
-                    var pos = new Vector3(
+                    Translation = new Vector3(
                         l.Origin.X + MathF.Cos(a) * l.DriftRadius,
                         l.Origin.Y + MathF.Sin(a * 1.3f) * 0.25f,
-                        l.Origin.Z + MathF.Sin(a) * l.DriftRadius);
-                    var prev = txCol.Get<Transform>(i);
-                    if (l.IsSpot != 0u)
-                    {
-                        var sway = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a * 0.45f) *
-                                   Quaternion.CreateFromAxisAngle(Vector3.UnitX, -1.25f + MathF.Sin(a) * 0.2f);
-                        txCol.Set(i, prev with { Translation = pos, Rotation = new Vector4(sway.X, sway.Y, sway.Z, sway.W) });
-                    }
-                    else
-                    {
-                        txCol.Set(i, prev with { Translation = pos });
-                    }
+                        l.Origin.Z + MathF.Sin(a) * l.DriftRadius),
+                };
+                if (l.IsSpot != 0u)
+                {
+                    next.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a * 0.45f) *
+                                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -1.25f + MathF.Sin(a) * 0.2f);
                 }
-            });
+                transform.Value = next;
+            }
         });
 
     private static readonly SystemDefinition AnimateSunSystem = SystemDefinition.Define(
         "stress.lighting.animateSun",
         on: CoreSchedules.Update,
         after: ["stress.lighting.build"],
-        paramsMap: new()
+        run: static (TimeData time, Query<Mut<Transform>, With<SunOrbit>> suns) =>
         {
-            ["suns"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [SunOrbit])),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-        },
-        run: static ctx =>
-        {
-            var elapsed = ctx.Resource<TimeData>("time").Elapsed;
-            var sunRot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
-                         Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.92f + MathF.Sin(elapsed * 0.2f) * 0.14f);
-            ctx.Query("suns").ForEach((_, row) =>
-            {
-                var prev = row.Get(CoreComponents.Transform);
-                row.Set(CoreComponents.Transform, prev with { Rotation = new Vector4(sunRot.X, sunRot.Y, sunRot.Z, sunRot.W) });
-            });
+            var elapsed = time.Elapsed;
+            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
+                           Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.92f + MathF.Sin(elapsed * 0.2f) * 0.14f);
+            foreach (var (transform, _) in suns) transform.Value = transform.Value with { Rotation = rotation };
         });
 
     public static readonly Load Load = new()
@@ -430,15 +327,19 @@ public static class LightingLoad
         Light = new Lighting([0.5f, 1.0f, 0.35f], [3.2f, 3.0f, 2.75f], [0.18f, 0.22f, 0.32f], [0.06f, 0.06f, 0.07f]),
         Keys =
         [
-            new("KeyT", "TSR", ToggleTsr),
+            new("KeyT", "TSR", static world => world.Send(new ToggleTsr())),
         ],
         Asks = static (world, tier) =>
         {
             var spec = Tiers[tier];
-            var tsr = world.GetResource(State).TsrEnabled != 0u ? "on" : "off";
-            return $"GI {spec.Preset} ({spec.Probes:N0} probes, {spec.RaysPerProbe} rays each) | {spec.Occluders:N0} moving things | {spec.DynamicLights} lights | TSR {tsr}";
+            var tsr = world.Resource<LightingCounters>().TsrEnabled != 0u ? "on" : "off";
+            return $"GI {spec.Preset.ToString().ToLowerInvariant()} ({spec.Probes:N0} probes, {spec.RaysPerProbe} rays each) | {spec.Occluders:N0} moving things | {spec.DynamicLights} lights | TSR {tsr}";
         },
-        Reset = static world => world.InsertObjectResource(RuntimeRes, new Runtime()),
-        Entries = [Assets, Occluder, DynamicLight, SunOrbit, ToggleTsr, State, RuntimeRes, BuildSystem, AnimateOccludersSystem, AnimateLightsSystem, AnimateSunSystem],
+        Reset = static world => world.SetResource(new Runtime()),
+        Entries =
+        [
+            LightingAssets.Definition, OccluderMotion.Definition, DynamicLightMotion.Definition, SunOrbit.Definition, ToggleTsr.Definition, LightingCounters.Definition, Runtime.Definition,
+            BuildSystem, AnimateOccludersSystem, AnimateLightsSystem, AnimateSunSystem,
+        ],
     };
 }

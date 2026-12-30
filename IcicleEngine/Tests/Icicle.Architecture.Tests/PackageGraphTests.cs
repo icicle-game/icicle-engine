@@ -43,6 +43,10 @@ public sealed class PackageGraphTests
         @"(^|[/\\])(Editor[A-Z]|Dock\.|PieSession\.|EditorWidgets\.)",
         RegexOptions.Compiled);
 
+    private static readonly Regex ByNameRegex = new(
+        @"\bparamsMap\b|\bSystemParam\.\w+|\bQueryTerm\.\w+|\bRowCursor\b|\bComponentSchema\.Create\b|\bctx\.(Query|MessagesReader|MessagesWriter)\(""|\bctx\.Resource<\w+>\(""|\.(GetField|SetField)\b|\.Init\(\(""",
+        RegexOptions.CultureInvariant);
+
     private static readonly Regex DocRefInCommentRegex = new(
         @"\b(ADR-\d{4}|Fixes\s+#\d+|issue_\d+_|See\s+docs/)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -372,6 +376,21 @@ public sealed class PackageGraphTests
                     problems.Add($"{rel} contains forbidden reference token '{m.Value}'");
             }
         }
+        Assert.Empty(problems);
+    }
+
+    /// <summary>
+    /// Asking for things by name is how the Scene codec, the Editor and the kernel work with types they do not know. A Game
+    /// knows its types, so what authors copy from names them.
+    /// </summary>
+    [Fact]
+    public void TemplatesAndExamplesNameTypesNotWords()
+    {
+        var root = FindRepoRoot();
+        var problems = new List<string>();
+        foreach (var file in new[] { "Templates", "Examples" }.SelectMany(top => EnumerateCSharpFiles(Path.Combine(root, top))))
+            foreach (Match use in ByNameRegex.Matches(File.ReadAllText(file)))
+                problems.Add($"{Path.GetRelativePath(root, file)} asks by name: {use.Value}");
         Assert.Empty(problems);
     }
 

@@ -256,7 +256,7 @@ fn changed(page: vec4i) -> bool {
     let cell = cell_of(page.xy, level);
     let is_changed = changed(page);
     if (all(page.xy >= first) && all(page.xy < first + page_grid) && atomicLoad(&work[cell]) != 0u) {
-      atomicStore(&work[cell], (slot + 1u) << cell_slot | select(0u, cell_drawn, is_changed) | cell_wanted);
+      atomicStore(&work[cell], ((slot + 1u) << cell_slot) | select(0u, cell_drawn, is_changed) | cell_wanted);
       atomicStore(&work[drawn_at + frame.slots + slot], 0u);
       return;
     }
@@ -313,7 +313,7 @@ fn before(index: u32) -> u32 {
     let level = number / cells_per_level;
     slots[slot] = vec4i(page_in(number % cells_per_level, level), i32(level), 1);
     atomicStore(&work[is_free + slot], 0u);
-    atomicStore(&work[cells_at + number], (slot + 1u) << cell_slot | cell_drawn | cell_wanted);
+    atomicStore(&work[cells_at + number], ((slot + 1u) << cell_slot) | cell_drawn | cell_wanted);
     next++;
   }
 }
@@ -534,7 +534,7 @@ fn cull(wg: vec3u, index: u32, is_again: bool) {
         let pair = atomicAdd(&work[pair_count], 1u);
         if (pair >= frame.most_pairs) { continue; }
         let key = place / per_layer * frame.buckets + list;
-        pairs[3u * pair] = slot | place << {{InstanceBits}}u;
+        pairs[3u * pair] = slot | (place << {{InstanceBits}}u);
         pairs[3u * pair + 1u] = c;
         pairs[3u * pair + 2u] = key;
         atomicAdd(&work[counts_at + key], 1u);
