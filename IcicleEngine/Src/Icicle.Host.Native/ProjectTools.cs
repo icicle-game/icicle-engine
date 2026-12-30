@@ -208,13 +208,11 @@ public static class ProjectIds
                 plugin = loaded.Plugin;
             }
 
-            var plugins = new List<PluginRef>
-            {
+            PluginRef[] plugins =
+            [
                 AssetDirectoryPlugin.Create(AssetMounts.ProjectMounts(project.Root, project.Manifest)),
-                PluginRef.From(plugin),
-            };
-            if (extraPlugins is not null)
-                plugins.AddRange(extraPlugins);
+                .. PluginRef.WithGame(plugin, extraPlugins ?? []),
+            ];
 
             await using var app = App.Create(new AppOptions(
                 plugins,
@@ -447,7 +445,8 @@ public static class ProjectBaker
         IReadOnlyDictionary<string, byte[]>? assemblies = null,
         ContentGameEntry? gameEntry = null,
         bool writePackIndex = false,
-        OpenedProject? openedProject = null)
+        OpenedProject? openedProject = null,
+        IReadOnlyList<string>? modules = null)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
@@ -483,6 +482,7 @@ public static class ProjectBaker
                 Chunks = collected.Chunks.Count > 0 ? collected.Chunks : null,
                 Assemblies = assemblies is { Count: > 0 } ? assemblies : null,
                 GameEntry = gameEntry,
+                Modules = modules,
             },
             cancellationToken).ConfigureAwait(false);
 

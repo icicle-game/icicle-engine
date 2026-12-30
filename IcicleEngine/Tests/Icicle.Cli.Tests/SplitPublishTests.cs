@@ -97,6 +97,7 @@ public sealed class SplitPublishTests : IDisposable
     [InlineData("Game.cs", "using Icicle.Vrm;", "VrmMaterialsPlugin")]
     [InlineData("Game.cs", "using Icicle.Particles;", "ParticlePlugin")]
     [InlineData("Main.scene", "[entities.components.\"icicle.AnimationTarget\"]", "")]
+    [InlineData("Main.SCENE", "[entities.components.\"icicle.ParticleSystem\"]", "ParticlePlugin")]
     [InlineData("Main.scene", "[entities.components.\"icicle.AnimationController\"]", "AnimationPlugin")]
     [InlineData("Main.scene", "[entities.components.\"icicle.vrm.LookAt\"]", "VrmMaterialsPlugin")]
     [InlineData("Main.scene", "[entities.components.\"icicle.ParticleSystem\"]", "ParticlePlugin")]
@@ -109,7 +110,7 @@ public sealed class SplitPublishTests : IDisposable
         var assets = Directory.CreateDirectory(Path.Combine(_tempRoot, $"features-{Guid.NewGuid():N}")).FullName;
         var path = Path.Combine(assets, file);
         File.WriteAllText(path, text);
-        var features = Publish.DetectFeatures(file.EndsWith(".cs", StringComparison.Ordinal) ? [path] : [], assets);
+        var features = Publish.DetectFeatures(file.EndsWith(".cs", StringComparison.Ordinal) ? [path] : [], [assets]);
 
         string[] always = ["RenderPlugins", "HostInputPlugin"];
         foreach (var program in new[] { Publish.GenerateDesktopSplitProgram("demo", features), Publish.GenerateWebProgram("game", features: features) })

@@ -160,7 +160,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Particles` | GPU 粒子、`.vfx` 资产、`particles.*` RPC |
-| `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨、第一人称、`.vrma` 动作与 MToon 材质 |
+| `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
 | `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`223` 条命令、`1,763` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |

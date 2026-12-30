@@ -357,14 +357,16 @@ public static partial class Publish
 
     /// <summary>
     /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
-    /// inspecting its <c>.cs</c> sources and <c>.scene</c> files.
+    /// inspecting its <c>.cs</c> sources and the files in <paramref name="contentDirs"/> that name Components.
     /// </summary>
+    /// <param name="include">Which of those files count, by full path; all when omitted.</param>
     public static PublishFeatures DetectFeatures(
         IReadOnlyList<string> sourceFiles,
-        string? assetsDir = null,
+        IReadOnlyList<string>? contentDirs = null,
         bool includeImporters = false,
         bool includeFonts = false,
-        bool devConsole = false)
+        bool devConsole = false,
+        Func<string, bool>? include = null)
     {
         var found = new HashSet<string[]>(ReferenceEqualityComparer.Instance);
         void Scan(string file, params ReadOnlySpan<string[]> modules)
@@ -378,11 +380,13 @@ public static partial class Publish
             if (File.Exists(file)) Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioCodeTokens, PhysicsCodeTokens, PhysicsSceneTokens, FootIkTokens, UiCodeTokens, FontCodeTokens);
 
         var avatar = false;
-        if (!string.IsNullOrEmpty(assetsDir) && Directory.Exists(assetsDir))
+        foreach (var dir in contentDirs ?? [])
         {
-            foreach (var file in Directory.EnumerateFiles(assetsDir, "*", SearchOption.AllDirectories))
+            if (!Directory.Exists(dir)) continue;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
             {
-                switch (Path.GetExtension(file))
+                if (include?.Invoke(file) == false) continue;
+                switch (Path.GetExtension(file).ToLowerInvariant())
                 {
                     case ".scene" or ".statetree" or ".logic":
                         Scan(file, AnimationTokens, VrmTokens, ParticleTokens, AudioSceneTokens, PhysicsSceneTokens, FootIkTokens, UiSceneTokens);
@@ -642,33 +646,31 @@ public static partial class Publish
         return sb.ToString();
     }
 
+    /// <summary>The engine projects a published Game with these features carries beside those every Game has.</summary>
+    internal static IEnumerable<string> OptionalModules(PublishFeatures features)
+    {
+        if (features.Animation) yield return "Icicle.Animation";
+        if (features.Particles) yield return "Icicle.Particles";
+        if (features.Vrm) yield return "Icicle.Vrm";
+        if (features.Audio) yield return "Icicle.Audio";
+        if (features.Physics)
+        {
+            yield return "Icicle.Physics";
+            yield return "Icicle.Physics.Jolt";
+        }
+        if (features.Ui) yield return "Icicle.UI";
+        if (features.Ui || features.Fonts) yield return "Icicle.Text.Fonts";
+        if (features.Importers) yield return "Icicle.Importers";
+    }
+
     private static void AppendEngineReferences(
         StringBuilder sb,
         string repoRoot,
         string[] baseProjects,
         PublishFeatures features)
     {
-        foreach (var proj in baseProjects)
+        foreach (var proj in baseProjects.Concat(OptionalModules(features)))
             AppendProjectRef(sb, repoRoot, proj);
-        if (features.Animation)
-            AppendProjectRef(sb, repoRoot, "Icicle.Animation");
-        if (features.Particles)
-            AppendProjectRef(sb, repoRoot, "Icicle.Particles");
-        if (features.Vrm)
-            AppendProjectRef(sb, repoRoot, "Icicle.Vrm");
-        if (features.Audio)
-            AppendProjectRef(sb, repoRoot, "Icicle.Audio");
-        if (features.Physics)
-        {
-            AppendProjectRef(sb, repoRoot, "Icicle.Physics");
-            AppendProjectRef(sb, repoRoot, "Icicle.Physics.Jolt");
-        }
-        if (features.Ui)
-            AppendProjectRef(sb, repoRoot, "Icicle.UI");
-        else if (features.Fonts)
-            AppendProjectRef(sb, repoRoot, "Icicle.Text.Fonts");
-        if (features.Importers)
-            AppendProjectRef(sb, repoRoot, "Icicle.Importers");
 
         var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
         sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" GlobalPropertiesToRemove=\"PublishAot;PublishReadyToRun;PublishTrimmed;PublishSingleFile;RunAOTCompilation;WasmEnableThreads;SelfContained;RuntimeIdentifier;TargetFramework\" />");
@@ -997,6 +999,7 @@ public static partial class Publish
 
             var bakeRes = await stage.BakeIntoAsync(
                 stage.StagingDir,
+                features,
                 ct,
                 buildTimestamp: options.BuildTimestamp,
                 assemblies: assemblyBytes,
@@ -1027,7 +1030,7 @@ public static partial class Publish
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, features, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
@@ -1289,6 +1292,7 @@ public static partial class Publish
         // Bake before calling dotnet publish so broken asset refs fail fast.
         var bakeRes = await stage.BakeIntoAsync(
             stage.StagingDir,
+            features,
             ct,
             buildTimestamp: options.BuildTimestamp,
             writePackIndex: true).ConfigureAwait(false);

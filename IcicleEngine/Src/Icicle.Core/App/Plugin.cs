@@ -12,6 +12,9 @@ public interface IPlugin
     JsonObject? ConfigSchema => null;
     IReadOnlyList<PluginRef> Requires => [];
     string? Provides => null;
+
+    /// <summary>Whether an App registers it before the Game, so that where nothing else orders two Systems, the Game's runs later and has the last word on what both write.</summary>
+    bool BeforeGame => false;
     void Build(IAppBuilder app, JsonObject config);
     void Finish(IAppBuilder app, JsonObject config) { }
     ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
@@ -45,9 +48,11 @@ public sealed class PluginDefinition : IPlugin
         Action<PluginContext, JsonObject>? startSync = null,
         Func<PluginContext, JsonObject, ValueTask>? dispose = null,
         Action<PluginContext, JsonObject>? disposeSync = null,
-        JsonObject? config = null)
+        JsonObject? config = null,
+        bool beforeGame = false)
     {
         Name = name;
+        BeforeGame = beforeGame;
         ConfigSchema = config;
         Defaults = defaults ?? (config?["properties"] is JsonObject fields
             ? new JsonObject(fields.Where(static f => f.Value!["default"] is not null).Select(static f => KeyValuePair.Create(f.Key, f.Value!["default"]?.DeepClone())))
@@ -68,6 +73,7 @@ public sealed class PluginDefinition : IPlugin
     public JsonObject? ConfigSchema { get; }
     public IReadOnlyList<PluginRef> Requires => _requiresFactory is not null ? _requiresFactory() : (_requires ?? []);
     public string? Provides { get; }
+    public bool BeforeGame { get; }
 
     public void Build(IAppBuilder app, JsonObject config)
     {
@@ -131,6 +137,10 @@ public readonly struct PluginRef
     public static implicit operator PluginRef((PluginDefinition Plugin, JsonObject Config) pair) => new(pair.Plugin, pair.Config, null, null);
     public static implicit operator PluginRef(PluginGroup group) => new(null, null, group, null);
     public static implicit operator PluginRef(string contractId) => new(null, null, null, contractId);
+
+    /// <summary>The Plugins of an App in order: those of <paramref name="engine"/> that ask to be <see cref="IPlugin.BeforeGame"/>, the Game, the others.</summary>
+    public static IReadOnlyList<PluginRef> WithGame(IPlugin game, IReadOnlyList<PluginRef> engine) =>
+        [.. engine.Where(static p => p.Plugin is { BeforeGame: true }), From(game), .. engine.Where(static p => p.Plugin is not { BeforeGame: true })];
 }
 
 /// <summary>One member inside a <see cref="PluginGroup"/>.</summary>

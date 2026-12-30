@@ -159,20 +159,40 @@ public static class Patch
             }
         }
 
-        Dictionary<string, byte[]>? curAssemblies = null;
-        ContentGameEntry? curGameEntry = null;
+        PreparedProjectBuild? prepared = null;
         if (buildAssemblies)
         {
             var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-            var prepared = await PreparedProjectBuild.PrepareAsync(
+            prepared = await PreparedProjectBuild.PrepareAsync(
                 projectDir,
                 opened,
                 repoRoot,
                 includeImporters: false,
                 includeFonts: options.IncludeFonts,
                 cancellationToken).ConfigureAwait(false);
+        }
 
+        // A patch brings code and assets, never an engine module.
+        if (baseManifest?.Modules is { } carried)
+        {
+            var features = Publish.DetectFeatures(
+                prepared?.ScanSources ?? [],
+                collectAssets ? PreparedProjectBuild.ContentDirs(projectDir, opened) : [],
+                includeFonts: options.IncludeFonts,
+                include: assetFilter is null ? null : file => assetFilter(Path.GetRelativePath(projectDir, file).Replace('\\', '/')));
+            var missing = Publish.OptionalModules(features).Except(carried, StringComparer.Ordinal).ToArray();
+            if (missing.Length > 0)
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    $"The patch needs {string.Join(", ", missing)}, which the published Game does not carry.",
+                    hint: "Publish the Game again.");
+        }
+
+        Dictionary<string, byte[]>? curAssemblies = null;
+        ContentGameEntry? curGameEntry = null;
+        if (prepared is not null)
+        {
             (curAssemblies, curGameEntry) = await prepared.BuildCustomerAssembliesAsync(
                 bundleName,
                 options.RunProcess,

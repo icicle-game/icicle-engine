@@ -53,8 +53,7 @@ public static class PublishedWebGame
             [
                 StoragePlugin.ForProject(manifest.StorageId),
                 content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir),
-                PluginRef.From(game),
-                .. extras,
+                .. PluginRef.WithGame(game, extras),
             ],
             Host: new BrowserRenderHostAdapter(browserHost),
             Mode: AppMode.Play,

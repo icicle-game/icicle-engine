@@ -221,8 +221,6 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal(2, decoded.Height);
         Assert.Equal(pixels, decoded.Pixels);
 
-        Assert.True(Icicle.Core.PngCodec.TryReadInfo(encoded, out var info));
-        Assert.Equal((2, 2, (byte)8, (byte)6, 4), (info.Width, info.Height, info.BitDepth, info.ColorType, info.Channels));
         var badCrc = (byte[])encoded.Clone();
         badCrc[32] ^= 0xFF; // flip IHDR CRC byte
         Assert.Throws<InvalidDataException>(() => PngCodec.Decode(badCrc, verifyCrc: true));

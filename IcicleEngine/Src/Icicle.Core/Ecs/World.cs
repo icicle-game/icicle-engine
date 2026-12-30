@@ -323,7 +323,7 @@ public sealed class Archetype
     public IReadOnlyList<Chunk> Chunks => _chunks;
     internal List<Chunk> ChunkList => _chunks;
     /// <summary>The slot of <see cref="CoreComponents.ChildOf"/>, or -1.</summary>
-    public int ChildOfSlot { get; }
+    internal int ChildOfSlot { get; }
     internal int TransformSlot { get; }
     internal int GlobalTransformSlot { get; }
     internal int SceneIdSlot { get; }
@@ -1167,7 +1167,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
     }
 
     /// <summary>The words of <paramref name="entity"/>'s row of <paramref name="component"/>, empty when it has none. Writing them marks no change.</summary>
-    public Span<uint> GetRawWords(Entity entity, ComponentDefinition component)
+    internal Span<uint> GetRawWords(Entity entity, ComponentDefinition component)
     {
         var (archetype, chunk, row) = LocateOrThrow(entity);
         if (component.IsTag || !archetype.TryGetSlot(component, out var slot)) return [];
@@ -1176,7 +1176,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
     }
 
     /// <summary>Sets <paramref name="entity"/>'s row of <paramref name="component"/> to <paramref name="srcWords"/>, in the layout of its schema; adds the Component when it has none.</summary>
-    public void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
+    internal void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var (from, chunk, row) = LocateOrThrow(entity);

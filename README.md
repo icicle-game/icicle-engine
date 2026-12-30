@@ -161,7 +161,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Particles` | GPU particles, `.vfx` assets, `particles.*` RPCs |
-| `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, first person, `.vrma` clips and MToon materials |
+| `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, and materials that expressions drive |
 | `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
 | `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `223` commands, `1,763` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |

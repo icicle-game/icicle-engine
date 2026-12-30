@@ -278,7 +278,7 @@ public sealed class SystemContext
     public QuerySlice? CurrentSlice { get; private set; }
     public bool IsEditMode { get; }
     /// <summary>The World whatever the System declared, to ask which Entities live or to key what it keeps beside the World. What it reads or writes of Components it still declares.</summary>
-    public World UndeclaredWorld => _world;
+    internal World UndeclaredWorld => _world;
 
     internal void Reset(uint tick, QuerySlice? slice)
     {

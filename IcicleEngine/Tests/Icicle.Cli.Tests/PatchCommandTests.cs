@@ -168,6 +168,63 @@ public sealed class PatchCommandTests : IDisposable
         Assert.Equal(1, resSingle.DeletedEntries);
     }
 
+    [Theory]
+    [InlineData(PublishProfile.Split)]
+    [InlineData(PublishProfile.Aot)]
+    public async Task APatchThatNeedsAModuleThePublishedGameLeftOutIsRefused(PublishProfile profile)
+    {
+        var projDir = CreateProject($"needs-{profile}");
+        var gameDll = ReadSampleDll(typeof(PluginDefinition).Assembly);
+        PublishProcessRunner runner = async (_, args, _, ct) =>
+        {
+            var outDir = args[args.ToList().IndexOf("-o") + 1];
+            Directory.CreateDirectory(outDir);
+            await File.WriteAllBytesAsync(Path.Combine(outDir, args[0] == "build" ? "Demo.Game.dll" : OperatingSystem.IsWindows() ? "Demo.exe" : "Demo"), gameDll, ct);
+            return new PublishProcessResult(0, "ok", string.Empty);
+        };
+        var published = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Desktop,
+            Profile = profile,
+            OutDir = Path.Combine(_tempRoot, $"rel-{profile}"),
+            Name = "Demo",
+            BuildTimestamp = 1_000L,
+            NativeBuildDir = CreateFakeNativeDir(),
+            RunProcess = runner,
+        });
+        Task<BuildPatchResult> PatchAsync(string name, params string[] only) => Patch.BuildPatchAsync(new BuildPatchOptions
+        {
+            ProjectDir = projDir,
+            BasePath = published.OutputDir,
+            OutPath = Path.Combine(_tempRoot, $"{name}-{profile}.icpak"),
+            AssetsOnly = true,
+            IncludeAssets = only,
+        });
+
+        // The Scene lies in the code folder, whose authored files a pack takes too.
+        var scene = Path.Combine(projDir, "Src", "Smoke.scene");
+        await File.WriteAllTextAsync(scene, """
+            format = "icicle.scene@1"
+            id = "sm0kesc3n3"
+
+            [components]
+            "icicle.ParticleSystem" = 1
+
+            [[entities]]
+            id = "smoke"
+            [entities.components."icicle.ParticleSystem"]
+            """);
+        var error = await Assert.ThrowsAsync<IcicleError>(() => PatchAsync("smoke"));
+        Assert.Equal("The patch needs Icicle.Particles, which the published Game does not carry.", error.Message);
+        Assert.Equal("Publish the Game again.", error.Hint);
+
+        // A patch without the Scene needs nothing new.
+        await PatchAsync("text", "Assets/msg.txt");
+        File.Delete(scene);
+        await PatchAsync("all");
+    }
+
     [Fact]
     public async Task PatchRejectsNonIncreasingTimestampRemovedFlagsAndDoesNotTombstoneUidOnlyRemoval()
     {

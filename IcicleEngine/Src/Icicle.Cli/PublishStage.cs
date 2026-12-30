@@ -33,8 +33,10 @@ public sealed class PublishStageContext(
     public string StagingDir { get; } = stagingDir;
     public bool ShouldBake { get; } = shouldBake;
 
+    /// <param name="features">What the published Game carries, so that a patch can tell whether it needs more.</param>
     public async Task<BakeResult> BakeIntoAsync(
         string destDir,
+        PublishFeatures features,
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
         IReadOnlyDictionary<string, byte[]>? assemblies = null,
@@ -51,7 +53,8 @@ public sealed class PublishStageContext(
             assemblies,
             gameEntry,
             writePackIndex: writePackIndex,
-            openedProject: Opened).ConfigureAwait(false);
+            openedProject: Opened,
+            modules: [.. Publish.OptionalModules(features)]).ConfigureAwait(false);
         if (result.Problems.Count > 0)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', result.Problems));
         return result;
@@ -232,10 +235,16 @@ public sealed class PreparedProjectBuild
         var sources = game.CollectFiles();
         var userRefs = game.CollectLibraries().Select(static library => library.ProjectFile).ToArray();
         var allScanSources = Publish.CollectScanSources(sources, userRefs);
-        var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
-        var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters, includeFonts, devConsole);
-        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, userRefs, features);
+        var features = Publish.DetectFeatures(allScanSources, ContentDirs(projectDir, opened), includeImporters, includeFonts, devConsole);
+        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, userRefs, features) { ScanSources = allScanSources };
     }
+
+    /// <summary>The folders whose files a pack takes: all of the assets, and the authored files among the code.</summary>
+    public static string[] ContentDirs(string projectDir, OpenedProject opened) =>
+        [Path.Combine(projectDir, opened.Manifest.AssetsDir), Path.Combine(projectDir, opened.Manifest.CodeDir)];
+
+    /// <summary>The Game's code and that of the library projects it references.</summary>
+    public required IReadOnlyList<string> ScanSources { get; init; }
 
     public GameEntry FindEntry() => RoslynGameLoader.FindEntry(_game);
 

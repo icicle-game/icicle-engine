@@ -3,20 +3,6 @@ using System.IO.Compression;
 
 namespace Icicle.Core;
 
-/// <summary>Parsed PNG <c>IHDR</c> metadata.</summary>
-public readonly record struct PngInfo(int Width, int Height, byte BitDepth, byte ColorType, byte Interlace)
-{
-    public int Channels => ColorType switch
-    {
-        0 => 1,
-        2 => 3,
-        3 => 1,
-        4 => 2,
-        6 => 4,
-        _ => 0,
-    };
-}
-
 /// <summary>Pure managed PNG decoder (all standard color types/depths and Adam7, to RGBA8) and RGBA8 PNG encoder.</summary>
 public static class PngCodec
 {
@@ -36,26 +22,6 @@ public static class PngCodec
 
     public static bool IsPng(ReadOnlySpan<byte> bytes) =>
         bytes.Length >= 8 && bytes[..8].SequenceEqual(Signature);
-
-    /// <summary>Parses the <c>IHDR</c> chunk from PNG bytes, returning <see langword="false"/> if malformed or outside <paramref name="maxDimension"/>.</summary>
-    public static bool TryReadInfo(ReadOnlySpan<byte> bytes, out PngInfo info, int maxDimension = int.MaxValue)
-    {
-        info = default;
-        if (!IsPng(bytes) || bytes.Length < 33 ||
-            BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(8, 4)) != 13 ||
-            !bytes.Slice(12, 4).SequenceEqual("IHDR"u8))
-        {
-            return false;
-        }
-
-        uint width = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(16, 4));
-        uint height = BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(20, 4));
-        if (width == 0 || height == 0 || width > (uint)maxDimension || height > (uint)maxDimension)
-            return false;
-
-        info = new PngInfo((int)width, (int)height, bytes[24], bytes[25], bytes[28]);
-        return true;
-    }
 
     public static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
     {

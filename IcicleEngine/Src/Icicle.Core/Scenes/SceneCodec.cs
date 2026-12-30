@@ -531,7 +531,7 @@ public static class SceneCodec
     }
 
     /// <summary>Refuses <paramref name="root"/> unless it is a Scene Instance that has spawned its Scene and every Scene Instance in it.</summary>
-    public static void RequireReadyInstance(World world, Entity root)
+    internal static void RequireReadyInstance(World world, Entity root)
     {
         var instance = GetSceneInstanceState(world, root)
             ?? throw IcicleError.InvalidParams("entity", $"names Entity {root}, which is not a Scene Instance");

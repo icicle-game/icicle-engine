@@ -3074,6 +3074,7 @@ public static class AnimationPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
+        beforeGame: true,
         requires: [TransformPlugin.Instance, RigPlugin.Instance],
         register:
         [

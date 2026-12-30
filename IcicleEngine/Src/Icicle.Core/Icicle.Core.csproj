@@ -3,5 +3,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Icicle.Core.Tests" />
+    <InternalsVisibleTo Include="Icicle.Animation" />
+    <InternalsVisibleTo Include="Icicle.Vrm" />
   </ItemGroup>
 </Project>

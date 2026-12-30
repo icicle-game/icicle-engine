@@ -25,7 +25,8 @@ public sealed partial record AssetManifest(
     IReadOnlyDictionary<string, string>? Chunks = null,
     IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
-    IReadOnlyList<string>? Deleted = null)
+    IReadOnlyList<string>? Deleted = null,
+    IReadOnlyList<string>? Modules = null)
 {
     public const string CurrentFormat = "icicle.assetManifest@1";
     public const string ContentDirName = "content";
@@ -90,6 +91,8 @@ public sealed partial record AssetManifest(
         }
         if (Deleted is { Count: > 0 })
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
+        if (Modules is not null)
+            obj["modules"] = JsonUtil.StringArray(Modules);
         return obj;
     }
 
@@ -166,7 +169,8 @@ public sealed record ContentPackToc(
     IReadOnlyDictionary<string, string>? Chunks = null,
     IReadOnlyDictionary<string, string>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
-    IReadOnlyList<string>? Deleted = null)
+    IReadOnlyList<string>? Deleted = null,
+    IReadOnlyList<string>? Modules = null)
 {
     public const string CurrentFormat = "icicle.contentPack@2";
 
@@ -241,6 +245,16 @@ public sealed record ContentPackToc(
             deleted = AssetManifest.ReadDeleted(delArr);
         }
 
+        string[]? modules = null;
+        if (root["modules"] is { } modulesNode)
+        {
+            if (modulesNode is not JsonArray modulesArr)
+                throw new FormatException("Invalid \"modules\" field in content pack TOC (expected array).");
+            modules = [.. modulesArr.Select(static m => JsonSchemaValidator.TryGetString(m, out var name) && name.Length > 0
+                ? name
+                : throw new FormatException("Invalid modules entry in content pack TOC."))];
+        }
+
         return new ContentPackToc(
             format,
             buildTimestamp,
@@ -251,7 +265,8 @@ public sealed record ContentPackToc(
             chunks,
             assemblies,
             gameEntry,
-            deleted);
+            deleted,
+            modules);
     }
 
     public JsonObject ToJson()
@@ -309,6 +324,8 @@ public sealed record ContentPackToc(
         }
         if (Deleted is { Count: > 0 })
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
+        if (Modules is not null)
+            obj["modules"] = JsonUtil.StringArray(Modules);
 
         return obj;
     }
@@ -409,6 +426,9 @@ public sealed record ContentPackWriteRequest
     public string? Game { get; init; }
     public ContentGameEntry? GameEntry { get; init; }
     public IReadOnlyList<string>? Deleted { get; init; }
+
+    /// <summary>The engine modules the published Game that comes with this pack carries; <see langword="null"/> for a pack that comes without one.</summary>
+    public IReadOnlyList<string>? Modules { get; init; }
 }
 
 /// <summary>Binary reader/writer and CRC-32 verifier for immutable <c>.icpak</c> content packs with front-loaded asset lists.</summary>
@@ -547,7 +567,8 @@ public static partial class ContentPack
             chunks,
             assemblies,
             request.GameEntry,
-            deleted);
+            deleted,
+            request.Modules);
 
         var tocBytes = Utf8NoBom.GetBytes(toc.ToJsonString());
         if (tocBytes.Length == 0 || tocBytes.Length > MaxTocBytes)
@@ -846,6 +867,8 @@ public sealed class ContentPackIndex
     private readonly Dictionary<string, string> _ids;
     private AssetManifest? _mergedManifest;
 
+    private readonly IReadOnlyList<string>? _modules;
+
     private ContentPackIndex(
         long[] buildTimestamps,
         Dictionary<string, ResolvedPackEntry> assets,
@@ -853,7 +876,8 @@ public sealed class ContentPackIndex
         Dictionary<string, ResolvedPackEntry> assemblies,
         Dictionary<string, string> ids,
         string? game,
-        ContentGameEntry? gameEntry)
+        ContentGameEntry? gameEntry,
+        IReadOnlyList<string>? modules)
     {
         BuildTimestamps = buildTimestamps;
         HighestBuildTimestamp = buildTimestamps[^1];
@@ -863,6 +887,7 @@ public sealed class ContentPackIndex
         _ids = ids;
         Game = game;
         GameEntry = gameEntry;
+        _modules = modules;
     }
 
     public IReadOnlyList<long> BuildTimestamps { get; }
@@ -905,7 +930,8 @@ public sealed class ContentPackIndex
             manifestChunks,
             manifestAsms,
             GameEntry,
-            Deleted: null);
+            Deleted: null,
+            Modules: _modules);
     }
 
     public static ContentPackIndex Build(IReadOnlyList<ContentPackLayer> layers)
@@ -929,6 +955,7 @@ public sealed class ContentPackIndex
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         string? game = null;
         ContentGameEntry? gameEntry = null;
+        IReadOnlyList<string>? modules = null;
 
         foreach (var layer in ordered)
         {
@@ -961,9 +988,10 @@ public sealed class ContentPackIndex
                 game = toc.Game;
             if (toc.GameEntry is not null)
                 gameEntry = toc.GameEntry;
+            modules = toc.Modules ?? modules;
         }
 
-        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry);
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, modules);
     }
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);

@@ -18,7 +18,6 @@ public readonly struct PassBinding
     public static implicit operator PassBinding(GraphAccess access) => new(access);
     public static PassBinding Of(IGpuSampler sampler) => new(sampler);
 
-    /// <summary>What a bind group holds in <paramref name="slot"/> for this.</summary>
     /// <summary>This binding as slot <paramref name="slot"/> of a bind group the pass makes itself.</summary>
     public GpuBindGroupEntry Entry(IPassResources r, uint slot)
     {

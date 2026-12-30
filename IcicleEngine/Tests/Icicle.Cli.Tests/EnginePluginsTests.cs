@@ -24,7 +24,9 @@ public sealed class EnginePluginsTests : IDisposable
 
             public static class Game
             {
-                public static IPlugin CreatePlugin() => new PluginDefinition("game.registry", startSync: static (ctx, _) =>
+                private static readonly SystemDefinition Last = SystemDefinition.Define("game.last", on: CoreSchedules.PostUpdate, run: static _ => { });
+
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.registry", register: [Last], startSync: static (ctx, _) =>
                 {
                     static JsonArray Ids<T>(IRegistry registry, RegistryKind<T> kind) where T : class, IIdentified =>
                         new([.. registry.GetEntries(kind).Select(static e => e.Id).Order(StringComparer.Ordinal).Select(static id => (JsonNode?)id)]);
@@ -35,6 +37,7 @@ public sealed class EnginePluginsTests : IDisposable
                         ["components"] = Ids(ctx.Registry, ComponentDefinition.Kind),
                         ["resources"] = Ids(ctx.Registry, ResourceDefinition.Kind),
                         ["messages"] = Ids(ctx.Registry, MessageDefinition.Kind),
+                        ["systems"] = new JsonArray([.. ctx.Registry.GetEntries(SystemDefinition.Kind).Select(static e => (JsonNode?)e.Id)]),
                     }.ToJsonString());
                     File.Move(part, {{Literal(_written)}}, overwrite: true);
                 });
@@ -104,7 +107,14 @@ public sealed class EnginePluginsTests : IDisposable
             stop.Token);
 
         Assert.True(code == 0, $"{stdout}{stderr.Dump()}");
-        Assert.Equal(printed.ToJsonString(), await File.ReadAllTextAsync(_written));
+        var written = JsonNode.Parse(await File.ReadAllTextAsync(_written))!.AsObject();
+        written.Remove("systems", out var systems);
+        Assert.Equal(printed.ToJsonString(), written.ToJsonString());
+
+        // Where nothing else orders two Systems, the one registered later has the last word: the Game's after the clip and
+        // the particles, and the physics Step after what the Game pushed.
+        string[] order = ["icicle.animation.advance", "icicle.particles.step", "game.last", "icicle.physics.step"];
+        Assert.Equal(order, systems!.AsArray().Select(static id => id!.GetValue<string>()).Where(order.Contains));
     }
 
     [Fact]

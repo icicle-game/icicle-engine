@@ -340,6 +340,7 @@ public static class VrmMaterialsPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.vrm.materials",
+        beforeGame: true,
         requires: [VrmPlugin.Instance, MeshRendererPlugin.Plugin],
         register: [MaterialsSystem, PreviewSystem]);
 }

@@ -337,9 +337,7 @@ public sealed class OpenedLaunch : IDisposable
             if (_request.Inspection is { } inspection) plugins.Insert(0, inspection);
             if (game && AssetPlugin(start.WatchAssets) is { } assets)
                 plugins.Add(assets);
-            plugins.Add(PluginRef.From(plugin));
-            if (game && _request.ExtraPlugins is { Count: > 0 } extras)
-                plugins.AddRange(extras);
+            plugins.AddRange(PluginRef.WithGame(plugin, game ? _request.ExtraPlugins ?? [] : []));
 
             app = App.Create(new AppOptions(
                 plugins,

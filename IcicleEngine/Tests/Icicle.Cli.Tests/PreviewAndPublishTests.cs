@@ -352,7 +352,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var sources = GameSource.FilesUnder(Path.Combine(projDir, "src"));
         var assetsDir = Path.Combine(projDir, "assets");
 
-        var lean = Publish.DetectFeatures(sources, assetsDir);
+        var lean = Publish.DetectFeatures(sources, [assetsDir]);
         Assert.False(lean.Audio);
         Assert.False(lean.Physics);
         Assert.False(lean.Ui);
@@ -365,7 +365,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("Icicle.Physics.csproj", leanWeb);
         Assert.DoesNotContain("Icicle.Physics.Jolt.csproj", leanWeb);
 
-        var withFonts = Publish.DetectFeatures(sources, assetsDir, includeFonts: true);
+        var withFonts = Publish.DetectFeatures(sources, [assetsDir], includeFonts: true);
         Assert.True(withFonts.Fonts);
         Assert.False(withFonts.Ui);
         Assert.Contains("Icicle.Text.Fonts.csproj", Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: withFonts));
@@ -379,7 +379,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             [entities.components."icicle.AudioSource"]
             volume = 1.0
             """);
-        var detected = Publish.DetectFeatures(sources, assetsDir);
+        var detected = Publish.DetectFeatures(sources, [assetsDir]);
         Assert.True(detected.Physics);
         Assert.True(detected.Audio);
         Assert.False(detected.Ui);

@@ -26,7 +26,7 @@ public sealed partial class InspectorPanelTests
     [InlineData((byte)2)]
     [InlineData((byte)3)]
     [InlineData((byte)4)]
-    public void PngCodecDecodesAllFiveScanlineFiltersAndReadsHeader(byte filter)
+    public void PngCodecDecodesAllFiveScanlineFilters(byte filter)
     {
         var pixels = new byte[]
         {
@@ -34,13 +34,6 @@ public sealed partial class InspectorPanelTests
             70, 90, 110, 180, 200, 150, 50, 255,
         };
         var bytes = CorePanelTestHarness.EncodeRgbaPng(2, 2, pixels, filter);
-
-        Assert.True(PngCodec.TryReadInfo(bytes, out var info));
-        Assert.Equal(2, info.Width);
-        Assert.Equal(2, info.Height);
-        Assert.Equal(8, info.BitDepth);
-        Assert.Equal(6, info.ColorType);
-        Assert.Equal(4, info.Channels);
 
         var decoded = PngCodec.Decode(bytes);
         Assert.Equal(2, decoded.Width);
