@@ -130,6 +130,29 @@ ctx.MessagesWriter("events").Write(new Dictionary<string, object?> { ["entity"] 
 | `GameCatalog`、`GameLocale` | `.locale` 支持词条回退、变量检查、字体选择、`one-other` 或 `other` 复数策略和 `en-XA` 伪语言。Changed 通知 UI 失效。项目自行决定需要随包携带的字形。 |
 | `InputWindow`、`RollbackSession` | 游戏提供无托管引用的状态、输入和结果以及纯单步函数。随机数状态也放入快照。预测和权威结果分开，`TryTakeConfirmed` 顺序交付一次确认事件。网络传输、重连、物理世界快照和跨宿主同步由项目另行设计。 |
 
+## 晨雾回廊与画面效果
+
+```bash
+"$icicle" new Cloister --template dawn-cloister
+"$icicle" run Cloister --script Cloister/checks.run --adapter software
+"$icicle" desktop Cloister --adapter hardware
+```
+
+[DawnCloister](../IcicleEngine/Templates/DawnCloister) 用一座晨雾里的回廊展示画面效果。左右键或 `1` 到 `6` 换视点，空格关掉全部效果做对比。效果都写在 `Assets/Scenes/Cloister.scene` 里，在编辑器里选中对应的 Entity 就能改。代码只负责换视点、转动星盘和登记命令行的名字。
+
+| 视点 | 效果 | 在哪里设置 |
+| --- | --- | --- |
+| 1 拱廊 | 体积雾、页式太阳阴影、环境光遮蔽与间接光 | `environment` 的 `volumetricFog`、`fogScattering`、`aoEnabled`、`ssilEnabled`，`sun` 的 `virtualShadows` |
+| 2 湿地面 | 屏幕空间反射、贴花 | `environment` 的 `ssrEnabled`，`mosaic` 与 `puddle_1` 到 `puddle_6` 的 `icicle.Decal` |
+| 3 琥珀玻璃 | 折射、吸收、景深 | `AmberGlass.material` 的 `transmissionFactor`、`thicknessFactor`、`attenuationColor`，视点的 `focus` 与 `blur` |
+| 4 漆、青铜、天鹅绒 | 清漆层、各向异性、绒毛 | `Lacquer`、`BrushedBronze`、`Velvet` 三个 `.material` |
+| 5 星盘 | 运动模糊、圆形光源的软阴影 | `environment` 的 `motionBlurEnabled`，`heart` 的 `sourceRadius` |
+| 6 花园 | 高度雾、雾体积、远处清晰的阴影 | `environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance` |
+
+空格的做法可以照搬：`plain` 是一个罩住全场、优先级更高的 `icicle.Volume`，带一份没有效果的 `icicle.PostProcess`，把它的 `weight` 从 0 改成 1 就盖住场景的设置。灯放在发光的网格里面时，网格用 `alphaMode = "blend"` 的材质，它不投影，光才照得出来。
+
+全部效果同时打开，适合独立显卡。软件渲染只用来跑检查。
+
 ## 命令行（Dev Console）
 
 `desktop` 和编辑器打开的游戏，按 `` ` `` 打开和关闭命令行。发布的游戏默认不带，用 `publish --dev-console` 带上。在编辑器里要先点一下视口或 Game View，按下鼠标后键盘回到编辑器。

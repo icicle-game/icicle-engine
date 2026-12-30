@@ -1,0 +1,15 @@
+id = "dc4a1b3c0d"
+shadingModel = "icicle.pbr@2"
+
+[params]
+metallicFactor = 0.0
+roughnessFactor = 0.02
+baseColorFactor = [1.0, 1.0, 1.0, 1.0]
+transmissionFactor = 1.0
+ior = 1.5
+thicknessFactor = 0.35
+attenuationDistance = 0.3
+attenuationColor = [0.95, 0.46, 0.08]
+
+[renderState]
+alphaMode = "blend"

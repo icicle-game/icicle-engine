@@ -47,9 +47,11 @@
   "start": {
     "templateCliffGate": "山门",
     "templateNightWatch": "守夜人",
+    "templateDawnCloister": "晨雾回廊",
     "templateTidalStation": "潮汐站",
     "templateHintTidalStation": "第一人称探索临海水电站，含机组大厅、控制室与自动导览",
     "templateHintCliffGate": "分块地形、局部笔刷与逻辑图控制的山门",
+    "templateHintDawnCloister": "六个视点看体积雾、虚拟阴影、反射、贴花、玻璃和镜头效果",
     "templateHintNightWatch": "从守卫眼皮底下偷走宝物；巡逻、追赶和搜索由状态树决定",
     "brand": "icicle",
     "newProject": "新建项目",

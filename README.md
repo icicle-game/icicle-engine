@@ -75,17 +75,22 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/check
 # Night Watch: a guard whose rounds, chases, and searches are decided by a State Tree
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --template night-watch
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
+
+# Dawn Cloister: volumetric fog, page-based shadows, screen-space light, decals, and layered materials in one scene
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --template dawn-cloister
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister --adapter hardware
 ```
 
 - **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**: explore the causeway, turbine hall, spillway, and control room in first person (`WASD` to move, `T` for the 96-second tour, `Esc`/`F1` for live graphics settings).
 - **Lantern Trail**: use arrow keys or a gamepad to collect lights and reach the lighthouse.
 - **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to toggle a terrain edit).
 - **Night Watch**: steal the relic and bring it back to the green mat without being caught (`WASD`, arrow keys, or a gamepad stick). Select the guard in the Editor while playing to see which states are active and why they changed.
+- **Dawn Cloister**: six views, each about one group of effects (`Left`/`Right` or `1` to `6`). `Space` turns all of them off to compare, and `` ` `` opens the Dev Console to change them one by one.
 
 ### Create, Run, Edit, Benchmark, and Publish a Project
 
 ```bash
-# Create a new 3D project from one of the 25 built-in templates
+# Create a new 3D project from one of the 27 built-in templates
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # Open the self-hosted GPU Editor (omit dir for the Start Screen)

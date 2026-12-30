@@ -1,0 +1,154 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "world.get_components"
+
+[steps.params]
+entity = "camera"
+
+[steps.expect]
+components = { "cloister.Visitor" = { view = 1 } }
+
+[[steps]]
+frame = 3
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Digit4", phase = "down" }]
+
+[[steps]]
+frame = 4
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Digit4", phase = "up" }]
+
+[[steps]]
+frame = 5
+call = "world.get_components"
+
+[steps.params]
+entity = "camera"
+
+[steps.expect]
+components = { "cloister.Visitor" = { view = 4 } }
+
+[[steps]]
+frame = 6
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }]
+
+[[steps]]
+frame = 7
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "up" }]
+
+[[steps]]
+frame = 8
+call = "world.get_components"
+
+[steps.params]
+entity = "camera"
+
+[steps.expect]
+components = { "cloister.Visitor" = { view = 5 } }
+
+[[steps]]
+frame = 9
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }]
+
+[[steps]]
+frame = 10
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 11
+call = "world.get_components"
+
+[steps.params]
+entity = "plain"
+
+[steps.expect]
+components = { "icicle.Volume" = { weight = 1.0 } }
+
+[[steps]]
+frame = 12
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }]
+
+[[steps]]
+frame = 13
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 14
+call = "world.get_components"
+
+[steps.params]
+entity = "plain"
+
+[steps.expect]
+components = { "icicle.Volume" = { weight = 0.0 } }
+
+[[steps]]
+frame = 15
+call = "console.run"
+
+[steps.params]
+line = "cloister.visit 1"
+
+[[steps]]
+frame = 17
+call = "world.get_components"
+
+[steps.params]
+entity = "camera"
+
+[steps.expect]
+components = { "cloister.Visitor" = { view = 1 } }
+
+[[steps]]
+frame = 18
+call = "console.run"
+
+[steps.params]
+line = 'cloister.sunHeight 40'
+
+[steps.expect]
+lines = [{ text = 'cloister.sunHeight = 40', error = false }]
+
+[[steps]]
+frame = 19
+call = "console.run"
+
+[steps.params]
+line = 'cloister.ringSpeed 3'
+
+[steps.expect]
+lines = [{ text = 'cloister.ringSpeed = 3', error = false }]
+
+[[steps]]
+frame = 20
+call = "console.run"
+
+[steps.params]
+line = 'render.ssrEnabled off'
+
+[steps.expect]
+lines = [{ text = 'render.ssrEnabled = 0', error = false }]

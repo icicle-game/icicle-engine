@@ -88,6 +88,7 @@ public static partial class Launch
         new("lantern-trail", IconName.Scene),
         new("cliff-gate", IconName.Scene),
         new("night-watch", IconName.Avatar),
+        new("dawn-cloister", IconName.LightDirectional),
         new("tidal-station", IconName.Scene),
         new("stress-ecs-geometry", IconName.Model),
         new("stress-particles", IconName.Vfx),

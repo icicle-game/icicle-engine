@@ -74,17 +74,22 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/check
 # Night Watch（守夜人）：守卫的巡逻、追赶与搜索由状态树决定
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --template night-watch
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
+
+# Dawn Cloister（晨雾回廊）：体积雾、页式阴影、屏幕空间光照、贴花与分层材质同在一个场景
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Cloister --template dawn-cloister
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister --adapter hardware
 ```
 
 - **[Tidal Station](IcicleEngine/Templates/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
 - **灯塔小径（Lantern Trail）**：使用方向键或手柄点亮灯塔沿途的灯并抵达终点。
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
+- **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
 
 ### 创建、运行、编辑、压测与发布项目
 
 ```bash
-# 从 25 套内置模板中创建新 3D 项目
+# 从 27 套内置模板中创建新 3D 项目
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # 打开自托管 GPU 编辑器（省略项目目录时进入启动页）

@@ -1,0 +1,1498 @@
+id = "dc6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"cloister.Spin" = 1
+"cloister.Sun" = 1
+"cloister.Swing" = 1
+"cloister.View" = 1
+"cloister.Visitor" = 1
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.Decal" = 1
+"icicle.DirectionalLight" = 1
+"icicle.FogVolume" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PointLight" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+"icicle.Volume" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.0, 0.0, 0.0, 1.0]
+path = "icicle.visibilityBuffer"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.95
+near = 0.08
+far = 1200.0
+
+[entities.components."icicle.Transform"]
+translation = [-0.35, 1.62, -0.9]
+rotation = [0.008636, -0.007852, 6.8e-05, 0.999932]
+
+[entities.components."cloister.Visitor"]
+view = 1
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "gradient"
+zenithColor = [0.13, 0.25, 0.52]
+horizonColor = [0.95, 0.63, 0.4]
+groundColor = [0.16, 0.13, 0.1]
+ambientIntensity = 0.17
+
+[entities.components."icicle.PostProcess"]
+tonemap = "agx"
+exposure = -0.6
+bloomEnabled = 1
+bloomThreshold = 1.6
+bloomIntensity = 0.16
+fogMode = "height"
+fogColor = [0.014, 0.02, 0.032]
+fogDensity = 0.0105
+fogHeight = 0.0
+fogHeightFalloff = 0.09
+fogScattering = 1.0
+fogAnisotropy = 0.4
+volumetricFog = 1
+volumetricFogDistance = 48.0
+gradeContrast = 1.22
+gradeSaturation = 1.2
+gradeLut = "icicle.colorLut:dc8k1b2c3d"
+vignetteIntensity = 0.22
+aoEnabled = 1
+ssilEnabled = 1
+ssilIntensity = 1.4
+ssrEnabled = 1
+dofEnabled = 1
+dofFocusDistance = 14.0
+dofAperture = 1.4
+dofBlurScale = 0.0
+motionBlurEnabled = 1
+motionBlurShutter = 0.016667
+
+[[entities]]
+id = "plain"
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [2000.0, 2000.0, 2000.0]
+priority = 10
+weight = 0.0
+
+[entities.components."icicle.PostProcess"]
+tonemap = "agx"
+exposure = -0.6
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.8, 0.58]
+intensity = 11.0
+castShadows = 1
+shadowDistance = 500.0
+virtualShadows = 1
+
+[entities.components."icicle.Transform"]
+rotation = [-0.119991, 0.842534, 0.210067, 0.481258]
+
+[entities.components."cloister.Sun"]
+
+[[entities]]
+id = "view_arcade"
+
+[entities.components."cloister.View"]
+order = 1
+title = "The arcade: volumetric fog, page-based sun shadows, bounced light"
+focus = 14.0
+blur = 0.0
+
+[entities.components."icicle.Transform"]
+translation = [-0.35, 1.62, -0.9]
+rotation = [0.008636, -0.007852, 6.8e-05, 0.999932]
+
+[[entities]]
+id = "view_floor"
+
+[entities.components."cloister.View"]
+order = 2
+title = "The wet floor: screen-space reflections, a mosaic and puddles laid on as decals"
+focus = 9.0
+blur = 0.0
+
+[entities.components."icicle.Transform"]
+translation = [0.35, 0.62, -7.6]
+rotation = [0.0, 0.015239, 0.0, 0.999884]
+
+[[entities]]
+id = "view_glass"
+
+[entities.components."cloister.View"]
+order = 3
+title = "Amber glass: refraction and absorption, depth of field"
+focus = 1.37
+blur = 2.0
+
+[entities.components."icicle.Transform"]
+translation = [-0.98, 1.4, -4.92]
+rotation = [-0.048719, 0.122036, 0.005998, 0.991311]
+
+[[entities]]
+id = "view_layers"
+
+[entities.components."cloister.View"]
+order = 4
+title = "Lacquer, brushed bronze, velvet: clearcoat, anisotropy, sheen"
+focus = 2.8
+blur = 2.0
+
+[entities.components."icicle.Transform"]
+translation = [0.55, 1.52, -12.0]
+rotation = [-0.053733, 0.410261, 0.024223, 0.910061]
+
+[[entities]]
+id = "view_rings"
+
+[entities.components."cloister.View"]
+order = 5
+title = "The armillary: motion blur, and soft shadows of a round lamp"
+focus = 4.4
+blur = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [0.45, 1.35, -22.6]
+rotation = [0.044848, 0.064304, -0.002893, 0.996918]
+
+[[entities]]
+id = "view_garden"
+
+[entities.components."cloister.View"]
+order = 6
+title = "The garden: height fog, a bank of mist, sharp shadows as far as you see"
+focus = 20.0
+blur = 0.0
+
+[entities.components."icicle.Transform"]
+translation = [13.2, 3.0, 2.6]
+rotation = [-0.029469, 0.18818, 0.005649, 0.981676]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Floor"
+material = "icicle.material:dc4a0b0c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "wall"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Wall"
+material = "icicle.material:dc4a0b1c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "arcade"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Arcade"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "vault"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Vault"
+material = "icicle.material:dc4a0b1c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "roof"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b1c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 6.05, -16.0]
+scale = [5.6, 0.3, 33.0]
+
+[[entities]]
+id = "column_0"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, 0.0]
+
+[[entities]]
+id = "column_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -4.0]
+
+[[entities]]
+id = "column_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -8.0]
+
+[[entities]]
+id = "column_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -12.0]
+
+[[entities]]
+id = "column_4"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -16.0]
+
+[[entities]]
+id = "column_5"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -20.0]
+
+[[entities]]
+id = "column_6"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -24.0]
+
+[[entities]]
+id = "column_7"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -28.0]
+
+[[entities]]
+id = "column_8"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Column"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.1, 0.0, -32.0]
+
+[[entities]]
+id = "chain_1"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 5.52, -4.0]
+
+[entities.components."cloister.Swing"]
+angle = 0.065
+period = 3.33
+phase = 1.3
+
+[[entities]]
+id = "lantern_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Lantern"
+material = "icicle.material:dc4a0b6c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -1.98, 0.0]
+scale = [1.15, 1.15, 1.15]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_1"
+
+[[entities]]
+id = "flame_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Sphere"
+material = "icicle.material:dc4a0b7c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -2.0, 0.0]
+scale = [0.075, 0.13, 0.075]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_1"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.52, 0.2]
+intensity = 5.0
+range = 7.0
+
+[[entities]]
+id = "chain_3"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 5.52, -12.0]
+
+[entities.components."cloister.Swing"]
+angle = 0.095
+period = 3.79
+phase = 3.9
+
+[[entities]]
+id = "lantern_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Lantern"
+material = "icicle.material:dc4a0b6c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -1.98, 0.0]
+scale = [1.15, 1.15, 1.15]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_3"
+
+[[entities]]
+id = "flame_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Sphere"
+material = "icicle.material:dc4a0b7c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -2.0, 0.0]
+scale = [0.075, 0.13, 0.075]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_3"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.52, 0.2]
+intensity = 5.0
+range = 7.0
+
+[[entities]]
+id = "chain_5"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 5.52, -20.0]
+
+[entities.components."cloister.Swing"]
+angle = 0.125
+period = 4.25
+phase = 6.5
+
+[[entities]]
+id = "lantern_5"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Lantern"
+material = "icicle.material:dc4a0b6c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -1.98, 0.0]
+scale = [1.15, 1.15, 1.15]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_5"
+
+[[entities]]
+id = "flame_5"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Sphere"
+material = "icicle.material:dc4a0b7c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -2.0, 0.0]
+scale = [0.075, 0.13, 0.075]
+
+[entities.components."icicle.ChildOf"]
+parent = "chain_5"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.52, 0.2]
+intensity = 5.0
+range = 7.0
+
+[[entities]]
+id = "plinth_glass"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Plinth"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.0, -6.2]
+
+[[entities]]
+id = "glass"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Vase"
+material = "icicle.material:dc4a1b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.92, -6.2]
+scale = [0.9, 0.9, 0.9]
+
+[[entities]]
+id = "plinth_lacquer"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Plinth"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.0, -12.9]
+
+[[entities]]
+id = "lacquer"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Vase"
+material = "icicle.material:dc4a1b0c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.92, -12.9]
+scale = [1.0, 1.0, 1.0]
+
+[[entities]]
+id = "plinth_bronze"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Plinth"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.0, -14.0]
+
+[[entities]]
+id = "bronze"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Vase"
+material = "icicle.material:dc4a1b1c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.92, -14.0]
+scale = [1.0, 1.0, 1.0]
+
+[[entities]]
+id = "plinth_velvet"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Plinth"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 0.0, -15.1]
+
+[[entities]]
+id = "velvet"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Sphere"
+material = "icicle.material:dc4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.45, 1.27, -15.1]
+scale = [0.7, 0.7, 0.7]
+
+[[entities]]
+id = "stand"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 0.21, -27.0]
+scale = [1.1, 0.42, 1.1]
+
+[[entities]]
+id = "post"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b6c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 0.56, -27.0]
+scale = [0.09, 0.32, 0.09]
+
+[[entities]]
+id = "ring_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Ring"
+material = "icicle.material:dc4a0b9c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 1.75, -27.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [1.02, 1.02, 1.02]
+
+[entities.components."cloister.Spin"]
+axis = [0.0, 0.0, 1.0]
+speed = 0.0
+
+[[entities]]
+id = "ring_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Ring"
+material = "icicle.material:dc4a0b9c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 1.75, -27.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [0.86, 0.86, 0.86]
+
+[entities.components."cloister.Spin"]
+axis = [1.0, 0.0, 0.0]
+speed = 2.6
+
+[[entities]]
+id = "ring_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Ring"
+material = "icicle.material:dc4a0b9c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 1.75, -27.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [0.7, 0.7, 0.7]
+
+[entities.components."cloister.Spin"]
+axis = [0.6, 0.0, 0.8]
+speed = -4.2
+
+[[entities]]
+id = "heart"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Sphere"
+material = "icicle.material:dc4a0b8c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 1.75, -27.0]
+scale = [0.17, 0.17, 0.17]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.55, 0.22]
+intensity = 8.0
+range = 9.0
+castShadows = 1
+sourceRadius = 0.05
+
+[[entities]]
+id = "mosaic"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b4c0d"
+maxAngle = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 0.0, -23.4]
+rotation = [-0.707107, 0.0, 0.0, 0.707107]
+scale = [3.1, 3.1, 0.3]
+
+[[entities]]
+id = "puddle_1"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [0.55, 0.0, -10.2]
+rotation = [-0.693012, -0.14048, 0.14048, 0.693012]
+scale = [1.9, 2.5, 0.3]
+
+[[entities]]
+id = "puddle_2"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [-0.5, 0.0, -12.9]
+rotation = [-0.411312, -0.575172, 0.575172, 0.411312]
+scale = [1.5, 1.5, 0.3]
+
+[[entities]]
+id = "puddle_3"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [0.75, 0.0, -15.4]
+rotation = [-0.120185, -0.696818, 0.696818, 0.120185]
+scale = [1.5, 2.1, 0.3]
+
+[[entities]]
+id = "puddle_4"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [-0.2, 0.0, -18.6]
+rotation = [-0.636712, -0.307567, 0.307567, 0.636712]
+scale = [1.8, 1.4, 0.3]
+
+[[entities]]
+id = "puddle_5"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [1.0, 0.0, -3.4]
+rotation = [-0.703574, -0.070593, 0.070593, 0.703574]
+scale = [1.2, 1.7, 0.3]
+
+[[entities]]
+id = "puddle_6"
+
+[entities.components."icicle.Decal"]
+material = "icicle.material:dc4a1b5c0d"
+maxAngle = 1.0
+sortOrder = 1
+
+[entities.components."icicle.Transform"]
+translation = [-0.9, 0.0, -21.0]
+rotation = [0.194872, -0.679724, 0.679724, -0.194872]
+scale = [1.0, 1.3, 0.3]
+
+[[entities]]
+id = "ground"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [400.0, -0.42, -16.0]
+scale = [795.0, 0.6, 900.0]
+
+[[entities]]
+id = "ground_west"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-402.4, -0.42, -16.0]
+scale = [800.0, 0.6, 900.0]
+
+[[entities]]
+id = "terrace"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [3.05, -0.16, -16.0]
+scale = [1.35, 0.2, 34.0]
+
+[[entities]]
+id = "water"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b5c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.14, -16.0]
+scale = [5.0, 0.12, 15.0]
+
+[[entities]]
+id = "curb_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.08, -8.3]
+scale = [5.8, 0.32, 0.4]
+
+[[entities]]
+id = "curb_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.08, -23.7]
+scale = [5.8, 0.32, 0.4]
+
+[[entities]]
+id = "curb_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [6.5, -0.08, -16.0]
+scale = [0.4, 0.32, 15.0]
+
+[[entities]]
+id = "curb_4"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [11.9, -0.08, -16.0]
+scale = [0.4, 0.32, 15.0]
+
+[[entities]]
+id = "cypress_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.983002, -0.12, -6.5]
+rotation = [0.0, 0.891207, 0.0, 0.453596]
+scale = [6.651842, 6.335088, 6.651842]
+
+[[entities]]
+id = "cypress_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.809195, -0.12, -11.9]
+rotation = [0.0, 0.808496, 0.0, -0.588501]
+scale = [5.610174, 5.343023, 5.610174]
+
+[[entities]]
+id = "cypress_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.532358, -0.12, -17.3]
+rotation = [0.0, -0.157746, 0.0, -0.98748]
+scale = [5.804821, 5.528401, 5.804821]
+
+[[entities]]
+id = "cypress_4"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.745084, -0.12, -22.7]
+rotation = [0.0, -0.951602, 0.0, -0.307333]
+scale = [5.130324, 4.886023, 5.130324]
+
+[[entities]]
+id = "cypress_5"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.529255, -0.12, -28.1]
+rotation = [0.0, -0.70554, 0.0, 0.70867]
+scale = [7.033356, 6.698435, 7.033356]
+
+[[entities]]
+id = "cypress_6"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [15.891421, -0.12, -33.5]
+rotation = [0.0, 0.311541, 0.0, 0.950233]
+scale = [5.507848, 5.245569, 5.507848]
+
+[[entities]]
+id = "cypress_7"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [78.803392, -0.12, 53.030272]
+rotation = [0.0, 0.988168, 0.0, 0.153374]
+scale = [11.955369, 11.386066, 11.955369]
+
+[[entities]]
+id = "cypress_8"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [130.373111, -0.12, -104.050741]
+rotation = [0.0, 0.584917, 0.0, -0.811093]
+scale = [9.406045, 8.958138, 9.406045]
+
+[[entities]]
+id = "cypress_9"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [109.262858, -0.12, -193.583268]
+rotation = [0.0, -0.457536, 0.0, -0.889191]
+scale = [9.800256, 9.333577, 9.800256]
+
+[[entities]]
+id = "cypress_10"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [58.202902, -0.12, 27.505817]
+rotation = [0.0, -0.99999, 0.0, 0.004426]
+scale = [6.704551, 6.385287, 6.704551]
+
+[[entities]]
+id = "cypress_11"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [109.576873, -0.12, 24.923896]
+rotation = [0.0, -0.449647, 0.0, 0.893206]
+scale = [7.732107, 7.363911, 7.732107]
+
+[[entities]]
+id = "cypress_12"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [136.826478, -0.12, 25.492776]
+rotation = [0.0, 0.592074, 0.0, 0.805884]
+scale = [6.416658, 6.111103, 6.416658]
+
+[[entities]]
+id = "cypress_13"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [113.144441, -0.12, -209.676085]
+rotation = [0.0, 0.986772, 0.0, -0.162114]
+scale = [9.471193, 9.020184, 9.471193]
+
+[[entities]]
+id = "cypress_14"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [79.020049, -0.12, -155.121734]
+rotation = [0.0, 0.303118, 0.0, -0.952953]
+scale = [8.347139, 7.949656, 8.347139]
+
+[[entities]]
+id = "cypress_15"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [125.583132, -0.12, -124.557936]
+rotation = [0.0, -0.711785, 0.0, -0.702397]
+scale = [7.238943, 6.894232, 7.238943]
+
+[[entities]]
+id = "cypress_16"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [112.012511, -0.12, -88.893093]
+rotation = [0.0, -0.948844, 0.0, 0.315744]
+scale = [11.333319, 10.793637, 11.333319]
+
+[[entities]]
+id = "cypress_17"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [53.675074, -0.12, -123.658143]
+rotation = [0.0, -0.148999, 0.0, 0.988837]
+scale = [11.339241, 10.799277, 11.339241]
+
+[[entities]]
+id = "cypress_18"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [87.890586, -0.12, -73.27605]
+rotation = [0.0, 0.813674, 0.0, 0.581322]
+scale = [7.788023, 7.417165, 7.788023]
+
+[[entities]]
+id = "cypress_19"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [25.831571, -0.12, 41.970453]
+rotation = [0.0, 0.887158, 0.0, -0.461467]
+scale = [6.840702, 6.514955, 6.840702]
+
+[[entities]]
+id = "cypress_20"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [130.460777, -0.12, -110.6722]
+rotation = [0.0, -0.008851, 0.0, -0.999961]
+scale = [12.291445, 11.706138, 12.291445]
+
+[[entities]]
+id = "cypress_21"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [74.327583, -0.12, 42.839357]
+rotation = [0.0, -0.895187, 0.0, -0.44569]
+scale = [9.803807, 9.336959, 9.803807]
+
+[[entities]]
+id = "cypress_22"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [54.257051, -0.12, -9.816149]
+rotation = [0.0, -0.803256, 0.0, 0.595634]
+scale = [10.548655, 10.046338, 10.548655]
+
+[[entities]]
+id = "cypress_23"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [110.209857, -0.12, -84.767423]
+rotation = [0.0, 0.16648, 0.0, 0.986045]
+scale = [7.697898, 7.331331, 7.697898]
+
+[[entities]]
+id = "cypress_24"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [104.758458, -0.12, -181.085836]
+rotation = [0.0, 0.954285, 0.0, 0.298898]
+scale = [10.661, 10.153334, 10.661]
+
+[[entities]]
+id = "cypress_25"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [104.058737, -0.12, -108.341618]
+rotation = [0.0, 0.69924, 0.0, -0.714887]
+scale = [11.330697, 10.79114, 11.330697]
+
+[[entities]]
+id = "cypress_26"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [48.44721, -0.12, -104.576093]
+rotation = [0.0, -0.31994, 0.0, -0.947438]
+scale = [11.326983, 10.787603, 11.326983]
+
+[[entities]]
+id = "cypress_27"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [71.939897, -0.12, -17.420377]
+rotation = [0.0, -0.989487, 0.0, -0.144621]
+scale = [10.158862, 9.675107, 10.158862]
+
+[[entities]]
+id = "cypress_28"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [142.566123, -0.12, 57.752714]
+rotation = [0.0, -0.577715, 0.0, 0.816239]
+scale = [10.85916, 10.342058, 10.85916]
+
+[[entities]]
+id = "cypress_29"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [125.91432, -0.12, -168.726444]
+rotation = [0.0, 0.465388, 0.0, 0.885107]
+scale = [10.791209, 10.277342, 10.791209]
+
+[[entities]]
+id = "cypress_30"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [130.800672, -0.12, -101.669048]
+rotation = [0.0, 0.999912, 0.0, -0.013277]
+scale = [9.785475, 9.3195, 9.785475]
+
+[[entities]]
+id = "cypress_31"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [84.415457, -0.12, 48.80121]
+rotation = [0.0, 0.441724, 0.0, -0.897151]
+scale = [8.29885, 7.903667, 8.29885]
+
+[[entities]]
+id = "cypress_32"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [74.66265, -0.12, -209.751657]
+rotation = [0.0, -0.599183, 0.0, -0.800612]
+scale = [8.947163, 8.521107, 8.947163]
+
+[[entities]]
+id = "cypress_33"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [103.560949, -0.12, 42.439495]
+rotation = [0.0, -0.985298, 0.0, 0.170842]
+scale = [12.119162, 11.54206, 12.119162]
+
+[[entities]]
+id = "cypress_34"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [65.246076, -0.12, 56.992477]
+rotation = [0.0, -0.294672, 0.0, 0.955599]
+scale = [7.482352, 7.12605, 7.482352]
+
+[[entities]]
+id = "cypress_35"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [127.729754, -0.12, -167.539938]
+rotation = [0.0, 0.717975, 0.0, 0.696069]
+scale = [8.852122, 8.430592, 8.852122]
+
+[[entities]]
+id = "cypress_36"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [33.257637, -0.12, 21.670511]
+rotation = [0.0, 0.946013, 0.0, -0.32413]
+scale = [11.521428, 10.972788, 11.521428]
+
+[[entities]]
+id = "cypress_37"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [41.613452, -0.12, -67.681251]
+rotation = [0.0, 0.140241, 0.0, -0.990117]
+scale = [7.926291, 7.548849, 7.926291]
+
+[[entities]]
+id = "cypress_38"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [85.963738, -0.12, -60.634378]
+rotation = [0.0, -0.818787, 0.0, -0.574097]
+scale = [6.969451, 6.637572, 6.969451]
+
+[[entities]]
+id = "cypress_39"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [132.911321, -0.12, -134.751994]
+rotation = [0.0, -0.883038, 0.0, 0.469301]
+scale = [9.116877, 8.68274, 9.116877]
+
+[[entities]]
+id = "cypress_40"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [31.214583, -0.12, -209.258794]
+rotation = [0.0, 0.017702, 0.0, 0.999843]
+scale = [7.529505, 7.170957, 7.529505]
+
+[[entities]]
+id = "cypress_41"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [67.051073, -0.12, 40.590624]
+rotation = [0.0, 0.899097, 0.0, 0.437749]
+scale = [11.905288, 11.33837, 11.905288]
+
+[[entities]]
+id = "cypress_42"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [84.543128, -0.12, -87.214849]
+rotation = [0.0, 0.797952, 0.0, -0.602721]
+scale = [10.502056, 10.001958, 10.502056]
+
+[[entities]]
+id = "cypress_43"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [132.203118, -0.12, -118.929673]
+rotation = [0.0, -0.175201, 0.0, -0.984533]
+scale = [11.300024, 10.761927, 11.300024]
+
+[[entities]]
+id = "cypress_44"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [74.272394, -0.12, -49.605452]
+rotation = [0.0, -0.956893, 0.0, -0.29044]
+scale = [10.946042, 10.424802, 10.946042]
+
+[[entities]]
+id = "cypress_45"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [87.171008, -0.12, -23.490542]
+rotation = [0.0, -0.692885, 0.0, 0.721048]
+scale = [10.693075, 10.183881, 10.693075]
+
+[[entities]]
+id = "cypress_46"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [24.719799, -0.12, -199.452306]
+rotation = [0.0, 0.328313, 0.0, 0.944569]
+scale = [7.238941, 6.89423, 7.238941]
+
+[[entities]]
+id = "cypress_47"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [50.918027, -0.12, -155.132056]
+rotation = [0.0, 0.990728, 0.0, 0.135857]
+scale = [6.608483, 6.293793, 6.608483]
+
+[[entities]]
+id = "cypress_48"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [51.368637, -0.12, -47.74421]
+rotation = [0.0, 0.570468, 0.0, -0.82132]
+scale = [11.882274, 11.316451, 11.882274]
+
+[[entities]]
+id = "cypress_49"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [68.03748, -0.12, -111.070704]
+rotation = [0.0, -0.473205, 0.0, -0.880953]
+scale = [8.925473, 8.50045, 8.925473]
+
+[[entities]]
+id = "cypress_50"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [109.723065, -0.12, 2.023967]
+rotation = [0.0, -0.999755, 0.0, 0.022127]
+scale = [12.228036, 11.645748, 12.228036]
+
+[[entities]]
+id = "cypress_51"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [71.338205, -0.12, -19.170965]
+rotation = [0.0, -0.433766, 0.0, 0.901026]
+scale = [8.452294, 8.049804, 8.452294]
+
+[[entities]]
+id = "cypress_52"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Cypress"
+material = "icicle.material:dc4a0b4c0d"
+
+[entities.components."icicle.Transform"]
+translation = [127.824227, -0.12, -147.724796]
+rotation = [0.0, 0.606246, 0.0, 0.795277]
+scale = [11.787386, 11.226082, 11.787386]
+
+[[entities]]
+id = "hills"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Hills"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "tower_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Tower"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [78.0, -1.0, -150.0]
+rotation = [0.0, 0.29552, 0.0, 0.955336]
+scale = [30.0, 30.0, 30.0]
+
+[[entities]]
+id = "tower_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Tower"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [205.0, -1.0, -215.0]
+rotation = [0.0, 0.963558, 0.0, 0.267499]
+scale = [44.0, 44.0, 44.0]
+
+[[entities]]
+id = "tower_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Tower"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [168.0, -1.0, -60.0]
+rotation = [0.0, 0.745705, 0.0, -0.666276]
+scale = [36.0, 36.0, 36.0]
+
+[[entities]]
+id = "mist"
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [9.0, 0.5, 15.0]
+blendRadius = 0.8
+
+[entities.components."icicle.FogVolume"]
+density = 0.06
+color = [0.8, 0.86, 1.0]
+
+[entities.components."icicle.Transform"]
+translation = [12.5, 0.2, -16.0]

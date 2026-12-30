@@ -35,6 +35,7 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/CharacterRig", "cr7m2k9p4a" },
         { "Templates/TidalStation", "ts7m2k9p4a" },
         { "Templates/NightWatch", "nw7m2k9p4a" },
+        { "Templates/DawnCloister", "dc7m2k9p4a" },
     };
 
     private static string RepoRoot()
@@ -192,6 +193,7 @@ public sealed class ExamplesAndTemplatesTests
     [InlineData("lantern-trail", 9)]
     [InlineData("cliff-gate", 7)]
     [InlineData("night-watch", 8)]
+    [InlineData("dawn-cloister", 9)]
     public async Task PlayableTemplateRespondsToHostInput(string template, int checks)
     {
         var temp = Directory.CreateTempSubdirectory("icicle-play-");

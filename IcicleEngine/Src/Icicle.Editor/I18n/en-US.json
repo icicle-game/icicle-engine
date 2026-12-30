@@ -47,9 +47,11 @@
   "start": {
     "templateCliffGate": "Cliff Gate",
     "templateNightWatch": "Night Watch",
+    "templateDawnCloister": "Dawn Cloister",
     "templateTidalStation": "Tidal Station",
     "templateHintTidalStation": "Explore a coastal power station on foot or take a guided tour",
     "templateHintCliffGate": "A mountain pass with editable terrain and a gate controlled by a logic graph",
+    "templateHintDawnCloister": "Six views of volumetric fog, virtual shadows, reflections, decals, glass and lens effects",
     "templateHintNightWatch": "Steal a relic from a guard whose rounds, chases and searches a State Tree decides",
     "brand": "icicle",
     "newProject": "New Project",
