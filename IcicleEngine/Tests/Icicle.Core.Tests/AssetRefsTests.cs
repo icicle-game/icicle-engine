@@ -451,7 +451,7 @@ public sealed class AssetRefsTests
             files["assets/hero.bin"] = "one";
             files["assets/user.mat"] = """
                 id = "v111111111"
-                good = ["game.material:b111111111", "game.material:h222222222#body", "game.mesh:h222222222#mesh"]
+                good = ["game.material:b111111111", "game.material:h222222222#body", "game.mesh:h222222222#mesh", "icicle.image:0"]
                 bad = [
                     "game.paint:b111111111", "game.material:assets/gone.mat", "game.material:h222222222#boddy",
                     "game.material:h222222222#mesh", "game.mesh:b111111111", "game.material:assets/box.mat", "game.mesh:h222222222",

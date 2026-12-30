@@ -154,6 +154,8 @@ internal static partial class AssetRefScan
             BrokenAssetRef Broken(string reason, string? path = null, IReadOnlyList<string>? candidates = null) =>
                 new(file, reference, reason, line, path, Candidates: candidates);
 
+            // An Image that a camera draws into has a number and no file.
+            if (kind == "icicle.image" && uint.TryParse(target, out _)) return null;
             if (store.FindKind(kind) is null) return Broken("unknown_kind");
             if (FileOf(store, target) is not { } path)
             {
