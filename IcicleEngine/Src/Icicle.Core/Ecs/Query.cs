@@ -360,17 +360,39 @@ public sealed class Query
     public void ForEachChunk(Action<Chunk, int, int> visitor)
     {
         ArgumentNullException.ThrowIfNull(visitor);
-        for (var walk = Walk(); walk.Unmoved() && walk.MoveNext();) visitor(walk.Chunk, walk.From, walk.To);
+        if (Only is not null)
+        {
+            for (var walk = Walk(); walk.MoveNext();) visitor(walk.Chunk, walk.From, walk.To);
+            return;
+        }
+        // Most Systems of the engine come through here, and the compiler makes less of the same loop over a ChunkWalk.
+        Enter();
+        foreach (var match in _matches)
+        {
+            var archetype = match.Archetype;
+            var moves = archetype.Moves;
+            foreach (var chunk in archetype.ChunkList)
+            {
+                if (!ReachAndStamp(chunk, match)) continue;
+                visitor(chunk, 0, chunk.Length);
+                if (archetype.Moves != moves) ChunkWalk.ThrowMoved();
+            }
+        }
     }
 
     /// <summary>The Chunks this Query reaches, one at a time. Reaching one marks what the Query writes as changed.</summary>
     internal ChunkWalk Walk()
     {
+        Enter();
+        return new ChunkWalk(this);
+    }
+
+    private void Enter()
+    {
         if (WrittenBesideSlices is { } system)
             throw new InvalidOperationException($"System \"{system}\" is parallel, and every worker would write all rows of this Query, which is not the one it splits: write single rows with TryGet, or do it in a System of its own.");
         Touch();
         if (Only is null) SyncMatches();
-        return new ChunkWalk(this);
     }
 
     internal struct ChunkWalk
@@ -401,7 +423,7 @@ public sealed class Query
             return true;
         }
 
-        private static void ThrowMoved() => throw new InvalidOperationException(
+        internal static void ThrowMoved() => throw new InvalidOperationException(
             "The rows of this Query moved while a loop went over them, because an Entity was spawned or despawned or gained or lost a Component: leave that to Commands, or collect the Entities first.");
 
         public bool MoveNext()

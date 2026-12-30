@@ -886,10 +886,14 @@ public sealed class ComponentSchema
         HandleLeaves = leaves is null ? [] : [.. leaves];
         LazyAssetLeaves = lazyLeaves is null ? [] : [.. lazyLeaves];
         HasEntityLeaves = hasEntities;
+        CanBeRefused = hasEntities || _bounded.Length + _required.Length != 0;
     }
 
     private readonly BoundedLeaf[] _bounded;
     private readonly SchemaField[] _required;
+
+    /// <summary>Whether a record of a Message with these fields can be one that is not sent.</summary>
+    internal bool CanBeRefused { get; }
 
     private static void CollectBoundedLeaves(string name, FieldSchema field, int baseWord, uint[]? mask, int maskOffset, ref List<BoundedLeaf>? leaves)
     {

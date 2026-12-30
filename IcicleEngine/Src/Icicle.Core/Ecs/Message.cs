@@ -46,7 +46,13 @@ public class MessageDefinition : IDefinedEntry
     }
 
     /// <summary>Throws for a Message that whoever reads it could do nothing with, while the one who sends it can still be told.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void Refuse(Span<uint> words)
+    {
+        if (Schema.CanBeRefused) RefuseWords(words);
+    }
+
+    private void RefuseWords(Span<uint> words)
     {
         Schema.RefuseTemporary(words, Id);
         if ((Schema.MissingAsset(words) is { } field ? $"it needs a \"{field}\"" : Schema.OutOfBounds(words)) is { } problem)
@@ -62,7 +68,7 @@ public sealed class MessageDefinition<T> : MessageDefinition where T : unmanaged
     internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow) : base(id, schema)
     {
         Codec = new(schema, readRow, writeRow);
-        IsDirect = readRow is null && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.StrideWords * 4;
+        IsDirect = readRow is null && writeRow is null && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.StrideWords * 4;
     }
 
     internal RowCodec<T> Codec { get; }
@@ -321,9 +327,14 @@ public sealed unsafe class MessageStore : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
         var span = EnsureSlot(log, out var at, clearSlot: false);
-        span.Slice(at, log.StrideWords).Clear();
-        m.Codec.Write(span, at, in value);
-        m.Refuse(span.Slice(at, log.StrideWords));
+        var words = span.Slice(at, log.StrideWords);
+        if (m.IsDirect) MemoryMarshal.Write(MemoryMarshal.AsBytes(words), in value);
+        else
+        {
+            words.Clear();
+            m.Codec.Write(words, 0, in value);
+        }
+        m.Refuse(words);
         log.End++;
     }
 
