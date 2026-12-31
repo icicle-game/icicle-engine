@@ -11,7 +11,7 @@ The types of `Icicle.Physics` that a Game uses. Written by a test from the comme
 - [CharacterState2D](#characterstate2d): What became of a `CharacterController2D` in the latest physics step.
 - [Collider](#collider): Shape and surface of a `RigidBody`, without which it does nothing.
 - [ColliderFlags](#colliderflags): Bit flags stored on `icicle.Collider.flags` and `icicle.Collider2D.flags`.
-- [ColliderShapeKind](#collidershapekind): Convex collider shape families supported across 3D and 2D.
+- [ColliderShapeKind](#collidershapekind): The shapes of 3D Colliders, all convex but the last.
 - [CollisionStarted](#collisionstarted): Sent when two Colliders begin to touch, one of which is a sensor or has the events flag.
 - [FollowCamera](#followcamera): A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its own.
 - [NavAgent](#navagent): Walks a root Entity over the baked NavMesh, through its `CharacterMove` when it has one and by writing its Transform when not.
@@ -44,7 +44,7 @@ The types of `Icicle.Physics` that a Game uses. Written by a test from the comme
 
 Radians, world units, and the seconds to halve the remaining distance.
 
-Used in: ThirdPerson.
+Used in: FeatureGallery, ThirdPerson.
 
 - `CameraOrbit(float Distance, float Yaw = 0, float Pitch = 0, Vector3 Pivot = default(Vector3), float Radius = 0.2, float Clearance = 0.05, float HalfLife = 0.12, uint Layers = 4294967295)`: Radians, world units, and the seconds to halve the remaining distance.
 - `float Distance`
@@ -109,7 +109,7 @@ Used in: FirstPerson, Platformer, ThirdPerson.
 
 What became of a `CharacterController` in the latest physics step. Physics writes it, and a Game only reads it.
 
-Used in: FirstPerson, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, ThirdPerson.
 
 - `CharacterGroundState GroundState`: What it stands on after the latest physics step: nothing, walkable ground, ground steeper than MaxSlopeAngle, or something it touches that does not carry it.
 - `Vector3 GroundNormal`: Direction away from the ground it touches, of length 1; zero in the air.
@@ -137,7 +137,7 @@ Shape and surface of a `RigidBody`, without which it does nothing. Its size foll
 
 Used in: Benchmark, NightWatch, PhysicsPile.
 
-- `ColliderShapeKind Shape`: The shape around the Entity, with capsules and cylinders along Y. `ColliderShapeKind.ConvexHull` wraps the points of an `icicle.ConvexHull` Component.
+- `ColliderShapeKind Shape`: The shape around the Entity, with capsules and cylinders along Y. `ColliderShapeKind.ConvexHull` wraps the points of an `icicle.ConvexHull` Component, `ColliderShapeKind.HeightField` is the ground of a Terrain.
 - `Vector3 HalfExtents`: Half the size of a box along each of its axes.
 - `float Radius`: Radius of a sphere, capsule or cylinder.
 - `float HalfHeight`: Half the height of a cylinder, or of the straight part of a capsule without its round ends.
@@ -164,7 +164,7 @@ Used in: PhysicsPile.
 
 `enum ColliderShapeKind`
 
-Convex collider shape families supported across 3D and 2D.
+The shapes of 3D Colliders, all convex but the last.
 
 Used in: Benchmark, PhysicsPile.
 
@@ -173,6 +173,7 @@ Used in: Benchmark, PhysicsPile.
 - `Capsule`: A cylinder along Y with round ends beyond its height.
 - `Cylinder`: Along Y.
 - `ConvexHull`: The smallest convex shape around the points of the `icicle.ConvexHull` Component, at least 4 that are not in one plane.
+- `HeightField`: The ground of the `icicle.Terrain` on the same Entity, whose `RigidBody` is static. What comes from below passes through.
 
 ## CollisionStarted
 
@@ -194,7 +195,7 @@ Used in: PhysicsPile.
 
 A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its own.
 
-Used in: ThirdPerson.
+Used in: FeatureGallery, ThirdPerson.
 
 - `bool Obstructed`
 - `bool HasTarget`

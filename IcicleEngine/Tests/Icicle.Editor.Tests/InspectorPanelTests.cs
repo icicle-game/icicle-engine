@@ -1520,7 +1520,7 @@ public sealed partial class InspectorPanelTests
     }
 
     [Theory]
-    [InlineData("assets/hill.terrain", "format = \"icicle.terrain@1\"\nseed = 7\nsamples = [[0, 0, 2.5]]\n", "radius")]
+    [InlineData("assets/hill.terrain", "format = \"icicle.terrain@2\"\nsize = 128\n", "size")]
     [InlineData("assets/level.tilemap", "format = \"icicle.tilemap@1\"\nwidth = 12\nheight = 9\nlayers = [\"ground\"]\ncells = [[0, 1, 1, 3]]\n", "layer")]
     public async Task TheInspectorOpensAnAuthoredFile(string path, string text, string field)
     {

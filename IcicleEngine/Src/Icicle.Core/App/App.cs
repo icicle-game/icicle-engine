@@ -96,7 +96,6 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreMessages.AssetEvent);
         items.Add(SceneComponents.SceneAssetKind);
         items.Add(GameCatalog.Kind);
-        items.Add(TerrainField.Kind);
         items.Add(TileMap.Kind);
         items.Add(TileSet.Kind);
         items.Add(CodeAssetKinds.Script);

@@ -326,7 +326,10 @@ public static class EditorPlugin
                 Rebuild: RebuildShell,
                 RequestFrame: RequestFrame,
                 Toast: AddToast,
-                Store: () => _opened?.Hierarchy));
+                Store: () => _opened?.Hierarchy,
+                MakeGround: () => GroundFiles.CreateAsync(_assets, _sceneSession.State().Scene?.Path is { } scene ? Paths.FolderOf(scene) : _assetBrowser!.Folder(),
+                    shape => InspectorPanel.ShapeName(MessageCatalog.ForLocale(_appearance.Locale), shape)),
+                TakeBrush: () => _viewport!.TakeBrush()));
 
             _assetBrowser = new AssetsPanel(new AssetsPanelOptions(
                 Main: _main,
@@ -369,6 +372,11 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Tokens: () => _tokens));
 
+            var ground = new GroundFiles(_main, AddToast, () =>
+            {
+                _inspector?.Invalidate();
+                _viewport?.Invalidate();
+            });
             var cutscenes = new CutsceneSession(_main, _assets, _play.AppOf, AddToast, RebuildShell);
             _viewport = new ViewportPanel(new ViewportPanelOptions(
                 Play: _play,
@@ -388,6 +396,8 @@ public static class EditorPlugin
                 Preferences: _preferences,
                 PullFeed: () => _feed.PullAsync(),
                 Stats: statGroups,
+                Ground: ground,
+                Assets: _assets,
                 Cutscenes: cutscenes));
 
             _sharedFields = new EditorFields(new FieldsOptions(
@@ -418,6 +428,7 @@ public static class EditorPlugin
                 Preferences: _preferences,
                 SceneName: msg => _sceneSession.Name(msg),
                 ThumbnailTexture: options.ThumbnailTexture,
+                Ground: ground,
                 Cutscenes: cutscenes));
 
             var timeline = new TimelinePanel(new TimelineOptions(

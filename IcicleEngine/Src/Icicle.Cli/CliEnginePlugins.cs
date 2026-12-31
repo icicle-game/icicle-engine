@@ -47,6 +47,8 @@ public static class CliEnginePlugins
         new(typeof(StateTreePlugin), StateTreePlugin.Instance),
         new(typeof(NavPlugin), NavPlugin.Instance),
         new(typeof(WaterPlugin), WaterPlugin.Instance),
+        new(typeof(TerrainPlugin), TerrainPlugin.Instance),
+        new(typeof(PlantsPlugin), PlantsPlugin.Instance),
         new(typeof(JoltPhysicsPlugin), JoltPhysicsPlugin.Instance),
         new(typeof(FootIkPlugin), FootIkPlugin.Plugin),
         new(typeof(RootMotionPlugin), RootMotionPlugin.Plugin),

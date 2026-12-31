@@ -18,6 +18,8 @@ The guides and concepts are written in Chinese for now. The tutorial and the ref
 | [Cutscenes](guides/cutscenes.md) | Shots, acting, sounds, text and events on one timeline |
 | [Baked lighting](guides/baked-lighting.md) | Work out the light that does not move ahead of time |
 | [Sound](guides/sound.md) | Where a sound comes from, rooms with an echo, walls, headphones |
+| [Terrain and plants](guides/terrain-and-plants.md) | Raise hills, sow grass and trees, and let the wind blow |
+| [Water](guides/water.md) | Seas, lakes and ponds in which things float and characters swim |
 | [Building blocks](guides/building-blocks.md) | Tile maps, sprite frames, a camera that follows, languages, rollback |
 | [Dev Console](guides/dev-console.md) | Change settings of the running game |
 | [Rewind](guides/rewind.md) | Go back to a past Step in the Editor, and play on from there |

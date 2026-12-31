@@ -56,7 +56,7 @@ public sealed class WorldShapeTests
         return top;
     }
 
-    public static TheoryData<string> Floors => ["scaled box", "scaled ramp", "mirrored ramp", "hull of a lattice", "hull of a cloud", "terrain hill", "child of a scaled Entity", "disabled blocker"];
+    public static TheoryData<string> Floors => ["scaled box", "scaled ramp", "mirrored ramp", "hull of a lattice", "hull of a cloud", "child of a scaled Entity", "disabled blocker", "ground"];
 
     [Theory]
     [MemberData(nameof(Floors))]
@@ -65,7 +65,6 @@ public sealed class WorldShapeTests
         await using var app = await StartAsync();
         var w = app.World;
         var turned = Quaternion.CreateFromYawPitchRoll(0.4f, 0.2f, -0.1f);
-        using var terrain = new TerrainStream(1, patch => new TerrainColliders(w, patch));
         switch (floor)
         {
             case "scaled box":
@@ -87,12 +86,13 @@ public sealed class WorldShapeTests
                 Vector3[] cloud = [.. Enumerable.Range(0, 120).Select(_ => Point())];
                 w.Spawn(At(new(0, 1, 1), new(3, 1, 4), turned), Body(), Shape("convexHull"), PhysicsComponents.ConvexHull.Init(cloud));
                 break;
-            case "terrain hill":
-                terrain.Sync(new TerrainField(7).Raise(new Vector2(4, 4), 3, 2), Vector2.Zero);
-                break;
             case "child of a scaled Entity":
                 var parent = w.Spawn(At(default, new(4, 1, 4)));
                 w.Spawn(At(default, Vector3.One), CoreComponents.ChildOf.Init(("parent", parent)), Body(), Shape("box"));
+                break;
+            case "ground":
+                var hills = new TerrainField(64).Raise(new(2, 1), 6, 2).Raise(new(-4, 3), 5, -1.5f);
+                w.Spawn(At(new(1, 2, 0), Vector3.One), Body(), Shape("heightField"), new ComponentInit(PhysicsComponents.HeightField, new HeightField(hills)));
                 break;
             case "disabled blocker":
                 w.Spawn(At(default, new(4, 1, 4)), VolumeComponents.Volume.Init(("shape", "box"), ("flags", 0u)), PhysicsComponents.BlockingVolume.Init());

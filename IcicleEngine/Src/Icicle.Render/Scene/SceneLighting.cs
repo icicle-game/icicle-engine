@@ -277,6 +277,7 @@ public interface IFrameInputs
     ReflectionProbeRuntimeStore? ReflectionProbeStore => null;
     byte[] FogVolumes => [];
     IReadOnlyList<PlacedDecal> Decals => [];
+    MovingAir? Air => null;
 }
 
 /// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
@@ -335,6 +336,7 @@ public static class SceneLightingResources
             world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ReflectionProbes ?? [];
         public byte[] FogVolumes => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.FogVolumes ?? [];
         public IReadOnlyList<PlacedDecal> Decals => world.GetObjectResource<PlacedDecals>(DecalPlugin.Extracted)?.All ?? [];
+        public MovingAir? Air => world.FindObjectResource<MovingAir>(MovingAir.Definition);
         public ReflectionProbeRuntimeStore? ReflectionProbeStore =>
             world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
     }

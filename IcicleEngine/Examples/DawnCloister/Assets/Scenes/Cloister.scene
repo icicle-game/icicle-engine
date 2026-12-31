@@ -14,12 +14,15 @@ format = "icicle.scene@1"
 "icicle.FogVolume" = 1
 "icicle.MeshRenderer" = 1
 "icicle.PointLight" = 1
+"icicle.Plants" = 1
 "icicle.PostProcess" = 1
 "icicle.Projection" = 1
 "icicle.SkyEnvironment" = 1
+"icicle.Terrain" = 1
 "icicle.Transform" = 1
 "icicle.Volume" = 1
 "icicle.Water" = 1
+"icicle.Wind" = 1
 
 [[entities]]
 id = "camera"
@@ -182,7 +185,7 @@ id = "view_garden"
 
 [entities.components."cloister.View"]
 order = 6
-title = "The garden: height fog, a bank of mist, sharp shadows as far as you see"
+title = "The garden: grass in the wind, height fog, a bank of mist, sharp shadows"
 focus = 20.0
 blur = 0.0
 
@@ -790,6 +793,25 @@ material = "icicle.material:dc4a0b3c0d"
 [entities.components."icicle.Transform"]
 translation = [-402.4, -0.42, -16.0]
 scale = [800.0, 0.6, 900.0]
+
+[[entities]]
+id = "lawn"
+
+[entities.components."icicle.Plants"]
+paint = "icicle.plants:dc7p1a2b3c"
+
+[entities.components."icicle.Terrain"]
+heights = "icicle.terrain:dc7t1a2b3c"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [36.69, -0.13, -16.5]
+
+[[entities]]
+id = "breeze"
+
+[entities.components."icicle.Wind"]
+speed = 2.0
 
 [[entities]]
 id = "terrace"

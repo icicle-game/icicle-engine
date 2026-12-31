@@ -79,7 +79,10 @@ public sealed record ViewCullState(
     GraphTexture CurrentHzb,
     uint HzbWidth,
     uint HzbHeight,
-    uint HzbMipCount);
+    uint HzbMipCount)
+{
+    internal CullStages Stages { get; init; } = null!;
+}
 
 /// <summary>
 /// Two-pass GPU cluster culler supporting Cluster DAG LOD cut selection, frustum &amp; local-space normal-cone
@@ -104,7 +107,7 @@ public sealed class ClusterCuller : IDisposable
     // Where a line of these shaders has two halves, a game whose materials move no vertices compiles the first, with nothing left of the other.
     private static readonly string CullLibShader = $$"""
 import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_leaf, cluster_lod_is_root, no_page_base};
-import icicle_instance_pool::{Instance, instance_deformed};
+import icicle_instance_pool::{Instance, instance_deformed, instance_without_shadow};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
 @if(icicle_deform) import icicle_geometry::ClusterBounds;
 @if(icicle_deform) import icicle_material_table::deform_reach;
@@ -403,10 +406,11 @@ fn hzb_occluded(
   let w = inst.world;
   let scale = max_world_scale(w);
   let sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale);
-  let in_view = sphere_inside(cull.camera_planes, sphere);
+  // Shadows do not go by where the camera is: their pages are kept while it moves.
+  let in_view = sphere_inside(cull.camera_planes, sphere) && (inst.vanish == 0.0 || distance(sphere.xyz, cull.camera_pos.xyz) < inst.vanish);
   var in_shadow = 0u;
   for (var k = 0u; k < cull.shadow_count; k++) {
-    if (sphere_inside(cull.shadow_planes[k], sphere)) { in_shadow |= mask_shadow << k; }
+    if ((inst.flags & instance_without_shadow) == 0u && sphere_inside(cull.shadow_planes[k], sphere)) { in_shadow |= mask_shadow << k; }
   }
   if (!in_view && in_shadow == 0u) { return; }
 
@@ -806,20 +810,10 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly ClusterCullerPassConfig _passes;
     private readonly VirtualGeometryOptions _vg;
     private readonly IPageFeedbackSink? _feedbackSink;
-    private readonly bool _deform;
     private readonly HzbBuilder _hzbBuilder;
-    private readonly IGpuBindGroupLayout _stageALayout;
-    private readonly IGpuBindGroupLayout _pass1Layout;
-    private readonly IGpuBindGroupLayout _pass2Layout;
-    private readonly IGpuPipelineLayout _stageAPipeLayout;
-    private readonly IGpuPipelineLayout _pass1PipeLayout;
-    private readonly IGpuPipelineLayout _pass2PipeLayout;
-    private readonly CachedPipeline<IGpuComputePipeline> _resetPipe;
-    private readonly CachedPipeline<IGpuComputePipeline> _instPipe;
-    private readonly CachedPipeline<IGpuComputePipeline> _prep1Pipe;
-    private readonly CachedPipeline<IGpuComputePipeline> _prep2Pipe;
-    private readonly CachedPipeline<IGpuComputePipeline> _pass1Pipe;
-    private readonly CachedPipeline<IGpuComputePipeline> _pass2Pipe;
+    private readonly Func<bool>? _moves;
+    private readonly CullStages _still;
+    private CullStages? _moving;
     private readonly Dictionary<string, WorkBuffer> _workBuffers = new(StringComparer.Ordinal);
     private bool _loggedWorkClamp;
 
@@ -839,7 +833,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         ClusterCullerPassConfig passes,
         VirtualGeometryOptions? virtualGeometry = null,
         IPageFeedbackSink? feedbackSink = null,
-        bool deform = false)
+        Func<bool>? moves = null)
     {
         _session = session;
         _geometry = geometry;
@@ -847,94 +841,16 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         _passes = passes;
         _vg = virtualGeometry ?? new VirtualGeometryOptions();
         _feedbackSink = feedbackSink;
-        _deform = deform;
+        _moves = moves;
         _hzbBuilder = new HzbBuilder(session);
+        _still = new CullStages(session, deform: false);
+    }
 
-        var device = session.Device;
-        var tier = session.Tier;
-        var variant = deform ? $"deform/{tier}" : $"{tier}";
-        var conditions = new Dictionary<string, bool>(StringComparer.Ordinal) { [ShadingModelDefinition.DeformCondition] = deform };
-        var libs = new ShaderLibraries();
-        libs.Add(GeometryPool.Library);
-        libs.Add(InstancePool.Library);
-        libs.Add(MaterialTable.Library);
-        libs.Add(CullLibrary);
-
-        static GpuBindGroupLayoutEntry Ro(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } };
-        static GpuBindGroupLayoutEntry Rw(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Storage } };
-        static GpuBindGroupLayoutEntry Uni(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } };
-        static GpuBindGroupLayoutEntry HzbTex(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.UnfilterableFloat } };
-
-        _stageALayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
-        {
-            Label = "icicle.clusterCull.stageA",
-            Entries = [Uni(0), Ro(1), Ro(2), Rw(3), Rw(4), Rw(5), Ro(6), HzbTex(7), .. (GpuBindGroupLayoutEntry[])(deform ? [Ro(8)] : [])],
-        });
-        _pass1Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
-        {
-            Label = "icicle.clusterCull.pass1",
-            Entries = [Uni(0), Ro(1), Ro(2), Ro(3), Ro(4), Ro(5), Rw(6), Rw(7), Rw(8), HzbTex(9)],
-        });
-        _pass2Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
-        {
-            Label = "icicle.clusterCull.pass2",
-            Entries = [Uni(0), Ro(1), Ro(2), Ro(3), Ro(4), Rw(5), Rw(6), Rw(7), HzbTex(8)],
-        });
-
-        var stageAPl = _stageAPipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_stageALayout] });
-        var stageAConst = new Dictionary<string, int>(StringComparer.Ordinal) { ["bases_group"] = 0, ["bases_binding"] = 2, ["materials_group"] = 0, ["materials_binding"] = 8 };
-        CachedPipeline<IGpuComputePipeline> StageAPipe(string entry) =>
-            session.Pipelines.Compute(
-                $"icicle.clusterCull.{entry}/{variant}",
-                new ComputePipelineRequest(
-                    () => libs.Link("icicle_cluster_cull::lib", tier, device.Features, conditions, stageAConst, entryPoints: [entry]),
-                    new ComputePipelineState
-                    {
-                        Label = $"icicle.clusterCull.{entry}",
-                        Layout = stageAPl,
-                        Compute = new ComputeStageState { EntryPoint = entry },
-                    }));
-
-        _resetPipe = StageAPipe("reset");
-        _instPipe = StageAPipe("cull_instances");
-        _prep1Pipe = StageAPipe("prepare_pass1");
-        _prep2Pipe = StageAPipe("prepare_pass2");
-
-        _pass1PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass1Layout] });
-        _pass2PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_pass2Layout] });
-        var pass1Const = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["geometry_group"] = 0, ["geometry_binding"] = 1,
-            ["materials_group"] = 0, ["materials_binding"] = 4,
-            ["bases_group"] = 0, ["bases_binding"] = 5,
-        };
-        _pass1Pipe = session.Pipelines.Compute(
-            $"icicle.clusterCull.pass1/{variant}",
-            new ComputePipelineRequest(
-                () => libs.Link("icicle_cluster_cull::pass1", tier, device.Features, conditions, pass1Const),
-                new ComputePipelineState
-                {
-                    Label = "icicle.clusterCull.pass1",
-                    Layout = _pass1PipeLayout,
-                    Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass1" },
-                }));
-
-        var pass2Const = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            ["geometry_group"] = 0, ["geometry_binding"] = 1,
-            ["materials_group"] = 0, ["materials_binding"] = 3,
-            ["bases_group"] = 0, ["bases_binding"] = 4,
-        };
-        _pass2Pipe = session.Pipelines.Compute(
-            $"icicle.clusterCull.pass2/{variant}",
-            new ComputePipelineRequest(
-                () => libs.Link("icicle_cluster_cull::pass2", tier, device.Features, conditions, pass2Const),
-                new ComputePipelineState
-                {
-                    Label = "icicle.clusterCull.pass2",
-                    Layout = _pass2PipeLayout,
-                    Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass2" },
-                }));
+    /// <summary>The stages that ask how far a material moves a vertex are made once one does, and used once they are all compiled.</summary>
+    private CullStages Stages()
+    {
+        if (_moving is null && _moves?.Invoke() == true) _moving = new CullStages(_session, deform: true);
+        return _moving is { IsReady: true } moving ? moving : _still;
     }
 
     private static (bool IsOrtho, float ZNear) ProjectionInfo(float[] p)
@@ -1122,25 +1038,27 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var empty = instanceCount == 0 || bucketCount == 0;
 
         var resetItems = (uint)Math.Max(bucketCount * (1 + shadowLists), feedbackPages);
-        ComputeStage reset = new(_resetPipe, new(Math.Max(1u, (resetItems + 63u) / 64u)));
+        var stages = Stages();
+        ComputeStage reset = new(stages.Reset, new(Math.Max(1u, (resetItems + 63u) / 64u)));
         var state = new ViewCullState(
             draws, visible, cullUniforms, cullDispatch, cullWork, bases, prevWorlds,
-            hzbHist.Previous, hzbHist.Current, hzbDims.Width, hzbDims.Height, hzbDims.MipLevelCount);
+            hzbHist.Previous, hzbHist.Current, hzbDims.Width, hzbDims.Height, hzbDims.MipLevelCount)
+        { Stages = stages };
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "cull_instances",
             Stages = empty
                 ? [reset]
-                : [reset, new(_instPipe, new(((uint)instanceCount + 63u) / 64u)), new(_prep1Pipe, new(1))],
-            Layout = _stageALayout,
+                : [reset, new(stages.Instances, new(((uint)instanceCount + 63u) / 64u)), new(stages.Prepare1, new(1))],
+            Layout = stages.StageA,
             Bindings = StageABindings(frame, state, hzbHist.Previous),
         });
 
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "cull_pass1",
-            Stages = empty ? [] : [new(_pass1Pipe, Workgroups.From(cullDispatch))],
-            Layout = _pass1Layout,
+            Stages = empty ? [] : [new(stages.Clusters1, Workgroups.From(cullDispatch))],
+            Layout = stages.Pass1,
             Bindings = new Dictionary<uint, PassBinding>
             {
                 [0] = GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
@@ -1175,7 +1093,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             [6] = GraphAccess.Read(state.PrevWorlds, GraphBufferUsage.Storage),
             [7] = GraphAccess.Read(hzb, GraphTextureUsage.Sampled),
         };
-        if (_deform) bindings[8] = GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage);
+        if (state.Stages.Deform) bindings[8] = GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage);
         return bindings;
     }
 
@@ -1204,16 +1122,16 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "cull_prep2",
-            Stages = empty ? [] : [new(_prep2Pipe, new(1))],
-            Layout = _stageALayout,
+            Stages = empty ? [] : [new(state.Stages.Prepare2, new(1))],
+            Layout = state.Stages.StageA,
             Bindings = StageABindings(frame, state, midHzb),
         });
 
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "cull_pass2",
-            Stages = empty ? [] : [new(_pass2Pipe, Workgroups.From(state.CullDispatch, 16))],
-            Layout = _pass2Layout,
+            Stages = empty ? [] : [new(state.Stages.Clusters2, Workgroups.From(state.CullDispatch, 16))],
+            Layout = state.Stages.Pass2,
             Bindings = new Dictionary<uint, PassBinding>
             {
                 [0] = GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
@@ -1280,11 +1198,128 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     public void Dispose()
     {
         _hzbBuilder.Dispose();
+        _still.Dispose();
+        _moving?.Dispose();
+    }
+}
+
+/// <summary>The compute pipelines of <see cref="ClusterCuller"/> with their layouts, for materials that hold still or for ones that move vertices.</summary>
+internal sealed class CullStages : IDisposable
+{
+    private readonly IGpuPipelineLayout _stageAPipeLayout;
+    private readonly IGpuPipelineLayout _pass1PipeLayout;
+    private readonly IGpuPipelineLayout _pass2PipeLayout;
+
+    public CullStages(GpuSession session, bool deform)
+    {
+        Deform = deform;
+        var device = session.Device;
+        var tier = session.Tier;
+        var variant = deform ? $"deform/{tier}" : $"{tier}";
+        var conditions = new Dictionary<string, bool>(StringComparer.Ordinal) { [ShadingModelDefinition.DeformCondition] = deform };
+        var libs = new ShaderLibraries();
+        libs.Add(GeometryPool.Library);
+        libs.Add(InstancePool.Library);
+        libs.Add(MaterialTable.Library);
+        libs.Add(ClusterCuller.CullLibrary);
+
+        static GpuBindGroupLayoutEntry Ro(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } };
+        static GpuBindGroupLayoutEntry Rw(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Storage } };
+        static GpuBindGroupLayoutEntry Uni(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } };
+        static GpuBindGroupLayoutEntry HzbTex(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.UnfilterableFloat } };
+
+        StageA = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+        {
+            Label = "icicle.clusterCull.stageA",
+            Entries = [Uni(0), Ro(1), Ro(2), Rw(3), Rw(4), Rw(5), Ro(6), HzbTex(7), .. (GpuBindGroupLayoutEntry[])(deform ? [Ro(8)] : [])],
+        });
+        Pass1 = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+        {
+            Label = "icicle.clusterCull.pass1",
+            Entries = [Uni(0), Ro(1), Ro(2), Ro(3), Ro(4), Ro(5), Rw(6), Rw(7), Rw(8), HzbTex(9)],
+        });
+        Pass2 = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
+        {
+            Label = "icicle.clusterCull.pass2",
+            Entries = [Uni(0), Ro(1), Ro(2), Ro(3), Ro(4), Rw(5), Rw(6), Rw(7), HzbTex(8)],
+        });
+
+        var stageAPl = _stageAPipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [StageA] });
+        var stageAConst = new Dictionary<string, int>(StringComparer.Ordinal) { ["bases_group"] = 0, ["bases_binding"] = 2, ["materials_group"] = 0, ["materials_binding"] = 8 };
+        CachedPipeline<IGpuComputePipeline> StageAPipe(string entry) =>
+            session.Pipelines.Compute(
+                $"icicle.clusterCull.{entry}/{variant}",
+                new ComputePipelineRequest(
+                    () => libs.Link("icicle_cluster_cull::lib", tier, device.Features, conditions, stageAConst, entryPoints: [entry]),
+                    new ComputePipelineState
+                    {
+                        Label = $"icicle.clusterCull.{entry}",
+                        Layout = stageAPl,
+                        Compute = new ComputeStageState { EntryPoint = entry },
+                    }));
+
+        Reset = StageAPipe("reset");
+        Instances = StageAPipe("cull_instances");
+        Prepare1 = StageAPipe("prepare_pass1");
+        Prepare2 = StageAPipe("prepare_pass2");
+
+        _pass1PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [Pass1] });
+        _pass2PipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [Pass2] });
+        var pass1Const = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["geometry_group"] = 0, ["geometry_binding"] = 1,
+            ["materials_group"] = 0, ["materials_binding"] = 4,
+            ["bases_group"] = 0, ["bases_binding"] = 5,
+        };
+        Clusters1 = session.Pipelines.Compute(
+            $"icicle.clusterCull.pass1/{variant}",
+            new ComputePipelineRequest(
+                () => libs.Link("icicle_cluster_cull::pass1", tier, device.Features, conditions, pass1Const),
+                new ComputePipelineState
+                {
+                    Label = "icicle.clusterCull.pass1",
+                    Layout = _pass1PipeLayout,
+                    Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass1" },
+                }));
+
+        var pass2Const = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["geometry_group"] = 0, ["geometry_binding"] = 1,
+            ["materials_group"] = 0, ["materials_binding"] = 3,
+            ["bases_group"] = 0, ["bases_binding"] = 4,
+        };
+        Clusters2 = session.Pipelines.Compute(
+            $"icicle.clusterCull.pass2/{variant}",
+            new ComputePipelineRequest(
+                () => libs.Link("icicle_cluster_cull::pass2", tier, device.Features, conditions, pass2Const),
+                new ComputePipelineState
+                {
+                    Label = "icicle.clusterCull.pass2",
+                    Layout = _pass2PipeLayout,
+                    Compute = new ComputeStageState { EntryPoint = "cull_clusters_pass2" },
+                }));
+    }
+
+    public bool Deform { get; }
+    public IGpuBindGroupLayout StageA { get; }
+    public IGpuBindGroupLayout Pass1 { get; }
+    public IGpuBindGroupLayout Pass2 { get; }
+    public CachedPipeline<IGpuComputePipeline> Reset { get; }
+    public CachedPipeline<IGpuComputePipeline> Instances { get; }
+    public CachedPipeline<IGpuComputePipeline> Prepare1 { get; }
+    public CachedPipeline<IGpuComputePipeline> Prepare2 { get; }
+    public CachedPipeline<IGpuComputePipeline> Clusters1 { get; }
+    public CachedPipeline<IGpuComputePipeline> Clusters2 { get; }
+
+    public bool IsReady => new[] { Reset, Instances, Prepare1, Prepare2, Clusters1, Clusters2 }.All(static pipe => pipe.Status == PipelineStatus.Ready);
+
+    public void Dispose()
+    {
         _stageAPipeLayout.Dispose();
         _pass1PipeLayout.Dispose();
         _pass2PipeLayout.Dispose();
-        _stageALayout.Dispose();
-        _pass1Layout.Dispose();
-        _pass2Layout.Dispose();
+        StageA.Dispose();
+        Pass1.Dispose();
+        Pass2.Dispose();
     }
 }

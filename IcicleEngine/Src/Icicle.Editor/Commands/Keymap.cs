@@ -278,6 +278,8 @@ public static partial class Keymap
         d["tool.move"] = new(["W"], When: ViewportWhen);
         d["tool.rotate"] = new(["E"], When: ViewportWhen);
         d["tool.scale"] = new(["R"], When: ViewportWhen);
+        d["viewport.brush-smaller"] = new(["["], When: ViewportWhen, Repeat: true);
+        d["viewport.brush-larger"] = new(["]"], When: ViewportWhen, Repeat: true);
         d["viewport.toggle-space"] = new(["X"], When: ViewportWhen);
         d["viewport.frame-selection"] = new(["F"], When: $"{ViewportWhen} && selectionCount > 0");
         d["viewport.frame-all"] = new(["Shift+F"], When: ViewportWhen);

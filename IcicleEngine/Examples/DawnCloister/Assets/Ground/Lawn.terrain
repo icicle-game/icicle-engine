@@ -1,0 +1,51 @@
+id = "dc7t1a2b3c"
+format = "icicle.terrain@2"
+size = 128
+
+[blocks."-2,-2"]
+heights = "/58BAB2AoAEA3wc="
+
+[blocks."-1,-2"]
+heights = 0.0
+
+[blocks."0,-2"]
+heights = 0.0
+
+[blocks."1,-2"]
+heights = 0.0
+
+[blocks."-2,-1"]
+heights = "/58BAB2AoAEA3wc="
+
+[blocks."-1,-1"]
+heights = "AMIG/58BAAKAoAEAtwE="
+
+[blocks."0,-1"]
+heights = 0.0
+
+[blocks."1,-1"]
+heights = 0.0
+
+[blocks."-2,0"]
+heights = "/58BAB2AoAEA3wc="
+
+[blocks."-1,0"]
+heights = "AAL/nwEAAoCgAQD6AYCgAQAC/58BAPcF"
+
+[blocks."0,0"]
+heights = 0.0
+
+[blocks."1,0"]
+heights = 0.0
+
+[blocks."-2,1"]
+heights = "/58BAB2AoAEA3wc="
+
+[blocks."-1,1"]
+heights = 0.0
+
+[blocks."0,1"]
+heights = 0.0
+
+[blocks."1,1"]
+heights = 0.0

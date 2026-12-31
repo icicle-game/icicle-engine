@@ -70,7 +70,7 @@ public partial struct RigidBody
 [IcicleComponent("icicle.Collider", Track = true)]
 public partial struct Collider
 {
-    /// <summary>The shape around the Entity, with capsules and cylinders along Y. <see cref="ColliderShapeKind.ConvexHull"/> wraps the points of an <c>icicle.ConvexHull</c> Component.</summary>
+    /// <summary>The shape around the Entity, with capsules and cylinders along Y. <see cref="ColliderShapeKind.ConvexHull"/> wraps the points of an <c>icicle.ConvexHull</c> Component, <see cref="ColliderShapeKind.HeightField"/> is the ground of a Terrain.</summary>
     public ColliderShapeKind Shape;
 
     /// <summary>Half the size of a box along each of its axes.</summary>
@@ -506,6 +506,9 @@ public static class PhysicsComponents
         "icicle.ConvexHull",
         track: true,
         serializer: new ValueSerializer<Vector3[]>(SaveVector3Array, LoadVector3Array));
+
+    /// <summary>The ground of a Collider of the shape <c>heightField</c>, from the System that has it.</summary>
+    public static ComponentDefinition HeightField { get; } = ComponentDefinition.DefineObject<HeightField>("icicle.HeightField", derived: true, track: true);
 
     public static ComponentDefinition<ExternalForce> ExternalForce => global::Icicle.Physics.ExternalForce.Definition;
 

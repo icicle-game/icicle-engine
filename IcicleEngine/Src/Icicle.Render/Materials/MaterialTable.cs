@@ -105,6 +105,10 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     private IGpuBuffer? _buffer;
 
     public GiMaterialTable GiMaterials { get; }
+
+    /// <summary>Whether a material of this table has moved vertices so far.</summary>
+    internal bool MovesVertices { get; private set; }
+
     public IReadOnlyDictionary<int, int[]> Images => _images;
     public IReadOnlyList<string> DrawBuckets => _drawBuckets;
     public IReadOnlyList<DrawBucketSpec> DrawBucketSpecs => _drawBucketSpecs;
@@ -414,6 +418,8 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             }
         }
 
+        var reach = model.DeformReach?.Invoke(material.Params) ?? 0f;
+        MovesVertices |= reach > 0f;
         var paramWords = new uint[model.Layout.RowCount * 4];
         List<TextureFieldRef>? texRefs = null;
         List<int>? imgs = null;
@@ -445,7 +451,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             model,
             buckets,
             shadingBin,
-            model.DeformReach?.Invoke(material.Params) ?? 0f,
+            reach,
             paramWords,
             texRefs is not null ? [.. texRefs] : [],
             imgs is not null ? [.. imgs] : null);

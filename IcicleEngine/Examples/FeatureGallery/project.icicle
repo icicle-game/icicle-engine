@@ -22,6 +22,10 @@ interpolate = false
 
 [plugins."icicle.water"]
 
+[plugins."icicle.terrain"]
+
+[plugins."icicle.plants"]
+
 [plugins."icicle.render"]
 width = 1280
 height = 720

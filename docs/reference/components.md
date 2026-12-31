@@ -875,7 +875,7 @@ Shape and surface of a RigidBody, without which it does nothing. Its size follow
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `shape` | `box`, `sphere`, `capsule`, `cylinder`, `convexHull` |  | The shape around the Entity, with capsules and cylinders along Y. ConvexHull wraps the points of an icicle.ConvexHull Component. |
+| `shape` | `box`, `sphere`, `capsule`, `cylinder`, `convexHull`, `heightField` |  | The shape around the Entity, with capsules and cylinders along Y. ConvexHull wraps the points of an icicle.ConvexHull Component, HeightField is the ground of a Terrain. |
 | `halfExtents` | 3 × number, at least 0, in m | `[0.5, 0.5, 0.5]` | Half the size of a box along each of its axes. |
 | `radius` | number, at least 0, in m | `0.5` | Radius of a sphere, capsule or cylinder. |
 | `halfHeight` | number, at least 0, in m | `0.5` | Half the height of a cylinder, or of the straight part of a capsule without its round ends. |
@@ -967,6 +967,10 @@ Whom a FollowCamera follows and how far on its way it is, on the Entity of its C
 | `hasTarget` | true or false |  | Whether there was a target in the last Step. |
 | `translation` | 3 × number, in m |  | Where it was put last. |
 | `rotation` | 4 × number | `[0, 0, 0, 1]` | How it was turned last. |
+
+### icicle.HeightField
+
+Derived.
 
 ### icicle.PhysicsHandle
 
@@ -1067,6 +1071,45 @@ How fast a 2D body moves and turns. Physics writes it after every physics step; 
 | `linear` | 2 × number, in m/s |  | Speed along the X and Y of the world. |
 | `angular` | number, in rad/s |  | How fast it turns, counterclockwise when positive. |
 
+## With `[plugins."icicle.plants"]`
+
+### icicle.PlantPusher
+
+Pushes the plants around its Entity aside, such as grass around the feet of who walks through it. Of all in a World the 16 nearest to the camera do.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `radius` | number, at least 0.01, in m | `0.7` | How far around the Entity. |
+
+### icicle.PlantTrunk
+
+A tree or another plant with a trunk that a Plants has made. It stands in the world, not under its ground, since only such Entities are solid. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `of` | Entity |  | The Entity with the Plants. |
+| `kind` | whole number |  | The number of its kind. |
+| `x` | whole number |  | The number of its square of 32 meters along X, from the middle. |
+| `z` | whole number |  | The number of its square of 32 meters along Z, from the middle. |
+
+### icicle.Plants
+
+Lets grass, flowers, bushes and trees grow on the Terrain of the same Entity, where the brush of the Viewport paints them. Brings `icicle.Terrain`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `paint` | `icicle.plants` Asset |  | The kinds of plants and where they grow. |
+
+### icicle.Wind
+
+The wind in the whole World, which moves plants and whatever has a Material with Wind Sway. It pushes no bodies. Of several the first counts; without one the air stands still.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `heading` | number, in rad | `0.8` | Where it blows, as an Entity that is turned that far around Y looks: 0 is along -Z. |
+| `speed` | number, at least 0, in m/s | `4` | How fast it blows. At 3 grass moves a little, at 12 and more it lies down as far as its Material lets it. |
+| `gusts` | number, 0 to 1 | `0.6` | How much it comes in gusts that run over the field: 0 blows evenly. |
+
 ## With `[plugins."icicle.ragdoll"]`
 
 ### icicle.Ragdoll
@@ -1119,6 +1162,26 @@ Runs a State Tree on this Entity: its active states give the Entity the Componen
 | `enabled` | true or false | `true` | Off, the tree stands still: its states and what they gave stay, their time does not pass, and events are lost. |
 | `state` | whole number, at least 0 |  | The innermost active state, as the hash of its name; 0 before the tree has started. The engine writes it, and a Scene keeps it. |
 | `seconds` | 8 × number |  | For how many seconds each active state has been active, outermost first. The engine writes it, and a Scene keeps it. |
+
+## With `[plugins."icicle.terrain"]`
+
+### icicle.Terrain
+
+Ground with hills and valleys, painted with the brush of the Viewport. Its Entity may be moved, but not turned or scaled. A static RigidBody and a Collider of the shape heightField beside it make it solid. Brings `icicle.Transform`, `icicle.InheritedVisibility`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `heights` | `icicle.terrain` Asset |  | The heights of the ground, around the Entity in the middle. While another file loads, the old ground stays. |
+| `material` | `icicle.material` Asset |  | Material of the ground. Its texture coordinates count meters: a UV Scale of 0.25 repeats a texture every 4 m. |
+
+### icicle.TerrainTile
+
+A square of 64 by 64 meters of the Terrain that is the parent of its Entity. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `x` | whole number |  | The number of the square along X, from the edge. |
+| `z` | whole number |  | The number of the square along Z, from the edge. |
 
 ## With `[plugins."icicle.vrm.materials"]`
 

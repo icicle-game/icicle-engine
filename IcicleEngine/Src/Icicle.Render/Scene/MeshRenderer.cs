@@ -231,7 +231,6 @@ public static class MeshRendererPlugin
                 Flags = (region is null ? 0u : InstancePool.FlagDeformed) | (receivesDecals ? 0u : InstancePool.FlagWithoutDecals),
                 DeformVertexBase = region ?? (uint)gm.VertexBase,
                 StaticVertexBase = (uint)gm.StaticVertexBase,
-                InstanceData = 0u,
                 SdfId = resolved.SdfIds is not null && i < resolved.SdfIds.Length ? resolved.SdfIds[i] : 0u,
                 PageBase = region is null && gm.PageBase is int pb ? (uint)pb : GeometryPool.NoStreamingPageBase,
             });

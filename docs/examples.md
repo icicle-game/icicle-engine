@@ -13,11 +13,11 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | --- | --- |
 | `star-catch` | 接星星，2D。[入门教程](tutorial/star-catch.zh-CN.md)做的就是它 |
 | `lantern-trail` | [灯塔小径](#灯塔小径)：菜单、改键、存档、切关、录制与回放 |
-| `cliff-gate` | [山门](#山门)：可编辑的地形和逻辑图 |
+| `cliff-gate` | [山门](#山门)：用笔刷画出来的山谷，和一扇由逻辑图控制的门 |
 | `night-watch` | [守夜人](#守夜人)：由状态树控制的角色，加一段过场动画 |
 | `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
 | `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、烘焙光照、画面设置 |
-| `feature-gallery` | 十个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃、水 |
+| `feature-gallery` | 十一个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃、水、草地。草地里有小山、小路、树和风里的草，人走过时草会让开 |
 | `benchmark` | 六种压力负载，各四档。`icicle bench --stress all` 运行的就是它 |
 | `crowd`、`physics-pile`、`orrery`、`swarm` | 成千上万的动画角色、刚体、层级实体和精灵 |
 
@@ -52,13 +52,13 @@ icicle run Pass --script Pass/checks.run --adapter software --out Shots \
 icicle editor Pass
 ```
 
-[山门](../IcicleEngine/Examples/CliffGate)使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格切换左侧山坡的笔刷效果。按 `cliff.status` 返回的分数、门状态和重建块数检查行为。示例脚本包含七处断言。相同软件 GPU 和构建下，撤销后的画面应与抬升前一致，重载后应回到初始状态。
+[山门](../IcicleEngine/Examples/CliffGate)使用两块踏板。按左键踩下左侧，再按两次右键，经中间空地踩下右侧。重复停在踏板上只计一次，离开后再次进入才加分。空格让左侧隆起一座小山，再按一次就没有了。按 `cliff.status` 返回的分数、门状态和小山在不在来检查行为。示例脚本包含七处断言。
 
 在编辑器选择 `Assets/Door.logic` 可调整阈值、连接、预览和撤销。逻辑图是可选插件（`[plugins."icicle.logic"]`），游戏写入 `icicle.Logic.inside`。Update 按依赖顺序执行，随后从组件读取 `score` 和 `open`。规则只接受整数和布尔值，最多 256 个节点，拒绝循环和错误的输入类型。运算集合在 [LogicGraph.cs](../IcicleEngine/Src/Icicle.Core/Logic/LogicGraph.cs) 中定义。此版本没有循环、任意 C# 执行或通用脚本虚拟机。
 
-`Assets/Ridge.terrain` 保存世界坐标的离散高度和植被种子。示例在文件基础上叠加几座程序化山丘。`TerrainStream` 在每次同步时更新观察点附近的 49 个块。细、粗网格共享边缘采样，法线使用块外一圈高度。对相邻版本或撤销，未触及这圈范围的块可以跳过逐点比对。跨多个版本会比较实际样本。同步成功前保留旧资源，瞬时持有量最多为常驻上限的两倍。调用者在 World 线程、查询遍历之外同步与释放，物理端按需要选择 `TerrainColliders`，只为近处细网格生成静态碰撞体。示例本身展示渲染和规则，碰撞验证由独立的 Jolt 测试执行。
+山谷在 `Assets/Valley.scene` 里，是一个实体：`Assets/Ridge.terrain` 是地面的高度，`Assets/Pines.plants` 写着哪里长松树，松树是示例自己的模型 `Assets/Pine.glb`。在编辑器里选中它，用视口里的笔刷就能继续改。空格把高度换成 `Assets/Raised.terrain`，也就是同一块地、左边多一座山。写法见[地形和植物](guides/terrain-and-plants.md)。
 
-程序生成的地形、植被、瓦片和山门示例实体带有 `SceneComponents.Generated`。保存 Scene 时会跳过带此标记的整棵子树，World Hash 仍覆盖运行时状态。游戏加载时应根据原始资产再创建这类实体。
+门、踏板和走路的人由代码生成，带有 `SceneComponents.Generated`。保存 Scene 时会跳过带此标记的整棵子树，World Hash 仍覆盖运行时状态。游戏加载时应根据原始资产再创建这类实体。
 
 ## 守夜人
 
@@ -87,7 +87,7 @@ icicle desktop Cloister --adapter hardware
 | 3 琥珀玻璃 | 折射、吸收、景深 | `AmberGlass.material` 的 `transmissionFactor`、`thicknessFactor`、`attenuationColor`，视点的 `focus` 与 `blur` |
 | 4 漆、青铜、天鹅绒 | 清漆层、各向异性、绒毛 | `Lacquer`、`BrushedBronze`、`Velvet` 三个 `.material` |
 | 5 星盘 | 运动模糊、圆形光源的软阴影 | `environment` 的 `motionBlurEnabled`，`heart` 的 `sourceRadius` |
-| 6 花园 | 高度雾、雾体积、远处清晰的阴影、水池 | `environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance`，`water` 的 `icicle.Water` |
+| 6 花园 | 草坪、高度雾、雾体积、远处清晰的阴影、水池 | `lawn` 的 `icicle.Plants`，`breeze` 的 `icicle.Wind`，`environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance`，`water` 的 `icicle.Water` |
 
 空格的做法可以照搬：`plain` 是一个罩住全场、优先级更高的 `icicle.Volume`，带一份没有效果的 `icicle.PostProcess`，把它的 `weight` 从 0 改成 1 就盖住场景的设置。灯放在发光的网格里面时，网格用 `alphaMode = "blend"` 的材质，它不投影，光才照得出来。
 

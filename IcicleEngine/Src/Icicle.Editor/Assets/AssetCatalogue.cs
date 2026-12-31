@@ -429,14 +429,15 @@ public sealed partial class AssetCatalogue : IAssetFileSource
     }
 
     /// <summary>
-    /// Writes a new file with <paramref name="json"/>, or with what <paramref name="text"/> makes of its path, under the first of
+    /// Writes a new file with <paramref name="json"/>, <paramref name="bytes"/>, or what <paramref name="text"/> makes of its path, under the first of
     /// <see cref="NamesLike"/> no file has. Answers that path, once it is listed.
     /// </summary>
-    public Task<string> CreateAsync(string path, JsonObject? json = null, Func<string, string>? text = null) => TakeNameAsync(path, free =>
+    public Task<string> CreateAsync(string path, JsonObject? json = null, Func<string, string>? text = null, byte[]? bytes = null) => TakeNameAsync(path, free =>
     {
         var file = new JsonObject { ["path"] = free, ["create"] = true };
         if (json is not null) file["json"] = json.DeepClone();
         if (text is not null) file["text"] = text(free);
+        if (bytes is not null) file["base64"] = Convert.ToBase64String(bytes);
         return _main.CallAsync("asset.write", file);
     });
 

@@ -19,27 +19,6 @@ namespace Icicle.Render.Tests;
 
 public sealed class RenderUnitTests
 {
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void TerrainMeshStoresOrthonormalTangentFramesForGpuUploads(bool coarse)
-    {
-        var patch = new TerrainField(7).Raise(new(2, 3), 4, 3).Build(new(0, 0), coarse);
-        var baked = TerrainMeshes.Bake(patch);
-        Assert.Equal(patch.Vertices.Count * 7, baked.Normals.Length);
-        for (int i = 0; i < patch.Vertices.Count; i++)
-        {
-            var vertex = baked.Normals.AsSpan(i * 7, 7);
-            var normal = new Vector3(vertex[..3]);
-            var tangent = new Vector3(vertex[3..6]);
-            Assert.Equal(patch.Vertices[i].Normal, normal);
-            Assert.Equal(1, tangent.Length(), 5);
-            Assert.Equal(0, Vector3.Dot(normal, tangent), 5);
-            Assert.True(tangent.X > 0);
-            Assert.True((Vector3.Cross(normal, tangent) * vertex[6]).Z > 0);
-        }
-    }
-
     [Fact]
     public void RenderPluginsDrawRiggedModelsWithoutAnimationOrVrm()
     {
@@ -49,46 +28,6 @@ public sealed class RenderUnitTests
         Assert.DoesNotContain("icicle.animation", plugins);
         Assert.DoesNotContain("icicle.vrm", plugins);
     }
-
-    [Fact]
-    public async Task TerrainMeshesAndVegetationReleaseTheirRuntimeAssetsOnEviction()
-    {
-        await using var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, MeshRendererPlugin.Plugin],
-            Host: new MinimalCpuHost()));
-        await app.StartAsync();
-        var world = app.World;
-        var terrain = new TerrainField(123).Raise(new(4, 4), 3, 2);
-        var tree = app.Assets.Create("icicle.mesh:#tree", BakedMesh.FromMeshData(Primitives.CreateCylinder()));
-        int before = world.AliveEntityCount;
-        var meshes = new TerrainMeshes(world, "ground", vegetation: tree);
-        var leases = new List<TerrainMesh>();
-        using var stream = new TerrainStream(1, patch =>
-        {
-            var acquired = meshes.Acquire(patch);
-            leases.Add(acquired);
-            return acquired;
-        });
-        stream.Sync(terrain, Vector2.Zero);
-        app.Step(1d / 60);
-        var original = leases[0].Handle;
-        var mesh = Assert.IsType<BakedMesh>(app.Assets.GetData(original));
-        Assert.Equal(2f, mesh.Bounds[4]);
-        Assert.Equal(81 * 3, mesh.Positions.Length);
-        Assert.Equal(before + 1 + stream.Resident[new(0, 0)].Vegetation.Count, world.AliveEntityCount);
-        stream.Sync(terrain, new Vector2(88, 99));
-        app.Step(1d / 60);
-        Assert.Equal(AssetState.Released, app.Assets.GetState(original));
-        Assert.Equal(AssetState.Ready, app.Assets.GetState(tree));
-        stream.Sync(terrain, Vector2.Zero);
-        app.Step(1d / 60);
-        Assert.Equal(original, leases[2].Handle);
-        stream.Dispose();
-        app.Step(1d / 60);
-        Assert.Equal(before, world.AliveEntityCount);
-        Assert.All(leases, lease => Assert.Equal(AssetState.Released, app.Assets.GetState(lease.Handle)));
-    }
-
 
     [Fact]
     public async Task SpriteFramesUseTimelineSamplingPreviewAndExistingEventOrder()

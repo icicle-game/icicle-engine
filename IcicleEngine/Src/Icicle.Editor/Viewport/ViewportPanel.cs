@@ -4,6 +4,7 @@ using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dnd;
@@ -51,6 +52,8 @@ public sealed record ViewportPanelOptions(
     IUserPreferenceStore? Preferences = null,
     Func<Task>? PullFeed = null,
     StatGroups? Stats = null,
+    GroundFiles? Ground = null,
+    AssetCatalogue? Assets = null,
     CutsceneSession? Cutscenes = null);
 
 /// <summary>
@@ -80,6 +83,7 @@ public sealed class ViewportPanel : IEditorPanel
     private static readonly ImmutableArray<string> VolumeLayers = [.. Windows.Select(static w => $"editor.volumes:{w}")];
     private const string PlayGizmoLayer = "editor.gizmo:" + PlayWindow;
     private const string PlayVolumeLayer = "editor.volumes:" + PlayWindow;
+    private static readonly ImmutableArray<string> BrushLayers = [.. Windows.Select(static w => $"editor.brush:{w}")];
 
     private static readonly ImmutableArray<PresetView> CellPresets =
         [PresetView.Top, PresetView.Front, PresetView.Right];
@@ -207,6 +211,7 @@ public sealed class ViewportPanel : IEditorPanel
         Select,
         Marquee,
         Gizmo,
+        Brush,
     }
 
     private sealed class ActiveGesture
@@ -306,6 +311,10 @@ public sealed class ViewportPanel : IEditorPanel
     private bool _flat;
 
     private readonly SceneSound _sound;
+    private readonly GroundBrush? _brush;
+    private readonly HashSet<string> _brushTools = [.. GroundBrush.Tools.Select(static tool => tool.Id)];
+    /// <summary>Where the pointer is in which cell, for the ring of the brush.</summary>
+    private (int Cell, double X, double Y)? _pointer;
     private Task<JsonNode?>? _schemaRead;
     /// <summary>Whether the Project has a Plugin that plays sounds.</summary>
     private bool _hasSound;
@@ -342,6 +351,8 @@ public sealed class ViewportPanel : IEditorPanel
         _gameStats = new FrameStatsOverlay(game, "viewport.stats", _stats, Bump);
         _lastFeedSignature = FeedSignature(options.Feed);
         _sound = new SceneSound(main, () => IsPlaying ? null : FocusedCamera(), Bump);
+        if (options is { Ground: { } ground, Assets: { } assets })
+            _brush = new GroundBrush(ground, assets, toast => _registry?.CreateContext(CommandSource.Button, interactive: true).Toast(toast), Bump);
 
         main.OnReplaced(() =>
         {
@@ -434,7 +445,23 @@ public sealed class ViewportPanel : IEditorPanel
     }
 
     /// <inheritdoc />
-    public Task CancelGesturesAsync() => CancelGrabAsync();
+    public Task CancelGesturesAsync() => Task.WhenAll(CancelGrabAsync(), CancelStrokeAsync());
+
+    private Task CancelStrokeAsync()
+    {
+        if (_gesture?.Kind == GestureKind.Brush) _gesture = null;
+        return _brush?.CancelAsync() ?? Task.CompletedTask;
+    }
+
+    /// <summary>Has the brush that raises the ground in the hand.</summary>
+    public void TakeBrush()
+    {
+        _tool = GroundBrush.Tools[0].Id;
+        Bump();
+    }
+
+    /// <summary>Whether what the pointer does in the picture is done by the brush.</summary>
+    private bool Brushing => _brush is { HasGround: true } && !IsPlaying && _brushTools.Contains(_tool);
 
     /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="UndoableDrag{T}"/>.</summary>
     public Task CancelGrabAsync() => Grab?.Drag!.CancelAsync() ?? Task.CompletedTask;
@@ -515,10 +542,20 @@ public sealed class ViewportPanel : IEditorPanel
             if (stale && attempt == 0) continue;
 
             var (entity, sceneId) = ReadPickRecord(raw);
+            if (entity is { } drawn && await PlantedByAsync(drawn) is { } ground) (entity, sceneId) = (ground, null);
             Vec3D? point = ReadVec3(raw["point"]);
             return new ViewportPickResult(entity, sceneId, point, stale);
         }
         return new ViewportPickResult(null, null, null, true);
+    }
+
+    /// <summary>The ground that a tree grows on: the tree is made from it, and stands in the World beside it.</summary>
+    private async Task<ulong?> PlantedByAsync(ulong tree)
+    {
+        const string Trunk = "icicle.PlantTrunk";
+        if (App.LastIndex?.ComponentsOf(tree).Contains(Trunk) != true) return null;
+        var read = await App.CallAsync("world.get_components", new JsonObject { ["entity"] = tree, ["components"] = JsonUtil.StringArray([Trunk]) });
+        return ReadOptionalEntity(read?["components"]?[Trunk]?["of"]);
     }
 
     /// <summary>Computes the 3D world placement point for a drop at logical <c>(x, y)</c> in <paramref name="cellIndex"/>.</summary>
@@ -658,6 +695,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         LeaveInstance();
+        FollowBrush(dt);
         LeaseHighlightLayers();
         LeaseGizmoLayers(now, dpr);
         LeaseVolumeLayers();
@@ -730,6 +768,8 @@ public sealed class ViewportPanel : IEditorPanel
                 Checked = _ => string.Equals(_tool, captured, StringComparison.Ordinal),
             });
         }
+
+        if (_brush is not null) RegisterBrush(commands, _brush);
 
         commands.Register(new EditorCommand(
             "viewport.toggle-space",
@@ -1242,6 +1282,75 @@ public sealed class ViewportPanel : IEditorPanel
         });
     }
 
+    private void RegisterBrush(EditorCommandRegistry commands, GroundBrush brush)
+    {
+        Func<MessageCatalog, string>? NeedsGround(CommandContext _) => brush.HasGround && !IsPlaying ? null : static m => m.Get(I18nKeys.ViewportRequiresTerrain);
+        Func<MessageCatalog, string>? NeedsPlants(CommandContext ctx) => NeedsGround(ctx) ?? (brush.Kinds.Count > 0 ? null : static m => m.Get(I18nKeys.ViewportRequiresPlants));
+
+        foreach (var (id, titleKey, _) in GroundBrush.Tools)
+        {
+            commands.Register(new EditorCommand($"tool.{id}", m => m.Get("viewport", titleKey), (_, _) =>
+            {
+                _tool = id;
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            })
+            {
+                Checked = _ => _tool == id,
+                Enabled = id == GroundBrush.Plant ? NeedsPlants : NeedsGround,
+            });
+        }
+
+        commands.Register(new EditorCommand("viewport.brush-plant", static m => m.Get(I18nKeys.ViewportBrushPlant), (_, args) =>
+        {
+            brush.SetKind((int)ValueOf(args, "kind"));
+            _tool = GroundBrush.Plant;
+            Bump();
+            return Task.FromResult<JsonNode?>(null);
+        })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["kind"] = JsonSchemaValidator.IntegerSchema(0) }, required: ["kind"]),
+            Enabled = NeedsPlants,
+            Ask = ctx => ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                static m => m.Get(I18nKeys.ViewportSearchPlants),
+                [.. brush.Kinds.Select(static (kind, i) => new QuickPickItem<JsonNode>(FormatNumber(i), new JsonObject { ["kind"] = i }, _ => kind.Name))],
+                ActiveId: FormatNumber(brush.Kind))),
+        });
+        RegisterBrushNumber(commands, "viewport.brush-radius", "brushRadius", "radius", GroundBrush.Radii, () => brush.Radius, brush.SetRadius,
+            static (m, v) => m.Format(I18nKeys.ViewportMeters, ("value", FormatNumber(v))), NeedsGround);
+        RegisterBrushNumber(commands, "viewport.brush-strength", "brushStrength", "percent", GroundBrush.Strengths, () => 100.0 * brush.Strength, v => brush.SetStrength(v / 100.0),
+            static (m, v) => m.Format(I18nKeys.ViewportPercent, ("value", FormatNumber(v))), NeedsGround);
+        foreach (var (id, titleKey, steps) in new[] { ("viewport.brush-smaller", "brushSmaller", -1), ("viewport.brush-larger", "brushLarger", 1) })
+        {
+            commands.Register(new EditorCommand(id, m => m.Get("viewport", titleKey), (_, _) =>
+            {
+                brush.Grow(steps);
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            }) { Enabled = NeedsGround });
+        }
+    }
+
+    private static double ValueOf(JsonNode? args, string name) => JsonNodeHelpers.TryGetDouble(args![name], out var value) ? value : throw new InvalidOperationException($"{name} must be a number.");
+
+    private void RegisterBrushNumber(
+        EditorCommandRegistry commands, string id, string titleKey, string name, ImmutableArray<double> choices, Func<double> now, Action<double> set,
+        Func<MessageCatalog, double, string> label, Func<CommandContext, Func<MessageCatalog, string>?> enabled) =>
+        commands.Register(new EditorCommand(id, m => m.Get("viewport", titleKey), (_, args) =>
+        {
+            set(ValueOf(args, name));
+            Bump();
+            return Task.FromResult<JsonNode?>(null);
+        })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { [name] = JsonSchemaValidator.NumberSchema() }, required: [name]),
+            Enabled = enabled,
+            Ask = ctx => ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
+                static m => m.Get(I18nKeys.ViewportSearchValues),
+                [.. choices.Select(v => new QuickPickItem<JsonNode>(FormatNumber(v), new JsonObject { [name] = v }, m => label(m, v)))],
+                ActiveId: FormatNumber(now()))),
+        });
+
     private void RegisterSnapToggle(EditorCommandRegistry commands, string id, string titleKey, SnapAxis target)
     {
         commands.Register(new EditorCommand(
@@ -1347,15 +1456,16 @@ public sealed class ViewportPanel : IEditorPanel
                 OnPointerCancel = OnPointerCancel,
                 OnPointerLeave = () =>
                 {
+                    _pointer = null;
                     _hovered = [];
                     if (_hotCell == index) { _hotHandle = null; _hotCell = -1; }
                 },
                 OnCapturePress = e =>
                 {
-                    if (e.Button == 2 && Grab is not null)
+                    if (e.Button == 2 && (Grab is not null || _brush?.IsPainting == true))
                     {
                         e.Stop();
-                        EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
+                        EditorAsync.Track(CancelGesturesAsync(), "viewport.cancel_grab");
                     }
                 },
                 OnWheel = e => OnWheel(index, e),
@@ -1388,6 +1498,7 @@ public sealed class ViewportPanel : IEditorPanel
 
             if (!ShowsShot(index) && BuildCompass(ctx, cell.Camera) is { } compass)
                 overlays.Add(compass);
+            if (_brush is { HasGround: true } && !IsPlaying && !ShowsShot(index) && _gesture?.Kind != GestureKind.Fly) overlays.Add(BuildBrushBar(ctx, _brush));
 
             var statsTop = FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset;
             var statsBottom = 2.0 * FrameStatsOverlay.ChromeInset + (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize);
@@ -1699,6 +1810,55 @@ public sealed class ViewportPanel : IEditorPanel
         return EditorControls.ChromeGroup(t, "tools", m.Get(I18nKeys.ViewportGroupTools), children);
     }
 
+    /// <summary>The bar of the brush, at the bottom of the picture while a Terrain is selected.</summary>
+    private UiNode BuildBrushBar(BuildContext ctx, GroundBrush brush)
+    {
+        var m = ctx.Messages;
+        // Another click puts the tool away.
+        UiNode Tool(string id, IReadOnlyList<UiVectorStroke> look) => EditorControls.ChromeButton(ctx.Tokens, new ChromeButtonSpec(
+            $"tool-{id}", ctx.CommandTooltip($"tool.{id}"), () => RunCommand(_tool == id ? "tool.move" : $"tool.{id}"), On: _tool == id, Drawing: look));
+        string Text(string key, double value) => m.Format(_foldNarrow ? key == I18nKeys.ViewportBrushRadiusValue ? I18nKeys.ViewportMeters : I18nKeys.ViewportPercent : key, ("value", FormatNumber(value)));
+
+        var plants = brush.Kinds;
+        // Beside the compass, and in the middle where there is room for that.
+        var side = 2.0 * FrameStatsOverlay.ChromeInset + (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize);
+        return new UiNode
+        {
+            Key = "brush-bar",
+            Style = new UiStyle
+            {
+                Position = PositionMode.Absolute,
+                Left = _foldMid ? FrameStatsOverlay.ChromeInset : side,
+                Right = side,
+                Bottom = FrameStatsOverlay.ChromeInset,
+                FlexDirection = _foldMid ? FlexDirection.Column : FlexDirection.Row,
+                JustifyContent = JustifyContent.Center,
+                AlignItems = AlignItems.Start,
+                Gap = 6.0,
+            },
+            Children =
+            [
+                EditorControls.ChromeGroup(ctx.Tokens, "shape", m.Get(I18nKeys.ViewportGroupShape),
+                    [.. GroundBrush.Tools.Where(static tool => tool.Id != GroundBrush.Plant).Select(tool => Tool(tool.Id, tool.Look))]),
+                .. plants.Count == 0 ? [] : new[]
+                {
+                    EditorControls.ChromeGroup(ctx.Tokens, "plants", m.Get(I18nKeys.ViewportGroupPlants),
+                    [
+                        Tool(GroundBrush.Plant, GroundBrush.Tools[^1].Look),
+                        EditorControls.ChromeButton(ctx.Tokens, new ChromeButtonSpec(
+                            "brush-plant", ctx.CommandTooltip("viewport.brush-plant"), () => RunCommand("viewport.brush-plant"),
+                            Label: plants[brush.Kind].Name, Verbatim: true, Chevron: true, Padding: new Edges(0, 6, 0, 4))),
+                    ]),
+                },
+                EditorControls.ChromeGroup(ctx.Tokens, "brush", m.Get(I18nKeys.ViewportGroupBrush),
+                [
+                    CommandButton(ctx, "viewport.brush-radius", "brush-radius", label: Text(I18nKeys.ViewportBrushRadiusValue, brush.Radius), chevron: true),
+                    CommandButton(ctx, "viewport.brush-strength", "brush-strength", label: Text(I18nKeys.ViewportBrushStrengthValue, Math.Round(100.0 * brush.Strength)), chevron: true),
+                ]),
+            ],
+        };
+    }
+
     private UiNode BuildSnappingGroup(BuildContext ctx)
     {
         var t = ctx.Tokens;
@@ -1966,6 +2126,16 @@ public sealed class ViewportPanel : IEditorPanel
             _gesture = g;
             return;
         }
+        if (e.Button == 0 && Brushing)
+        {
+            _pointer = (cellIndex, e.X, e.Y);
+            if (GroundAt(cellIndex, e.X, e.Y) is not { } spot) return;
+            e.Capture();
+            _gesture = StartGesture(GestureKind.Brush, cellIndex, e);
+            _brush!.Begin(_tool, reverse: shift, spot, App.Undo);
+            _options.RequestFrame();
+            return;
+        }
         if (e.Button == 0)
         {
             var handle = HitGizmoAt(cellIndex, e.X, e.Y);
@@ -2014,6 +2184,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void OnPointerMove(int cellIndex, UiPointerEvent e)
     {
+        _pointer = (cellIndex, e.X, e.Y);
         var g = _gesture;
         if (g is not null && g.Cell == cellIndex)
         {
@@ -2035,6 +2206,13 @@ public sealed class ViewportPanel : IEditorPanel
                     DragGrab(grab, e.X, e.Y, e.Modifiers.HasFlag(InputModifier.Control));
                     break;
             }
+            return;
+        }
+
+        if (Brushing)
+        {
+            _hovered = [];
+            _options.RequestFrame();
             return;
         }
 
@@ -2084,11 +2262,19 @@ public sealed class ViewportPanel : IEditorPanel
             case GestureKind.Gizmo:
                 ReleaseGrab();
                 break;
+            case GestureKind.Brush:
+                EditorAsync.Track(_brush!.EndAsync(), "viewport.end_stroke");
+                break;
         }
     }
 
     private void OnPointerCancel()
     {
+        if (_gesture?.Kind == GestureKind.Brush)
+        {
+            EditorAsync.Track(CancelStrokeAsync(), "viewport.cancel_stroke");
+            return;
+        }
         if (Grab is not null)
         {
             EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
@@ -2199,6 +2385,7 @@ public sealed class ViewportPanel : IEditorPanel
                 {
                     if (item is not JsonObject record) continue;
                     var (entity, sceneId) = ReadPickRecord(record);
+                    if (entity is { } tree && App.LastIndex is { } index && index.IsPiece(index.Promoted(tree))) continue;
                     if (entity.HasValue) picked.Add(ResolveSelectionId(entity.Value, sceneId));
                 }
             }
@@ -2234,6 +2421,42 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>What draws <paramref name="entities"/>: each, and all parts of a Scene Instance.</summary>
     private ulong[] Drawn(IEnumerable<ulong> entities) =>
         App.LastIndex is { } index ? [.. entities.SelectMany(e => index.Derived(e).Prepend(e)).Distinct()] : [.. entities];
+
+    // ---- Brush ----
+
+    private Vector2? GroundAt(int cellIndex, double x, double y)
+    {
+        if (_cells[cellIndex].Camera is not { } cam || PictureOf(cellIndex) is not { Width: > 0, Height: > 0 } pic) return null;
+        var (u, v) = ((x - pic.X) / pic.Width * 2.0 - 1.0, 1.0 - (y - pic.Y) / pic.Height * 2.0);
+        return _brush?.Hit(CameraMath.RayOf(cam, u, v, pic.Width / pic.Height));
+    }
+
+    private void FollowBrush(double dt)
+    {
+        if (_brush is null) return;
+        var active = IsPlaying || _options.Selection.Current.Active is not { } id ? null : ResolveSingleEntity(id);
+        // What was just made is not in the index yet.
+        var unknown = _options.Selection.Current.Active is not null && active is null && !IsPlaying;
+        if (!_brush.Follow(App, active) && !unknown && !IsPlaying && _brushTools.Contains(_tool))
+        {
+            _tool = "move";
+            Bump();
+        }
+
+        var at = Brushing && _pointer is { } p && (_gesture is null || _gesture.Kind == GestureKind.Brush) ? GroundAt(p.Cell, p.X, p.Y) : null;
+        if (_brush.IsPainting)
+        {
+            if (at is { } spot) _brush.Go(spot, dt);
+            _options.RequestFrame();
+        }
+        var ring = at is { } center ? _brush.RingAt(center, GizmoCenterColor) : null;
+        for (var i = 0; i < _count && !IsPlaying; i++)
+        {
+            var layer = App.LeaseLayer(PanelIds.Viewport, BrushLayers[i]);
+            if (ring is { } shown) layer.Draw(WindowsOfCell(i), in shown, GroundBrush.ShapesJson);
+            else layer.Clear();
+        }
+    }
 
     // ---- Gizmo & Volume Sync ----
 
@@ -2681,6 +2904,8 @@ public sealed class ViewportPanel : IEditorPanel
         // Lines around things are not in the picture that the player gets.
         var outline = _show.Outline && !ShowsShot(0);
         var (_, drawn, active) = Selected(_options.Selection.Current);
+        // The ring says enough about the ground that is worked on.
+        outline &= !Brushing;
         App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, outline ? _hovered : [], 0, vpColors.Hover);
         App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, outline ? drawn : [], 1, vpColors.Selection);
         App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, outline ? active : [], 2, vpColors.Active);
@@ -2915,6 +3140,7 @@ public sealed class ViewportPanel : IEditorPanel
         _entered = null;
         _hotHandle = null;
         _hotCell = -1;
+        _brush?.Forget();
         _cachedGizmo = GizmoTargets.None;
         _cachedBoxCenter = null;
         InvalidateGizmoCache();

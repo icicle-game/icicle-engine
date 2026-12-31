@@ -98,31 +98,6 @@ public sealed class PhysicsCoreTests
     }
 
     [Fact]
-    public async Task TerrainPhysicsMatchesAHillAndRetiresOnlyItsOwnBodies()
-    {
-        await using var app = await StartPhysicsAppAsync(interpolate: false);
-        var world = app.World;
-        var field = new TerrainField(123).Raise(new Vector2(4, 4), 2, 2);
-        var queries = world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
-        var before = world.AliveEntityCount;
-        using var terrain = new TerrainStream(1, patch => new TerrainColliders(world, patch));
-        terrain.Sync(field, Vector2.Zero);
-        app.Step(1.0 / 60);
-        var ray = new Vector3(4.05f, 10, 4.02f);
-        var hit = queries.Raycast(ray, -Vector3.UnitY, 20f);
-        Assert.NotNull(hit);
-        Assert.InRange(hit.Value.Distance, 8f, 8.15f);
-        terrain.Sync(field, new(100, 100));
-        app.Step(1.0 / 60);
-        Assert.Null(queries.Raycast(ray, -Vector3.UnitY, 20f));
-        Assert.Equal(before + 1, world.AliveEntityCount);
-        terrain.Dispose();
-        app.Step(1.0 / 60);
-        Assert.Equal(before, world.AliveEntityCount);
-    }
-
-
-    [Fact]
     public async Task TileCollidersHoldAMovingBodyAcrossChunksAndReleaseOnEviction()
     {
         await using var app = await StartPhysicsAppAsync(interpolate: false);

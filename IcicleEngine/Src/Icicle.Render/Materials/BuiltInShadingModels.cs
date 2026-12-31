@@ -72,14 +72,27 @@ struct Through {
   light: vec3f,
 }
 
-// `origin` is where the origin of the mesh is in the world; only `deform` has it.
+// `origin` is where the origin of the mesh is in the world, and `vanish` how many meters from the camera the instance is drawn no more, 0
+// for one that always is; only `deform` has them.
 struct VertexInput {
   position: vec3f,
   normal: vec3f,
   uv0: vec2f,
   color: vec4f,
-  instance: u32,@if(icicle_deform) origin: vec3f,
+  instance: u32,@if(icicle_deform) origin: vec3f,@if(icicle_deform) vanish: f32,
 }
+
+// The air around the origin of the mesh: the wind along X and Z in meters per second, from 0 to 1 how much it comes in gusts, and the
+// way along X and Z that somebody who walks past pushes things, about 1 long next to them.
+struct Air {
+  wind: vec2f,
+  gusts: f32,
+  push: vec2f,
+}
+
+@if(icicle_deform) var<private> at_air: Air;
+@if(icicle_deform) fn air() -> Air { return at_air; }
+@if(icicle_deform) fn set_air(now: Air) { at_air = now; }
 
 // Where the camera is, or the light whose shadow is drawn, for a model with a function `deform` or `through`.
 @if(icicle_deform || icicle_through) var<private> at_eye: vec3f;
@@ -112,6 +125,8 @@ fn set_time(seconds: f32) {
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample, DecalLayer, Transmission};
+@if(icicle_deform) import icicle::shading::{VertexInput, eye, air};
+@if(icicle_deform) import icicle::frame::time;
 import icicle::gi::{irradiance, reflection, scatter, has_env};
 import icicle_texture::sample;
 
@@ -144,6 +159,38 @@ struct Surface {
   @if(icicle_pbr_transmission) thickness: f32,
   // What a meter of the body takes of the light, as the exponent of e.
   @if(icicle_pbr_transmission) absorbed: vec3f,
+  // The color of light that shines through from behind.
+  @if(icicle_pbr_translucency) through: vec3f,
+}
+
+// A plant leans with the wind and away from who walks past, the more the higher up, and shrinks into the ground where it vanishes.
+@if(icicle_deform) fn deform(p: Params, i: VertexInput) -> vec3f {
+  let up = i.position - i.origin;
+  let now = air();
+  let speed = length(now.wind);
+  let along = now.wind / max(speed, 1e-4);
+  // Gusts run over the field with the wind.
+  let row = dot(i.origin.xz, along);
+  let beside = dot(i.origin.xz, vec2f(-along.y, along.x));
+  let gust = 0.5 + 0.5 * sin(0.45 * row - (0.6 + 0.25 * speed) * time() + 1.3 * sin(0.21 * beside + 0.11 * row));
+  let force = saturate(speed / 12.0);
+  let tremble = 0.18 * sqrt(force) * sin((3.0 + 0.4 * speed) * time() + dot(i.position.xz, vec2f(7.3, 9.1)) + 3.0 * up.y);
+  let lean = along * (force * mix(1.0, 1.5 * gust, now.gusts) + tremble) + vec2f(-along.y, along.x) * 0.5 * tremble;
+  let give = saturate(up.y / max(p.wind_height, 1e-3));
+  let aside = p.wind_sway * give * give * (lean + 1.6 * now.push / max(length(now.push), 1.0));
+  // It bends and does not stretch.
+  let down = min(dot(aside, aside) / max(2.0 * up.y, 1e-3), 0.5 * length(aside));
+  let stands = select(1.0, saturate(5.0 - 5.0 * distance(eye(), i.origin) / max(i.vanish, 1e-3)), i.vanish > 0.0);
+  return (up + vec3f(aside.x, -down, aside.y)) * stands - up;
+}
+
+// From 0 to 1, smooth, about `p` apart by one.
+@if(icicle_pbr_variation) fn patches(p: vec2f) -> f32 {
+  let cell = floor(p);
+  let t = fract(p);
+  let s = t * t * (3.0 - 2.0 * t);
+  let h = fract(sin(vec4f(0.0, 1.0, 0.0, 1.0) * 127.1 + vec4f(0.0, 0.0, 1.0, 1.0) * 311.7 + dot(cell - 289.0 * floor(cell / 289.0), vec2f(127.1, 311.7))) * 43758.5453);
+  return mix(mix(h.x, h.y, s.x), mix(h.z, h.w, s.x), s.y);
 }
 
 fn texel(p: Params, handle: u32, uv_set: u32, i: SurfaceInput) -> vec4f {
@@ -191,6 +238,12 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     p.metallic_factor * mr.b,
     p.roughness_factor * mr.g,
   );
+  // Fresh here and dry there, in patches of a few meters and of a step.
+  @if(icicle_pbr_variation) {
+    let dry = 0.6 * patches(i.position.xz * 0.16) + 0.4 * patches(i.position.zx * 1.3 + 17.0);
+    s.albedo *= mix(vec3f(1.0), mix(vec3f(0.66, 0.86, 0.62), vec3f(1.5, 1.22, 0.72), smoothstep(0.2, 0.85, dry)), p.variation_factor);
+  }
+  @if(icicle_pbr_translucency) s.through = s.albedo * p.translucency_factor;
   s.alpha = base.a;
   s.emissive = p.emissive_factor * texel(p, p.emissive_texture, p.emissive_texture_tex_coord, i).rgb;
   s.occlusion = 1.0 + p.occlusion_strength * (texel(p, p.occlusion_texture, p.occlusion_texture_tex_coord, i).r - 1.0);
@@ -338,8 +391,10 @@ fn under_layers(s: Surface, v: vec3f) -> f32 {
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
-  @if(icicle_pbr_clearcoat) return base_direct(s, l, v) + coat_direct(s, l, v);
-  @if(!icicle_pbr_clearcoat) return base_direct(s, l, v);
+  var lit = base_direct(s, l, v);
+  @if(icicle_pbr_clearcoat) lit += coat_direct(s, l, v);
+  @if(icicle_pbr_translucency) lit += light_through(s, l, v);
+  return lit;
 }
 
 @if(icicle_pbr_clearcoat) fn coat_direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
@@ -349,6 +404,12 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   var mirrored = coat_reflects(s, v) * ggx(s.coat_n, normalize(l.direction + v), a, ndl, max(dot(s.coat_n, v), 1e-4));
   @if(icicle_alpha_blend) mirrored *= saturate(s.alpha * 20.0);
   return mirrored * l.color * l.shadow * ndl;
+}
+
+// Light from behind: what the other side scatters, and most of it straight on, toward an eye that looks at the light.
+@if(icicle_pbr_translucency) fn light_through(s: Surface, l: LightSample, v: vec3f) -> vec3f {
+  let on = saturate(-dot(v, l.direction));
+  return s.through / pi * l.color * l.shadow * (0.35 * saturate(-dot(s.n, l.direction)) + 1.6 * on * on * on);
 }
 
 fn base_direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
@@ -756,14 +817,21 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
                 Title = "Attenuation Color",
                 Doc = "Linear RGB.",
             })),
+            Kv("translucencyFactor", Scalar("Translucency", 0.0, max: 1, "How much light from behind shines through, as through leaves and blades of grass.")),
+            Kv("variationFactor", Scalar("Variation", 0.0, max: 1, "How much the color changes from place to place in the world, from fresh to dry, as in a meadow.")),
+            Kv("windSway", Scalar("Wind Sway", 0.0, max: null, "How many meters a strong wind moves the plant aside at Wind Height, and half as much again who walks past. 0: it stands still.")),
+            Kv("windHeight", Scalar("Wind Height", 1.0, max: null, "How many meters above its origin the plant gives way fully; below, it is stiffer.", min: 0.01)),
         ],
-        Functions = ["coverage", "decal"],
+        Functions = ["coverage", "decal", "deform"],
+        DeformReach = static p => 3.5f * (float)(p["windSway"]?.GetValue<double>() ?? 0.0),
         Parts =
         [
             new("clearcoat", "clearcoatFactor"),
             new("sheen", "sheenColorFactor"),
             new("anisotropy", "anisotropyStrength"),
             new(ShadingModelPart.Transmission, "transmissionFactor"),
+            new("translucency", "translucencyFactor"),
+            new("variation", "variationFactor"),
             new("specular", "ior", "specularFactor", "specularTexture", "specularColorFactor", "specularColorTexture"),
         ],
     });

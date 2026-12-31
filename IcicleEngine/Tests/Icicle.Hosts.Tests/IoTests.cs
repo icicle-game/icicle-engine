@@ -1121,7 +1121,7 @@ public sealed class IoTests : IDisposable
         var vsCodeSettings = await File.ReadAllTextAsync(Path.Combine(destParticles, ".vscode", "settings.json"));
         Assert.Contains("\"*.animgraph\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
 
-        foreach (var extension in new[] { "tilemap", "tileset", "locale", "logic", "terrain" })
+        foreach (var extension in new[] { "tilemap", "tileset", "locale", "logic", "terrain", "plants" })
         {
             Assert.Contains($"*.{extension} text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
             Assert.Contains($"\"*.{extension}\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);

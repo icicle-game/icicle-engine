@@ -51,17 +51,17 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
     public void WorldSetGravity(uint world, float gx, float gy, float gz) =>
         JoltWorldSetGravity(I(world), gx, gy, gz);
 
-    private static void ValidateHullSpan(ReadOnlySpan<float> hullVerts, uint hullVertCount, uint isPlanar)
+    private static void ValidateHullSpan(ReadOnlySpan<float> hullVerts, uint hullVertCount, uint shapeKind, uint isPlanar)
     {
         if (hullVertCount == 0u) return;
-        var dims = isPlanar != 0u ? 2L : 3L;
+        var dims = isPlanar != 0u ? 2L : shapeKind == (uint)ColliderShapeKind.HeightField ? 1L : 3L;
         if ((long)hullVerts.Length < hullVertCount * dims)
             throw new ArgumentException($"Hull vertex span length ({hullVerts.Length}) is smaller than required ({hullVertCount} * {dims}).", nameof(hullVerts));
     }
 
     public uint BodyCreate(uint world, in IjBodyDesc desc, ReadOnlySpan<float> hullVerts, uint hullVertCount)
     {
-        ValidateHullSpan(hullVerts, hullVertCount, desc.IsPlanar);
+        ValidateHullSpan(hullVerts, hullVertCount, desc.ShapeKind, desc.IsPlanar);
         return U(JoltBodyCreate(I(world), ReadOnlyView(in desc), ReadOnlyView(hullVerts), I(hullVertCount)));
     }
 
@@ -147,14 +147,14 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
 
     public bool QueryShapeCast(uint world, in IjShapeCastQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, out IjQueryHit hit)
     {
-        ValidateHullSpan(hullVerts, hullVertCount, query.IsPlanar);
+        ValidateHullSpan(hullVerts, hullVertCount, query.ShapeKind, query.IsPlanar);
         hit = default;
         return JoltQueryShapeCast(I(world), ReadOnlyView(in query), ReadOnlyView(hullVerts), I(hullVertCount), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(ref hit)) != 0;
     }
 
     public uint QueryOverlapShape(uint world, in IjOverlapShapeQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities)
     {
-        ValidateHullSpan(hullVerts, hullVertCount, query.IsPlanar);
+        ValidateHullSpan(hullVerts, hullVertCount, query.ShapeKind, query.IsPlanar);
         return U(JoltQueryOverlapShape(I(world), ReadOnlyView(in query), ReadOnlyView(hullVerts), I(hullVertCount), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(entities), entities.Length));
     }
 

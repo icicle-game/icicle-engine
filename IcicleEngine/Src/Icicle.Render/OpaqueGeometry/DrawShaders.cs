@@ -59,12 +59,14 @@ public static class DrawShaders
 @if(icicle_deform) fn moved(in: icicle_draw::Varyings, clip_from_world: mat4x4f) -> icicle_draw::Varyings {
   if (in.clip.w == 0.0) { return in; }
   var out = in;
-  let world = icicle_draw::instances[in.slot].world;
+  let inst = icicle_draw::instances[in.slot];
+  let origin = vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w);
   icicle::frame::set_time(icicle_draw::view.frame.x);
   icicle::shading::set_eye(icicle_draw::view.camera.xyz);
+  icicle::shading::set_air(icicle_draw::air_at(origin));
   out.world += model::deform(
     params::load(icicle_material_table::header(in.material).params),
-    icicle::shading::VertexInput(in.world, in.normal, in.uv, in.color, in.slot, vec3f(world[0].w, world[1].w, world[2].w)),
+    icicle::shading::VertexInput(in.world, in.normal, in.uv, in.color, in.slot, origin, inst.vanish),
   );
   out.clip = clip_from_world * vec4f(out.world, 1.0);
   return out;
@@ -80,6 +82,7 @@ public static class DrawShaders
 ) -> icicle_draw::triangle::Triangle {
   icicle::frame::set_time(icicle_draw::view.frame.x);
   icicle::shading::set_eye(icicle_draw::view.camera.xyz);
+  icicle::shading::set_air(icicle_draw::air_at(vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w)));
   let p = params::load(icicle_material_table::header(inst.material).params);
   let corners = icicle_draw::triangle::corners_of(slot, inst, cluster_index, index);
   icicle_draw::triangle::move_corners(mat3x3f(model::deform(p, corners[0]), model::deform(p, corners[1]), model::deform(p, corners[2])));
@@ -155,6 +158,17 @@ struct Varyings {
   @location(6) @interpolate(flat) material: u32,
   @location(7) uv1: vec2f,
   @if(icicle_vis_id) @location(8) @interpolate(flat) vis_id: u32,
+}
+
+@if(icicle_deform) fn air_at(origin: vec3f) -> icicle::shading::Air {
+  var push = vec2f(0.0);
+  for (var i = 0u; i < u32(view.air.w); i++) {
+    let by = view.pushers[i];
+    let away = origin - by.xyz;
+    let far = length(away.xz);
+    push += away.xz / max(far, 1e-3) * saturate(1.0 - far / by.w) * saturate(2.0 - abs(away.y));
+  }
+  return icicle::shading::Air(view.air.xy, view.air.z, push);
 }
 
 fn world_normal(n: vec3f, world: mat3x4f) -> vec3f {
@@ -298,7 +312,7 @@ struct Triangle {
     let corner = cluster_vertex(c, index * 3u + k);
     let moving = bases.x + corner;
     let still = bases.y + corner;
-    out[k] = VertexInput(vec4f(position(moving), 1.0) * inst.world, world_normal(normal(moving), inst.world), uv(still), color(still), slot, origin);
+    out[k] = VertexInput(vec4f(position(moving), 1.0) * inst.world, world_normal(normal(moving), inst.world), uv(still), color(still), slot, origin, inst.vanish);
   }
   return out;
 }
@@ -551,7 +565,7 @@ import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
   var out = vertex(v, i, view.clip_from_world);
   if (out.clip.w == 0.0) { return out; }
   let p = params::load(header(out.material).params);
-  @if(!icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);@if(icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot, vec3f(0.0));
+  @if(!icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);@if(icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot, vec3f(0.0), 0.0);
   let extent = model::outline_extent(p, input);
   let n = outward(v, i);
   if (extent.space == outline_world) {

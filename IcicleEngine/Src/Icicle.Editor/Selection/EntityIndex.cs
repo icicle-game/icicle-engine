@@ -7,6 +7,8 @@ namespace Icicle.Editor.Selection;
 public sealed class EntityIndex
 {
     private readonly HashSet<ulong> _instances;
+    // The tiles of a ground and the trees on it: thousands that nobody wants to scroll past. They are not listed.
+    private readonly HashSet<ulong> _pieces = [];
     private readonly Dictionary<ulong, ulong> _parent;
     private readonly Dictionary<ulong, ImmutableArray<ulong>> _children;
     private readonly Dictionary<ulong, string> _sceneIds;
@@ -25,16 +27,20 @@ public sealed class EntityIndex
         Dictionary<string, ulong> entities,
         Dictionary<ulong, ImmutableArray<string>> components)
     {
-        Order = order;
         _instances = instances;
         _parent = parent;
         _children = children;
         _sceneIds = sceneIds;
         _entities = entities;
         _components = components;
+        foreach (var e in order)
+        {
+            if (ComponentsOf(e) is var names && (names.Contains("icicle.TerrainTile") || names.Contains("icicle.PlantTrunk"))) _pieces.Add(e);
+        }
+        Order = _pieces.Count == 0 ? order : order.RemoveAll(_pieces.Contains);
 
         var selectable = ImmutableArray.CreateBuilder<string>();
-        foreach (var e in order)
+        foreach (var e in Order)
         {
             if (_sceneIds.TryGetValue(e, out var id) && Promoted(e) == e)
                 selectable.Add(id);
@@ -55,9 +61,16 @@ public sealed class EntityIndex
     public string IdOf(ulong entity) =>
         SelectionIds.ForEntity(entity, SceneIdOf(entity));
 
-    /// <summary>Returns the outermost <c>icicle.SceneInstance</c> ancestor, or <paramref name="entity"/> itself.</summary>
+    /// <summary>Whether it is a tile of a ground or a tree on it, which are in no list.</summary>
+    public bool IsPiece(ulong entity) => _pieces.Contains(entity);
+
+    /// <summary>
+    /// Returns the outermost <c>icicle.SceneInstance</c> ancestor, or <paramref name="entity"/> itself. A tile stands for
+    /// the ground it is below.
+    /// </summary>
     public ulong Promoted(ulong entity)
     {
+        while (_pieces.Contains(entity) && _parent.TryGetValue(entity, out var up)) entity = up;
         var root = entity;
         var current = entity;
         while (_parent.TryGetValue(current, out var ancestor))
@@ -68,12 +81,11 @@ public sealed class EntityIndex
         return root;
     }
 
-    /// <summary>All descendant entities under a <c>icicle.SceneInstance</c>, or empty when not an instance.</summary>
+    /// <summary>All descendant entities under a <c>icicle.SceneInstance</c>; under a ground its tiles.</summary>
     public ImmutableArray<ulong> Derived(ulong entity)
     {
-        if (!_instances.Contains(entity)) return [];
         var list = ImmutableArray.CreateBuilder<ulong>();
-        CollectBelow(entity, list);
+        CollectBelow(entity, list, all: _instances.Contains(entity));
         return list.ToImmutable();
     }
 
@@ -81,7 +93,7 @@ public sealed class EntityIndex
         _parent.TryGetValue(entity, out var p) ? p : null;
 
     public ImmutableArray<ulong> ChildrenOf(ulong entity) =>
-        _children.TryGetValue(entity, out var kids) ? kids : [];
+        !_children.TryGetValue(entity, out var kids) ? [] : _pieces.Count == 0 ? kids : kids.RemoveAll(_pieces.Contains);
 
     public ImmutableArray<string> ComponentsOf(ulong entity) =>
         _components.TryGetValue(entity, out var names) ? names : [];
@@ -95,13 +107,14 @@ public sealed class EntityIndex
         return to.EntityOf(next) == entity.Value ? next : id;
     }
 
-    private void CollectBelow(ulong entity, ImmutableArray<ulong>.Builder list)
+    private void CollectBelow(ulong entity, ImmutableArray<ulong>.Builder list, bool all)
     {
         if (!_children.TryGetValue(entity, out var kids)) return;
         foreach (var child in kids)
         {
+            if (!all && !_pieces.Contains(child)) continue;
             list.Add(child);
-            CollectBelow(child, list);
+            CollectBelow(child, list, all);
         }
     }
 }

@@ -1,0 +1,367 @@
+id = "md1s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"gallery.Hall" = 1
+"gallery.Stroller" = 1
+"icicle.AnimationController" = 1
+"icicle.AnimationPlayer" = 1
+"icicle.AnimationTarget" = 1
+"icicle.Camera" = 1
+"icicle.CharacterController" = 1
+"icicle.ChildOf" = 1
+"icicle.Collider" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PlantPusher" = 1
+"icicle.Plants" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Terrain" = 1
+"icicle.Transform" = 1
+"icicle.Volume" = 1
+"icicle.Water" = 1
+"icicle.Wind" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+"icicle.WorldStreamingConfig" = 1
+
+[resources."icicle.WorldStreamingConfig"]
+enabled = false
+
+[resources."icicle.GlobalIllumination"]
+enabled = false
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+fovY = 0.85
+near = 0.1
+far = 400.0
+
+[entities.components."icicle.Transform"]
+translation = [27.0, 3.0, 6.0]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.94, 0.84]
+intensity = 3.3
+shadowDistance = 60.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.33, -0.36, -0.14, 0.86]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.PostProcess"]
+aoEnabled = 1
+
+[entities.components."icicle.SkyEnvironment"]
+zenithColor = [0.17, 0.36, 0.68]
+horizonColor = [0.62, 0.74, 0.86]
+groundColor = [0.3, 0.31, 0.33]
+
+[[entities]]
+id = "wind"
+
+[entities.components."icicle.Wind"]
+speed = 4.5
+
+[[entities]]
+id = "meadow"
+
+[entities.components."icicle.Collider"]
+shape = "heightField"
+friction = 0.6
+
+[entities.components."icicle.Plants"]
+paint = "icicle.plants:md2p1a2b3c"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Terrain"]
+heights = "icicle.terrain:md2t1a2b3c"
+material = "icicle.material:md4ma1b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "pond"
+
+[entities.components."icicle.Transform"]
+translation = [9.0, -2.2, 8.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [13.0, 1.5, 13.0]
+
+[entities.components."icicle.Water"]
+waveHeight = 0.06
+waveLength = 3.0
+clarity = 1.6
+foam = 0.0
+
+[[entities]]
+id = "ball"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 1.0
+density = 40.0
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/BallLight"
+material = "icicle.material:wa4ma5b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [11.0, 0.2, 11.0]
+scale = [0.3, 0.3, 0.3]
+
+[[entities]]
+id = "ball_stripes"
+
+[entities.components."icicle.ChildOf"]
+parent = "ball"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/BallColor"
+material = "icicle.material:wa4ma4b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "stroller"
+
+[entities.components."gallery.Stroller"]
+figure = "figure"
+camera = "camera"
+
+[entities.components."icicle.CharacterController"]
+
+[entities.components."icicle.Transform"]
+translation = [23.7, 1.6, 0.0]
+
+[[entities]]
+id = "figure"
+
+[entities.components."icicle.AnimationController"]
+graph = "icicle.animationGraph:rd7g1h2j3k"
+
+[entities.components."icicle.AnimationPlayer"]
+
+[entities.components."icicle.ChildOf"]
+parent = "stroller"
+
+[entities.components."icicle.PlantPusher"]
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.92, 0.0]
+
+[[entities]]
+id = "hips"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3537553655
+
+[entities.components."icicle.ChildOf"]
+parent = "figure"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Hips"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.86, 0.0]
+
+[[entities]]
+id = "torso"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2261783187
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Torso"
+material = "icicle.material:rd4ma7b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.06, 0.0]
+
+[[entities]]
+id = "head"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2669547718
+
+[entities.components."icicle.ChildOf"]
+parent = "torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Head"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.56, 0.0]
+
+[[entities]]
+id = "visor"
+
+[entities.components."icicle.ChildOf"]
+parent = "head"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Visor"
+material = "icicle.material:rd4ma9b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "left_arm"
+
+[entities.components."icicle.AnimationTarget"]
+id = 199342774
+
+[entities.components."icicle.ChildOf"]
+parent = "torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/UpperArm"
+material = "icicle.material:rd4ma7b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [-0.225, 0.455, 0.0]
+
+[[entities]]
+id = "left_forearm"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1897200545
+
+[entities.components."icicle.ChildOf"]
+parent = "left_arm"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Forearm"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "left_leg"
+
+[entities.components."icicle.AnimationTarget"]
+id = 757308824
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Thigh"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [-0.09, -0.05, 0.0]
+
+[[entities]]
+id = "left_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 4160865457
+
+[entities.components."icicle.ChildOf"]
+parent = "left_leg"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Shin"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
+
+[[entities]]
+id = "right_arm"
+
+[entities.components."icicle.AnimationTarget"]
+id = 98677060
+
+[entities.components."icicle.ChildOf"]
+parent = "torso"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/UpperArm"
+material = "icicle.material:rd4ma7b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.225, 0.455, 0.0]
+
+[[entities]]
+id = "right_forearm"
+
+[entities.components."icicle.AnimationTarget"]
+id = 721095427
+
+[entities.components."icicle.ChildOf"]
+parent = "right_arm"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Forearm"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.26, 0.0]
+
+[[entities]]
+id = "right_leg"
+
+[entities.components."icicle.AnimationTarget"]
+id = 992195490
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Thigh"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.09, -0.05, 0.0]
+
+[[entities]]
+id = "right_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1377639747
+
+[entities.components."icicle.ChildOf"]
+parent = "right_leg"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:rd3me5h7fg#mesh/Shin"
+material = "icicle.material:rd4ma8b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.39, 0.0]
+
+[[entities]]
+id = "hall"
+
+[entities.components."gallery.Hall"]
+order = 11
+title = "Meadow: painted ground and plants, wind, and somebody who walks through them"

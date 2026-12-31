@@ -1,0 +1,56 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+# It walks over the ground and not through it.
+[[steps]]
+frame = 30
+call = "world.get_components"
+[steps.params]
+entity = "stroller"
+components = ["icicle.CharacterState"]
+[steps.expect.components."icicle.CharacterState"]
+groundState = "onGround"
+
+# The ball floats on the pond.
+[[steps]]
+frame = 70
+call = "world.get_components"
+[steps.params]
+entity = "ball"
+components = ["icicle.Transform"]
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [11.0, 4.0] }, { "$approx" = [-0.45, 0.15] }, { "$approx" = [11.0, 4.0] }]
+
+# On the path through the grass, with the pond in sight.
+[[steps]]
+frame = 70
+call = "render.screenshot"
+[steps.params]
+name = "meadow"
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$lte" = 130 }, { "$gte" = 90 }, { "$lte" = 130 }, 255]
+
+[[steps]]
+frame = 70
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", phase = "down" }]
+
+[[steps]]
+frame = 74
+call = "world.get_components"
+[steps.params]
+entity = "stroller"
+components = ["gallery.Stroller"]
+[steps.expect.components."gallery.Stroller"]
+led = true
+
+[[steps]]
+frame = 74
+call = "screen.read"
+[steps.expect]
+messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }, { key = "gallery.status" }]

@@ -28,7 +28,9 @@ public sealed record HierarchyPanelOptions(
     Action Rebuild,
     Action RequestFrame,
     Action<EditorToast> Toast,
-    Func<ILayoutStore?>? Store = null);
+    Func<ILayoutStore?>? Store = null,
+    Func<Task<JsonObject>>? MakeGround = null,
+    Action? TakeBrush = null);
 
 /// <summary>
 /// The Hierarchy tree panel: collapsible entity rows, <c>t:&lt;Component&gt;</c> and keyword filtering
@@ -96,7 +98,9 @@ public sealed partial class HierarchyPanel : IEditorPanel
             World: options.World,
             Surface: options.Surface,
             Menus: options.Menus,
-            AddPoint: options.AddPoint));
+            AddPoint: options.AddPoint,
+            MakeGround: options.MakeGround,
+            TakeBrush: options.TakeBrush));
 
         _list = new EditorList<string>(new EditorListOptions<string>(
             Panel: PanelId,

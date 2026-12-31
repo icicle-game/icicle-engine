@@ -169,6 +169,12 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             if (!TryGetHull3D(desc.Shape3D.Vertices, out hullVerts, out hullVertCount))
                 return PhysicsConstants.NoBodyHandle;
         }
+        else if (desc.Shape3D.Kind == ColliderShapeKind.HeightField)
+        {
+            if (desc.Ground is null || desc.Kind != RigidBodyKind.Static) return PhysicsConstants.NoBodyHandle;
+            hullVerts = desc.Ground.ToHeights();
+            hullVertCount = (uint)hullVerts.Length;
+        }
 
         var rot = NormalizeOrIdentity(desc.Rotation, desc.IsPlanar);
         var ijDesc = new IjBodyDesc

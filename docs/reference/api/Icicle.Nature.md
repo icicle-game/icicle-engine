@@ -2,7 +2,19 @@
 
 The types of `Icicle.Nature` that a Game uses. Written by a test from the comments in the sources, do not edit.
 
+- [Terrain](#terrain): Ground with hills and valleys, painted with the brush of the Viewport.
 - [Water](#water): Fills the box of its Volume with water that has waves on top.
+
+## Terrain
+
+`struct Terrain`
+
+Ground with hills and valleys, painted with the brush of the Viewport. Its Entity may be moved, but not turned or scaled. A static RigidBody and a Collider of the shape heightField beside it make it solid.
+
+Used in: CliffGate.
+
+- `AssetHandle Heights`: The heights of the ground, around the Entity in the middle. While another file loads, the old ground stays.
+- `AssetHandle Material`: Material of the ground. Its texture coordinates count meters: a UV Scale of 0.25 repeats a texture every 4 m.
 
 ## Water
 

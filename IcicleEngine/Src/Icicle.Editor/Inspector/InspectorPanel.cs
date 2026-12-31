@@ -37,6 +37,7 @@ public sealed record InspectorPanelOptions(
     IUserPreferenceStore? Preferences = null,
     Func<MessageCatalog, string?>? SceneName = null,
     Func<string, IGpuTexture?>? ThumbnailTexture = null,
+    GroundFiles? Ground = null,
     CutsceneSession? Cutscenes = null);
 
 /// <summary>
@@ -57,7 +58,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private static readonly FrozenSet<string> HiddenComponents =
         new[] { "icicle.SceneId", "icicle.ChildOf", VisibilityComponent }.ToFrozenSet(StringComparer.Ordinal);
 
-    private enum OwnerKind { Component, Resource, Material, StateTree, Cutscene }
+    private enum OwnerKind { Component, Resource, Material, StateTree, Cutscene, Plants }
 
     private sealed record FieldOwner(OwnerKind Kind, string Id, IReadOnlyList<string> Entities, string? SchemaId = null)
     {
@@ -235,12 +236,12 @@ public sealed partial class InspectorPanel : IEditorPanel
             Now: options.Now));
         _logic = LogicEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         _stateTrees = StateTreeEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
-        _terrains = TerrainBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
+        _ground = options.Ground ?? new GroundFiles(options.Main, toast => Context()?.Toast(toast), Invalidate);
         _tileMaps = TileBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
         options.Assets.OnChanged(paths =>
         {
             _tileMaps.Changed(paths);
-            _terrains.Changed(paths);
+            _ground.Changed(paths);
             _logic.Changed(paths);
             _stateTrees.Changed(paths);
             _materials.Changed(paths);
@@ -359,10 +360,12 @@ public sealed partial class InspectorPanel : IEditorPanel
         FollowTarget(InspectedAsset(), Target());
         EditorAsync.Track(RefreshAsync(), "inspector.refresh");
         _materials.Frame(ShownMaterial());
+        if (ShownPlants() is { } plants) _ground.Plants.At(plants).Frame();
         if (InspectedAsset() is { } path)
         {
             if (AssetId.EndsIn(path, AssetSuffixes.TileMap)) _tileMaps.At(path).Frame();
-            if (AssetId.EndsIn(path, AssetSuffixes.Terrain)) _terrains.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.Terrain)) _ground.Terrains.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.Plants)) _ground.Plants.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.Logic)) _logic.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.StateTree)) _stateTrees.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.Cutscene)) _options.Cutscenes?.Documents.At(path).Frame();
@@ -534,6 +537,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                         if (isInstanceCard && hasOverrides && !isReadOnly)
                             body.Add(BuildSceneOverridesActions(ctx));
                         if (id == StateTreeComponent) body.AddRange(StateTreeNow(ctx));
+                        if (id == PlantsComponent && ShownPlants() is { } plants) body.AddRange(BuildPlants(ctx, plants));
                         return body;
                     },
                     menu: isReadOnly ? null : BuildCardMenu(id, isCompOverridden, hasOverrides),
@@ -1318,6 +1322,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         OwnerKind.Resource => _resources.GetValueOrDefault(owner.Id),
         OwnerKind.Material => _materials.At(owner.Id).Doc,
         OwnerKind.StateTree => StateTreeJson(owner.Id),
+        OwnerKind.Plants => PlantsJson(owner.Id),
         OwnerKind.Cutscene => CutsceneJson(owner.Id),
         _ => _data.TryGetValue(id, out var map) ? map.GetValueOrDefault(owner.Id) : null,
     };
@@ -1325,7 +1330,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private JsonNode? ValueAt(FieldOwner owner, string[] path, JsonNode? fallback, string id)
     {
         var found = GetIn(RawOwnerValue(owner, id), path);
-        return found ?? (owner.Kind is OwnerKind.Material or OwnerKind.StateTree or OwnerKind.Cutscene ? fallback : null);
+        return found ?? (owner.Kind is OwnerKind.Material or OwnerKind.StateTree or OwnerKind.Cutscene or OwnerKind.Plants ? fallback : null);
     }
 
     private List<string> CommonComponents()
@@ -1428,6 +1433,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             return EditDocumentAsync(_materials.At(bound.Owner.Id), static doc => doc, static json => json);
         if (bound.Owner.Kind == OwnerKind.StateTree)
             return EditDocumentAsync(_stateTrees.At(bound.Owner.Id), tree => WithWholeArray(tree.ToJson(), bound.Path), StateTree.Parse);
+        if (bound.Owner.Kind == OwnerKind.Plants)
+            return EditDocumentAsync(_ground.Plants.At(bound.Owner.Id), KindsJson, json => WithKinds(_ground.Plants.At(bound.Owner.Id).File!, json));
         if (bound.Owner.Kind == OwnerKind.Cutscene)
             return EditDocumentAsync(_options.Cutscenes!.Documents.At(bound.Owner.Id), CutsceneEditor.ToFields, json => ReadCutscene(bound, json));
 
@@ -2441,6 +2448,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         else if (AssetId.EndsIn(path, AssetSuffixes.Terrain))
         {
             children = BuildTerrain(ctx, path);
+        }
+        else if (AssetId.EndsIn(path, AssetSuffixes.Plants))
+        {
+            children = BuildPlants(ctx, path);
         }
         else if (AssetId.EndsIn(path, AssetSuffixes.Logic))
         {

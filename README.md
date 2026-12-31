@@ -68,7 +68,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --example lantern-
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
 
-# Cliff Gate: terrain editing, pressure plates, and typed logic graph rules
+# Cliff Gate: a painted valley, pressure plates, and typed logic graph rules
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --example cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 
@@ -84,16 +84,16 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **[Tidal Station](IcicleEngine/Examples/TidalStation/README.md)**: explore the causeway, turbine hall, spillway, and control room in first person (`WASD` to move, `T` for the 96-second tour, `Esc`/`F1` for live graphics settings).
 - **Star Catch** (`star-catch`): the game of the [tutorial](docs/tutorial/star-catch.md). Catch falling stars with a basket.
 - **Lantern Trail**: use arrow keys or a gamepad to collect lights and reach the lighthouse.
-- **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to toggle a terrain edit).
+- **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to raise a hill).
 - **Night Watch**: steal the relic and bring it back to the green mat without being caught (`WASD`, arrow keys, or a gamepad stick). Select the guard in the Editor while playing to see which states are active and why they changed.
 - **Dawn Cloister**: six views, each about one group of effects (`Left`/`Right` or `1` to `6`). `Space` turns all of them off to compare, and `` ` `` opens the Dev Console to change them one by one.
-- **Feature Gallery** (`feature-gallery`): ten halls, each about one feature: real-time GI, virtual geometry, particles, reflections, toon shading, animation, world streaming, UI in the world, a ragdoll, and water.
+- **Feature Gallery** (`feature-gallery`): eleven halls, each about one feature: real-time GI, virtual geometry, particles, reflections, toon shading, animation, world streaming, UI in the world, a ragdoll, water, and a meadow in the wind.
 - **Benchmark** (`benchmark`): six stress loads in four tiers. `Left`/`Right` changes the load, `Up`/`Down` the tier.
 - **Crowd**, **Physics Pile**, **Orrery**, **Swarm**: thousands of animated characters, rigid bodies, nested entities, and sprites.
 
 ### Choose the Plugins of a Project
 
-`project.icicle` lists the optional Plugins of a Project: animation, audio, cutscenes, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, sound occlusion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
+`project.icicle` lists the optional Plugins of a Project: animation, audio, cutscenes, foot IK, logic graphs, navigation, particles, physics, plants, ragdolls, Root Motion, sound occlusion, State Trees, terrain, UI, VRM materials, and water. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
 
 ```toml
 [plugins."icicle.animation"]
@@ -176,7 +176,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Particles` | GPU particles, `.vfx` assets, `particles.*` RPCs |
-| `Icicle.Nature` | Water: seas, lakes and ponds with waves, reflections and foam, in which bodies float and characters swim |
+| `Icicle.Nature` | Terrain with hills, grass and trees in the wind, and water in which bodies float and characters swim |
 | `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, and materials that expressions drive |
 | `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |

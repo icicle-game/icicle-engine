@@ -139,6 +139,10 @@ JOLT_SOURCES=(
   Physics/Collision/BroadPhase/BroadPhase.cpp
   Physics/Collision/BroadPhase/BroadPhaseQuadTree.cpp
   Physics/Collision/BroadPhase/QuadTree.cpp
+  Physics/Collision/CastConvexVsTriangles.cpp
+  Physics/Collision/CastSphereVsTriangles.cpp
+  Physics/Collision/CollideConvexVsTriangles.cpp
+  Physics/Collision/CollideSphereVsTriangles.cpp
   Physics/Collision/CollisionDispatch.cpp
   Physics/Collision/CollisionGroup.cpp
   Physics/Collision/GroupFilter.cpp
@@ -153,6 +157,7 @@ JOLT_SOURCES=(
   Physics/Collision/Shape/CylinderShape.cpp
   Physics/Collision/Shape/DecoratedShape.cpp
   Physics/Collision/Shape/EmptyShape.cpp
+  Physics/Collision/Shape/HeightFieldShape.cpp
   Physics/Collision/Shape/RotatedTranslatedShape.cpp
   Physics/Collision/Shape/Shape.cpp
   Physics/Collision/Shape/SphereShape.cpp

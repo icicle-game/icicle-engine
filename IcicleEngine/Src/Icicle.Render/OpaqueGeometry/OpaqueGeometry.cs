@@ -278,8 +278,7 @@ public sealed class OpaqueGeometry : IDisposable
         var modelList = _models.Values.ToArray();
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
         _instances.IsTransparentMaterial = mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null;
-        var deform = modelList.Any(static m => m.DeformReach is not null);
-        _instances.DeformReachOf = deform ? Materials.DeformReachOf : null;
+        _instances.DeformReachOf = Materials.DeformReachOf;
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);
@@ -359,7 +358,7 @@ public sealed class OpaqueGeometry : IDisposable
                 OutlinePass: 3),
             options.VirtualGeometry,
             options.FeedbackSink,
-            deform);
+            () => Materials.MovesVertices);
 
         if (path.ShadowPages && VirtualShadow.Fits(_session, _shadowMapSize))
         {
@@ -833,7 +832,8 @@ public sealed class OpaqueGeometry : IDisposable
                 envRotSin: envRotSin,
                 postProcess: post,
                 fogVolumeRange: fogVolumeRange,
-                pages: placed?.Pages));
+                pages: placed?.Pages,
+                air: _frame.Air));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
@@ -1142,7 +1142,7 @@ public sealed class OpaqueGeometry : IDisposable
         _shadowCandidates.Clear();
         for (var s = 0; s < _instances.Length; s++)
         {
-            if (_instances.TryPick(s, out var pick) && Materials.DrawBucketOf(pick.Material, ShadowPassIndex) is int bucket)
+            if (_instances.CastsShadow(s) && _instances.TryPick(s, out var pick) && Materials.DrawBucketOf(pick.Material, ShadowPassIndex) is int bucket)
                 _shadowCandidates.Add(new ShadowCandidate(pick, bucket));
         }
 
@@ -1164,7 +1164,7 @@ public sealed class OpaqueGeometry : IDisposable
                     if (cand.Pick.MayTouch(light.Position, light.Range)) _casterCandidates.Add(cand);
                 }
             }
-            ViewUniform.PackShadow(vSpan.Slice(tile.Index * viewStrideFloats, ViewUniform.Words), tile.ClipFromWorld, light.Position, _frame.Time);
+            ViewUniform.PackShadow(vSpan.Slice(tile.Index * viewStrideFloats, ViewUniform.Words), tile.ClipFromWorld, light.Position, _frame.Time, _frame.Air);
 
             ViewMath.FrustumPlanes(tile.ClipFromWorld, planes);
             _tileSurviving.Clear();
@@ -1322,7 +1322,7 @@ public sealed class OpaqueGeometry : IDisposable
             else
             {
                 var words = new float[ViewUniform.Words];
-                ViewUniform.PackShadow(words, cascades[i].ClipFromWorld, new(view.Transform[3], view.Transform[7], view.Transform[11]), _frame.Time);
+                ViewUniform.PackShadow(words, cascades[i].ClipFromWorld, new(view.Transform[3], view.Transform[7], view.Transform[11]), _frame.Time, _frame.Air);
                 from = graph.UploadBuffer<float>($"icicle.sunShadowView{i + 1}", words);
             }
             Draw(

@@ -37,6 +37,7 @@ public static class PhysicsPlugin
             PhysicsComponents.RigidBody,
             PhysicsComponents.Collider,
             PhysicsComponents.ConvexHull,
+            PhysicsComponents.HeightField,
             PhysicsComponents.ExternalForce,
             PhysicsComponents.ExternalImpulse,
             PhysicsComponents.Velocity2D,

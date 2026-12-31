@@ -106,8 +106,6 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [SubScenePhase](#subscenephase): Where a Sub-Scene is in World Streaming; `SubSceneLifecycle.WireName` gives its `icicle.SubSceneState` string.
 - [SubSceneState](#subscenestate): How far the `SubScene` of this Entity is loaded.
 - [SystemDefinition](#systemdefinition): An executable ECS System with declared parameter access and optional Schedule placement.
-- [TerrainField](#terrainfield): World-space height samples on an integral XZ grid shared by neighboring patches.
-- [TerrainStream](#terrainstream): Keeps the ground around the player: the nearest patches of a `TerrainField`, each with what the game made for it.
 - [TileArea](#tilearea): A rectangle of cells of a `TileMap`, such as those near the camera.
 - [TileMap](#tilemap): Finite orthogonal map with sparse, immutable layers.
 - [TileSet](#tileset): The tiles that a `TileMap` is painted with: for each the part of one texture that it shows, and whether it is solid.
@@ -269,6 +267,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 - `uint Replace(string reference, object data, IEnumerable<uint>? dependencies = null)`: Replaces an Asset's in-memory data on the next Step (emitting `reloaded` if already loaded).
 - `uint Reload(string reference)`: Reloads a file-backed Asset from its source, clearing any active memory preview.
 - `Task<uint> PreviewJsonAsync(string reference, JsonNode? json)`: Gives an authored Asset the data `json` decodes to in place of its file's, until its next `AssetStore.Reload`; the file stays as it is. JSON that does not decode is refused and changes nothing.
+- `uint PreviewPatch(string reference, JsonObject patch)`: Like `AssetStore.PreviewJsonAsync` with only what changed since the data that the Asset has, or gets at the next Step.
 - `bool Release(string reference)`: Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse).
 - `bool HasPendingWork`: True while any asynchronous load/import/decode is in flight or any completed load/release awaits `AssetStore.ApplyPending`.
 - `Task SettledAsync(CancellationToken cancellationToken = default(CancellationToken))`: Waits until every in-flight load/import/decode (including transitive dependencies) has completed.
@@ -278,6 +277,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 - `object? GetData(uint handle)`: The loaded Asset whatever its type, or null while it loads and after it failed.
 - `bool TryGetGeneration(AssetHandle handle, out int generation)`: Returns the current generation of `handle` in O(1) without locking or allocating.
 - `AssetState? GetState(AssetHandle handle)`: Returns the current `AssetState` of `handle`, or `null` if unknown.
+- `string? GetRef(uint handle)`: What the Asset is called in Scenes: its kind and its Asset Id, or its path without one; null for a handle that was never given out.
 - `byte[]? GetEncodedBytes(uint handle)`: Thread-safe access to encoded asset payload written for kinds supplying `AssetKindDefinition.Encode`.
 - `AssetInfo? GetInfo(uint handle)`: How far the Asset is and what went wrong; null for 0 and for a handle that was never given out.
 - `AssetInfo? GetInfo(string reference)`: How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it.
@@ -297,7 +297,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 
 Two actions that together are a direction, as for walking.
 
-Used in: FirstPerson, NightWatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, NightWatch, ThirdPerson.
 
 - `Axis2dBinding(string X, string Y, bool Normalize = true)`: Two actions that together are a direction, as for walking.
 - `string X`: The action for left (-1) and right (1).
@@ -693,7 +693,7 @@ Used in: LanternTrail.
 
 The sticks and triggers of a gamepad: a stick goes from -1 to 1 with right and down positive, a trigger from 0 to 1.
 
-Used in: FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `LeftX`
 - `LeftY`
@@ -708,7 +708,7 @@ Used in: FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 A stick or trigger of a gamepad drives the action.
 
-Used in: FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `GamepadAxisBinding(GamepadAxis Axis, int? GamepadId = null, double Deadzone = 0.15, double Scale = 1, bool Invert = false)`: A stick or trigger of a gamepad drives the action.
 - `GamepadAxis Axis`: The stick direction or the trigger.
@@ -1304,7 +1304,7 @@ Used in: Crowd, Orrery.
 
 A Component that a Query writes. Each set of `Mut.Value` writes the whole Component. It is a place in the World and not a value, so it cannot be kept beyond the loop: keep the Entity, or a copy of `Mut.Value`.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `T Value`: A copy of the Component: take it, change it and set it to write it back.
 
@@ -1499,7 +1499,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, Swarm, ThirdPerson, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1856,38 +1856,6 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `void Apply(IAppBuilder app)`
 - `static SystemDefinition Define(string id, Action<SystemContext> run, Dictionary<string, SystemParam>? paramsMap = null, Action<SystemContext, IReadOnlyList<QuerySlice>>? runSlices = null, bool pinned = false, EditPolicy? edit = null, string? on = null, IReadOnlyList<string>? in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null)`
 - `static SystemDefinition Define<T1>(string id, Action<T1> run, string? on = null, IReadOnlyList<string>? in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null, EditPolicy? edit = null, bool pinned = false, bool parallel = false, int? slicePartitions = null)` and 9 more: A System whose body names what it reads and writes by the types of its parameters: a Resource by its own type, or `ResMut`, `ResOpt`, a `Query`, `Commands`, `MessageReader`, `MessageWriter`, `Added`, `Removed`, `Hierarchy`, `SystemLogger`, `ScreenPrinter`, or the whole `World`, which keeps every other System from running beside it.
-
-## TerrainField
-
-`class TerrainField`
-
-World-space height samples on an integral XZ grid shared by neighboring patches.
-
-Used in: CliffGate.
-
-- `static int Limit = 4000000`
-- `static AssetKindDefinition Kind`
-- `int Seed`
-- `float this[int x, int z]`
-- `TerrainField(int seed)`
-- `TerrainField Raise(Vector2 center, float radius, float amount)`: A copy of this ground with a smooth hill, `amount` meters high in the middle and level at `radius`, or with a hollow for a negative amount; the radius goes up to 256 meters.
-- `TerrainPatch Build(TerrainKey key, bool coarse)`
-- `JsonObject ToJson()`
-- `static TerrainField Parse(JsonObject doc)`
-
-## TerrainStream
-
-`class TerrainStream : IDisposable`
-
-Keeps the ground around the player: the nearest patches of a `TerrainField`, each with what the game made for it.
-
-Used in: CliffGate.
-
-- `IReadOnlyDictionary<TerrainKey, TerrainPatch> Resident`: The patches that are there now, by their place in the grid.
-- `long PayloadBytes`
-- `TerrainStream(int capacity, Func<TerrainPatch, IDisposable>? acquire = null, int fineRadius = 0)`
-- `int Sync(TerrainField field, Vector2 observer)`: Builds the patches near `observer`, a place on X and Z, that are missing or have changed, drops those out of reach, and returns how many it built: 0 when nothing had to change.
-- `void Dispose()`: Drops every patch and disposes what was made for them.
 
 ## TileArea
 

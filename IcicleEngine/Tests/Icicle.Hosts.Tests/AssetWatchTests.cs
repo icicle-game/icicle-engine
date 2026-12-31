@@ -19,15 +19,16 @@ public sealed class AssetWatchTests : IDisposable
         File.WriteAllText(full, text);
     }
 
-    private static string Hill(int seed) => $"id = \"h222222222\"\nformat = \"icicle.terrain@1\"\nseed = {seed}\nsamples = []\n";
+    private static string Hill(int size) => $"id = \"h222222222\"\nformat = \"icicle.terrain@2\"\nsize = {size}\n";
 
     private async Task<(NativeAppHost Host, ProtocolClient Client)> StartAsync()
     {
         TestProject.Write(_root, """
-            public sealed class Game : Icicle.Core.IPlugin
+            using Icicle.Core;
+            public static class Game
             {
-                public string Name => "game.watched";
-                public void Build(Icicle.Core.IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
+                public static IPlugin CreatePlugin() =>
+                    new PluginDefinition("game.watched", requires: [new PluginDefinition("icicle.terrain", register: [TerrainField.Kind])]);
             }
             """);
         var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
@@ -51,25 +52,25 @@ public sealed class AssetWatchTests : IDisposable
     [Fact]
     public async Task ChangesOfAnotherProgramReachTheAppAndItsOwnWritesAreToldOnce()
     {
-        Write("Assets/Hill.terrain", Hill(1));
+        Write("Assets/Hill.terrain", Hill(64));
         var (host, client) = await StartAsync();
         await using var _ = host;
-        async Task<int?> SeedAsync()
+        async Task<int?> SizeAsync()
         {
             await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
             var info = await client.CallAsync("asset.info", new JsonObject { ["ref"] = "icicle.terrain:h222222222" });
-            return info!["details"]?["seed"]?.GetValue<int>();
+            return info!["details"]?["size"]?.GetValue<int>();
         }
         await client.CallAsync("asset.load", new JsonObject { ["ref"] = "icicle.terrain:h222222222" });
-        await UntilAsync(async () => await SeedAsync() == 1);
+        await UntilAsync(async () => await SizeAsync() == 64);
 
         // Its own write, then a file and a whole folder from outside.
-        await client.CallAsync("asset.write", new JsonObject { ["path"] = "Assets/Own.terrain", ["text"] = "format = \"icicle.terrain@1\"\nseed = 2\nsamples = []\n" });
-        Write("Assets/Hill.terrain", Hill(3));
-        Write("made/Deep/New.terrain", "format = \"icicle.terrain@1\"\nseed = 4\nsamples = []\n");
+        await client.CallAsync("asset.write", new JsonObject { ["path"] = "Assets/Own.terrain", ["text"] = "format = \"icicle.terrain@2\"\nsize = 128\n" });
+        Write("Assets/Hill.terrain", Hill(192));
+        Write("made/Deep/New.terrain", "format = \"icicle.terrain@2\"\nsize = 256\n");
         Directory.Move(Path.Combine(_root, "made"), Path.Combine(_root, "Assets", "Made"));
 
-        await UntilAsync(async () => await SeedAsync() == 3);
+        await UntilAsync(async () => await SizeAsync() == 192);
         await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Made/Deep/New.terrain"));
         Assert.Single(await ChangedAsync(client), static p => p == "Assets/Own.terrain");
         await UntilAsync(async () => AssetId.IsValid((string?)(await client.CallAsync("asset.resolve", new JsonObject { ["ref"] = "Assets/Made/Deep/New.terrain" }))!["id"]));
@@ -82,7 +83,7 @@ public sealed class AssetWatchTests : IDisposable
     [Fact]
     public async Task AFolderMovesWithAllThatIsInItAndTheMoveIsToldOnce()
     {
-        Write("Assets/Old/Hill.terrain", Hill(1));
+        Write("Assets/Old/Hill.terrain", Hill(64));
         Write("Assets/Old/Deep/Note.txt", "note");
         // Longer than an array can be, so the App cannot read it whole.
         using (var film = File.Create(Path.Combine(_root, "Assets", "Old", "Film.bin"))) film.SetLength(1L << 31);
@@ -107,7 +108,7 @@ public sealed class AssetWatchTests : IDisposable
         var (host, client) = await StartAsync();
         await using var _ = host;
 
-        Write("Assets/Hill.terrain", Hill(1));
+        Write("Assets/Hill.terrain", Hill(64));
 
         await UntilAsync(async () => (await ChangedAsync(client)).Contains("Assets/Hill.terrain"));
         await host.TryGetApp("main")!.Assets.SettledAsync();

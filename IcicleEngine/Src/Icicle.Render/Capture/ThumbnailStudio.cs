@@ -267,7 +267,6 @@ public static class ThumbnailStudio
                         Flags = 0u,
                         DeformVertexBase = (uint)draw.Mesh.VertexBase,
                         StaticVertexBase = (uint)draw.Mesh.StaticVertexBase,
-                        InstanceData = 0u,
                     });
                 }
             }

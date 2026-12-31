@@ -16,6 +16,8 @@
 | [过场动画](guides/cutscenes.md) | 把镜头、动作、声音、字幕和事件排在一条时间线上 |
 | [烘焙光照](guides/baked-lighting.md) | 提前算好不会动的光照 |
 | [声音](guides/sound.md) | 声音从哪里来，房间的回声、墙和耳机 |
+| [地形和植物](guides/terrain-and-plants.md) | 堆山，种草种树，起风 |
+| [水](guides/water.md) | 海、湖和池塘：东西会浮，角色能游泳 |
 | [玩法零件](guides/building-blocks.md) | 瓦片地图、逐帧动画、跟随相机、多语言、回滚 |
 | [命令行](guides/dev-console.md) | 在运行的游戏里改设置 |
 | [回看与继续](guides/rewind.md) | 在编辑器里回到过去的一步，从那里重新玩 |

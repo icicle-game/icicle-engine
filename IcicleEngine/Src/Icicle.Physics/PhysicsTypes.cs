@@ -54,7 +54,7 @@ public enum ColliderFlags : uint
     Events = 2,
 }
 
-/// <summary>Convex collider shape families supported across 3D and 2D.</summary>
+/// <summary>The shapes of 3D Colliders, all convex but the last.</summary>
 public enum ColliderShapeKind : uint
 {
     Box = 0,
@@ -65,6 +65,8 @@ public enum ColliderShapeKind : uint
     Cylinder = 3,
     /// <summary>The smallest convex shape around the points of the <c>icicle.ConvexHull</c> Component, at least 4 that are not in one plane.</summary>
     ConvexHull = 4,
+    /// <summary>The ground of the <c>icicle.Terrain</c> on the same Entity, whose <see cref="RigidBody"/> is static. What comes from below passes through.</summary>
+    HeightField = 5,
 }
 
 /// <summary>2D convex collider shape families in the XY plane.</summary>
@@ -226,6 +228,7 @@ public readonly record struct QueryShape2D(
 }
 
 /// <summary>Full descriptor passed to <see cref="PhysicsWorld.CreateBody"/>.</summary>
+/// <param name="Ground">The heights of a <see cref="ColliderShapeKind.HeightField"/>.</param>
 public readonly record struct RigidBodyDesc(
     RigidBodyKind Kind,
     bool IsPlanar,
@@ -238,7 +241,8 @@ public readonly record struct RigidBodyDesc(
     BodyDynamicProperties Dynamic,
     SurfaceMaterial Surface,
     QueryShape Shape3D,
-    QueryShape2D Shape2D = default)
+    QueryShape2D Shape2D = default,
+    TerrainField? Ground = null)
 {
     public bool AllowSleeping => (Flags & RigidBodyFlags.CanSleep) != 0;
     public bool ContinuousCollisionDetection => (Flags & RigidBodyFlags.Ccd) != 0;

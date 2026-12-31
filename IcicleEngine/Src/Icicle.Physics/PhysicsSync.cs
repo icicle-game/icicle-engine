@@ -15,7 +15,8 @@ internal readonly record struct BodyFingerprint(
     SurfaceMaterial Surface,
     uint ShapeKind,
     Vector3 Size,
-    ulong Vertices)
+    ulong Vertices,
+    TerrainField? Ground)
 {
     public static BodyFingerprint Of(in RigidBodyDesc desc)
     {
@@ -25,7 +26,7 @@ internal readonly record struct BodyFingerprint(
             : ((uint)desc.Shape3D.Kind, desc.Shape3D.Kind == ColliderShapeKind.Box, desc.Shape3D.HalfExtents,
                 desc.Shape3D.Radius, desc.Shape3D.HalfHeight, desc.Shape3D.Kind == ColliderShapeKind.ConvexHull ? Hash<Vector3>(desc.Shape3D.Vertices) : 0UL);
         return new BodyFingerprint(
-            desc.Kind, desc.IsPlanar, desc.Mass, desc.Flags, desc.Surface, kind, isBox ? size : new Vector3(radius, halfHeight, 0f), vertices);
+            desc.Kind, desc.IsPlanar, desc.Mass, desc.Flags, desc.Surface, kind, isBox ? size : new Vector3(radius, halfHeight, 0f), vertices, desc.Ground);
     }
 
     private static ulong Hash<T>(ReadOnlySpan<T> vertices) where T : unmanaged
@@ -99,6 +100,8 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
     public List<PlacedVolume<PhysicsVolume>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
+    /// <summary>Ground is still loading: bodies are made and placed, but nothing moves, or it would fall through the World.</summary>
+    public bool IsWaiting { get; set; }
 
     public List<BodyStateSnapshot> ActiveSnapshots { get; } = [];
     public List<CharacterStepResult> CharacterResults { get; } = [];
@@ -395,6 +398,8 @@ public static class PhysicsStep
             ["removedCol2d"] = SystemParam.ReadMessages(LifecycleMessage.Removed(PhysicsComponents.Collider2D)),
             ["addedHull"] = SystemParam.ReadMessages(LifecycleMessage.Added(PhysicsComponents.ConvexHull)),
             ["removedHull"] = SystemParam.ReadMessages(LifecycleMessage.Removed(PhysicsComponents.ConvexHull)),
+            ["addedGround"] = SystemParam.ReadMessages(LifecycleMessage.Added(PhysicsComponents.HeightField)),
+            ["removedGround"] = SystemParam.ReadMessages(LifecycleMessage.Removed(PhysicsComponents.HeightField)),
             ["addedJoints"] = SystemParam.ReadMessages(LifecycleMessage.Added(PhysicsComponents.PhysicsJoint)),
             ["removedJoints"] = SystemParam.ReadMessages(LifecycleMessage.Removed(PhysicsComponents.PhysicsJoint)),
             ["addedChars"] = SystemParam.ReadMessages(LifecycleMessage.Added(PhysicsComponents.CharacterController)),
@@ -419,6 +424,8 @@ public static class PhysicsStep
             DrainTo(ctx.MessagesReader("removedCol2d"), s.TouchedBodies);
             DrainTo(ctx.MessagesReader("addedHull"), s.TouchedBodies);
             DrainTo(ctx.MessagesReader("removedHull"), s.TouchedBodies);
+            DrainTo(ctx.MessagesReader("addedGround"), s.TouchedBodies);
+            DrainTo(ctx.MessagesReader("removedGround"), s.TouchedBodies);
             DrainTo(ctx.MessagesReader("addedJoints"), s.TouchedJoints);
             DrainTo(ctx.MessagesReader("removedJoints"), s.TouchedJoints);
             DrainTo(ctx.MessagesReader("addedChars"), s.TouchedCharacters);
@@ -447,6 +454,8 @@ public static class PhysicsStep
             ["changedBodies"] = SystemParam.Query([], new QueryFilter(Changed: [PhysicsComponents.RigidBody])),
             ["changedColliders"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody], Changed: [PhysicsComponents.Collider])),
             ["changedHulls"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody], Changed: [PhysicsComponents.ConvexHull])),
+            ["grounds"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.HeightField)]),
+            ["changedGrounds"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody], Changed: [PhysicsComponents.HeightField])),
             ["changedBlockers"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.BlockingVolume], Changed: [VolumeComponents.Volume])),
             ["changedBodies2d"] = SystemParam.Query([], new QueryFilter(Changed: [PhysicsComponents.RigidBody2D])),
             ["changedColliders2d"] = SystemParam.Query([], new QueryFilter(With: [PhysicsComponents.RigidBody2D], Changed: [PhysicsComponents.Collider2D])),
@@ -490,7 +499,10 @@ public static class PhysicsStep
             ctx.Query("changedBodies").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedColliders").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedHulls").ForEach((e, _) => s.TouchedBodies.Add(e));
+            ctx.Query("changedGrounds").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedBlockers").ForEach((e, _) => s.TouchedBodies.Add(e));
+            s.IsWaiting = false;
+            ctx.Query("grounds").ForEach((_, row) => s.IsWaiting |= row.GetObject<HeightField>(PhysicsComponents.HeightField)!.Heights is null);
             ctx.Query("changedBodies2d").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedColliders2d").ForEach((e, _) => s.TouchedBodies.Add(e));
 
@@ -571,7 +583,13 @@ public static class PhysicsStep
                     var handle = pw.CreateBody(entity, in desc);
                     if (handle == PhysicsConstants.NoBodyHandle)
                     {
-                        WarnOnce(ctx.Logger, s.RefusedBodies, entity, "Collider shape is degenerate or Physics World capacity was reached.", now.Translation, now.Scale);
+                        var isGround = !desc.IsPlanar && desc.Shape3D.Kind == ColliderShapeKind.HeightField;
+                        if (isGround && s.IsWaiting) continue;
+                        WarnOnce(ctx.Logger, s.RefusedBodies, entity,
+                            isGround
+                                ? "A Collider of the shape heightField needs a Terrain on its Entity and a static RigidBody; it gets no body in the Physics World."
+                                : "Collider shape is degenerate or Physics World capacity was reached.",
+                            now.Translation, now.Scale);
                         continue;
                     }
 
@@ -693,8 +711,8 @@ public static class PhysicsStep
                 }
             });
 
-            // Continuous external forces.
-            ctx.Query("forces").ForEachChunk((chunk, from, to) =>
+            // Continuous external forces, which would add up while no step takes them.
+            if (!s.IsWaiting) ctx.Query("forces").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalForce, out var fCol)) return;
                 var entities = chunk.Entities;
@@ -706,7 +724,7 @@ public static class PhysicsStep
                     if (f != Vector3.Zero || t != Vector3.Zero) pw.AddForce(e, f, t);
                 }
             });
-            ctx.Query("forces2d").ForEachChunk((chunk, from, to) =>
+            if (!s.IsWaiting) ctx.Query("forces2d").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(PhysicsComponents.ExternalForce2D, out var fCol)) return;
                 var entities = chunk.Entities;
@@ -719,7 +737,8 @@ public static class PhysicsStep
                 }
             });
 
-            foreach (var (body, force, torque) in s.WaterForces) pw.AddForce(body, force, torque);
+            if (!s.IsWaiting)
+                foreach (var (body, force, torque) in s.WaterForces) pw.AddForce(body, force, torque);
             s.WaterForces.Clear();
 
             // One-shot external impulses (cleared after application).
@@ -771,7 +790,7 @@ public static class PhysicsStep
                     var q = tracked.IsPlanar
                         ? AboutZ(TransformMath.Angle2D(in rot))
                         : NormalizeOrIdentity(rot);
-                    if (s.Teleports.IsRequested(e))
+                    if (s.IsWaiting || s.Teleports.IsRequested(e))
                     {
                         pw.SetBodyPose(e, pos, q, activate: true);
                         pw.SetBodyVelocity(e, Vector3.Zero, Vector3.Zero);
@@ -919,6 +938,7 @@ public static class PhysicsStep
         run: static ctx =>
         {
             if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
+            if (ctx.Resource<PhysicsSyncState>("state").IsWaiting) return;
             var dt = ctx.Resource<FixedTimeData>("fixed").Step;
             var steps = (int)Math.Max(1u, ctx.Resource<PhysicsSettings>("settings").CollisionSteps);
             if (dt > 0f) pw.Step(dt, steps);
@@ -965,7 +985,7 @@ public static class PhysicsStep
         run: static ctx =>
         {
             var s = ctx.Resource<PhysicsSyncState>("state");
-            if (!ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
+            if (s.IsWaiting || !ctx.TryResource<PhysicsWorld>("physicsWorld", out var pw)) return;
             var loc = new RowLocation();
 
             // Character states & transforms.

@@ -59,6 +59,10 @@ Moves rigid bodies, characters and joints, and answers ray casts.
 | `maxBodyPairs` | whole number, 1 to 107374182 | `65536` | How many pairs of bodies close to each other one Step can look at. Pairs beyond it pass through each other. |
 | `maxContactConstraints` | whole number, 1 to 8521760 | `10240` | How many touching pairs of bodies one Step can keep apart. Pairs beyond it pass through each other. |
 
+### icicle.plants
+
+Grows grass, flowers, bushes and trees on a Terrain, which move in the wind.
+
 ### icicle.ragdoll
 
 Lets figures fall limp and get up again.
@@ -74,6 +78,10 @@ Muffles the sounds behind walls and other Colliders.
 ### icicle.stateTree
 
 Decides what a character does next, from State Tree files.
+
+### icicle.terrain
+
+Shapes ground with hills and valleys by a brush in the Viewport.
 
 ### icicle.ui
 

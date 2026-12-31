@@ -87,7 +87,8 @@ public sealed record ChromeButtonSpec(
     bool Chevron = false,
     bool? On = null,
     UiColor? Color = null,
-    Edges? Padding = null);
+    Edges? Padding = null,
+    IReadOnlyList<UiVectorStroke>? Drawing = null);
 
 public sealed record FilterBoxSpec(
     string Key,
@@ -580,6 +581,8 @@ public static class EditorControls
                 : null;
             children.Add(IconNode("icon", ic, tokens.Size.Icon, iconStyle));
         }
+        // A tool that the icon font has no glyph for, drawn in a square of 16.
+        if (spec.Drawing is { } drawing) children.Add(new UiNode { Key = "icon", VectorPaths = drawing, Style = new UiStyle { Width = 16.0, Height = 16.0 } });
         if (hasText)
         {
             children.Add(new UiNode

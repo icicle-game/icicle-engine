@@ -36,7 +36,6 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [Sorting](#sorting): Which Sprites cover which: first by layer, then by order, then by the position along the layer's Sort Axis.
 - [SpotLight](#spotlight): Light that shines from the Entity in a cone along its -Z.
 - [Sprite](#sprite): A rectangle that shows a texture or a part of it.
-- [TerrainMeshes](#terrainmeshes): Draws the patches of a `TerrainStream`; two of them in one game need different names.
 - [TileSprites](#tilesprites): Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
 - [ToonPlugin](#toonplugin): Registers the Shading Model `icicle.toon` and the optional `icicle.screen_space_lines` contour feature.
 - [UpscalingSettings](#upscalingsettings): How the 3D picture is drawn smaller and scaled up to the window.
@@ -340,7 +339,7 @@ Used in: Benchmark, Crowd.
 
 A mesh's vertex and cluster streams submitted to `GeometryPool`.
 
-Used in: CliffGate, TidalStation.
+Used in: TidalStation.
 
 - `float[] Bounds`: Axis-aligned bounding box: min xyz, max xyz (6 floats).
 - `IReadOnlyList<MeshSection> Sections`: The parts of the mesh that each have a Material of their own.
@@ -675,18 +674,6 @@ Used in: Benchmark, Platformer, Swarm.
 - `Vector2 Anchor`: The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.
 - `SpriteFlags Flags`: `SpriteFlags.FlipX` mirrors left and right, `SpriteFlags.FlipY` top and bottom.
 - `AssetHandle Material`: Material that draws the rectangle. Empty shows the texture unlit.
-
-## TerrainMeshes
-
-`class TerrainMeshes`
-
-Draws the patches of a `TerrainStream`; two of them in one game need different names.
-
-Used in: CliffGate.
-
-- `TerrainMeshes(World world, string name, uint material = 0, uint vegetation = 0)`
-- `static BakedMesh Bake(TerrainPatch patch)`
-- `TerrainMesh Acquire(TerrainPatch patch)`: Shows the ground of a patch, and its plants when it was given a mesh for them, until the result is disposed; it is made to be the `acquire` of a `TerrainStream`.
 
 ## TileSprites
 

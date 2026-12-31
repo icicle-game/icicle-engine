@@ -368,7 +368,6 @@ public sealed class RenderGpuTests
             Flags = 0u,
             DeformVertexBase = 0u,
             StaticVertexBase = 0u,
-            InstanceData = 0u,
             SdfId = 9u,
             PageBase = 4u,
         });
@@ -975,7 +974,6 @@ public sealed class RenderGpuTests
             Flags = InstancePool.FlagDeformed,
             DeformVertexBase = regionBase.Value,
             StaticVertexBase = (uint)geomMesh.StaticVertexBase,
-            InstanceData = 0u,
         });
 
         // Joint 0 translates +5 on X; morph target 0 has weight 0.5 -> +1 on Y.

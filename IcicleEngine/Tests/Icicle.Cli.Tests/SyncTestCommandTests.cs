@@ -56,9 +56,6 @@ public sealed class SyncTestCommandTests
         Assert.EndsWith("game.Walker.stride", (string?)Assert.Single(result["syncTest"]!["differences"]!.AsArray())!["path"]);
     }
 
-    /// <summary>What does not go back: the ground and the trees that the <c>TerrainStream</c> of the game made, and forgets that it made.</summary>
-    private static readonly string[] DoNotGoBack = ["CliffGate"];
-
     [Fact]
     public async Task NoTemplateOrExampleKeepsAnythingOutsideTheWorld()
     {
@@ -79,6 +76,6 @@ public sealed class SyncTestCommandTests
             });
         }
         finally { frames.Delete(recursive: true); }
-        Assert.True(problems.Keys.Order(StringComparer.Ordinal).SequenceEqual(DoNotGoBack), string.Join('\n', problems.Select(static p => $"{p.Key}: {p.Value}")));
+        Assert.True(problems.IsEmpty, string.Join('\n', problems.Select(static p => $"{p.Key}: {p.Value}")));
     }
 }

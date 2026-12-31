@@ -42,7 +42,8 @@ enum IjShape3DKind {
     IJ_SHAPE3D_SPHERE      = 1u,
     IJ_SHAPE3D_CAPSULE     = 2u,
     IJ_SHAPE3D_CYLINDER    = 3u,
-    IJ_SHAPE3D_CONVEX_HULL = 4u
+    IJ_SHAPE3D_CONVEX_HULL = 4u,
+    IJ_SHAPE3D_HEIGHT_FIELD = 5u  /* only for static bodies, see ij_body_create */
 };
 
 enum IjShape2DKind {
@@ -320,6 +321,8 @@ IJ_API uint32_t ij_world_create(
 IJ_API void ij_world_destroy(uint32_t world);
 IJ_API void ij_world_set_gravity(uint32_t world, float gx, float gy, float gz);
 
+/* hull_verts are the points of a convex hull or polygon. For a height field they are the heights of a square, one a meter
+   and row by row along X, around the body in the middle; hull_vert_count is how many there are in all. */
 IJ_API uint32_t ij_body_create(
     uint32_t          world,
     const IjBodyDesc* desc,

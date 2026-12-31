@@ -27,6 +27,7 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexShape.h>
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
@@ -487,6 +488,20 @@ RefConst<Shape> BuildConvexHullShape(const Array<Vec3>& pts, float density) {
         if (res.IsValid()) return res.Get();
     }
     return nullptr;
+}
+
+RefConst<Shape> BuildHeightField(const float* heights, uint32_t count) {
+    const uint32_t side = static_cast<uint32_t>(std::lround(std::sqrt(static_cast<double>(count))));
+    if (heights == nullptr || side < 4u || side * side != count) return nullptr;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!std::isfinite(heights[i])) return nullptr;
+    }
+    const float half = 0.5f * static_cast<float>(side - 1u);
+    Ref<HeightFieldShapeSettings> field = new HeightFieldShapeSettings(heights, Vec3(-half, 0.0f, -half), Vec3::sOne(), side);
+    field->mBlockSize = 4;
+    field->mBitsPerSample = 16;
+    auto res = field->Create();
+    return res.IsValid() ? res.Get() : nullptr;
 }
 
 RefConst<Shape> BuildShape(
@@ -1136,7 +1151,7 @@ void EnsureJoltInitializedLocked() {
 
     Factory::sInstance = new Factory();
 
-    // Register only the convex/decorated shapes exposed by this ABI (identical on native and WASM).
+    // Register only the shapes exposed by this ABI (identical on native and WASM).
     CollisionDispatch::sInit();
     ConvexShape::sRegister();
     SphereShape::sRegister();
@@ -1144,6 +1159,7 @@ void EnsureJoltInitializedLocked() {
     CapsuleShape::sRegister();
     CylinderShape::sRegister();
     ConvexHullShape::sRegister();
+    HeightFieldShape::sRegister();
     RotatedTranslatedShape::sRegister();
     if (PhysicsMaterial::sDefault == nullptr) {
         PhysicsMaterial::sDefault = new PhysicsMaterialSimple("Default", Color::sGrey);
@@ -1909,7 +1925,9 @@ IJ_API uint32_t ij_body_create(
     if (!w || !desc || !IsFinite3(desc->position)) return IJ_INVALID_HANDLE;
 
     const bool is_planar = desc->is_planar != 0u;
-    RefConst<Shape> shape = BuildShape(
+    const bool is_ground = !is_planar && desc->shape_kind == IJ_SHAPE3D_HEIGHT_FIELD;
+    if (is_ground && desc->kind != IJ_BODY_STATIC) return IJ_INVALID_HANDLE;
+    RefConst<Shape> shape = is_ground ? BuildHeightField(hull_verts, hull_vert_count) : BuildShape(
         desc->shape_kind,
         is_planar,
         desc->half_extents,
@@ -1945,6 +1963,8 @@ IJ_API uint32_t ij_body_create(
     bcs.mMotionQuality = ((desc->body_flags & IJ_BODY_FLAG_CCD) != 0u)
         ? EMotionQuality::LinearCast
         : EMotionQuality::Discrete;
+    // The edges between the triangles of level ground must not catch what slides over them.
+    bcs.mEnhancedInternalEdgeRemoval = is_ground;
     bcs.mCollisionGroup = CollisionGroup(w->group_filter.GetPtr(), desc->layer_membership, desc->layer_filter);
 
     if (desc->kind == IJ_BODY_DYNAMIC) {
@@ -1994,6 +2014,8 @@ IJ_API uint32_t ij_body_create(
     }
 
     bi.AddBody(id, activation);
+    // What sleeps on ground that was there before does not notice that it is another one.
+    if (is_ground) bi.ActivateBodiesInAABox(body->GetWorldSpaceBounds(), {}, {});
 
     if (reused) w->free_bodies.pop_back();
     else w->bodies.emplace_back();

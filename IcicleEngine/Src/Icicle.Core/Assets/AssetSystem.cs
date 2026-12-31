@@ -105,7 +105,8 @@ public sealed class AssetKindDefinition : IDefinedEntry
         Func<object, IRegistry, JsonObject>? inline = null,
         Func<JsonNode?, IRegistry, byte[]>? author = null,
         Func<object, IEnumerable<string>>? dependencies = null,
-        bool isSyncDecode = false)
+        bool isSyncDecode = false,
+        Func<object, JsonObject, object>? patch = null)
     {
         Id = id;
         DecodeAsync = decodeAsync;
@@ -119,6 +120,7 @@ public sealed class AssetKindDefinition : IDefinedEntry
         Author = author;
         Dependencies = dependencies;
         IsSyncDecode = isSyncDecode;
+        Patch = patch;
     }
 
     public string Id { get; }
@@ -132,6 +134,8 @@ public sealed class AssetKindDefinition : IDefinedEntry
     public Func<object, IRegistry, JsonObject>? Inline { get; }
     public Func<JsonNode?, IRegistry, byte[]>? Author { get; }
     public Func<object, IEnumerable<string>>? Dependencies { get; }
+    /// <summary>New data from old and the part that changed, for Assets too large to preview whole while a brush goes over them.</summary>
+    public Func<object, JsonObject, object>? Patch { get; }
     internal bool IsSyncDecode { get; }
 
     IRegistryKind IDefinedEntry.Kind => Kind;
@@ -148,7 +152,8 @@ public sealed class AssetKindDefinition : IDefinedEntry
         Func<T, byte[]>? encode = null,
         Func<T, IRegistry, JsonObject>? inline = null,
         Func<JsonNode?, IRegistry, byte[]>? author = null,
-        Func<T, IEnumerable<string>>? dependencies = null) where T : notnull =>
+        Func<T, IEnumerable<string>>? dependencies = null,
+        Func<T, JsonObject, T>? patch = null) where T : notnull =>
         new(
             id,
             (bytes, ctx) => ValueTask.FromResult<object>(decode(bytes, ctx)),
@@ -161,7 +166,8 @@ public sealed class AssetKindDefinition : IDefinedEntry
             inline is null ? null : (o, reg) => inline((T)o, reg),
             author,
             dependencies is null ? null : o => dependencies((T)o),
-            isSyncDecode: true);
+            isSyncDecode: true,
+            patch: patch is null ? null : (o, json) => patch((T)o, json));
 
     public static AssetKindDefinition DefineAsync<T>(
         string id,
@@ -1795,15 +1801,11 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public async Task<uint> PreviewJsonAsync(string reference, JsonNode? json)
     {
         var canonical = CanonicalRef(reference);
-        var (kindId, path) = AssetReference.Parse(canonical);
-        var file = AssetId.IsValid(path) ? Index.PathOf(path) : path;
-        if (file is null || file.Contains('#') || FindKindForFile(file) is not { Author: { } author } kind || kind.Id != kindId)
-            throw IcicleError.InvalidParams("ref", "names no authored Asset: a file its Asset Kind claims and writes");
-
+        var (kind, file) = Authored(canonical);
         Decoded decoded;
         try
         {
-            decoded = await DecodeAsync(kind, file, author(json, _registry), []).ConfigureAwait(false);
+            decoded = await DecodeAsync(kind, file, kind.Author!(json, _registry), []).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1812,11 +1814,44 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         PendingCommit commit;
         lock (_gate)
         {
-            var slot = BeginUpdateLocked(canonical, kindId, path);
+            var slot = BeginUpdateLocked(canonical, kind.Id, AssetReference.Parse(canonical).Path);
             commit = decoded.CommitTo(slot, slot.Generation, previewed: true);
         }
         EnqueueLoad(commit);
         return commit.Slot.Handle;
+    }
+
+    /// <summary>Like <see cref="PreviewJsonAsync"/> with only what changed since the data that the Asset has, or gets at the next Step.</summary>
+    public uint PreviewPatch(string reference, JsonObject patch)
+    {
+        ArgumentNullException.ThrowIfNull(patch);
+        var canonical = CanonicalRef(reference);
+        var (kind, _) = Authored(canonical);
+        if (kind.Patch is null) throw IcicleError.InvalidParams("patch", $"is nothing that a \"{kind.Id}\" Asset takes: send all of it as json");
+        PendingCommit commit;
+        lock (_gate)
+        {
+            var slot = FindSlotLocked(canonical, kind.Id, AssetReference.Parse(canonical).Path);
+            if ((slot?.QueuedCommit is { } queued && queued.Generation == slot.Generation ? queued.Data : slot?.Data) is not { } now)
+                throw IcicleError.InvalidParams("ref", "names an Asset that is not loaded");
+            object next;
+            try { next = kind.Patch(now, patch); }
+            catch (Exception ex) { throw IcicleError.InvalidParams("patch", $"is invalid: {ex.Message}"); }
+            BeginUpdateLocked(slot!);
+            var deps = (kind.Dependencies?.Invoke(next) ?? []).Select(Load).Distinct().ToList();
+            commit = new Decoded(next, kind.Encode?.Invoke(next), deps, []).CommitTo(slot!, slot!.Generation, previewed: true);
+        }
+        EnqueueLoad(commit);
+        return commit.Slot.Handle;
+    }
+
+    private (AssetKindDefinition Kind, string File) Authored(string canonical)
+    {
+        var (kindId, path) = AssetReference.Parse(canonical);
+        var file = AssetId.IsValid(path) ? Index.PathOf(path) : path;
+        return file is null || file.Contains('#') || FindKindForFile(file) is not { Author: not null } kind || kind.Id != kindId
+            ? throw IcicleError.InvalidParams("ref", "names no authored Asset: a file its Asset Kind claims and writes")
+            : (kind, file);
     }
 
     /// <summary>Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse).</summary>
@@ -1994,7 +2029,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public AssetState? GetState(AssetHandle handle) =>
         TryGetSlotLockFree(handle.Value)?.State;
 
-    internal string? GetRef(uint handle) =>
+    /// <summary>What the Asset is called in Scenes: its kind and its Asset Id, or its path without one; null for a handle that was never given out.</summary>
+    public string? GetRef(uint handle) =>
         TryGetSlotLockFree(handle)?.Ref;
 
     internal string? GetKind(uint handle) =>

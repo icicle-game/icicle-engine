@@ -1540,15 +1540,20 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AssetPreview => InspectionMethodDefinition.DefineAsync(
         "asset.preview",
-        "Gives an authored Asset data decoded from JSON in place of its file's, from the start of the next Step until its next reload; the file stays as it is, and JSON that does not decode is refused.",
+        "Gives an authored Asset data decoded from JSON in place of its file's, from the start of the next Step until its next reload; the file stays as it is, and JSON that does not decode is refused. Kinds of large Assets, such as icicle.terrain, take a patch instead of json: the parts that changed since the last preview.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
-            new Dictionary<string, JsonObject> { ["ref"] = Str, ["json"] = Open },
-            ["ref", "json"]),
+            new Dictionary<string, JsonObject> { ["ref"] = Str, ["json"] = Open, ["patch"] = Open },
+            ["ref"]),
         Open,
         static async (p, ctx) =>
         {
-            var handle = await ctx.App.Assets.PreviewJsonAsync(Reference(ctx.App.Assets, p), p.Json("json")).ConfigureAwait(false);
+            var reference = Reference(ctx.App.Assets, p);
+            var (json, patch) = (p.Json("json"), p.Json("patch"));
+            if (json is null == patch is null) throw IcicleError.InvalidParams("json", "or patch is needed, and not both");
+            var handle = patch is null
+                ? await ctx.App.Assets.PreviewJsonAsync(reference, json).ConfigureAwait(false)
+                : ctx.App.Assets.PreviewPatch(reference, patch as JsonObject ?? throw IcicleError.InvalidParams("patch", "is no object"));
             return ctx.BetweenSteps(() => SerializeAssetInfo(ctx.App.Assets.GetInfo(handle)!));
         });
 

@@ -19,14 +19,15 @@ public static class ViewUniform
     private const int SunAt = 80;
     private const int PagesAt = SunAt + SunCascades.Words;
     private const int FogAt = PagesAt + SunPages.Words;
-    public const int Words = FogAt + FogUniform.Words;
+    private const int AirAt = FogAt + FogUniform.Words;
+    public const int Words = AirAt + 4 + 4 * MovingAir.MostPushers;
     public const int Bytes = Words * 4;
 
     public static readonly ShaderLibrary Library = new(
         "icicle_view",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = FogUniform.Wesl + SoftShadows.Wesl + SunCascades.Wesl + SunPages.Wesl + """
+            ["./lib.wesl"] = FogUniform.Wesl + SoftShadows.Wesl + SunCascades.Wesl + SunPages.Wesl + $$"""
 struct View {
   clip_from_world: mat4x4f,
   view_from_world: mat4x4f,
@@ -43,6 +44,10 @@ struct View {
   shadow: SunShadow,
   pages: SunPages,
   fog: Fog,
+  // The wind along X and Z in meters per second, from 0 to 1 how much it comes in gusts, and how many of the next there are.
+  air: vec4f,
+  // Those who push plants aside: where they stand, and how many meters around.
+  pushers: array<vec4f, {{MovingAir.MostPushers}}>,
 }
 
 // The fog in front of a premultiplied color, which hides that much of each color of what is behind it. Additive light has nothing behind it to take the light of the fog, so it fades to black.
@@ -91,7 +96,8 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         float envRotSin = 0f,
         PostProcessSettings? postProcess = null,
         float fogVolumeRange = 0f,
-        SunPages? pages = null)
+        SunPages? pages = null,
+        MovingAir? air = null)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -138,12 +144,21 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         matrices.Sun.Pack(f32[SunAt..], cast: !skipShadow, pages?.Depth);
         pages?.Pack(f32[PagesAt..]);
         MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess, fogVolumeRange));
+        PackAir(f32, air);
 
         return bytes;
     }
 
+    private static void PackAir(Span<float> into, MovingAir? air)
+    {
+        if (air is null) return;
+        var count = Math.Min(air.Pushers.Count, MovingAir.MostPushers);
+        new Vector4(air.Wind, air.Gusts, count).CopyTo(into[AirAt..]);
+        for (var i = 0; i < count; i++) air.Pushers[i].CopyTo(into[(AirAt + 4 + 4 * i)..]);
+    }
+
     /// <summary>The View a light draws one square of its shadow with: the square's clip matrix, the light as the eye.</summary>
-    internal static void PackShadow(Span<float> into, ReadOnlySpan<float> clipFromWorld, Vector3 light, float time)
+    internal static void PackShadow(Span<float> into, ReadOnlySpan<float> clipFromWorld, Vector3 light, float time, MovingAir? air)
     {
         into.Clear();
         clipFromWorld.CopyTo(into.Slice(32, 16));
@@ -152,5 +167,6 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         into[72] = time;
         into[73] = 1f;
         into[74] = 1f;
+        PackAir(into, air);
     }
 }

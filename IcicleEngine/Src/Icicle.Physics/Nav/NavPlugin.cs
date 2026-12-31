@@ -139,7 +139,7 @@ public static class NavGeometry
         var tris = new List<float>(bodies.Count * 12 * 9);
         foreach (var (_, body) in bodies)
         {
-            foreach (var corner in Triangulate(body.Shape3D))
+            foreach (var corner in body.Ground is { } ground ? Triangulate(ground) : Triangulate(body.Shape3D))
             {
                 var p = Vector3.Transform(corner, body.Rotation) + body.Position;
                 tris.AddRange([p.X, p.Y, p.Z]);
@@ -159,6 +159,8 @@ public static class NavGeometry
             case ColliderShapeKind.ConvexHull:
                 var hull = shape.Vertices ?? [];
                 return ConvexHullFaces.Triangulate(hull).Select(i => hull[i]);
+            case ColliderShapeKind.HeightField:
+                return [];
             case ColliderShapeKind.Cylinder:
                 return Turned(shape.Radius, [(0, -shape.HalfHeight), (shape.Radius, -shape.HalfHeight), (shape.Radius, shape.HalfHeight), (0, shape.HalfHeight)]);
             default:
@@ -175,6 +177,19 @@ public static class NavGeometry
                     .. Enumerable.Range(-quarter, quarter + 1).Select(i => Ring(i, -middle)),
                     .. Enumerable.Range(0, quarter + 1).Select(i => Ring(i, middle)),
                 ]);
+        }
+    }
+
+    /// <summary>The two triangles of each square meter, cut as in <see cref="TerrainField.HeightAt"/>.</summary>
+    private static IEnumerable<Vector3> Triangulate(TerrainField ground)
+    {
+        var half = ground.Size / 2;
+        for (var z = -half; z < half; z++)
+        for (var x = -half; x < half; x++)
+        {
+            Vector3 At(int dx, int dz) => new(x + dx, ground[x + dx, z + dz], z + dz);
+            var (from, to) = (At(0, 0), At(1, 1));
+            foreach (var corner in new[] { from, At(0, 1), to, from, to, At(1, 0) }) yield return corner;
         }
     }
 

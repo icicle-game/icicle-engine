@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Nature;
 using Icicle.Render;
 using Icicle.Render.Pools;
 
@@ -18,8 +19,6 @@ public partial struct Crossing
     /// <summary>-1 on the left plate, 1 on the right one, 0 between them.</summary>
     public int At;
     public bool Open;
-    /// <summary>The brush has raised the hill on the left.</summary>
-    public bool Raised;
 }
 
 public static class Game
@@ -58,10 +57,7 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
     private readonly AssetStore _assets = world.Resource<AssetStore>();
     private readonly InputStateStore _input = world.Resource<InputStateStore>();
     private readonly List<string> _loaded = [];
-    private TerrainStream _stream = null!;
-    private TerrainField _source = null!, _land = null!, _raised = null!;
-    private uint _ridge, _box, _logic, _moss, _stone, _cedar, _honey, _pearl, _pine, _ball, _disk;
-    private int _rebuilt;
+    private uint _ridge, _raised, _box, _logic, _stone, _cedar, _honey, _pearl, _ball, _disk;
 
     private uint Load(string reference)
     {
@@ -88,15 +84,13 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
         world.SetResource(new Lighting([0.65f, 1f, 0.45f], [3.1f, 2.85f, 2.5f], [0.41f, 0.55f, 0.72f], [0.18f, 0.16f, 0.14f]));
 
         _ridge = Load("icicle.terrain:cg3n4a6s2k");
+        _raised = Load("icicle.terrain:cg3n4a6s3k");
         _logic = Load("icicle.logicGraph:cg1d5n6z4t");
-        Load("icicle.material:cg4a1b2c1d");
-        _moss = Load("icicle.material:cg4a1b2c0d");
         _stone = Load("icicle.material:cg4a1b2c2d");
         _cedar = Load("icicle.material:cg4a1b2c3d");
         _honey = Load("icicle.material:cg4a1b2c4d");
         _pearl = Load("icicle.material:cg4a1b2c5d");
         _box = Mesh("box", BakedMesh.FromMeshData(Primitives.CreateBox()));
-        _pine = Mesh("pine", Pine());
         _ball = Mesh("ball", BakedMesh.FromMeshData(Primitives.CreateSphere(0.5f, 12, 8)));
         _disk = Mesh("disk", BakedMesh.FromMeshData(Primitives.CreateCylinder(0.5f, 1, 16)));
         await _assets.SettledAsync();
@@ -105,10 +99,6 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
     private Crossing Populate()
     {
         if (_assets.GetData<LogicGraph>(_logic) is null) throw new FormatException(_assets.GetInfo(_logic)?.Error);
-        _stream?.Dispose();
-        var terrain = new TerrainMeshes(world, "valley", _moss, _pine);
-        _stream = new TerrainStream(49, terrain.Acquire, fineRadius: 1);
-        ShowGround(raised: false);
         var rule = world.Spawn(new Generated(), new LogicRules { Graph = _logic });
         foreach (int side in new[] { -1, 1 })
         {
@@ -133,17 +123,11 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
         };
     }
 
-    private void ShowGround(bool raised)
+    /// <summary>The hill on the left grows, or is gone again: another file with the heights of the same ground.</summary>
+    private void Brush()
     {
-        var source = _assets.GetData<TerrainField>(_ridge) ?? throw new FormatException(_assets.GetInfo(_ridge)?.Error);
-        if (source != _source)
-        {
-            _source = source;
-            _land = source.Raise(new(-9, -6), 7, 5).Raise(new(10, -7), 8, 6).Raise(new(-11, 4), 7, 2.8f)
-                .Raise(new(11, 5), 7, 2.4f).Raise(new(-5, -18), 10, 9).Raise(new(6, -17), 9, 6);
-            _raised = _land.Raise(new(-8, 0), 4.5f, 5);
-        }
-        if (_stream.Sync(raised ? _raised : _land, Vector2.Zero) is > 0 and var built) _rebuilt = built;
+        foreach (Mut<Terrain> ground in Query<Mut<Terrain>>.In(world))
+            ground.Value = ground.Value with { Heights = ground.Value.Heights == _raised ? _ridge : _raised };
     }
 
     public void Walk()
@@ -155,7 +139,7 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
             if (!change.Pressed) continue;
             if (change.Action == "brush")
             {
-                now.Raised = !now.Raised;
+                Brush();
                 continue;
             }
             if (change.Action is not ("left" or "right")) continue;
@@ -164,7 +148,6 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
             world.Set(now.Rule, world.Get<LogicRules>(now.Rule) with { Inside = now.At != 0 });
         }
         world.SetResource(now);
-        ShowGround(now.Raised);
     }
 
     public void ShowGate()
@@ -182,25 +165,12 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
         return new()
         {
             ["position"] = now.At, ["score"] = world.Get<LogicRules>(now.Rule).Score,
-            ["open"] = now.Open, ["rebuilt"] = _rebuilt, ["patches"] = _stream.Resident.Count,
-            ["hill"] = (now.Raised ? _raised : _land)[-8, 0],
+            ["open"] = now.Open, ["hill"] = Query<Terrain>.In(world).TryFirst(out var ground) && ground.Heights == _raised,
         };
     }
 
     public void Dispose()
     {
-        _stream?.Dispose();
         foreach (string reference in _loaded) _assets.Release(reference);
-    }
-
-    private static BakedMesh Pine()
-    {
-        var mesh = Primitives.BuildMeshData(
-            [0, 1.8f, 0, -0.64f, -0.23f, 0, 0, -0.23f, 0.64f, 0.64f, -0.23f, 0, 0, -0.23f, -0.64f],
-            [0, 1, 0, 1, 0, 0, 1, -0.94f, 0.34f, 0, 0, 0, 1, 1,
-             0, 0.34f, 0.94f, 1, 0, 0, 1, 0.94f, 0.34f, 0, 0, 0, -1, 1,
-             0, 0.34f, -0.94f, -1, 0, 0, 1],
-            new Vector2[5], [0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]);
-        return BakedMesh.FromMeshData(mesh, "icicle.material:cg4a1b2c1d");
     }
 }

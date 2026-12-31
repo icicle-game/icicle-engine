@@ -89,6 +89,7 @@ public static class ProjectTemplateCopier
         "*.logic text eol=lf linguist-language=TOML\n" +
         "*.statetree text eol=lf linguist-language=TOML\n" +
         "*.terrain text eol=lf linguist-language=TOML\n" +
+        "*.plants text eol=lf linguist-language=TOML\n" +
         "*.run text eol=lf linguist-language=TOML\n" +
         "*.import text eol=lf linguist-language=TOML -merge\n" +
         "*.uid text eol=lf linguist-language=TOML -merge\n";
@@ -116,6 +117,7 @@ public static class ProjectTemplateCopier
         "    \"*.logic\": \"toml\",\n" +
         "    \"*.statetree\": \"toml\",\n" +
         "    \"*.terrain\": \"toml\",\n" +
+        "    \"*.plants\": \"toml\",\n" +
         "    \"*.run\": \"toml\",\n" +
         "    \"*.import\": \"toml\",\n" +
         "    \"*.uid\": \"toml\"\n" +

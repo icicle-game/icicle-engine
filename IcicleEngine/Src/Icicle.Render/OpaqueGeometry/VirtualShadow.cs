@@ -386,7 +386,7 @@ fn drawn_in_row(t: Touched, level: u32, row: i32) -> u32 {
 
     private static readonly string InstancesWesl = $$"""
 import icicle_view::{View, page_inner, page_border};
-import icicle_instance_pool::{Instance, instance_deformed};
+import icicle_instance_pool::{Instance, instance_deformed, instance_without_shadow};
 import icicle_geometry::no_page_base;
 import icicle_cluster_cull::{max_world_scale};
 import icicle_shadow_pages::{PageFrame, window_start, texel_width, folded, rows_at, drawn_at, drawn_levels, chunk_count, pair_count, asked_count};
@@ -417,7 +417,7 @@ fn touches_drawn(sphere: vec4f) -> bool {
   let slot = id.x;
   if (slot >= frame.instances) { return; }
   let inst = instances[slot];
-  if (inst.cluster_count == 0u) { return; }
+  if (inst.cluster_count == 0u || (inst.flags & instance_without_shadow) != 0u) { return; }
   let sphere = vec4f(vec4f(inst.bounds.xyz, 1.0) * inst.world, inst.bounds.w * max_world_scale(inst.world));
   if (!touches_drawn(sphere)) { return; }
   let leaves = select(inst.leaf_cluster_count, inst.cluster_count, inst.leaf_cluster_count == 0u);

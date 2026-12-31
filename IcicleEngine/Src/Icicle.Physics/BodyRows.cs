@@ -18,6 +18,7 @@ internal static class BodyRows
         QueryTerm.Read(PhysicsComponents.PhysicsHandle),
         QueryTerm.Opt(CoreComponents.ChildOf),
         QueryTerm.Opt(PhysicsComponents.ConvexHull),
+        QueryTerm.Opt(PhysicsComponents.HeightField),
         QueryTerm.Opt(PhysicsComponents.BlockingVolume),
         QueryTerm.Opt(VolumeComponents.Volume),
     ];
@@ -71,7 +72,8 @@ internal static class BodyRows
             rb.Flags,
             new BodyDynamicProperties(rb.GravityScale, rb.LinearDamping, rb.AngularDamping),
             new SurfaceMaterial(col.Friction, col.Restitution, col.Density, new CollisionLayers(col.Layers, col.Mask), col.Flags),
-            shape.Scaled(tf.Scale));
+            shape.Scaled(tf.Scale),
+            Ground: shape.Kind == ColliderShapeKind.HeightField && row.Has(PhysicsComponents.HeightField) ? row.GetObject<HeightField>(PhysicsComponents.HeightField)!.Heights : null);
     }
 
     private static RigidBodyDesc Read2D(RowCursor row)

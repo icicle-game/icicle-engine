@@ -231,6 +231,14 @@ How exactly the physics is worked out.
 
 #### icicle.physics.SyncState
 
+### With `[plugins."icicle.plants"]`
+
+#### icicle.movingAir
+
+#### icicle.plants.drawing
+
+#### icicle.plants.trunks
+
 ### With `[plugins."icicle.ragdoll"]`
 
 #### icicle.ragdoll.figures
@@ -248,6 +256,10 @@ Which Colliders muffle the Spatial sounds behind them.
 ### With `[plugins."icicle.stateTree"]`
 
 #### icicle.StateTrees
+
+### With `[plugins."icicle.terrain"]`
+
+#### icicle.terrain.ground
 
 ### With `[plugins."icicle.ui"]`
 

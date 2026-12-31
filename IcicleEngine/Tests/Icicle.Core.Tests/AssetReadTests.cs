@@ -226,6 +226,32 @@ public sealed class AssetReadTests
     }
 
     [Fact]
+    public async Task APatchPreviewsWhatChangedSinceThePreviewBeforeIt()
+    {
+        var (app, client, files) = await StartAsync();
+        await using var _ = app;
+        var flat = new TerrainField(64);
+        files.SetText("assets/hill.terrain", TomlCodec.Emit(flat.ToJson()));
+        const string hill = "icicle.terrain:assets/hill.terrain";
+        await RefusedAsync(client, "asset.preview", new() { ["ref"] = hill, ["patch"] = new JsonObject() }, IcicleErrorCodes.InvalidParams);
+        var handle = await LoadedAsync(app, hill);
+
+        // Both arrive before a Step takes the first.
+        var one = flat.Raise(new(8f, 8f), 3f, 1f);
+        var two = one.Raise(new(-8f, -8f), 3f, 2f);
+        await CallAsync(client, "asset.preview", new() { ["ref"] = hill, ["patch"] = one.ChangesFrom(flat) });
+        await CallAsync(client, "asset.preview", new() { ["ref"] = hill, ["patch"] = two.ChangesFrom(one) });
+        app.Step(0);
+
+        var now = app.Assets.GetData<TerrainField>(handle)!;
+        Assert.Equal((1f, 2f), (now[8, 8], now[-8, -8]));
+        var bad = new JsonObject { ["blocks"] = new JsonObject { ["7,7"] = new JsonObject { ["heights"] = 1.0 } } };
+        Assert.Contains("7,7", (await RefusedAsync(client, "asset.preview", new() { ["ref"] = hill, ["patch"] = bad }, IcicleErrorCodes.InvalidParams)).Message, StringComparison.Ordinal);
+        await RefusedAsync(client, "asset.preview", new() { ["ref"] = "game.material:m111111111", ["patch"] = new JsonObject() }, IcicleErrorCodes.InvalidParams);
+        await RefusedAsync(client, "asset.preview", new() { ["ref"] = hill }, IcicleErrorCodes.InvalidParams);
+    }
+
+    [Fact]
     public async Task JobsCountTheRunningBatchAndNameWhatFailedInIt()
     {
         var decoding = new TaskCompletionSource();

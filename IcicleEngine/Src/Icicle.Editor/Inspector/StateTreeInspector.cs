@@ -177,7 +177,7 @@ public sealed partial class InspectorPanel
 
         // What a state around it or inside it gives, it cannot give as well.
         var around = tree.States.Where(s => within.Contains(s.Name) || StateTreeEditor.Within(tree, s.Name).Contains(state.Name)).SelectMany(static s => s.Components.Keys).ToHashSet(StringComparer.Ordinal);
-        rows.Add(StateTreeSection(ctx, "components", I18nKeys.InspectorStateTreeComponents, anchor => PickSubjectAsync(anchor, fields: false,
+        rows.Add(ListHead(ctx, "components", I18nKeys.InspectorStateTreeComponents, anchor => PickSubjectAsync(anchor, fields: false,
             given: true, id => around.Contains(id), subject =>
             {
                 ChangeStateTree(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Components = With(s.Components, subject.Component, new JsonObject()) }));
@@ -185,7 +185,7 @@ public sealed partial class InspectorPanel
             })));
         foreach (var (component, _) in state.Components)
         {
-            rows.Add(StateTreeItem(ctx, $"{path}/states/{at}/components/{component}", InspectorSchema.ComponentTitle(component, m, out var localized), component, !localized,
+            rows.Add(ListItem(ctx, $"{path}/states/{at}/components/{component}", InspectorSchema.ComponentTitle(component, m, out var localized), component, !localized,
                 [Remove(ctx, path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Components = With(s.Components, component, null) }))],
                 () => _componentSchemas!.TryGetValue(component, out var schema)
                     ? InspectorSchema.FieldsOf(schema).Where(static f => f.Shape is not (JsonFieldShape or EntityFieldShape))
@@ -193,7 +193,7 @@ public sealed partial class InspectorPanel
                     : [Row(Caption(ctx, "unknown", m.Format(I18nKeys.InspectorStateTreeUnknown, ("name", component))))]));
         }
 
-        rows.Add(StateTreeSection(ctx, "set", I18nKeys.InspectorStateTreeSet, anchor => PickSubjectAsync(anchor, fields: true, given: true, static _ => false,
+        rows.Add(ListHead(ctx, "set", I18nKeys.InspectorStateTreeSet, anchor => PickSubjectAsync(anchor, fields: true, given: true, static _ => false,
             subject => ChangeStateTree(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with
             {
                 Set = With(s.Set, subject.Component, Merged(s.Set.GetValueOrDefault(subject.Component), subject.Field!.Key, StartOf(subject.Field))),
@@ -203,7 +203,7 @@ public sealed partial class InspectorPanel
             foreach (var (field, _) in values)
             {
                 var subject = SubjectOf(component, field);
-                rows.Add(StateTreeItem(ctx, $"{path}/states/{at}/set/{component}/{field}", subject is null ? $"{component}.{field}" : SubjectText(m, subject), $"{component}.{field}", verbatim: true,
+                rows.Add(ListItem(ctx, $"{path}/states/{at}/set/{component}/{field}", subject is null ? $"{component}.{field}" : SubjectText(m, subject), $"{component}.{field}", verbatim: true,
                     [Remove(ctx, path, tree => StateTreeEditor.Change(tree, state.Name, s =>
                     {
                         var left = Merged(s.Set.GetValueOrDefault(component), field, null);
@@ -235,7 +235,7 @@ public sealed partial class InspectorPanel
     }
 
     private UiNode TransitionSection(BuildContext ctx, string path, StateTree tree, string? state) =>
-        StateTreeSection(ctx, state is null ? "transitions-all" : "transitions", I18nKeys.InspectorStateTreeTransitions, _ =>
+        ListHead(ctx, state is null ? "transitions-all" : "transitions", I18nKeys.InspectorStateTreeTransitions, _ =>
         {
             var to = StateTreeEditor.Rows(tree).Select(static r => r.State.Name).FirstOrDefault(n => n != state) ?? tree.States[0].Name;
             ChangeStateTree(path, tree => StateTreeEditor.WithTransitions(tree, state,
@@ -275,7 +275,7 @@ public sealed partial class InspectorPanel
                     }))));
             }
             tools.Add(Remove(ctx, path, Change(static _ => null)));
-            rows.Add(StateTreeItem(ctx, key, $"→ {transition.To}  {Why()}", $"→ {transition.To}  {Why()}", verbatim: true, tools, () =>
+            rows.Add(ListItem(ctx, key, $"→ {transition.To}  {Why()}", $"→ {transition.To}  {Why()}", verbatim: true, tools, () =>
             [
                 fields.Dropdown(ctx, new DropdownFieldSpec($"{key}/to", m.Get(I18nKeys.InspectorStateTreeTo), transition.To,
                     StateTreeEditor.Rows(tree).Select(static r => new DropdownOption(r.State.Name, r.State.Name)).ToArray(),
@@ -308,7 +308,7 @@ public sealed partial class InspectorPanel
         var m = ctx.Messages;
         var rows = new List<UiNode>
         {
-            StateTreeSection(ctx, "when", title, anchor => PickSubjectAsync(anchor, fields: true, given: false, static _ => false,
+            ListHead(ctx, "when", title, anchor => PickSubjectAsync(anchor, fields: true, given: false, static _ => false,
                 subject => ChangeStateTree(path, change(list => [.. list, StartOf(subject)])))),
         };
         for (var i = 0; i < conditions.Count; i++)
@@ -318,7 +318,7 @@ public sealed partial class InspectorPanel
             var key = $"{path}/{string.Join('/', here)}";
             var subject = SubjectOf(condition.Component, condition.Field);
             var op = StateTree.WireName(condition.Op);
-            rows.Add(StateTreeItem(ctx, key, ConditionText(m, condition), condition.ToString(), verbatim: true,
+            rows.Add(ListItem(ctx, key, ConditionText(m, condition), condition.ToString(), verbatim: true,
                 [Remove(ctx, path, change(list => [.. list.Where((_, n) => n != index)]))],
                 () =>
                 [
@@ -339,7 +339,7 @@ public sealed partial class InspectorPanel
     }
 
     /// <summary>The name of a list, with what adds to it.</summary>
-    private static UiNode StateTreeSection(BuildContext ctx, string key, string title, Func<string, Task> add)
+    private static UiNode ListHead(BuildContext ctx, string key, string title, Func<string, Task> add)
     {
         var t = ctx.Tokens;
         return new UiNode
@@ -361,7 +361,7 @@ public sealed partial class InspectorPanel
     }
 
     /// <summary>One line that says it all, and opens to be edited.</summary>
-    private UiNode StateTreeItem(BuildContext ctx, string key, string text, string full, bool verbatim, IReadOnlyList<UiNode> tools, Func<IReadOnlyList<UiNode>> body)
+    private UiNode ListItem(BuildContext ctx, string key, string text, string full, bool verbatim, IReadOnlyList<UiNode> tools, Func<IReadOnlyList<UiNode>> body)
     {
         var t = ctx.Tokens;
         var open = _openGroups.Contains(key);

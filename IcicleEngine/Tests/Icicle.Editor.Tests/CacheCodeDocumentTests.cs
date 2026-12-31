@@ -47,26 +47,19 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
-    public async Task TerrainEditsUndoAcrossBordersAndRoundTripThroughAuthoredToml()
+    public async Task ASizeOfTheGroundIsUndoneWithTheHeightsThatWereCutOff()
     {
         const string path = "Assets/Valley.terrain";
-        await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(new TerrainField(15).ToJson()) });
+        var valley = new TerrainField(128).Raise(new(40, 0), 8, 2);
+        await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(valley.ToJson()) });
         await rig.StartAsync();
-        JsonObject Disk() => TomlParser.Parse(rig.Text(path));
-        var doc = Inspector.TerrainBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        TerrainField Disk() => TerrainField.Parse(TomlParser.Parse(rig.Text(path)));
+        var doc = new GroundFiles(rig.Main, _ => { }, () => { }).Terrains.At(path);
         await rig.ReadAsync(doc);
-        var undo = rig.Undo;
-        await rig.DoAsync(() => undo.GroupAsync(_ => "Raise", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, 2)));
-        var raised = TerrainField.Parse(Disk());
-        Assert.Equal(2, raised[8, 0]);
-        Assert.True(raised[7, 0] > 0);
-        Assert.Equal(raised[7, 0], raised[9, 0]);
-        await rig.DoAsync(() => undo.UndoAsync());
-        Assert.Equal(0, TerrainField.Parse(Disk())[7, 0]);
-        await rig.DoAsync(() => undo.RedoAsync());
-        Assert.Equal(2, TerrainField.Parse(Disk())[8, 0]);
-        await rig.DoAsync(() => undo.GroupAsync(_ => "Lower", g => Inspector.TerrainBrush.ApplyAsync(doc, g, 8, 0, 3, -2)));
-        Assert.Empty(Disk()["samples"]!.AsArray());
+        await rig.DoAsync(() => rig.Undo.GroupAsync(_ => "Size", g => doc.CommitAsync(doc.File!.WithSize(64), g)));
+        Assert.Equal(64, Disk().Size);
+        await rig.DoAsync(() => rig.Undo.UndoAsync());
+        Assert.Equal((128, 2f), (Disk().Size, Disk()[40, 0]));
     }
 
     [Fact]

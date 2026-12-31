@@ -3,7 +3,9 @@ format = "icicle.scene@1"
 
 [components]
 "icicle.Camera" = 1
+"icicle.Plants" = 1
 "icicle.Projection" = 1
+"icicle.Terrain" = 1
 "icicle.Transform" = 1
 
 [[entities]]
@@ -22,3 +24,16 @@ far = 125.0
 [entities.components."icicle.Transform"]
 translation = [3.0, 6.3, 11.6]
 rotation = [-0.20846, 0.11708, 0.02514, 0.97068]
+
+[[entities]]
+id = "valley"
+
+[entities.components."icicle.Plants"]
+paint = "icicle.plants:cg3n4a6s4k"
+
+[entities.components."icicle.Terrain"]
+heights = "icicle.terrain:cg3n4a6s2k"
+material = "icicle.material:cg4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]

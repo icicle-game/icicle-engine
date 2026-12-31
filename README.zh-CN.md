@@ -67,7 +67,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Trail --example lantern-
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Trail --record attempt.run
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.run --executor parallel --threads 2
 
-# Cliff Gate（山门）：地形编辑、双踏板机关与强类型逻辑图规则
+# Cliff Gate（山门）：用笔刷画的山谷、双踏板机关与强类型逻辑图规则
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --example cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 
@@ -83,16 +83,16 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **[Tidal Station](IcicleEngine/Examples/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
 - **接星星**（`star-catch`）：[入门教程](docs/tutorial/star-catch.zh-CN.md)做的就是它。用篮子接住落下的星星。
 - **灯塔小径（Lantern Trail）**：使用方向键或手柄点亮灯塔沿途的灯并抵达终点。
-- **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
+- **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键让一座小山隆起）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 - **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
-- **功能陈列馆（`feature-gallery`）**：十个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载、世界中的 UI、布娃娃和水。
+- **功能陈列馆（`feature-gallery`）**：十一个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载、世界中的 UI、布娃娃、水，以及风里的草地。
 - **性能测试（`benchmark`）**：六种负载、四个档位。左右键换负载，上下键换档位。
 - **人群、物理积木、天体仪、群游**（`crowd`、`physics-pile`、`orrery`、`swarm`）：成千上万的动画角色、刚体、层级实体和精灵。
 
 ### 选择项目的插件
 
-`project.icicle` 列出项目启用的可选插件：动画、音频、过场动画、脚部 IK、逻辑图、导航、粒子、物理、布娃娃、根运动、声音遮挡、状态树、UI 和 VRM 材质。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
+`project.icicle` 列出项目启用的可选插件：动画、音频、过场动画、脚部 IK、逻辑图、导航、粒子、物理、植物、布娃娃、根运动、声音遮挡、状态树、地形、UI、VRM 材质和水。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
 
 ```toml
 [plugins."icicle.animation"]
@@ -175,7 +175,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Particles` | GPU 粒子、`.vfx` 资产、`particles.*` RPC |
-| `Icicle.Nature` | 水：海、湖、池塘，有波浪、倒影和泡沫，物体会浮起来，角色能游泳 |
+| `Icicle.Nature` | 有山有谷的地形，风里的草和树，还有物体会浮起来、角色能游泳的水 |
 | `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |

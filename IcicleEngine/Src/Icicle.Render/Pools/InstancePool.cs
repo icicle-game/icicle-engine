@@ -19,7 +19,8 @@ public readonly record struct InstanceRecord
     public uint Flags { get; init; }
     public uint DeformVertexBase { get; init; }
     public uint StaticVertexBase { get; init; }
-    public uint InstanceData { get; init; }
+    /// <summary>How many meters from the camera it is drawn no more; 0 is never. Its shadow stays.</summary>
+    public float Vanish { get; init; }
     public uint? LeafClusterCount { get; init; }
     public uint SdfId { get; init; }
     public uint PageBase { get; init; }
@@ -100,6 +101,8 @@ public sealed class InstancePool : IDisposable
     public const uint FlagWithoutDecals = 2u;
     /// <summary>Instance flag bit 2: drawn beyond the far end of a View as well. Only a Material whose Shading Model has the function <c>through</c> can.</summary>
     public const uint FlagPastFar = 4u;
+    /// <summary>Instance flag bit 3: it casts no shadow.</summary>
+    public const uint FlagWithoutShadow = 8u;
     internal const int RecordWords = 32;
     internal const int RecordBytes = RecordWords * 4;
     internal const int PrevWorldWords = 12;
@@ -114,6 +117,7 @@ public sealed class InstancePool : IDisposable
 const instance_deformed = 1u;
 const instance_without_decals = 2u;
 const instance_past_far = 4u;
+const instance_without_shadow = 8u;
 
 struct Instance {
   world: mat3x4f,
@@ -124,7 +128,8 @@ struct Instance {
   flags: u32,
   deform_vertex_base: u32,
   static_vertex_base: u32,
-  instance_data: u32,
+  // How many meters from the camera it is drawn no more, 0 for one that always is.
+  vanish: f32,
   leaf_cluster_count: u32,
   sdf_id: u32,
   page_base: u32,
@@ -268,9 +273,13 @@ struct Instance {
         return true;
     }
 
+    /// <summary>Whether what is in the slot casts shadows, without a look at the rest of it: a meadow has many that do not.</summary>
+    internal bool CastsShadow(int slot) => (_words[slot * RecordWords + 19] & FlagWithoutShadow) == 0u;
+
     private void NoteChange(int slot)
     {
-        if (Watching.Count == 0 || !TryPick(slot, out var pick) || pick.Deformed || IsTransparentMaterial?.Invoke(pick.Material) == true) return;
+        // Those who watch keep shadows.
+        if (Watching.Count == 0 || !CastsShadow(slot) || !TryPick(slot, out var pick) || pick.Deformed || IsTransparentMaterial?.Invoke(pick.Material) == true) return;
         var (center, radius) = pick.Sphere;
         foreach (var changed in Watching) changed.Add(new(center, radius));
     }
@@ -507,7 +516,7 @@ struct Instance {
         words[19] = record.Flags;
         words[20] = record.DeformVertexBase;
         words[21] = record.StaticVertexBase;
-        words[22] = record.InstanceData;
+        f32[22] = record.Vanish;
         words[23] = record.LeafClusterCount ?? record.ClusterCount;
         words[24] = record.SdfId;
         words[25] = record.PageBase;

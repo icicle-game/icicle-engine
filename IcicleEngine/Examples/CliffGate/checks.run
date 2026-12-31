@@ -7,8 +7,7 @@ call = "cliff.status"
 position = 0
 score = 0
 open = false
-patches = 49
-rebuilt = 49
+hill = false
 
 [[steps]]
 frame = 3
@@ -29,7 +28,6 @@ call = "cliff.status"
 position = -1
 score = 1
 open = false
-patches = 49
 
 [[steps]]
 frame = 7
@@ -44,7 +42,6 @@ call = "cliff.status"
 position = 0
 score = 1
 open = false
-patches = 49
 
 [[steps]]
 frame = 9
@@ -59,7 +56,6 @@ call = "cliff.status"
 position = 1
 score = 2
 open = true
-patches = 49
 
 [[steps]]
 frame = 12
@@ -74,8 +70,7 @@ call = "cliff.status"
 position = 1
 score = 2
 open = true
-patches = 49
-rebuilt = 4
+hill = true
 
 [[steps]]
 frame = 20
@@ -91,8 +86,7 @@ call = "cliff.status"
 position = 0
 score = 0
 open = false
-patches = 49
-rebuilt = 49
+hill = false
 
 [[steps]]
 frame = 16
@@ -107,5 +101,4 @@ call = "cliff.status"
 position = 1
 score = 2
 open = true
-patches = 49
-rebuilt = 4
+hill = false

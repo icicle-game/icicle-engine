@@ -585,6 +585,52 @@ public sealed class PhysicsGoesBackTests
         Assert.Equal(shown[^1], Shown(app));
     }
 
+    [Fact]
+    public async Task GroundThatComesChangesAndGoes()
+    {
+        AssetHandle hills = default, others = default;
+        await using var app = await StartAsync((world, frame) =>
+        {
+            Entity Ground() => world.Spawn(new Transform(), new Terrain { Heights = hills }, new RigidBody(), new Collider { Shape = ColliderShapeKind.HeightField });
+            if (frame == 1)
+            {
+                Ground();
+                for (var i = 0; i < 8; i++) Box(world, new Vector3(i * 1.5f, 6f, i % 3), 0.4f);
+                Walker(world, new Vector3(3f, 7f, 5f));
+                return;
+            }
+            Entity? ground = null;
+            foreach (var (entity, _) in Query<Terrain>.In(world)) ground = entity;
+            if (frame == 40) world.Set(ground!.Value, new Terrain { Heights = others });
+            if (frame == 60) world.Set(ground!.Value, new Transform(new Vector3(0f, -1f, 2f)));
+            if (frame == 75) world.Despawn(ground!.Value);
+            if (frame == 80) Ground();
+            if (frame % 10 == 4) world.Set(Walkers(world)[0], new CharacterMove { Velocity = Side(frame) * 2f });
+        }, [RenderPlugins.Default, TerrainPlugin.Instance]);
+        hills = app.Assets.Create("icicle.terrain:#hills", new TerrainField(128).Raise(new(4f, 3f), 25f, 5f));
+        others = app.Assets.Create("icicle.terrain:#others", new TerrainField(128).Raise(new(6f, 0f), 15f, 4f));
+
+        // The meshes of the ground are Assets that come while it plays, which a sync test does not go back over.
+        string Now() => $"{Shown(app)} {app.World.AliveEntityCount}";
+        List<StepImage> images = [];
+        List<string> shown = [];
+        for (var i = 0; i < 120; i++)
+        {
+            images.Add(app.Capture());
+            app.Step(Deltas[i % Deltas.Length]);
+            shown.Add(Now());
+        }
+        foreach (var back in new[] { 100, 74, 79, 59, 39, 45, 5 })
+        {
+            app.GoBack(images[back]);
+            for (var i = back; i < 120; i++)
+            {
+                app.Step(Deltas[i % Deltas.Length]);
+                Assert.True(shown[i] == Now(), $"Step {i + 1} after going back to {back}");
+            }
+        }
+    }
+
     /// <summary>Does anything a game can do to physics, each Step something else, and the same again when the Step is played again.</summary>
     private static Action<World, uint> AnythingGoes(int seed) => (world, frame) =>
     {

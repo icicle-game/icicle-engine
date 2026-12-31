@@ -19,7 +19,9 @@ public sealed record EntityCommandOptions(
     Func<AppSession> World,
     Func<UiSurface?> Surface,
     IMenuController Menus,
-    Func<Task<EntityAddPoint>> AddPoint);
+    Func<Task<EntityAddPoint>> AddPoint,
+    Func<Task<JsonObject>>? MakeGround = null,
+    Action? TakeBrush = null);
 
 /// <summary>
 /// Registers the <c>entity.*</c> commands (create, create-empty, create-child, add-menu, delete,
@@ -35,6 +37,9 @@ public sealed class EntityCommands
         Func<JsonObject> InitialValue,
         Func<JsonObject>? ExtraComponents = null,
         string? Needs = null);
+
+    private const string TerrainComponent = "icicle.Terrain";
+    private const string WindComponent = "icicle.Wind";
 
     private static readonly ImmutableArray<EntityKindSpec> AllKinds =
     [
@@ -63,6 +68,8 @@ public sealed class EntityCommands
         new("icicle.FogVolume", "fogVolume", "fog-volume", static () => new JsonObject()),
         new("icicle.Water", "water", "water", static () => new JsonObject(),
             ExtraComponents: static () => new JsonObject { ["icicle.Volume"] = new JsonObject { ["halfExtents"] = new JsonArray(10.0, 2.0, 10.0) } }),
+        new(TerrainComponent, "terrain", "terrain", static () => new JsonObject()),
+        new(WindComponent, "wind", "wind", static () => new JsonObject()),
         new("icicle.Decal", "decal", "decal", static () => new JsonObject()),
         new("icicle.SubScene", "subScene", "sub-scene", static () => new JsonObject(),
             ExtraComponents: static () => new JsonObject { ["icicle.Volume"] = new JsonObject() }),
@@ -198,6 +205,7 @@ public sealed class EntityCommands
             {
                 var obj = (JsonObject)args!;
                 var spec = KindByName[obj["kind"]!.GetValue<string>()];
+                if (spec.Component == TerrainComponent && _options.MakeGround is { } makeGround) return AddTerrainAsync(ctx, spec.Stem, makeGround);
                 var comps = new JsonObject { [spec.Component] = spec.InitialValue() };
                 if (spec.ExtraComponents is not null)
                 {
@@ -489,6 +497,20 @@ public sealed class EntityCommands
 
     private IEnumerable<EntityKindSpec> AvailableKinds() =>
         AllKinds.Where(k => Registered.Contains(k.Component) && (k.Needs is null || Registered.Contains(k.Needs)));
+
+    /// <summary>Ground around the origin with files of its own, wind if there is none yet, and the brush in the hand.</summary>
+    private async Task<JsonNode?> AddTerrainAsync(CommandContext ctx, string stem, Func<Task<JsonObject>> makeGround)
+    {
+        var components = await makeGround();
+        foreach (var name in components.Select(static c => c.Key).Where(name => !Registered.Contains(name)).ToArray()) components.Remove(name);
+        var index = await _options.World().CurrentAsync();
+        if (Registered.Contains(WindComponent) && !index.Order.Any(entity => index.ComponentsOf(entity).Contains(WindComponent)))
+            await SpawnAsync(ctx, "wind", new JsonObject { [WindComponent] = new JsonObject() }, at: null, parent: null);
+        // A little above the floor that Scenes begin with, which would flicker through it.
+        var made = await SpawnAsync(ctx, stem, components, at: new JsonArray(0.0, 0.02, 0.0), parent: null);
+        _options.TakeBrush?.Invoke();
+        return made;
+    }
 
     private async Task<JsonNode?> SpawnAsync(
         CommandContext ctx,

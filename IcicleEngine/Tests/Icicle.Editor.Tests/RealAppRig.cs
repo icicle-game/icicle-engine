@@ -12,6 +12,7 @@ using Icicle.Editor.Selection;
 using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Importers;
+using Icicle.Nature;
 using Icicle.Particles;
 using Icicle.Render;
 using Icicle.Render.Materials;
@@ -31,7 +32,7 @@ internal sealed class RealAppRig : IAsyncDisposable
 
     /// <summary>The modules that draw, move or emit something, as the command line gives them to every Project.</summary>
     internal static readonly PluginRef[] EngineModules =
-        [RenderPlugins.Default, AnimationPlugin.Instance, ParticlePlugin.Plugin, VrmMaterialsPlugin.Plugin, LightmapBakePlugin.Plugin];
+        [RenderPlugins.Default, AnimationPlugin.Instance, ParticlePlugin.Plugin, PlantsPlugin.Instance, VrmMaterialsPlugin.Plugin, LightmapBakePlugin.Plugin];
 
     // The Plugins of the engine that need no GPU.
     private static readonly PluginRef[] Core =

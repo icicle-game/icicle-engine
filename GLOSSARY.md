@@ -791,14 +791,27 @@ _Avoid_: SDF face shadow, Face ramp, Face lightmap
 一组可被 import 的着色器模块，以 C# 的 `ShaderLibrary` 写在程序集里；引擎、Shading Model 和第三方 Render Feature 的着色器代码都组织成 Shader Library。
 _Avoid_: Shader chunk, Shader include, Shader package
 
+**Deform**:
+Shading Model 的可选函数，在世界里移动网格的顶点，水面的浪和风里的草都靠它；`DeformReach` 说明最多移动几米。它与 Deformer 无关：那是骨骼和形态键的变形。
+_Avoid_: Vertex shader, Displacement, World position offset
+
 **Shader Variant**:
 同一份着色器源码在一组编译条件下得到的一份具体着色器；条件只来自 Capability Tier、Optional Feature、Material Pass、Render State、Shading Model 声明的有限开关和 Material 用到的 Shading Model Part。
 _Avoid_: Permutation, Keyword combination, Shader instance
 
 ### 空间与相机
 
-**Terrain Field 与 Terrain Patch**
-`.terrain` 按世界坐标保存稀疏高度样本及植被种子。Terrain Patch 覆盖 8×8 格，与邻块共享边缘高度和法线。Terrain Stream 按观察点和容量持有块，退出时释放为各块申请的资源。
+**Terrain**（`icicle.Terrain`）:
+有山有谷的地面，用视口里的笔刷画。`.terrain` 存每米一个高度；它的 Entity 可以移动，不能转也不能缩放。整块地都在，不随相机流送。
+_Avoid_: Landscape, Heightmap, Terrain patch, Ground mesh
+
+**Plants**（`icicle.Plants`）:
+长在同一个 Entity 的 Terrain 上的草、花、灌木和树。`.plants` 列出种类，并存每平方米刷得多密；位置由种类的名字和格子算出。没有树干的只画在相机附近，不属于世界；有树干的（Plant Trunk）每棵是一个 Entity，能撞上。
+_Avoid_: Foliage, Vegetation, Grass layer, Scatter
+
+**Water**（`icicle.Water`）:
+装满水的盒子，顶上有浪；和 `icicle.Volume` 在同一个 Entity 上。海、湖、池塘都是它。刚体在里面按密度浮沉，角色能游泳。
+_Avoid_: Ocean, Fluid, Liquid
 
 **Follow Camera**
 绕目标旋转的根 Camera，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。相机状态由每个视图的游戏会话独立持有。

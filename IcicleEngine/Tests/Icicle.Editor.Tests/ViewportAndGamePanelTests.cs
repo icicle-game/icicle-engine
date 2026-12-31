@@ -1785,7 +1785,7 @@ public sealed class ViewportAndGamePanelTests
         var hierarchy = new HierarchyPanel(new HierarchyPanelOptions(sel, main, game, () => main, () => null, menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))), () => { }, () => { }, _ => { }));
         var inspector = new InspectorPanel(new InspectorPanelOptions(main, cat, () => main, () => sel.Current, () => null, fields, menus, () => null, () => { }, () => 0.0));
         var play = CorePanelTestHarness.Play(main, game);
-        var viewport = new ViewportPanel(new ViewportPanelOptions(play, sel, () => null, () => { }, () => { }, feed));
+        var viewport = new ViewportPanel(new ViewportPanelOptions(play, sel, () => null, () => { }, () => { }, feed, Ground: new GroundFiles(main, _ => { }, () => { }), Assets: cat));
         var gameView = new GameViewPanel(new GameViewOptions(play, () => null, () => { }));
 
         DndCommands.Register(registry, new DndCommandOptions(main, cat, () => main.IndexAsync()));
@@ -1811,8 +1811,7 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        // 24 assets + 17 hierarchy/entity + 13 inspector + 37 tool/viewport + 4 game + 3 dnd = 98
-        Assert.Equal(102, actual.Length);
+        Assert.Equal(112, actual.Length);
     }
 
     private static string FindEnUsJson()

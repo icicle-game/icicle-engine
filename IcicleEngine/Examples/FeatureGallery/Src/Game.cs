@@ -32,7 +32,7 @@ public static class Game
     [
         "icicle.scene:h30hrqv6qs", "icicle.scene:jjy7qfqsp1", "icicle.scene:y3wfy40213", "icicle.scene:p8r5q7s3t2",
         "icicle.scene:hac6k7xyb3", "icicle.scene:cr8s1t2v3w", "icicle.scene:ws6s1t2v3w", "icicle.scene:fg7w1v2w3x",
-        "icicle.scene:rd1s1t2v3w", "icicle.scene:wa1s1t2v3w",
+        "icicle.scene:rd1s1t2v3w", "icicle.scene:wa1s1t2v3w", "icicle.scene:md1s1t2v3w",
     ];
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
@@ -67,7 +67,7 @@ public static class Game
                 var to = at;
                 if (input.JustPressed("next")) to = (at + 1) % count;
                 if (input.JustPressed("back")) to = (at + count - 1) % count;
-                for (var i = 0; i < count; i++)
+                for (var i = 0; i < Math.Min(count, 10); i++)
                 {
                     if (input.JustPressed($"hall{i + 1}")) to = i;
                 }
@@ -105,7 +105,7 @@ public static class Game
                 Hall.Definition, Spin.Definition, SpinSystem, VisitSystem(BakeProbes),
                 .. GlobalIllumination.Entries, .. VirtualGeometry.Entries, .. Particles.Entries, .. Reflections.Entries,
                 .. CharacterAnimation.Entries, .. WorldStreaming.Entries, .. WorldUi.Entries, .. RagdollHall.Entries,
-                .. WaterHall.Entries,
+                .. WaterHall.Entries, .. MeadowHall.Entries,
             ],
             startSync: (ctx, _) =>
             {
@@ -115,8 +115,11 @@ public static class Game
                 actions.Bind("next", [new KeyBinding("ArrowRight"), new GamepadButtonBinding(GamepadButton.RightBumper)]);
                 actions.Bind("back", [new KeyBinding("ArrowLeft"), new GamepadButtonBinding(GamepadButton.LeftBumper)]);
                 actions.Bind("push", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
-                // The tenth is on 0.
-                for (var i = 1; i <= Halls.Length; i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i % 10}")]);
+                actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("KeyA", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
+                actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("KeyW", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
+                actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));
+                // The tenth is on 0, and those after it have none.
+                for (var i = 1; i <= Math.Min(Halls.Length, 10); i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i % 10}")]);
             },
             disposeSync: (_, _) => bake?.Dispose());
     }

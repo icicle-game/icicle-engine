@@ -61,6 +61,7 @@ public sealed class AssetWriteTests
             Plugins:
             [
                 InspectionPlugin.Instance,
+                new PluginDefinition("icicle.terrain", register: [TerrainField.Kind]),
                 new PluginDefinition("game.assets", register:
                 [
                     Material,

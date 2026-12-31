@@ -28,7 +28,8 @@ public sealed record AssetDocumentsOptions<T>(
     Func<T, JsonObject> Encode,
     Action<EditorToast> Toast,
     Action Rebuild,
-    Action<string>? Given = null);
+    Action<string>? Given = null,
+    Func<T, T, JsonObject>? Changes = null);
 
 /// <summary>One authored Asset edited via the hosted App: lazy read, live preview, canonical conflict check, and undoable commit.</summary>
 public sealed class AssetDocument<T>
@@ -53,6 +54,8 @@ public sealed class AssetDocument<T>
     private T _file = default!;
     private bool _hasShown;
     private T _shown = default!;
+    // What the App has, when that is not the file.
+    private (T Doc, bool Has) _previewed;
     private PendingPreview? _waiting;
     private bool _failed;
     private bool _stale = true;
@@ -143,6 +146,7 @@ public sealed class AssetDocument<T>
                 _generation = gen;
                 _held = json;
                 _landed = _file = doc;
+                _previewed = default;
                 _hasLanded = _hasFile = true;
                 Error = null;
             }
@@ -195,8 +199,11 @@ public sealed class AssetDocument<T>
                 await _options.Main.CallAsync("asset.preview", new JsonObject
                 {
                     ["ref"] = Ref,
-                    ["json"] = _options.Encode(mine.Doc).DeepClone(),
+                    [_options.Changes is null ? "json" : "patch"] = _options.Changes is { } changes
+                        ? changes(_previewed.Has ? _previewed.Doc : _landed, mine.Doc)
+                        : _options.Encode(mine.Doc).DeepClone(),
                 });
+                _previewed = (mine.Doc, true);
                 NotifyGiven();
             }
             catch (Exception ex)
@@ -309,6 +316,7 @@ public sealed class AssetDocument<T>
 
         _landed = doc;
         _hasLanded = true;
+        _previewed = default;
         _generation = -1;
         if (resp?["reloaded"] is JsonArray reloaded)
         {
@@ -334,6 +342,7 @@ public sealed class AssetDocument<T>
         try
         {
             await _options.Main.CallAsync("asset.reload", new JsonObject { ["ref"] = Ref });
+            _previewed = default;
             NotifyGiven();
         }
         catch (Exception ex)
