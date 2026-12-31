@@ -4,7 +4,7 @@
 
 **A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `2,119` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `247` commands, `2,209` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.webp)
 
@@ -180,7 +180,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, and materials that expressions drive |
 | `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `234` commands, `2,119` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `247` commands, `2,209` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.Host.Native` | Root-confined `RootFs`, atomic file writes, preference store, template copier, headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |

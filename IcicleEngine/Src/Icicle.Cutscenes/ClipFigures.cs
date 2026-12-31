@@ -18,13 +18,6 @@ internal sealed class ClipFigures
     private readonly Dictionary<Entity, AnimationOverride> _poses = [];
     private readonly List<Entity> _over = [];
 
-    /// <summary>Seconds of the cutscene that a clip is on.</summary>
-    public static float LengthOf(CutsceneData data, CutsceneClip block, AnimationClip clip)
-    {
-        var rest = data.Duration - block.At;
-        return block.Loop ? MathF.Min(rest, block.Length ?? rest) : MathF.Min(rest, block.Length ?? (clip.Duration - block.From) / block.Speed);
-    }
-
     /// <summary>The one Animation Player at or below <paramref name="who"/>, or none. <paramref name="says"/> tells what is wrong then; it is null while a Scene below has yet to spawn.</summary>
     public Entity PlayerOf(World world, Entity who, out string? says)
     {
@@ -169,7 +162,7 @@ internal sealed class ClipFigures
             var (who, mark, handle) = plan.Clips[i];
             if (shown.Find(world, who) is not { IsNone: false } entity || assets.GetData<AnimationClip>(handle) is not { } clip) continue;
             var block = plan.Data.Clips[i];
-            yield return (entity, shown.Find(world, mark), block, new AssetHandle(handle), clip, LengthOf(plan.Data, block, clip));
+            yield return (entity, shown.Find(world, mark), block, new AssetHandle(handle), clip, plan.Data.LengthOf(block, clip.Duration));
         }
     }
 }

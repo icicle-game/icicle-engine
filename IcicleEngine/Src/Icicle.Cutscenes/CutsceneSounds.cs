@@ -23,13 +23,6 @@ internal sealed class CutsceneSounds
     /// <summary>Seconds that a sound may be off before it is moved, which is heard.</summary>
     private const float Slack = 0.05f;
 
-    /// <summary>Seconds of the cutscene that a sound is on.</summary>
-    public static float LengthOf(CutsceneData data, CutsceneSound block, AudioClip clip)
-    {
-        var rest = data.Duration - block.At;
-        return MathF.Min(rest, MathF.Min(block.Length ?? rest, block.Loop ? rest : (float)clip.Duration));
-    }
-
     /// <summary>What is there from the Step before and no sound has asked for yet.</summary>
     private readonly Dictionary<(Entity Cutscene, int Index), Entity> _sources = [];
 
@@ -47,7 +40,8 @@ internal sealed class CutsceneSounds
                 var (block, (who, handle)) = (data.Sounds[i], one.Plan.Sounds[i]);
                 var offset = one.Now.Time - block.At;
                 if (offset < 0f || assets.GetData<AudioClip>(handle) is not { } clip) continue;
-                var (duration, length) = ((float)clip.Duration, LengthOf(data, block, clip));
+                var duration = (float)clip.Duration;
+                var length = data.LengthOf(block, duration);
                 var from = who < 0 ? one.Entity : one.Find(world, who);
                 if (offset >= length || from.IsNone) continue;
 

@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using Icicle.Animation;
 using Icicle.Core;
+using Icicle.Cutscenes;
 using Icicle.Physics;
 using Icicle.Physics.Nav;
 using Icicle.Render;
@@ -14,6 +15,10 @@ public partial struct Thief;
 public partial struct Relic
 {
     public bool Taken;
+
+    /// <summary>The Cutscene that shows what the first theft sets off.</summary>
+    public Entity Alarm;
+    public bool Shown;
 }
 
 /// <summary>The places of a round, and which comes next.</summary>
@@ -114,10 +119,10 @@ public static class Game
         "watch.walk",
         on: CoreSchedules.Update,
         before: [StateTreePlugin.StepSystemId],
-        run: static (InputStateStore input, TimeData time, NavMeshStore store, Query<Mut<Transform>, With<Thief>> thieves) =>
+        run: static (InputStateStore input, CutsceneNow now, TimeData time, NavMeshStore store, Query<Mut<Transform>, With<Thief>> thieves) =>
         {
             var (x, z) = input.Axis2d("walk");
-            if ((x, z) == (0.0, 0.0) || store.Mesh is not { } mesh) return;
+            if (now.Playing || (x, z) == (0.0, 0.0) || store.Mesh is not { } mesh) return;
             var step = new Vector3((float)x, 0, (float)z) * ThiefSpeed * time.Dt;
             foreach (var (at, _) in thieves)
             {
@@ -200,7 +205,7 @@ public static class Game
         on: CoreSchedules.Update,
         after: ["watch.goal"],
         run: static (Query<Mut<Transform>, With<Thief>> thieves, Query<Mut<Relic>, Mut<Transform>> relics, Query<Mut<Sight>> guards, Query<Mut<Caught>> catches,
-            MessageWriter<StateTreeEvent> events, ScreenPrinter screen) =>
+            CutsceneNow now, MessageWriter<PlayCutscene> plays, MessageWriter<StateTreeEvent> events, ScreenPrinter screen) =>
         {
             var again = false;
             foreach (Mut<Caught> caught in catches)
@@ -227,19 +232,41 @@ public static class Game
                 {
                     taken = true;
                     said = "The alarm!";
-                    // The guard hears it. What he does about it is up to the state he is in.
-                    foreach (var (guard, sight) in guards)
-                    {
-                        sight.Value = sight.Value with { Place = Pedestal };
-                        events.Write(new StateTreeEvent { Entity = guard, Name = "alarm" });
-                    }
+                    if (relic.Value.Shown) Alarm(guards, events);
+                    else plays.Write(new PlayCutscene { Cutscene = relic.Value.Alarm });
+                    relic.Value = relic.Value with { Shown = true };
                 }
-                relic.Value = new Relic { Taken = taken };
+                relic.Value = relic.Value with { Taken = taken };
                 at.Value = at.Value with { Translation = taken ? thief + Vector3.UnitY * 2.5f : Pedestal + Vector3.UnitY * 0.7f };
             }
             if (said is not null) screen.Print(said, key: "watch.said", seconds: 2.5, color: new ScreenColor(1f, 0.86f, 0.5f));
-            screen.Print("WASD or arrows: steal the relic and bring it back to the green mat", key: "watch.keys", seconds: 0);
+            screen.Print(now.Playing ? "Esc: skip" : "WASD or arrows: steal the relic and bring it back to the green mat", key: "watch.keys", seconds: 0);
         });
+
+    /// <summary>The first alarm: the guard sets off when the Cutscene says so, which it also does when the player skips it.</summary>
+    private static readonly SystemDefinition AlarmSystem = SystemDefinition.Define(
+        "watch.alarm",
+        on: CoreSchedules.Update,
+        after: ["watch.rules"],
+        run: static (InputStateStore input, CutsceneNow now, MessageReader<CutsceneEvent> told, Query<Mut<Sight>> guards,
+            MessageWriter<StateTreeEvent> events, MessageWriter<SkipCutscene> skips) =>
+        {
+            if (now.Playing && input.JustPressed("skip")) skips.Write(new SkipCutscene());
+            foreach (var e in told)
+            {
+                if (e.Name == "alarm") Alarm(guards, events);
+            }
+        });
+
+    /// <summary>The guards hear where it rings. What they do about it is up to the state they are in.</summary>
+    private static void Alarm(Query<Mut<Sight>> guards, MessageWriter<StateTreeEvent> events)
+    {
+        foreach (var (guard, sight) in guards)
+        {
+            sight.Value = sight.Value with { Place = Pedestal };
+            events.Write(new StateTreeEvent { Entity = guard, Name = "alarm" });
+        }
+    }
 
     /// <summary>
     /// Tells the bodies what they do. The gait follows from how far somebody got in this Step, so it fits every speed that a
@@ -291,7 +318,7 @@ public static class Game
         [
             Thief.Definition, Relic.Definition, Route.Definition, Sight.Definition, Stride.Definition, Lamp.Definition,
             Goal.Definition, Turn.Definition, Lantern.Definition, Caught.Definition,
-            BakeSystem, WalkSystem, SeeSystem, GoalSystem, FaceSystem, LampSystem, RulesSystem, AnimateSystem,
+            BakeSystem, WalkSystem, SeeSystem, GoalSystem, FaceSystem, LampSystem, RulesSystem, AlarmSystem, AnimateSystem,
         ],
         startSync: static (ctx, _) =>
         {
@@ -299,6 +326,7 @@ public static class Game
             actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
             actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("ArrowDown"), new KeyBinding("KeyW", -1), new KeyBinding("ArrowUp", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
             actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));
+            actions.Bind("skip", [new KeyBinding("Escape"), new GamepadButtonBinding(GamepadButton.B)]);
             ctx.World.SetResource(new Lighting([0.4f, 1f, 0.5f], [0.25f, 0.32f, 0.5f], [0.10f, 0.13f, 0.22f], [0.05f, 0.05f, 0.07f]));
         });
 }

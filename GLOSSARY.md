@@ -262,6 +262,18 @@ _Avoid_: Behavior Tree, State Machine（动画的那种是 Animation Graph）, B
 发给一个 Entity 的状态树的 Message `icicle.StateTreeEvent`，带一个名字。它最多引起一次转移；当时没有转移等它，就作废。
 _Avoid_: Signal, Trigger, Animation Event（那是动画播到某处发出的）
 
+**Cutscene**（过场动画）:
+排在一条时间线上的镜头、动作、声音、字幕、事件和关键帧，存放于 `.cutscene`；Entity 用 `icicle.Cutscene` 播放它。只给人看的部分结束后还回去，事件、关键帧的最后一个值和人物的位置留下。
+_Avoid_: Timeline（那是编辑它的面板）, Sequence, Cinematic
+
+**Shot**（镜头，`icicle.Shot`）:
+过场动画从哪里看世界，一个带 `icicle.Shot` 的 Entity。它不是 Camera，自己不画任何东西。
+_Avoid_: Virtual camera, Camera cut
+
+**Cast**（角色表）:
+过场动画里由 `icicle.Cutscene` 指定 Entity 的名字，最多 8 个。没有指定的，由 Scene Id 是这个名字的 Entity 来演。
+_Avoid_: Bindings, Actors, Tracks
+
 **Game Catalog**
 游戏用的多语言词条表，存放于 `.locale`。由 GameLocale 选择语言、回退词条、替换变量并通知界面刷新，与编辑器语言独立。
 

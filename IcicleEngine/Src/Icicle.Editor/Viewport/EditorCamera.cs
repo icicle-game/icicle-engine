@@ -165,17 +165,20 @@ public static class CameraMath
             ? new("perspective", camera.Near, camera.Far, FovY: camera.FovY)
             : new("orthographic", camera.Near, camera.Far, Height: 2.0 * camera.Distance * Math.Tan(camera.FovY * 0.5));
 
-    public static JsonObject ViewOverrideJson(EditorCamera camera)
+    public static JsonObject ViewOverrideJson(EditorCamera camera) => new()
+    {
+        ["transform"] = TransformJson(camera),
+        ["projection"] = ProjectionStateOf(camera).ToJson(),
+    };
+
+    /// <summary>The translation and rotation of an Entity that looks as <paramref name="camera"/> does.</summary>
+    public static JsonObject TransformJson(EditorCamera camera)
     {
         var rot = RotationOf(camera);
         return new JsonObject
         {
-            ["transform"] = new JsonObject
-            {
-                ["translation"] = camera.Position.ToJson(),
-                ["rotation"] = new JsonArray(rot[0], rot[1], rot[2], rot[3]),
-            },
-            ["projection"] = ProjectionStateOf(camera).ToJson(),
+            ["translation"] = camera.Position.ToJson(),
+            ["rotation"] = new JsonArray(rot[0], rot[1], rot[2], rot[3]),
         };
     }
 

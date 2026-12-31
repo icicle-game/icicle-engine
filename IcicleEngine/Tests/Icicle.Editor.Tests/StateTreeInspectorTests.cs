@@ -302,12 +302,12 @@ public sealed partial class InspectorPanelTests
         await app.UntilAsync(() => app.Tree.FindKey("state-tree-active")?.Node.Text!.PlainText.StartsWith("calm › walk", StringComparison.Ordinal) == true);
         Assert.Null(app.Tree.FindKey("icicle.StateTree/seconds"));
 
-        // Who an Entity refers to is shown, though it cannot be picked here.
+        // Who an Entity refers to is shown.
         await app.Game.CallAsync("world.apply", new JsonObject
         {
             ["ops"] = new JsonArray(new JsonObject { ["op"] = "insert", ["entity"] = "guard", ["components"] = new JsonObject { ["game.Watch"] = new JsonObject { ["target"] = "guard" } } }),
         });
-        await app.UntilAsync(() => rig.InRow("game.Watch/target", "value")?.Node.Text!.PlainText == "guard");
+        await app.UntilAsync(() => rig.InRow("game.Watch/target", "name")?.Node.Text!.PlainText == "guard");
         // Also one in the place of an Entity that is gone.
         await RealAppRig.SpawnAsync(app.Game, "gone", []);
         await app.Game.CallAsync("world.despawn_entity", new JsonObject { ["entity"] = "gone" });
@@ -318,7 +318,7 @@ public sealed partial class InspectorPanelTests
         {
             ["ops"] = new JsonArray(new JsonObject { ["op"] = "insert", ["entity"] = "guard", ["components"] = new JsonObject { ["game.Watch"] = new JsonObject { ["target"] = "visitor" } } }),
         });
-        await app.UntilAsync(() => rig.InRow("game.Watch/target", "value")?.Node.Text!.PlainText == "visitor");
+        await app.UntilAsync(() => rig.InRow("game.Watch/target", "name")?.Node.Text!.PlainText == "visitor");
 
         await app.Game.CallAsync("ai.send_event", new JsonObject { ["entity"] = "guard", ["event"] = "seen" });
         await app.UntilAsync(() => app.Tree.FindKey("state-tree-active")?.Node.Text!.PlainText.StartsWith("chase", StringComparison.Ordinal) == true);

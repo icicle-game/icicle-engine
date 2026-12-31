@@ -9,6 +9,7 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Importers;
 using Icicle.Particles;
@@ -39,11 +40,13 @@ internal sealed class RealAppRig : IAsyncDisposable
         WorldStreamingPlugin.Instance, VrmPlugin.Instance, LogicPlugin.Instance,
     ];
 
-    // What the others declare, without the Systems and methods that do.
-    private static readonly Lazy<PluginDefinition> Declared = new(static () =>
+    private static readonly Lazy<PluginDefinition> Declared = new(static () => Declare([]));
+
+    // What the others declare that neither those nor the given ones have, without the Systems and methods that do.
+    private static PluginDefinition Declare(IReadOnlyList<PluginRef> given)
     {
-        var core = App.Assemble(Core).Registry;
-        var all = App.Assemble([.. Core, .. EngineModules, ImportersPlugin.Instance]).Registry;
+        var core = App.Assemble([.. Core, .. given]).Registry;
+        var all = App.Assemble([.. Core, .. EngineModules, ImportersPlugin.Instance, .. given]).Registry;
         IEnumerable<IRegistrable> New<T>(RegistryKind<T> kind) where T : class, IIdentified =>
             all.GetEntries(kind).Where(e => core.GetEntry(kind, e.Id) is null).Select(e => kind.Define(e.Value));
         return new PluginDefinition("icicle.withoutGpu", register:
@@ -51,7 +54,7 @@ internal sealed class RealAppRig : IAsyncDisposable
             .. New(ComponentDefinition.Kind), .. New(ResourceDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
             .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
         ]);
-    });
+    }
 
     private readonly Dictionary<string, (App App, ProtocolSend Send)> _apps = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<PluginRef> _plugins;
@@ -70,6 +73,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     public AppSession Game { get; }
     public AssetCatalogue Assets { get; }
     public PlaySession Play => _play.Session;
+    public CutsceneSession Cutscenes { get; }
     public UndoStack Undo => Main.Undo;
     public List<EditorToast> Toasts => Services.Toasts;
     public UiTree Tree { get; private set; } = null!;
@@ -81,7 +85,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     public bool Stepping { get; set; } = true;
     /// <summary>Whether the Dock shows the Panels.</summary>
     public bool Shown { get; set; } = true;
-    public (double Width, double Height) Window { get; init; } = (960, 640);
+    public (double Width, double Height) Window { get; set; } = (960, 640);
 
     public List<Call> Calls { get; } = [];
 
@@ -129,6 +133,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         _play = new CorePanelTestHarness.PlayDriver(Main, Game, () => Surface);
         Services = new CorePanelTestHarness.StubServices(Selection, (id, m, p) => (id == Game.Id ? Game : Main).CallAsync(m, p));
         Registry = new EditorCommandRegistry(() => Services.For(Play.Shown.Id), () => Play.Shown.Undo);
+        Cutscenes = new CutsceneSession(Main, Assets, Play.AppOf, Services.Toast, static () => { });
     }
 
     private void Hear(EditorAsyncFailure failure) => Failures.Add($"{failure.Context}: {failure.Exception.Message}");
@@ -136,7 +141,7 @@ internal sealed class RealAppRig : IAsyncDisposable
     private (App App, ProtocolSend Send) Create(string id)
     {
         var app = App.Create(new AppOptions(
-            [.. Core, Declared.Value, .. _plugins, new PluginDefinition("test.project", register: [Files])],
+            [.. Core, _plugins.Count == 0 ? Declared.Value : Declare(_plugins), .. _plugins, new PluginDefinition("test.project", register: [Files])],
             new RigHost(id == "main"), Mode: id == "main" ? AppMode.Edit : AppMode.Play));
         return (app, HostMethods.ServeHost(CorePanelTestHarness.EngineSchemas.Host(Fake), new InspectionServer(app).CreateHandler()));
     }
@@ -236,10 +241,10 @@ internal sealed class RealAppRig : IAsyncDisposable
         }
         var tokens = CorePanelTestHarness.DefaultTokens();
         var messages = MessageCatalog.EnUs;
-        var (width, height) = Window;
         UiNode Build(IUiBuildContext ui)
         {
             var ctx = new BuildContext(tokens, messages, id => new UiTooltip(id), ui);
+            var (width, height) = Window;
             return new UiNode
             {
                 Key = "root",
@@ -265,7 +270,7 @@ internal sealed class RealAppRig : IAsyncDisposable
                 ],
             };
         }
-        Tree = new UiTree(Build, width: width, height: height, scope: Run) { CheckBoundaries = true };
+        Tree = new UiTree(Build, width: Window.Width, height: Window.Height, scope: Run) { CheckBoundaries = true };
         Surface = new UiSurface(Tree, new UiSurfaceOptions(Now: () => Now));
         Run(() =>
         {

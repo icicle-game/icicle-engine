@@ -266,6 +266,7 @@ public static partial class Keymap
         d["entity.rename"] = new(["F2"], When: EntityWhen);
         d["entity.create-child"] = new(["Ctrl+Shift+N"], When: $"({EntityWhen}) && selectionCount > 0");
         d["entity.group"] = new(["Ctrl+G"], When: EntityWhen);
+        d["entity.move-to-view"] = new(["Ctrl+Shift+F"], When: $"({EntityWhen}) && selectionCount > 0");
         d["entity.move-up"] = new(["Alt+Up"], When: EntityWhen, Repeat: true);
         d["entity.move-down"] = new(["Alt+Down"], When: EntityWhen, Repeat: true);
         d["selection.all"] = new(["Ctrl+A"], When: EntityWhen);
@@ -319,7 +320,8 @@ public static partial class Keymap
         d["timeline.previous-key"] = new(["Up"], When: Panel("timeline"));
         d["timeline.next-key"] = new(["Down"], When: Panel("timeline"));
         d["timeline.frame-all"] = new(["F"], When: Panel("timeline"));
-        d["timeline.delete-keys"] = new(["Delete"], When: Panel("timeline"));
+        d["timeline.delete"] = new(["Delete"], When: Panel("timeline"));
+        d["timeline.duplicate"] = new(["Ctrl+D"], When: Panel("timeline"));
         d["vfx.add-node"] = new(["Tab"], When: Panel("vfx-graph"));
         d["vfx.delete"] = new(["Delete"], When: Panel("vfx-graph"));
         d["vfx.frame-all"] = new(["F"], When: Panel("vfx-graph"));

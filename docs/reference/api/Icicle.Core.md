@@ -722,7 +722,7 @@ Used in: FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 The buttons of a gamepad, named as on an Xbox controller; a value holds every button that is down at once.
 
-Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, Platformer, StarCatch, ThirdPerson.
+Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `None`
 - `A`
@@ -747,7 +747,7 @@ Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, Platformer, St
 
 A button of a gamepad drives the action.
 
-Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, Platformer, StarCatch, ThirdPerson.
+Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `GamepadButtonBinding(GamepadButton Button, int? GamepadId = null, double Scale = 1)`: A button of a gamepad drives the action.
 - `GamepadButton Button`: The button; with several of them, any one is enough.
@@ -1273,7 +1273,7 @@ Used in: LanternTrail, TidalStation.
 
 The Messages of type `T` that this System has not read yet.
 
-Used in: Benchmark, FeatureGallery, PhysicsPile.
+Used in: Benchmark, FeatureGallery, NightWatch, PhysicsPile.
 
 - `TypedMessageEnumerable<T> GetEnumerator()`
 - `bool Any()`: Reads them all, and says whether there was one.

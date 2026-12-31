@@ -204,7 +204,7 @@ internal sealed class CutsceneRunner
             if (why is not null) why = $"clip {i + 1} is for \"{plan.Names[who]}\", and {why}";
             else if (block.From > clip.Duration) why = $"clip {i + 1} begins after the end of its Animation Clip";
             if (why is not null) return false;
-            lengths[i] = (block, ClipFigures.LengthOf(plan.Data, block, clip));
+            lengths[i] = (block, plan.Data.LengthOf(block, clip.Duration));
         }
         why = CutsceneData.WhyTooManyClips(lengths);
         return why is null;
@@ -336,8 +336,8 @@ internal sealed class CutsceneRunner
             ["time"] = ValueCodec.ShortestF32(time),
             ["duration"] = data is null ? null : ValueCodec.ShortestF32(data.Duration),
             ["shot"] = shot < 0 ? null : shot,
-            ["clips"] = On(data?.Clips.Count ?? 0, i => (data!.Clips[i].At, ClipFigures.LengthOf(data, data.Clips[i], assets.GetData<AnimationClip>(plan!.Clips[i].Handle)!))),
-            ["sounds"] = On(data?.Sounds.Count ?? 0, i => (data!.Sounds[i].At, CutsceneSounds.LengthOf(data, data.Sounds[i], assets.GetData<Audio.AudioClip>(plan!.Sounds[i].Handle)!))),
+            ["clips"] = On(data?.Clips.Count ?? 0, i => (data!.Clips[i].At, data.LengthOf(data.Clips[i], assets.GetData<AnimationClip>(plan!.Clips[i].Handle)!.Duration))),
+            ["sounds"] = On(data?.Sounds.Count ?? 0, i => (data!.Sounds[i].At, data.LengthOf(data.Sounds[i], (float)assets.GetData<Audio.AudioClip>(plan!.Sounds[i].Handle)!.Duration))),
             ["texts"] = On(data?.Texts.Count ?? 0, i => (data!.Texts[i].At, data.Texts[i].Length)),
             ["problem"] = why,
         };

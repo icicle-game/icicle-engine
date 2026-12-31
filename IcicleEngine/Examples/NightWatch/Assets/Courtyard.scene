@@ -8,11 +8,13 @@ format = "icicle.scene@1"
 "icicle.Camera" = 1
 "icicle.ChildOf" = 1
 "icicle.Collider" = 1
+"icicle.Cutscene" = 1
 "icicle.DirectionalLight" = 1
 "icicle.MeshRenderer" = 1
 "icicle.PointLight" = 1
 "icicle.Projection" = 1
 "icicle.RigidBody" = 1
+"icicle.Shot" = 1
 "icicle.SpotLight" = 1
 "icicle.StateTree" = 1
 "icicle.Transform" = 1
@@ -260,6 +262,7 @@ translation = [10.0, 0.7, -6.0]
 scale = [0.7, 0.7, 0.7]
 
 [entities.components."watch.Relic"]
+alarm = "alarm"
 
 [[entities]]
 id = "relic_glow"
@@ -760,3 +763,58 @@ translation = [0.3, 1.12, -0.78]
 rotation = [-0.139543, -0.0, -0.0, 0.990216]
 
 [entities.components."watch.Lamp"]
+
+[[entities]]
+id = "alarm"
+
+[entities.components."icicle.Cutscene"]
+asset = "icicle.cutscene:nw8a2c5e7f"
+
+[[entities]]
+id = "view_guard"
+
+[entities.components."icicle.Shot"]
+fovY = 0.58
+lookAt = "guard"
+lookOffset = [0.0, 1.85, 0.0]
+shake = 0.006
+
+[entities.components."icicle.Transform"]
+translation = [-1.6, 1.6, -4.5]
+
+[[entities]]
+id = "view_thief"
+
+[entities.components."icicle.Shot"]
+fovY = 0.74
+lookAt = "thief"
+lookOffset = [0.0, 1.55, 0.0]
+shake = 0.006
+
+[entities.components."icicle.Transform"]
+translation = [5.6, 3.3, -1.6]
+
+[[entities]]
+id = "post"
+
+[entities.components."icicle.Transform"]
+translation = [-4.0, 0.0, -6.2]
+rotation = [0.0, -0.819152, 0.0, 0.573576]
+
+[[entities]]
+id = "by_the_relic"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, 0.0, -5.2]
+rotation = [0.0, 0.866025, 0.0, 0.5]
+
+[[entities]]
+id = "alarm_lamp"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.12, 0.06]
+intensity = 0.0
+range = 7.0
+
+[entities.components."icicle.Transform"]
+translation = [-1.9, 2.3, -5.6]

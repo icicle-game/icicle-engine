@@ -152,6 +152,11 @@ public sealed class LaunchForwardingTests : IDisposable
         Assert.Equal(0, diff.Frame);
         Assert.NotNull(diff.Differences);
         Assert.NotEmpty(diff.Differences);
+
+        // One that failed before its first hash is not the same as the other.
+        await File.WriteAllTextAsync(fileB, JsonUtil.ToCompactJson(HeadlessRunner.RunResultToJson(runB with { Ok = false, Hashes = [], WorldHash = null })));
+        var error = await Assert.ThrowsAsync<IcicleError>(() => HeadlessRunner.DiffRunFilesAsync(fileA, fileB));
+        Assert.Equal("The Run Results cannot be compared, for no frame has a hash in both: the first has some, the second has none and failed.", error.Message);
     }
 
     [Theory]

@@ -152,10 +152,10 @@ public sealed class SplitPublishTests : IDisposable
     }
 
     [Fact]
-    public async Task ScenesAndStateTreesThatNameWhatIsOffStopAPublishBeforeAnythingIsBuilt()
+    public async Task ScenesStateTreesAndCutscenesThatNameWhatIsOffStopAPublishBeforeAnythingIsBuilt()
     {
         var dir = CreateMinimalProject("names-off");
-        File.AppendAllText(Path.Combine(dir, "project.icicle"), "\n[plugins.\"icicle.stateTree\"]\n");
+        File.AppendAllText(Path.Combine(dir, "project.icicle"), "\n[plugins.\"icicle.stateTree\"]\n\n[plugins.\"icicle.animation\"]\n\n[plugins.\"icicle.cutscene\"]\n");
         File.WriteAllText(Path.Combine(dir, "Assets", "Scenes", "main.scene"), """
             id = "sc00000001"
             format = "icicle.scene@1"
@@ -183,6 +183,23 @@ public sealed class SplitPublishTests : IDisposable
             [states.components."icicle.NavAgent"]
             speed = 2
             """);
+        File.WriteAllText(Path.Combine(dir, "Assets", "Alarm.cutscene"), """
+            id = "ac00000001"
+            format = "icicle.cutscene@1"
+            duration = 1
+
+            [[keys]]
+            who = "crate"
+            path = "icicle.RigidBody.gravityScale"
+            times = [0]
+            values = [0]
+
+            [[keys]]
+            who = "crate"
+            path = "icicle.Transform.translation"
+            times = [0]
+            values = [0, 0, 0]
+            """);
 
         foreach (var (profile, bake) in new[] { (PublishProfile.Split, true), (PublishProfile.Aot, true), (PublishProfile.Aot, false) })
         {
@@ -196,6 +213,7 @@ public sealed class SplitPublishTests : IDisposable
                 RunProcess = static (_, _, _, _) => throw new InvalidOperationException("Nothing is built."),
             }));
             Assert.Equal("""
+                Cutscene "Assets/Alarm.cutscene" has "icicle.RigidBody" of the Plugin "icicle.physics.jolt", which is not on. Add [plugins."icicle.physics.jolt"] to project.icicle, or turn it on in Project Settings.
                 State Tree "Assets/Guard.statetree" has "icicle.NavAgent" of the Plugin "icicle.nav", which is not on. Add [plugins."icicle.nav"] to project.icicle, or turn it on in Project Settings.
                 Scene "Assets/Scenes/main.scene" has "icicle.AudioSource" of the Plugin "icicle.audio", which is not on. Add [plugins."icicle.audio"] to project.icicle, or turn it on in Project Settings.
                 Scene "Assets/Scenes/main.scene" has "icicle.Collider" of the Plugin "icicle.physics.jolt", which is not on. Add [plugins."icicle.physics.jolt"] to project.icicle, or turn it on in Project Settings.

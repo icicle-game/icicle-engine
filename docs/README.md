@@ -15,6 +15,7 @@ The guides and concepts are written in Chinese for now. The tutorial and the ref
 | [State Trees](guides/state-trees.md) | Decide what a character does next |
 | [Root Motion](guides/root-motion.md) | Let a clip carry its character along |
 | [Ragdolls](guides/ragdolls.md) | Let a figure fall limp and get up again |
+| [Cutscenes](guides/cutscenes.md) | Shots, acting, sounds, text and events on one timeline |
 | [Baked lighting](guides/baked-lighting.md) | Work out the light that does not move ahead of time |
 | [Sound](guides/sound.md) | Where a sound comes from, rooms with an echo, walls, headphones |
 | [Building blocks](guides/building-blocks.md) | Tile maps, sprite frames, a camera that follows, languages, rollback |

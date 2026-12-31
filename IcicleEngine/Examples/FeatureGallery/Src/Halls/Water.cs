@@ -41,7 +41,7 @@ public static class WaterHall
                 row.Value = diver;
                 var way = diver.Way * diver.Way * (3f - 2f * diver.Way);
                 var eye = SimMath.Lerp(diver.Above, diver.Below, way);
-                at.Value = new Transform(eye, Game.Look(eye, SimMath.Lerp(diver.AboveAt, diver.BelowAt, way)));
+                at.Value = new Transform(eye, SimMath.LookAt(eye, SimMath.Lerp(diver.AboveAt, diver.BelowAt, way), Vector3.UnitY));
                 screen.Print(
                     string.Create(CultureInfo.InvariantCulture, $"Space: {(diver.Down ? "come up" : "dive")} | {Water.DepthAt(world, eye):F1} m under water"),
                     key: "gallery.status", seconds: 0);

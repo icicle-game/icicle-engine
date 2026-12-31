@@ -40,7 +40,7 @@ public static class MainMenu
             new MenuSubmenu("entity", static m => m.Get(I18nKeys.MenusEntity),
             [
                 new MenuSubmenu("create", static m => m.Get(I18nKeys.MenusCreate), create),
-                .. Cmds("entity.group", "entity.move-to", "entity.rename", "-", "viewport.frame-selection"),
+                .. Cmds("entity.group", "entity.move-to", "entity.rename", "-", "entity.move-to-view", "viewport.frame-selection"),
             ]),
             new MenuSubmenu("view", static m => m.Get(I18nKeys.MenusView),
             [

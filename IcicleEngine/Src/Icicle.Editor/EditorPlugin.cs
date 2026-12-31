@@ -369,6 +369,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Tokens: () => _tokens));
 
+            var cutscenes = new CutsceneSession(_main, _assets, _play.AppOf, AddToast, RebuildShell);
             _viewport = new ViewportPanel(new ViewportPanelOptions(
                 Play: _play,
                 Selection: _selection,
@@ -386,7 +387,8 @@ public static class EditorPlugin
                     }),
                 Preferences: _preferences,
                 PullFeed: () => _feed.PullAsync(),
-                Stats: statGroups));
+                Stats: statGroups,
+                Cutscenes: cutscenes));
 
             _sharedFields = new EditorFields(new FieldsOptions(
                 Rebuild: () =>
@@ -415,12 +417,16 @@ public static class EditorPlugin
                 Now: Now,
                 Preferences: _preferences,
                 SceneName: msg => _sceneSession.Name(msg),
-                ThumbnailTexture: options.ThumbnailTexture));
+                ThumbnailTexture: options.ThumbnailTexture,
+                Cutscenes: cutscenes));
 
             var timeline = new TimelinePanel(new TimelineOptions(
                 Main: _main,
                 Assets: _assets,
                 Play: _play,
+                Cutscenes: cutscenes,
+                Menus: _menus,
+                Camera: _viewport.FocusedCamera,
                 Selection: () => _selection.Current,
                 Surface: () => _ui,
                 Toast: AddToast,

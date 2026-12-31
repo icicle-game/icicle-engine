@@ -619,6 +619,17 @@ public static class EditorShot
                 }
                 await SendInputAsync(editor, events, ct).ConfigureAwait(false);
             },
+            ["cutscene"] = static (editor, main, _, ct) => OpenCutsceneAsync(editor, main, ct),
+            ["cutscene-shot"] = static async (editor, main, _, ct) =>
+            {
+                await OpenCutsceneAsync(editor, main, ct).ConfigureAwait(false);
+                await RunCommandAsync(editor, "timeline.look-through", null, ct).ConfigureAwait(false);
+                for (var i = 0; i < 10; i++)
+                {
+                    await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                    await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                }
+            },
             ["material"] = async (editor, main, _, ct) =>
             {
                 var paths = await FilesOfAsync(main, ct).ConfigureAwait(false);
@@ -770,6 +781,31 @@ public static class EditorShot
                 "The \"selected\" state needs a start Scene with an Entity that has a Scene Id.");
         }
         await RunCommandAsync(editor, "selection.set", new JsonObject { ["entities"] = new JsonArray(picked) }, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Shows a second of the first Cutscene in the Scene, with its first shot selected.</summary>
+    private static async Task OpenCutsceneAsync(ProtocolClient editor, ProtocolClient main, CancellationToken ct)
+    {
+        var queried = await main.CallAsync("world.query", new JsonObject { ["with"] = new JsonArray("icicle.Cutscene"), ["limit"] = 1 }, ct).ConfigureAwait(false);
+        if (queried?["entities"] is not JsonArray { Count: > 0 } found || !JsonSchemaValidator.TryGetString(found[0]!["sceneId"], out var id))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, "The \"cutscene\" states need an Entity with a Cutscene and a Scene Id.");
+        await RunCommandAsync(editor, "selection.set", new JsonObject { ["entities"] = new JsonArray(id) }, ct).ConfigureAwait(false);
+        await RunCommandAsync(editor, "panel.focus.timeline", null, ct).ConfigureAwait(false);
+        static JsonObject? ShotOf(IReadOnlyList<JsonObject> nodes) => nodes.FirstOrDefault(static n => EndsWithId(n, "/shot-0"));
+        for (var i = 0; i < 500 && ShotOf((await ReadUiTreeAsync(editor, ct).ConfigureAwait(false)).Flat) is null; i++)
+        {
+            await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+            await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+            await Task.Delay(20, ct).ConfigureAwait(false);
+        }
+        var (x, y) = await CenterOfAsync(editor, "shot", ShotOf, ct).ConfigureAwait(false);
+        await SendInputAsync(editor, [Pointer("down", x, y), Pointer("up", x, y)], ct).ConfigureAwait(false);
+        await RunCommandAsync(editor, "timeline.seek", new JsonObject { ["time"] = 1.0 }, ct).ConfigureAwait(false);
+        for (var i = 0; i < 10; i++)
+        {
+            await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+            await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+        }
     }
 
     private static async Task OpenFirstAssetFolderAsync(ProtocolClient editor, ProtocolClient main, ProtocolClient _, CancellationToken ct)

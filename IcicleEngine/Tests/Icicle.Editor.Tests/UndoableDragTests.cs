@@ -65,7 +65,7 @@ public sealed class UndoableDragTests
                     break;
                 case "timeline":
                     _panel = new TimelinePanel(new TimelineOptions(
-                        Apps.Main, Apps.Assets, Apps.Play, () => Apps.Selection.Current, () => Apps.Surface, Apps.Services.Toast, () => { }, () => { }));
+                        Apps.Main, Apps.Assets, Apps.Play, Apps.Cutscenes, Apps.Menus, static () => null, () => Apps.Selection.Current, () => Apps.Surface, Apps.Services.Toast, () => { }, () => { }));
                     break;
                 default:
                     _panel = new InspectorPanel(new InspectorPanelOptions(

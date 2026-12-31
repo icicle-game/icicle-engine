@@ -257,7 +257,7 @@ public sealed class ExamplesAndTemplatesTests
     [InlineData("star-catch", 8)]
     [InlineData("lantern-trail", 9)]
     [InlineData("cliff-gate", 7)]
-    [InlineData("night-watch", 10)]
+    [InlineData("night-watch", 22)]
     [InlineData("dawn-cloister", 9)]
     public async Task PlayableExampleRespondsToHostInput(string example, int checks)
     {

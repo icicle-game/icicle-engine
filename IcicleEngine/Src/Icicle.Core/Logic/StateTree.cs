@@ -172,10 +172,14 @@ public sealed class StateTree
         static IEnumerable<string> Named(IEnumerable<StateTreeCondition> conditions) => conditions.Select(static c => c.Component);
         var names = tree.States.SelectMany(static s => s.Components.Keys.Concat(s.Set.Keys).Concat(Named(s.When)).Concat(Named(s.Transitions.SelectMany(static t => t.When))))
             .Concat(Named(tree.Transitions.SelectMany(static t => t.When)));
-        return names.Distinct(StringComparer.Ordinal)
+        return CheckComponents(names, registry);
+    }
+
+    /// <summary>One problem for each of <paramref name="names"/> that is no Component of <paramref name="registry"/>.</summary>
+    internal static IEnumerable<SceneError> CheckComponents(IEnumerable<string> names, IRegistry registry) =>
+        names.Distinct(StringComparer.Ordinal)
             .Where(name => registry.GetEntry(ComponentDefinition.Kind, name) is null)
             .Select(name => SceneError.NotRegistered("components", [name], registry, registry.GetEntries(ComponentDefinition.Kind).Select(static c => c.Value.Id)));
-    }
 
     public JsonObject ToJson()
     {

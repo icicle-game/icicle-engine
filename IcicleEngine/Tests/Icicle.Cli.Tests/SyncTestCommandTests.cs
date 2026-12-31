@@ -58,7 +58,7 @@ public sealed class SyncTestCommandTests
 
     /// <summary>What does not go back yet: bodies and characters, and the ground that <c>TerrainStream</c> keeps.</summary>
     private static readonly string[] DoNotGoBack =
-        ["Benchmark Physics", "CliffGate", "FeatureGallery Ragdoll", "FeatureGallery Toon", "FirstPerson", "PhysicsPile", "Platformer", "ThirdPerson"];
+        ["Benchmark Physics", "CliffGate", "FeatureGallery Ragdoll", "FeatureGallery Toon", "FeatureGallery Water", "FirstPerson", "PhysicsPile", "Platformer", "ThirdPerson"];
 
     [Fact]
     public async Task NoTemplateOrExampleKeepsAnythingOutsideTheWorld()

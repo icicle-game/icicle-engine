@@ -12,6 +12,7 @@ using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Gpu;
 using Icicle.Text;
@@ -35,7 +36,8 @@ public sealed record InspectorPanelOptions(
     Func<double> Now,
     IUserPreferenceStore? Preferences = null,
     Func<MessageCatalog, string?>? SceneName = null,
-    Func<string, IGpuTexture?>? ThumbnailTexture = null);
+    Func<string, IGpuTexture?>? ThumbnailTexture = null,
+    CutsceneSession? Cutscenes = null);
 
 /// <summary>
 /// Dynamic schema-driven Inspector panel for single/multi-entity component editing, Scene resources,
@@ -55,7 +57,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private static readonly FrozenSet<string> HiddenComponents =
         new[] { "icicle.SceneId", "icicle.ChildOf", VisibilityComponent }.ToFrozenSet(StringComparer.Ordinal);
 
-    private enum OwnerKind { Component, Resource, Material, StateTree }
+    private enum OwnerKind { Component, Resource, Material, StateTree, Cutscene }
 
     private sealed record FieldOwner(OwnerKind Kind, string Id, IReadOnlyList<string> Entities, string? SchemaId = null)
     {
@@ -213,7 +215,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private int _version;
     private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
 
-    public int Version => _version;
+    public int Version => _version + (_options.Cutscenes?.Version ?? 0);
     public bool IsLocked => _locked is not null;
 
     public InspectorPanel(InspectorPanelOptions options)
@@ -363,6 +365,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             if (AssetId.EndsIn(path, AssetSuffixes.Terrain)) _terrains.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.Logic)) _logic.At(path).Frame();
             if (AssetId.EndsIn(path, AssetSuffixes.StateTree)) _stateTrees.At(path).Frame();
+            if (AssetId.EndsIn(path, AssetSuffixes.Cutscene)) _options.Cutscenes?.Documents.At(path).Frame();
         }
     }
 
@@ -523,6 +526,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Icons.ComponentIcon(id),
                     () =>
                     {
+                        if (id == CutsceneSession.Component) return [.. BuildCutsceneFields(ctx, schema, owner, isReadOnly)];
                         var body = InspectorSchema.FieldsOf(schema)
                             .Where(f => id != StateTreeComponent || f.Key is "tree" or "enabled")
                             .Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: isReadOnly))
@@ -536,6 +540,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                     tooltip: new UiTooltip(title, Data: [id]),
                     highlighted: overridden,
                     titleVerbatim: !localized));
+                if (id == CutsceneSession.Component && _options.Cutscenes is { Open: { } open } cutscenes && sel.Ids is [var player] && cutscenes.Player == player)
+                    cards.AddRange(BuildCutscene(ctx, open.Path));
             }
             if (ShownMaterial() is { } mat)
             {
@@ -1312,13 +1318,14 @@ public sealed partial class InspectorPanel : IEditorPanel
         OwnerKind.Resource => _resources.GetValueOrDefault(owner.Id),
         OwnerKind.Material => _materials.At(owner.Id).Doc,
         OwnerKind.StateTree => StateTreeJson(owner.Id),
+        OwnerKind.Cutscene => CutsceneJson(owner.Id),
         _ => _data.TryGetValue(id, out var map) ? map.GetValueOrDefault(owner.Id) : null,
     };
 
     private JsonNode? ValueAt(FieldOwner owner, string[] path, JsonNode? fallback, string id)
     {
         var found = GetIn(RawOwnerValue(owner, id), path);
-        return found ?? (owner.Kind is OwnerKind.Material or OwnerKind.StateTree ? fallback : null);
+        return found ?? (owner.Kind is OwnerKind.Material or OwnerKind.StateTree or OwnerKind.Cutscene ? fallback : null);
     }
 
     private List<string> CommonComponents()
@@ -1421,6 +1428,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             return EditDocumentAsync(_materials.At(bound.Owner.Id), static doc => doc, static json => json);
         if (bound.Owner.Kind == OwnerKind.StateTree)
             return EditDocumentAsync(_stateTrees.At(bound.Owner.Id), tree => WithWholeArray(tree.ToJson(), bound.Path), StateTree.Parse);
+        if (bound.Owner.Kind == OwnerKind.Cutscene)
+            return EditDocumentAsync(_options.Cutscenes!.Documents.At(bound.Owner.Id), CutsceneEditor.ToFields, json => ReadCutscene(bound, json));
 
         var world = _inspectedApp ?? _options.World();
         var ids = OwnerIds(bound.Owner);
@@ -1456,7 +1465,18 @@ public sealed partial class InspectorPanel : IEditorPanel
                 label: label,
                 undo: _options.Main.Undo,
                 start: () => ToDisplay(shape, GetIn(encode(doc.File), bound.Path) ?? bound.Default),
-                next: (from, apply) => decode((JsonObject)(SetIn(encode(doc.File), bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject())),
+                next: (from, apply) =>
+                {
+                    try
+                    {
+                        return decode((JsonObject)(SetIn(encode(doc.File), bound.Path, ToWire(shape, apply(from?.DeepClone()))) ?? new JsonObject()));
+                    }
+                    catch (FormatException) when (edit.Phase is FieldPhase.Drag or FieldPhase.End && doc.Doc is not null)
+                    {
+                        // A drag stops at the last value that the file can have.
+                        return doc.Doc;
+                    }
+                },
                 preview: (next, _) =>
                 {
                     doc.Preview(next);
@@ -1644,7 +1664,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetBool(cur, out var cb) && cb)))), "inspector.edit_bool"),
                     hasDef, db, disabled, labelTooltip, labelVerbatim));
             }
-            case StringFieldShape:
+            case StringFieldShape or NamesFieldShape:
             {
                 var val = merged.IsMixed || !JsonNodeHelpers.TryGetString(merged.Uniform, out var s)
                     ? FieldValue<string>.Mixed
@@ -1679,22 +1699,28 @@ public sealed partial class InspectorPanel : IEditorPanel
                         })), "inspector.edit_asset"),
                     Thumbnail: thumbImg,
                     DefaultValue: null,
-                    HasDefault: true,
+                    HasDefault: owner.Kind != OwnerKind.Cutscene,
                     Disabled: disabled,
                     LabelTooltip: labelTooltip,
                     LabelVerbatim: labelVerbatim,
-                    Play: af.AssetKind == SoundKind && refStr is not null ? new AssetPlay(_sound.Plays(refStr), () => _sound.Toggle(refStr)) : null));
+                    Play: af.AssetKind == SoundKind && refStr is not null ? new AssetPlay(_sound.Plays(refStr), () => _sound.Toggle(refStr)) : null,
+                    Required: owner.Kind == OwnerKind.Cutscene));
             }
             case EntityFieldShape:
             {
                 // By the name that the Hierarchy shows.
-                string Named(JsonNode? value) => ValueCodec.TryDecodeEntityId(value, out var entity) && entity != Entity.None
+                string? Named(JsonNode? value) => ValueCodec.TryDecodeEntityId(value, out var entity) && !entity.IsNone
                     ? _options.World().LastIndex?.IdOf(entity.Raw) ?? SelectionIds.ForEntity(entity.Raw, null)
-                    : ctx.Messages.Get(I18nKeys.InspectorNone);
-                return _options.Fields.Text(ctx, new TextFieldSpec(
-                    key, displayLabel, merged.IsMixed ? FieldValue<string>.Mixed : FieldValue<string>.Of(Named(merged.Uniform)),
-                    static _ => { }, Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable), LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim));
+                    : null;
+                JsonNode? Of(string? id) => id is null ? null
+                    : _options.World().LastIndex?.EntityOf(id) is { } entity ? ValueCodec.EncodeEntityId(new Entity(entity))
+                    : throw IcicleError.InvalidParams(f.Key, $"names no Entity: \"{id}\"");
+                return ByName(() => _options.World().LastIndex?.Selectable ?? [], static m => m.Get(I18nKeys.InspectorNone), Named, Of, hasDefault: true);
             }
+            case NameFieldShape name:
+                return ByName(
+                    () => _options.Cutscenes!.Names(name.Component), name.Nobody, static value => JsonNodeHelpers.TryGetString(value, out var who) ? who : null,
+                    who => who is null ? null : JsonValue.Create(_options.Cutscenes!.NameOf(who)), hasDefault: false);
             case GroupFieldShape grp:
                 return BuildGroupNode(ctx, f, displayLabel, localized, labelTooltip, grp.Fields, owner, path, readOnly);
             default:
@@ -1707,6 +1733,17 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable),
                     LabelTooltip: labelTooltip,
                     LabelVerbatim: labelVerbatim));
+        }
+
+        // An Entity, picked from a list or dropped from the Hierarchy.
+        UiNode ByName(Func<IReadOnlyList<string>> names, Func<MessageCatalog, string>? nobody, Func<JsonNode?, string?> decode, Func<string?, JsonNode?> encode, bool hasDefault)
+        {
+            var current = merged.IsMixed ? null : decode(merged.Uniform);
+            return _options.Fields.EntityRef(ctx, new EntityFieldSpec(
+                key, displayLabel, merged.IsMixed ? FieldValue<string?>.Mixed : FieldValue<string?>.Of(current),
+                OnPick: anchor => EditorAsync.Track(PickNameAsync(bound, names(), current, nobody, encode, anchor), "inspector.pick_entity"),
+                OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(e.Phase, cur => encode(e.Apply(decode(cur))))), "inspector.edit_entity"),
+                HasDefault: hasDefault, Disabled: disabled, LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim, Nobody: nobody?.Invoke(ctx.Messages)));
         }
     }
 
@@ -2413,6 +2450,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         {
             cards = BuildStateTree(ctx, path);
         }
+        else if (AssetId.EndsIn(path, AssetSuffixes.Cutscene) && _options.Cutscenes is not null)
+        {
+            cards = [.. BuildCutscene(ctx, path)];
+        }
         else if (isTexture || isEnvMap)
         {
             var shownKind = isEnvMap ? "icicle.envMap" : "icicle.texture";
@@ -2654,6 +2695,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             return DoubleArrayNode([r, g, b, a]);
         }
         if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetDouble(wire, out var flag) ? JsonValue.Create(flag != 0.0) : null;
+        if (shape is NamesFieldShape) return string.Join(", ", (wire as JsonArray ?? []).Select(static name => name?.ToString()));
         return wire?.DeepClone();
     }
 
@@ -2675,6 +2717,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             return cf.Alpha ? DoubleArrayNode([r, g, b, c[3]]) : DoubleArrayNode([r, g, b]);
         }
         if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetBool(display, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
+        if (shape is NamesFieldShape) return JsonNodeHelpers.TryGetString(display, out var names) ? JsonUtil.StringArray(names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) : null;
         return display?.DeepClone();
     }
 

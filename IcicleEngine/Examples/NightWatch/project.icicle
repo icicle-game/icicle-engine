@@ -9,6 +9,10 @@ storageId = "cc1f3818d6784eff8383c607032756be"
 
 [plugins."icicle.animation"]
 
+[plugins."icicle.audio"]
+
+[plugins."icicle.cutscene"]
+
 [plugins."icicle.nav"]
 
 [plugins."icicle.physics.jolt"]

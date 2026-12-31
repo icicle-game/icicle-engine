@@ -5,6 +5,7 @@ using Icicle.Editor.Dnd;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
+using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -148,7 +149,8 @@ public sealed record AssetFieldSpec(
     string? Disabled = null,
     UiTooltip? LabelTooltip = null,
     bool LabelVerbatim = false,
-    AssetPlay? Play = null);
+    AssetPlay? Play = null,
+    bool Required = false);
 
 /// <summary>The button in an Asset field that plays a sound, or stops the one that plays.</summary>
 public sealed record AssetPlay(bool Playing, Action OnClick);
@@ -163,7 +165,8 @@ public sealed record EntityFieldSpec(
     bool HasDefault = false,
     string? Disabled = null,
     UiTooltip? LabelTooltip = null,
-    bool LabelVerbatim = false);
+    bool LabelVerbatim = false,
+    string? Nobody = null);
 
 public sealed record FlagOption(string Label, long Mask, bool Verbatim = false);
 
@@ -1034,7 +1037,7 @@ public sealed class EditorFields
                     play.OnClick();
                 })));
         }
-        if (!disabled && !spec.Value.IsMixed && spec.Value.Value is not null)
+        if (!disabled && !spec.Required && !spec.Value.IsMixed && spec.Value.Value is not null)
         {
             kids.Add(EditorControls.IconButton(t, new IconButtonSpec(
                 "clear", IconName.Close, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
@@ -1119,7 +1122,7 @@ public sealed class EditorFields
         var modified = spec.HasDefault && !spec.Value.IsMixed &&
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
         var hasVal = !spec.Value.IsMixed && !string.IsNullOrEmpty(spec.Value.Value);
-        var text = spec.Value.IsMixed ? Dash : hasVal ? spec.Value.Value! : ctx.Messages.Get(I18nKeys.InspectorNone);
+        var text = spec.Value.IsMixed ? Dash : hasVal ? spec.Value.Value! : spec.Nobody ?? ctx.Messages.Get(I18nKeys.InspectorNone);
 
         var btn = new UiNode
         {
@@ -1159,7 +1162,7 @@ public sealed class EditorFields
                 new UiNode
                 {
                     Key = "name",
-                    Text = new UiText(text, EditorControls.TextStyleOf(t.Type.Body), Verbatim: hasVal),
+                    Text = new UiText(text, EditorControls.TextStyleOf(t.Type.Body), Verbatim: hasVal, MaxLines: 1, Overflow: TextOverflow.Ellipsis),
                     Style = new UiStyle { FlexGrow = 1, MinWidth = 0, Color = hasVal ? t.Color.Text.Primary : t.Color.Text.Tertiary },
                 },
             ],

@@ -62,7 +62,7 @@ public static partial class Launch
     [
         "default", "selected", "hover", "tooltip", "focus", "palette", "console", "toast",
         "animate", "anim-graph", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
-        "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "material",
+        "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "cutscene", "cutscene-shot", "material",
         "theme-editor", "play", "settings", "keymap", "settings-viewport", "project-settings", "field-menu",
         "assets", "code", "prototype", "console-editor", "play-viewport", "play-past", "stats",
     ];

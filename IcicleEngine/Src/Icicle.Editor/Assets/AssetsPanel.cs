@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
@@ -12,6 +13,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
+using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Gpu;
 using Icicle.Text;
@@ -476,6 +478,9 @@ public sealed partial class AssetsPanel : IEditorPanel
                     case "icicle.animationGraph":
                         await commands.RunAsync("animgraph.open", new JsonObject { ["path"] = path }, ctx.Source, interactive: false);
                         break;
+                    case CutsceneData.KindId:
+                        await commands.RunAsync("timeline.open", new JsonObject { ["path"] = path }, ctx.Source, interactive: false);
+                        break;
                     case "icicle.script":
                     case "icicle.shader":
                         await OpenCodeAsync(ctx, path);
@@ -867,6 +872,37 @@ public sealed partial class AssetsPanel : IEditorPanel
             ParamsSchema = (JsonObject)createAssetArgs.DeepClone(),
             // Without the Plugin nothing in the Game reads the file.
             Enabled = _ => _assets.KindOf("a" + AssetSuffixes.StateTree).Length > 0 ? null : static m => m.Get(I18nKeys.AssetsRequiresStateTrees),
+        });
+
+        commands.Register(new EditorCommand(
+            Id: "assets.new-cutscene",
+            Title: static m => m.Get(I18nKeys.AssetsNewCutscene),
+            Run: async (ctx, args) =>
+            {
+                var obj = args as JsonObject;
+                var name = JsonNodeHelpers.TryGetString(obj?["name"], out var n) ? n : null;
+                var folder = JsonNodeHelpers.TryGetString(obj?["folder"], out var f) ? f : null;
+                // An Entity that has nothing to play yet plays it, and it is called as that Entity is.
+                var player = ctx.Selection.Current.Active;
+                var cutscene = player is null || !string.Equals(ctx.World, _options.Main.Id, StringComparison.Ordinal) ? null : (await _options.Main.CallAsync(
+                    "world.get_components", new JsonObject { ["entity"] = player }))?["components"]?[CutsceneSession.Component];
+                var plays = cutscene is not null && !(JsonNodeHelpers.TryGetString(cutscene["asset"], out var asset) && asset.Length > 0);
+                if (plays && string.IsNullOrWhiteSpace(name) && !SelectionIds.TryParseEntityNumber(player!, out _)) name = Paths.BaseName(player!);
+                var path = await CreateAuthoredAsync(ctx, "new-cutscene", AssetSuffixes.Cutscene, new CutsceneData { Duration = 5f }.ToJson(), name, folder);
+                if (plays)
+                {
+                    await ctx.CallAsync(_options.Main.Id, "world.mutate_components", new JsonObject
+                    {
+                        ["entity"] = player,
+                        ["components"] = new JsonObject { [CutsceneSession.Component] = new JsonObject { ["asset"] = _assets.RefOf(CutsceneData.KindId, path) } },
+                    });
+                }
+                return new JsonObject { ["path"] = path };
+            })
+        {
+            Icon = IconName.Keyframe,
+            ParamsSchema = (JsonObject)createAssetArgs.DeepClone(),
+            Enabled = _ => _assets.KindOf("a" + AssetSuffixes.Cutscene).Length > 0 ? null : static m => m.Get(I18nKeys.AssetsRequiresCutscenes),
         });
 
         commands.Register(new EditorCommand(
@@ -1313,6 +1349,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 new MenuCommand("assets.new-material"),
                 new MenuCommand("assets.new-scene"),
                 new MenuCommand("assets.new-state-tree"),
+                new MenuCommand("assets.new-cutscene"),
                 new MenuCommand("assets.new-script"),
             ]),
         ];

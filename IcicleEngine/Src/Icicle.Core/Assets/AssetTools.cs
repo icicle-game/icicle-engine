@@ -597,7 +597,7 @@ public static class AssetAuthoring
     }
 
     /// <summary>
-    /// What the Scenes and State Trees that <paramref name="include"/> takes name and <paramref name="app"/> cannot load: a line
+    /// What the Scenes, State Trees and cutscenes that <paramref name="include"/> takes name and <paramref name="app"/> cannot load: a line
     /// for each Component and Resource that no Plugin registers or that has another version, and one for each Plugin that is off.
     /// </summary>
     public static async Task<IReadOnlyList<string>> FindUnregisteredAsync(App app, Func<string, bool> include)
@@ -608,6 +608,7 @@ public static class AssetAuthoring
             if (holder.Document is not { } document || !include(holder.File)) continue;
             var (what, errors) = AssetId.EndsIn(holder.File, AssetSuffixes.Scene) ? ("Scene", SceneCodec.CheckVersions(document, app.Registry))
                 : AssetId.EndsIn(holder.File, AssetSuffixes.StateTree) ? ("State Tree", StateTree.CheckComponents(document, app.Registry))
+                : AssetId.EndsIn(holder.File, AssetSuffixes.Cutscene) ? ("Cutscene", StateTree.CheckComponents(KeyedComponents(document), app.Registry))
                 : default;
             foreach (var error in (errors ?? []).DistinctBy(static e => (object?)e.TurnOn.FirstOrDefault() ?? e))
             {
@@ -616,6 +617,13 @@ public static class AssetAuthoring
             }
         }
         return problems;
+
+        // A key names <Component>.<field>; anything else is the file's own mistake, which loading it tells.
+        static IEnumerable<string> KeyedComponents(JsonObject cutscene) =>
+            from keys in cutscene["keys"] as JsonArray ?? []
+            let path = JsonSchemaValidator.TryGetString(keys?["path"], out var text) ? text : ""
+            where path.Contains('.')
+            select path[..path.LastIndexOf('.')];
     }
 
     /// <summary>

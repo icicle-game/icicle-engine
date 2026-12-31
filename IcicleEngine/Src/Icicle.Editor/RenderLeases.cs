@@ -36,11 +36,12 @@ public sealed class WindowLease : RenderLease
     private readonly LeaseSlot<bool> _added = new();
     private readonly LeaseSlot<bool> _enabled = new();
     private readonly LeaseSlot<(int Width, int Height)> _size = new();
-    private readonly LeaseSlot<CameraKey> _view = new();
+    private readonly LeaseSlot<(bool OfGame, CameraKey Camera)> _view = new();
     private readonly LeaseSlot<string> _mode = new();
     private readonly LeaseSlot<string> _grid = new();
     private readonly LeaseSlot<ScreenKey> _screen = new();
     private bool _wantEnabled = true;
+    private bool _adopted;
 
     internal WindowLease(AppSession app, string owner, string window, bool add)
         : base(app, owner)
@@ -73,23 +74,34 @@ public sealed class WindowLease : RenderLease
         });
     }
 
-    /// <summary>Sends <paramref name="camera"/> as the Window's View Override; the camera's navigation speed is not part of it.</summary>
-    public void View(EditorCamera camera)
+    /// <summary>
+    /// Sends <paramref name="camera"/> as the Window's View Override, or ends that without one, so that the Window shows what the Camera of
+    /// the Game shows. The camera's navigation speed is not part of it.
+    /// </summary>
+    public void View(EditorCamera? camera)
     {
-        ArgumentNullException.ThrowIfNull(camera);
         Ready();
-        _view.Send(App, "render.set_view_override", Window, CameraKey.From(camera), static (w, k) => new JsonObject
+        _view.Send(App, "render.set_view_override", Window, (camera is null, camera is null ? default : CameraKey.From(camera)), static (w, k) => new JsonObject
         {
             ["window"] = w,
-            ["override"] = CameraMath.ViewOverrideJson(k.ToCamera()),
+            ["override"] = k.OfGame ? null : CameraMath.ViewOverrideJson(k.Camera.ToCamera()),
         });
+    }
+
+    /// <summary>Has <see cref="View"/> send also a view that was only adopted: from now on the Camera of the Game may go elsewhere.</summary>
+    public void HoldView()
+    {
+        if (!_adopted) return;
+        _adopted = false;
+        _view.Reset();
     }
 
     /// <summary>Records <paramref name="camera"/> as the view the App already shows, so <see cref="View"/> sends only a different one.</summary>
     public void AdoptView(EditorCamera camera)
     {
         ArgumentNullException.ThrowIfNull(camera);
-        _view.Adopt(CameraKey.From(camera));
+        _view.Adopt((false, CameraKey.From(camera)));
+        _adopted = true;
     }
 
     public void Mode(string mode)

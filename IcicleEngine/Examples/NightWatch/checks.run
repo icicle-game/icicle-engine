@@ -54,6 +54,7 @@ entity = "guard"
 [steps.expect]
 active = [{ name = "duty" }, { name = "calm" }, { name = "walk" }]
 
+# The first theft shows the alarm. Until it is over nobody walks, and the guard has yet to hear it.
 [[steps]]
 frame = 330
 call = "world.apply"
@@ -62,7 +63,71 @@ call = "world.apply"
 ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [10.0, 0.0, -7.0] } } }]
 
 [[steps]]
-frame = 333
+frame = 335
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "KeyS", phase = "down" }]
+
+[[steps]]
+frame = 400
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "playing", shot = 0, clips = [0], sounds = [0] }]
+
+[[steps]]
+frame = 400
+call = "world.get_components"
+
+[steps.params]
+entity = "thief"
+
+[steps.expect]
+components = { "icicle.Transform" = { translation = [10.0, 0.0, -7.0] } }
+
+[[steps]]
+frame = 400
+call = "animation.controller_state"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+parameters = { looking = false }
+
+[[steps]]
+frame = 470
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "KeyS", phase = "up" }]
+
+[[steps]]
+frame = 480
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "playing", shot = 1, clips = [0, 1] }]
+
+[[steps]]
+frame = 480
+call = "world.get_components"
+
+[steps.params]
+entity = "thief"
+
+[steps.expect]
+components = { "icicle.Transform" = { translation = [9.2, 0.0, -5.2] } }
+
+[[steps]]
+frame = 610
 call = "ai.state_tree"
 
 [steps.params]
@@ -72,7 +137,62 @@ entity = "guard"
 active = [{ name = "duty" }, { name = "search" }, { name = "hurry" }]
 
 [[steps]]
-frame = 333
+frame = 680
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "stopped", time = 5.6 }]
+
+[[steps]]
+frame = 680
+call = "world.get_components"
+
+[steps.params]
+entity = "relic"
+
+[steps.expect]
+components = { "watch.Relic" = { taken = true, shown = true } }
+
+[[steps]]
+frame = 682
+call = "world.apply"
+
+[steps.params]
+ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [-10.0, 0.0, 6.0] } } }]
+
+[[steps]]
+frame = 684
+call = "world.get_components"
+
+[steps.params]
+entity = "relic"
+
+[steps.expect]
+components = { "watch.Relic" = { taken = false } }
+
+# The second time it only rings.
+[[steps]]
+frame = 690
+call = "world.apply"
+
+[steps.params]
+ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [10.0, 0.0, -7.0] } } }]
+
+[[steps]]
+frame = 694
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "stopped" }]
+
+[[steps]]
+frame = 694
 call = "world.get_components"
 
 [steps.params]
@@ -82,35 +202,106 @@ entity = "relic"
 components = { "watch.Relic" = { taken = true } }
 
 [[steps]]
-frame = 334
-call = "animation.controller_state"
+frame = 694
+call = "ai.state_tree"
 
 [steps.params]
 entity = "guard"
 
 [steps.expect]
-state = "move"
-parameters = { looking = false }
+active = [{ name = "duty" }, { name = "search" }, { name = "hurry" }]
+
+# Whoever skips it is where it would have ended, and the guard has heard it all the same.
+[[steps]]
+frame = 700
+call = "world.apply"
+
+[steps.params]
+ops = [
+  { op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [-10.0, 0.0, 6.0] } } },
+  { op = "mutate", entity = "relic", components = { "watch.Relic" = { shown = false } } },
+]
 
 [[steps]]
-frame = 335
+frame = 705
+call = "world.apply"
+
+[steps.params]
+ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [10.0, 0.0, -7.0] } } }]
+
+[[steps]]
+frame = 720
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "playing", shot = 0 }]
+
+[[steps]]
+frame = 730
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Escape", phase = "down" }]
+
+[[steps]]
+frame = 731
+call = "input.send"
+
+[steps.params]
+events = [{ kind = "key", code = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 734
+call = "cutscene.state"
+
+[steps.params]
+entity = "alarm"
+
+[steps.expect]
+updates = [{ state = "stopped", time = 5.6 }]
+
+[[steps]]
+frame = 734
+call = "world.get_components"
+
+[steps.params]
+entity = "thief"
+
+[steps.expect]
+components = { "icicle.Transform" = { translation = [9.2, 0.0, -5.2] } }
+
+[[steps]]
+frame = 734
+call = "ai.state_tree"
+
+[steps.params]
+entity = "guard"
+
+[steps.expect]
+active = [{ name = "duty" }, { name = "search" }, { name = "hurry" }]
+
+[[steps]]
+frame = 736
 call = "world.apply"
 
 [steps.params]
 ops = [{ op = "mutate", entity = "thief", components = { "icicle.Transform" = { translation = [-10.0, 0.0, 6.0] } } }]
 
 [[steps]]
-frame = 337
+frame = 738
 call = "world.get_components"
 
 [steps.params]
 entity = "relic"
 
 [steps.expect]
-components = { "watch.Relic" = { taken = false } }
+components = { "watch.Relic" = { taken = false, shown = true } }
 
 [[steps]]
-frame = 720
+frame = 1120
 call = "ai.state_tree"
 
 [steps.params]
@@ -118,14 +309,3 @@ entity = "guard"
 
 [steps.expect]
 active = [{ name = "duty" }, { name = "search" }, { name = "look around" }]
-
-[[steps]]
-frame = 745
-call = "animation.controller_state"
-
-[steps.params]
-entity = "guard"
-
-[steps.expect]
-state = "look"
-parameters = { looking = true }

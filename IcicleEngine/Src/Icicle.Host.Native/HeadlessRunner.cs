@@ -697,7 +697,14 @@ public static class HeadlessRunner
         }
 
         if (!parted.HasValue)
-            return new RunDivergence(null, []);
+        {
+            if (matched >= 0) return new RunDivergence(null, []);
+            static string Has(string which, RunResult run, int hashes) =>
+                $"the {which} has {(hashes > 0 ? "some" : "none")}{(run.Ok ? "" : " and failed")}";
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"The Run Results cannot be compared, for no frame has a hash in both: {Has("first", a, ha.Count)}, {Has("second", b, hb.Count)}.");
+        }
 
         var inputsA = a.Inputs!;
         var inputsB = b.Inputs!;

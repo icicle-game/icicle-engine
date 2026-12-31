@@ -323,14 +323,16 @@ public sealed record EditorProfilerState(bool Recording, bool PassTiming, int Fr
     };
 }
 
-public sealed record EditorTimelineState(string? Clip, double Time, bool Playing, bool Loop)
+public sealed record EditorTimelineState(string? Clip, string? Cutscene, double Time, bool Playing, bool Loop, bool Through)
 {
     public JsonObject ToJson() => new()
     {
         ["clip"] = Clip,
+        ["cutscene"] = Cutscene,
         ["time"] = Time,
         ["playing"] = Playing,
         ["loop"] = Loop,
+        ["through"] = Through,
     };
 }
 

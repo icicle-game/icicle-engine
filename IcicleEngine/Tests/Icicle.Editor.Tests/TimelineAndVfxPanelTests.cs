@@ -43,7 +43,7 @@ public sealed class TimelineAndVfxPanelTests
     {
         var rig = new RealAppRig(new Dictionary<string, string> { [Walk] = walk, [Model] = TestFiles.WavingModel });
         var panel = new TimelinePanel(new TimelineOptions(
-            rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { }));
+            rig.Main, rig.Assets, rig.Play, rig.Cutscenes, rig.Menus, static () => null, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast, static () => { }, static () => { }));
         await rig.StartAsync();
         await rig.SpawnAsync("hero", new JsonObject
         {
@@ -64,7 +64,7 @@ public sealed class TimelineAndVfxPanelTests
         await using var rig = new RealAppRig();
         var (rebuilds, strays) = (0, 0);
         var panel = new TimelinePanel(new TimelineOptions(
-            rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast,
+            rig.Main, rig.Assets, rig.Play, rig.Cutscenes, rig.Menus, static () => null, () => rig.Selection.Current, () => rig.Surface, rig.Services.Toast,
             Rebuild: () =>
             {
                 Interlocked.Increment(ref rebuilds);
@@ -602,12 +602,12 @@ public sealed class TimelineAndVfxPanelTests
         var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
         new Console.ConsolePanel(new Console.ConsoleOptions(_ => rig.Main.Cache, () => false, () => null, rig.Menus, () => { }, () => { })).Register(registry);
         new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => rig.Main, () => { })).Register(registry);
-        new TimelinePanel(new TimelineOptions(rig.Main, rig.Assets, rig.Play, () => rig.Selection.Current, () => null, _ => { }, () => { }, () => { })).Register(registry);
+        new TimelinePanel(new TimelineOptions(rig.Main, rig.Assets, rig.Play, rig.Cutscenes, rig.Menus, static () => null, () => rig.Selection.Current, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
         new AnimGraphPanel(new AnimGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
         var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
-        Assert.Equal(44, registered.Length);
+        Assert.Equal(55, registered.Length);
 
         var prefixes = new[] { "console.", "profiler.", "timeline.", "vfx.", "animgraph." };
         foreach (var id in registered)

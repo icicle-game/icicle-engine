@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -12,6 +13,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Settings;
+using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
 using Icicle.Text;
 using Icicle.UI;
@@ -48,7 +50,8 @@ public sealed record ViewportPanelOptions(
     Func<int, UiDrop>? Drop = null,
     IUserPreferenceStore? Preferences = null,
     Func<Task>? PullFeed = null,
-    StatGroups? Stats = null);
+    StatGroups? Stats = null,
+    CutsceneSession? Cutscenes = null);
 
 /// <summary>
 /// The 3D Viewport panel: 1/2/4 split cells, camera navigation (orbit/pan/fly/dolly/WASD/presets/frame),
@@ -121,11 +124,12 @@ public sealed class ViewportPanel : IEditorPanel
     private const double TopLeftPeekTop = 2.0;
     private const int VolumePollStride = 4;
 
-    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals, JsonArray physics, JsonArray sounds) : IEquatable<VolumesKey>
+    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals, JsonArray physics, JsonArray sounds, JsonArray shots) : IEquatable<VolumesKey>
     {
         /// <summary>What was read of the selected bodies, joints and Ragdolls; the same array as long as none of it changes.</summary>
         public JsonArray Physics { get; } = physics;
         public JsonArray Sounds { get; } = sounds;
+        public JsonArray Shots { get; } = shots;
         public double[] Decals { get; } = decals;
         public ImmutableArray<VolumeGizmoInfo> Volumes { get; } = volumes;
         public ulong[] Selected { get; } = selected;
@@ -134,6 +138,7 @@ public sealed class ViewportPanel : IEditorPanel
             Volumes == other.Volumes &&
             Physics == other.Physics &&
             Sounds == other.Sounds &&
+            Shots == other.Shots &&
             Decals.AsSpan().SequenceEqual(other.Decals) &&
             (ReferenceEquals(Selected, other.Selected) || Selected.AsSpan().SequenceEqual(other.Selected));
 
@@ -288,10 +293,11 @@ public sealed class ViewportPanel : IEditorPanel
     private JsonNode? _volumesRead;
     private JsonArray _physics = [];
     private JsonArray _sounds = [];
+    private JsonArray _shots = [];
     private bool _volumesDisabled;
     private bool _readingVolumes;
     private int _volumeFrameCounter;
-    private (AppSession? App, long Version, ulong[] Selected)? _lastVolumesStamp;
+    private (AppSession? App, long Version, ulong[] Selected, int Cutscene)? _lastVolumesStamp;
 
     /// <summary>During Play, the cells of the Edit App as they were.</summary>
     private (CellState[] Cells, int Count, int Focused, bool Flat)? _edit;
@@ -309,7 +315,7 @@ public sealed class ViewportPanel : IEditorPanel
     private string? _upscalingError;
     private JsonObject? _requestedUpscaling;
 
-    public int Version => _version;
+    public int Version => _version + (_options.Cutscenes?.Version ?? 0);
     public string? UpscalingError => _upscalingError;
     public JsonObject? RequestedUpscaling => _requestedUpscaling is null ? null : (JsonObject)_requestedUpscaling.DeepClone();
     public int CellCount => _count;
@@ -628,14 +634,15 @@ public sealed class ViewportPanel : IEditorPanel
                 }
             }
 
+            if (Looked is not null) window.HoldView();
             if (cell.Camera is { } activeCam)
-                window.View(activeCam);
+                window.View(ShowsShot(i) ? null : activeCam);
             window.Mode(cell.Mode);
-            window.Grid(_show.Grid ? CameraMath.GridPlane(cell.Camera, _flat) : null);
+            window.Grid(_show.Grid && !ShowsShot(i) ? CameraMath.GridPlane(cell.Camera, _flat) : null);
 
             if (_theme is { } theme)
             {
-                var compass = i == _focused ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
+                var compass = i == _focused && !ShowsShot(i) ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
                 window.Screen(
                     dpr,
                     FrameStatsOverlay.ChromeInset + theme.Size.Toolbar + FrameStatsOverlay.ChromeInset,
@@ -869,6 +876,41 @@ public sealed class ViewportPanel : IEditorPanel
                 await FrameBoxAsync(Selected(_options.Selection.Current).Drawn);
                 return null;
             }));
+
+        commands.Register(new EditorCommand(
+            "entity.move-to-view",
+            m => m.Get(I18nKeys.CommandsEntityMoveToView),
+            async (ctx, _) =>
+            {
+                if (_options.Selection.Current.Active is not { } id || ResolveSingleEntity(id) is not { } entity || FocusedCamera() is not { } camera) return null;
+                var read = await App.CallAsync("world.get_components", new JsonObject { ["entity"] = entity, ["components"] = JsonUtil.StringArray(["icicle.ChildOf"]) });
+                var parent = ValueCodec.TryDecodeEntityId(read?["components"]?["icicle.ChildOf"]?["parent"], out var of) ? await App.PlaceAsync(of.Raw) : null;
+                var (at, turn) = (camera.Position, CameraMath.RotationOf(camera));
+                var world = TransformMath.GlobalMatrix(new Transform(
+                    new Vector3((float)at.X, (float)at.Y, (float)at.Z), new Quaternion((float)turn[0], (float)turn[1], (float)turn[2], (float)turn[3]), Vector3.One));
+                if (!TransformMath.TransformUnder(world, parent).TryGetValue(out var local))
+                    throw new InvalidOperationException($"\"{id}\" cannot get there: what it is in is scaled to nothing.");
+                // Its size stays as it is.
+                await ctx.CallAsync(App.Id, "world.mutate_components", new JsonObject
+                {
+                    ["entity"] = entity,
+                    ["components"] = new JsonObject
+                    {
+                        ["icicle.Transform"] = new JsonObject
+                        {
+                            ["translation"] = new JsonArray(local.Translation.X, local.Translation.Y, local.Translation.Z),
+                            ["rotation"] = new JsonArray(local.Rotation.X, local.Rotation.Y, local.Rotation.Z, local.Rotation.W),
+                        },
+                    },
+                });
+                return null;
+            })
+        {
+            Icon = IconName.Viewport,
+            Enabled = _ => _options.Selection.Current is not { Ids: [var id] } || ResolveSingleEntity(id) is not { } entity || App.LastIndex?.ComponentsOf(entity).Contains("icicle.Transform") != true
+                ? static m => m.Get(I18nKeys.CommandsRequiresOneTransform)
+                : FocusedCamera() is null ? static m => m.Get(I18nKeys.CommandsRequiresView) : null,
+        });
 
         commands.Register(new EditorCommand(
             "viewport.frame-all",
@@ -1344,7 +1386,7 @@ public sealed class ViewportPanel : IEditorPanel
                 Children = topRight,
             });
 
-            if (BuildCompass(ctx, cell.Camera) is { } compass)
+            if (!ShowsShot(index) && BuildCompass(ctx, cell.Camera) is { } compass)
                 overlays.Add(compass);
 
             var statsTop = FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset;
@@ -2375,7 +2417,7 @@ public sealed class ViewportPanel : IEditorPanel
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayGizmoLayer : GizmoLayers[i]);
-            if (placement is not null && gizmoColors is { } gc && LensOf(i) is { } lens)
+            if (placement is not null && gizmoColors is { } gc && !ShowsShot(i) && LensOf(i) is { } lens)
             {
                 var hot = _hotCell == i ? _hotHandle : null;
                 var drag = grab is not null && grab.Cell == i ? grab.Gizmo : null;
@@ -2534,6 +2576,7 @@ public sealed class ViewportPanel : IEditorPanel
                 _lastVolumesStamp is { } vs &&
                 ReferenceEquals(vs.App, App) &&
                 ReferenceEquals(vs.Selected, selected) &&
+                vs.Cutscene == (Looked?.Version ?? 0) &&
                 vs.Version == volumesVersion.Value;
             if (!_volumesDisabled && !_readingVolumes && !volumesIdle &&
                 (volumesVersion.HasValue || (_volumeFrameCounter++ % VolumePollStride) == 0))
@@ -2544,18 +2587,19 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         var decals = _show.Gizmos ? SelectedDecals() : [];
-        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0 || _physics.Count > 0 || _sounds.Count > 0);
-        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, selected, decals, _physics, _sounds) : default;
+        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0 || _physics.Count > 0 || _sounds.Count > 0 || _shots.Count > 0);
+        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, selected, decals, _physics, _sounds, _shots) : default;
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
-            if (shown)
+            if (shown && !ShowsShot(i))
                 layer.Draw(WindowsOfCell(i), in key, static k =>
                 {
                     var shapes = VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected));
                     foreach (var shape in VolumeGizmo.DecalShapesJson(k.Decals)) shapes.Add(shape!.DeepClone());
                     foreach (var shape in PhysicsGizmo.ShapesJson(k.Physics)) shapes.Add(shape!.DeepClone());
                     foreach (var shape in SoundGizmo.ShapesJson(k.Sounds)) shapes.Add(shape!.DeepClone());
+                    foreach (var shape in ShotGizmo.ShapesJson(k.Shots)) shapes.Add(shape!.DeepClone());
                     return shapes;
                 });
             else
@@ -2584,17 +2628,21 @@ public sealed class ViewportPanel : IEditorPanel
     {
         try
         {
+            var looked = Looked;
+            var cutscene = looked?.Version ?? 0;
             var res = await targetApp.CallAsync("volume.list");
             if (!ReferenceEquals(targetApp, App)) return;
             // Drawing makes the App step, after which the Volumes are read again: only other Volumes may draw again.
             if (!JsonNode.DeepEquals(res, _volumesRead)) (_volumesRead, _volumes) = (res, VolumeGizmo.ParseList(res));
             var physics = await ReadSelectedAsync(targetApp, selected, PhysicsGizmo.ReadAsync);
             var sounds = await ReadSelectedAsync(targetApp, selected, SoundGizmo.ReadAsync);
+            var shots = looked is null ? [] : await ReadSelectedAsync(targetApp, [], (app, _, _) => ShotGizmo.ReadAsync(app, looked));
             if (!ReferenceEquals(targetApp, App)) return;
             if (!JsonNode.DeepEquals(physics, _physics)) _physics = physics;
             if (!JsonNode.DeepEquals(sounds, _sounds)) _sounds = sounds;
+            if (!JsonNode.DeepEquals(shots, _shots)) _shots = shots;
             if (versionBefore.HasValue)
-                _lastVolumesStamp = (targetApp, versionBefore.Value, selected);
+                _lastVolumesStamp = (targetApp, versionBefore.Value, selected, cutscene);
         }
         catch (Exception ex)
         {
@@ -2630,10 +2678,12 @@ public sealed class ViewportPanel : IEditorPanel
         var vpColors = _theme.Color.Viewport;
 
         var windows = IsPlaying ? PlayWindows : FirstWindows[_count];
+        // Lines around things are not in the picture that the player gets.
+        var outline = _show.Outline && !ShowsShot(0);
         var (_, drawn, active) = Selected(_options.Selection.Current);
-        App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, _show.Outline ? _hovered : [], 0, vpColors.Hover);
-        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, _show.Outline ? drawn : [], 1, vpColors.Selection);
-        App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, _show.Outline ? active : [], 2, vpColors.Active);
+        App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, outline ? _hovered : [], 0, vpColors.Hover);
+        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, outline ? drawn : [], 1, vpColors.Selection);
+        App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, outline ? active : [], 2, vpColors.Active);
     }
 
     /// <summary>The Entities <paramref name="sel"/> names, what draws them, and what draws the active one; resolved once per selection or index change.</summary>
@@ -2741,10 +2791,19 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private EditorCamera? FocusedCamera() => _cells[_focused].Camera;
+    /// <summary>The camera of the cell in focus; null until the App has shown something.</summary>
+    public EditorCamera? FocusedCamera() => _cells[_focused].Camera;
+
+    /// <summary>The Cutscene that the Timeline shows, while its Scene is edited.</summary>
+    private CutsceneSession? Looked => !IsPlaying && _options.Cutscenes is { Player: not null, Data: not null } cutscenes ? cutscenes : null;
+
+    /// <summary>Whether a cell shows what the Cutscene shows. That is the first, for the Camera of the Game draws to its Window.</summary>
+    private bool ShowsShot(int cell) => cell == 0 && Looked is { Through: true, IsPreviewed: true };
 
     private void SetCamera(int index, EditorCamera camera, bool rebuild = true)
     {
+        // Whoever moves the own camera wants to see through it.
+        if (ShowsShot(index)) _options.Cutscenes!.Through = false;
         _cells[index].Camera = camera;
         _cells[index].Guessed = false;
         if (rebuild) Bump();

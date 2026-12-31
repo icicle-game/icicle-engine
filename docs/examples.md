@@ -14,7 +14,7 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | `star-catch` | 接星星，2D。[入门教程](tutorial/star-catch.zh-CN.md)做的就是它 |
 | `lantern-trail` | [灯塔小径](#灯塔小径)：菜单、改键、存档、切关、录制与回放 |
 | `cliff-gate` | [山门](#山门)：可编辑的地形和逻辑图 |
-| `night-watch` | [守夜人](#守夜人)：由状态树控制的角色 |
+| `night-watch` | [守夜人](#守夜人)：由状态树控制的角色，加一段过场动画 |
 | `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
 | `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、烘焙光照、画面设置 |
 | `feature-gallery` | 十个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃、水 |
@@ -68,7 +68,7 @@ icicle run Watch --script Watch/checks.run --adapter software
 icicle desktop Watch
 ```
 
-[守夜人](../IcicleEngine/Examples/NightWatch)是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定，写法见[用状态树控制角色](guides/state-trees.md)。示例脚本让玩家走进守卫的视线，再触发警报，检查十处状态。
+[守夜人](../IcicleEngine/Examples/NightWatch)是一个潜行小游戏：用 WASD、方向键或左摇杆偷走宝物，带回绿色垫子。守卫的行为由 `Assets/Guard.statetree` 决定，写法见[用状态树控制角色](guides/state-trees.md)。第一次偷到宝物会播放 `Assets/Cutscenes/Alarm.cutscene`，按 `Esc` 或手柄 B 键跳过，写法见[过场动画](guides/cutscenes.md)。示例脚本让玩家走进守卫的视线，再触发警报：看完一次，跳过一次，检查二十二处状态。
 
 ## 晨雾回廊
 

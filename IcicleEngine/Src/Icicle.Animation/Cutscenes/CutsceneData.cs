@@ -36,6 +36,7 @@ public sealed record CutsceneSound(
     float FadeIn = 0f, float FadeOut = 0f)
 {
     public const string DefaultBus = "sfx";
+    public static IReadOnlyList<string> Buses { get; } = ["master", "music", "sfx", "voice", "ui"];
 }
 
 /// <summary>A line that somebody says, for the game to draw. <paramref name="Text"/> and <paramref name="Speaker"/> are what the game makes of them, such as keys of its <c>.locale</c>.</summary>
@@ -55,7 +56,7 @@ public sealed record CutsceneFade(float[] Times, float[] Values, Vector3 Color =
 /// What a <c>.cutscene</c> file says: shots, clips of figures, sounds, texts, events and keys, each from a second on. It is checked as
 /// far as the file alone tells, here as in the Editor; the rest is checked when it is loaded and when it starts to play.
 /// </summary>
-public sealed class CutsceneData
+public sealed record CutsceneData
 {
     public const string KindId = "icicle.cutscene";
     public const string Format = "icicle.cutscene@1";
@@ -69,8 +70,6 @@ public sealed class CutsceneData
 
     /// <summary>Seconds by which one block may begin before another is over: 0.6 and 1.8 do not add up to 2.4 as floats.</summary>
     private const float Rounding = 1e-4f;
-
-    private static readonly string[] Buses = ["master", "music", "sfx", "voice", "ui"];
 
     private static readonly TomlEmitSchema Layout = new(Table(
         ("format", Of("string")), ("duration", Of("number")), ("bars", Of("number")), ("cast", new JsonObject { ["type"] = "array", ["items"] = Of("string") }),
@@ -108,6 +107,12 @@ public sealed class CutsceneData
 
     /// <summary>What is played, once it is loaded as an Asset.</summary>
     internal CutscenePlan? Plan { get; private set; }
+
+    /// <summary>For how many seconds <paramref name="clip"/> is on, when its Animation Clip takes <paramref name="whole"/>.</summary>
+    public float LengthOf(CutsceneClip clip, float whole) => MathF.Min(Duration - clip.At, clip.Length ?? (clip.Loop ? Duration : (whole - clip.From) / clip.Speed));
+
+    /// <summary>For how many seconds <paramref name="sound"/> is on, when it takes <paramref name="whole"/> by itself.</summary>
+    public float LengthOf(CutsceneSound sound, float whole) => MathF.Min(Duration - sound.At, MathF.Min(sound.Length ?? Duration, sound.Loop ? Duration : whole));
 
     /// <summary>Reads the document of a <c>.cutscene</c> file, without its Asset Id, and throws a <see cref="FormatException"/> for one that cannot be played.</summary>
     public static CutsceneData Parse(JsonObject doc)
@@ -183,7 +188,7 @@ public sealed class CutsceneData
         Each(Sounds, "sound", static s => s.At, static (sound, at, _) =>
         {
             Kinds(sound.Sound, "icicle.audio", "sound", at);
-            if (!Buses.Contains(sound.Bus, StringComparer.Ordinal)) throw new FormatException($"{at}: bus is one of {string.Join(", ", Buses)}, not \"{sound.Bus}\"");
+            if (!CutsceneSound.Buses.Contains(sound.Bus, StringComparer.Ordinal)) throw new FormatException($"{at}: bus is one of {string.Join(", ", CutsceneSound.Buses)}, not \"{sound.Bus}\"");
             CheckLength(sound.Length, at);
             NotNegative(sound.Gain, "gain", at);
             NotNegative(sound.FadeIn, "fadeIn", at);

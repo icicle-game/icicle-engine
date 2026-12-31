@@ -13,6 +13,7 @@
 | [状态树](guides/state-trees.md) | 决定角色接下来做什么 |
 | [根运动](guides/root-motion.md) | 让动画带着角色走 |
 | [布娃娃](guides/ragdolls.md) | 让人物瘫倒，再站起来 |
+| [过场动画](guides/cutscenes.md) | 把镜头、动作、声音、字幕和事件排在一条时间线上 |
 | [烘焙光照](guides/baked-lighting.md) | 提前算好不会动的光照 |
 | [声音](guides/sound.md) | 声音从哪里来，房间的回声、墙和耳机 |
 | [玩法零件](guides/building-blocks.md) | 瓦片地图、逐帧动画、跟随相机、多语言、回滚 |

@@ -8,9 +8,11 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Editor.Viewport;
 using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -22,6 +24,9 @@ public sealed record TimelineOptions(
     AppSession Main,
     AssetCatalogue Assets,
     PlaySession Play,
+    CutsceneSession Cutscenes,
+    IMenuController Menus,
+    Func<EditorCamera?> Camera,
     Func<Selection<string>> Selection,
     Func<UiSurface?> Surface,
     Action<EditorToast> Toast,
@@ -32,8 +37,9 @@ public sealed record TimelineOptions(
 /// The Timeline Panel: displays the Active Entity's Animation Clip channels as virtualized tracks,
 /// drives pose preview via <c>animation.preview</c> / <c>animation.clear_preview</c>, handles ruler
 /// scrubbing, key selection/marquee/drag/snap, zoom/pan, Play Mode tracking, and undoable <c>.anim</c> edits.
+/// While a <see cref="CutsceneSession"/> is open, the same ruler and playhead stand over what happens in that Cutscene.
 /// </summary>
-public sealed class TimelinePanel : IEditorPanel
+public sealed partial class TimelinePanel : IEditorPanel
 {
     private const string BodyKey = "timeline-body";
     private const string RulerKey = "timeline-ruler";
@@ -84,6 +90,7 @@ public sealed class TimelinePanel : IEditorPanel
         public double X { get; } = x;
         public double Y { get; } = y;
         public ImmutableArray<KeyRef> Base { get; } = baseKeys;
+        public ImmutableArray<CutscenePart> Parts { get; init; } = [];
         public double ToX { get; set; } = x;
         public double ToY { get; set; } = y;
     }
@@ -93,6 +100,7 @@ public sealed class TimelinePanel : IEditorPanel
     private readonly TimelineOptions _options;
     private readonly AssetDocuments<ClipData> _documents;
     private readonly HashSet<int> _rows = [];
+    private readonly MenuButtonHandlers _addMenu;
 
     private readonly ActiveEntityFollow<TargetState> _follow;
     private EditorCommandRegistry? _registry;
@@ -123,12 +131,13 @@ public sealed class TimelinePanel : IEditorPanel
     public TimelinePanel(TimelineOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _addMenu = options.Menus.Button(static () => AddEntries);
         _follow = new ActiveEntityFollow<TargetState>(new ActiveEntityFollowOptions<TargetState>(
             "timeline",
             options.Main,
             options.Play,
             options.Selection,
-            new LinkedTargetReader<TargetState>([PlayerComponent, InstanceComponent, ChildOfComponent], ReadTargetAsync),
+            new LinkedTargetReader<TargetState>([PlayerComponent, InstanceComponent, ChildOfComponent, CutsceneSession.Component], ReadTargetAsync),
             Followed));
         _documents = new AssetDocuments<ClipData>(new AssetDocumentsOptions<ClipData>(
             Main: options.Main,
@@ -158,14 +167,14 @@ public sealed class TimelinePanel : IEditorPanel
         options.Main.OnReplaced(() =>
         {
             _reloading = false;
-            if (!_posed) return;
-            _posed = false;
+            if (!_posed && _previewed is null) return;
+            (_posed, _previewed) = (false, null);
             RequestPose();
         });
     }
 
     /// <inheritdoc />
-    public int Version => _version;
+    public int Version => _version + Cutscenes.Version;
 
     private void Bump()
     {
@@ -174,7 +183,10 @@ public sealed class TimelinePanel : IEditorPanel
     }
 
     private bool IsEditable => _document is { Editable: true, HasFile: true };
-    private double Duration => _document?.Doc?.Duration ?? 0.0;
+    private double Duration => Cutscenes.IsOpen ? Cutscenes.Data?.Duration ?? 0.0 : _document?.Doc?.Duration ?? 0.0;
+    /// <summary>Whether there is something under the ruler.</summary>
+    private bool HasTracks => Cutscenes.IsOpen ? Cutscenes.Data is not null : _document?.Doc is not null;
+    private int TrackCount => Cutscenes.IsOpen ? CutsceneRows.Length : _document?.Doc?.Channels.Length ?? 0;
     private TargetState? Target => _follow.Target;
     private JsonNode? ActiveInstance => Target is PlayerTarget pt ? pt.Instance : null;
     private IReadOnlyList<string> Clips =>
@@ -273,6 +285,8 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task<TargetState?> ReadTargetAsync(AppSession app, string active)
     {
+        var index = await app.IndexAsync();
+        if (index.EntityOf(active) is { } entity && index.ComponentsOf(entity).Contains(CutsceneSession.Component)) return new CutsceneTarget(active);
         var found = await app.CallAsync("animation.find_player", new JsonObject { ["entity"] = active }) as JsonObject;
         if (found?["player"] is not { } player) return new NoPlayerTarget(active);
 
@@ -324,6 +338,7 @@ public sealed class TimelinePanel : IEditorPanel
 
     private void Followed(TargetState? previous, TargetState? next)
     {
+        if (KeepsCutscene(next)) return;
         var beforeInstance = previous is PlayerTarget before ? before.Instance : null;
         var file = next is PlayerTarget pt ? pt.File : null;
         var clips = Clips;
@@ -404,6 +419,11 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task SendPoseAsync()
     {
+        if (Cutscenes.IsOpen)
+        {
+            await SendCutsceneAsync();
+            return;
+        }
         var entity = ActiveInstance;
         if (!_poseDue || _posing || _reloading || _clip is null || entity is null || _options.Play.Playing)
             return;
@@ -456,6 +476,11 @@ public sealed class TimelinePanel : IEditorPanel
 
     private async Task FollowPlayAsync()
     {
+        if (Cutscenes.IsOpen)
+        {
+            await FollowCutsceneAsync();
+            return;
+        }
         if (_following || Target is not PlayerTarget pt || _clip is null) return;
         var targetRef = _clip;
         _following = true;
@@ -517,16 +542,18 @@ public sealed class TimelinePanel : IEditorPanel
 
     private (int Row, double LaneX)? TrackAt(double x, double y)
     {
-        var s = _options.Surface();
-        var list = s?.Tree.FindKey(TracksKey);
         var lane = LaneOrigin();
-        var data = _document?.Doc;
-        if (s is null || list is null || lane is null || data is null) return null;
+        if (lane is null || !HasTracks || RowAt(y) is not (>= 0 and var row) || row >= TrackCount) return null;
+        return (row, x - lane.X);
+    }
+
+    /// <summary>The place of the row at <paramref name="y"/>, which need not be there.</summary>
+    private int RowAt(double y)
+    {
+        if (_options.Surface() is not { } s || s.Tree.FindKey(TracksKey) is not { } list) return -1;
         var rowHeight = list.Node.Virtual?.RowHeight ?? 24.0;
         var (_, scroll) = s.Tree.ScrollPosition(list.Id);
-        var row = (int)Math.Floor((y - list.Y + scroll) / rowHeight);
-        if (row < 0 || row >= data.Channels.Length) return null;
-        return (row, x - lane.X);
+        return (int)Math.Floor((y - list.Y + scroll) / rowHeight);
     }
 
     private KeyRef? KeyAt(int row, double laneX)
@@ -765,16 +792,19 @@ public sealed class TimelinePanel : IEditorPanel
         };
     }
 
-    private UiNode BuildToolbar(BuildContext ctx)
+    /// <summary>The color of numbers that are read now and then; those of a Cutscene also have the contrast of text.</summary>
+    private UiColor Faint(DesignTokens t) => Cutscenes.IsOpen ? t.Color.Text.Secondary : t.Color.Text.Tertiary;
+
+    /// <summary>The buttons that move the playhead, and where it is.</summary>
+    private List<UiNode> BuildTransport(BuildContext ctx, string? end = null)
     {
         var t = ctx.Tokens;
-        var msg = ctx.Messages;
         var fmt = ctx.Formatters;
         var frame = Math.Floor(_time * TimelineTime.Fps + 0.5);
         var readout = EditorControls.TextStyleOf(t.Type.Body, TnumFeatures);
 
-        var children = new List<UiNode>
-        {
+        return
+        [
             CommandButton(ctx, "timeline.first-frame", IconName.SkipBack),
             CommandButton(ctx, "timeline.toggle-playback", _playing ? IconName.Pause : IconName.Play, _playing),
             CommandButton(ctx, "timeline.last-frame", IconName.SkipForward),
@@ -800,20 +830,24 @@ public sealed class TimelinePanel : IEditorPanel
                     new UiNode
                     {
                         Key = "seconds",
-                        Style = new UiStyle { Color = t.Color.Text.Tertiary },
-                        Text = new UiText(fmt.Quantity(_time, LocaleUnits.Seconds, 2), readout, Verbatim: true),
+                        Style = new UiStyle { Color = Faint(t) },
+                        Text = new UiText($"{(end is null ? "" : $"{fmt.Decimal(_time, 2)} / ")}{end ?? fmt.Quantity(_time, LocaleUnits.Seconds, 2)}", readout, Verbatim: true),
                     },
                 ],
             },
-            new() { Key = "spacer", Style = new UiStyle { FlexGrow = 1.0 } },
-        };
+        ];
+    }
 
+    private UiNode BuildToolbar(BuildContext ctx)
+    {
+        var msg = ctx.Messages;
+        var children = BuildTransport(ctx);
+        children.Add(new() { Key = "spacer", Style = new UiStyle { FlexGrow = 1.0 } });
         if (_document is { Editable: false })
             children.Add(TextButton(ctx, "timeline.make-editable"));
 
         children.Add(CommandButton(ctx, "timeline.add-key", IconName.AddKeyframe));
 
-        var baseTip = ctx.CommandTooltip("timeline.pick-clip");
         IReadOnlyList<string>? clipData = null;
         if (_clip is not null)
         {
@@ -829,12 +863,26 @@ public sealed class TimelinePanel : IEditorPanel
             ? msg.Get(I18nKeys.TimelineClip)
             : msg.Format(I18nKeys.AssetsTyped, ("name", clipLabel), ("type", msg.Get(I18nKeys.TimelineClip)));
 
-        children.Add(new UiNode
+        children.Add(FileChip(ctx, "clip-picker", "timeline.pick-clip", ClipKind, clipLabel, pickerName, clipData));
+        return Toolbar(ctx, children);
+    }
+
+    private UiNode FileChip(BuildContext ctx, string key, string command, string kind, string label, string name, IReadOnlyList<string>? data)
+    {
+        var tip = ctx.CommandTooltip(command);
+        return Chip(ctx, key, _options.Assets.LookOf(kind, ctx.Tokens).Icon, label, name, data is not null ? tip with { Data = data } : tip) with { OnClick = _ => RunCommand(command) };
+    }
+
+    /// <summary>A button with a name that opens a list below it.</summary>
+    private static UiNode Chip(BuildContext ctx, string key, IconName icon, string label, string name, UiTooltip tooltip, MenuButtonHandlers? menu = null)
+    {
+        var t = ctx.Tokens;
+        return new UiNode
         {
-            Key = "clip-picker",
+            Key = key,
             Role = UiRole.Button,
-            Name = pickerName,
-            Tooltip = clipData is not null ? baseTip with { Data = clipData } : baseTip,
+            Name = name,
+            Tooltip = tooltip,
             Style = new UiStyle
             {
                 Height = t.Size.Control,
@@ -855,7 +903,7 @@ public sealed class TimelinePanel : IEditorPanel
             },
             Children =
             [
-                EditorControls.IconNode("icon", _options.Assets.LookOf(ClipKind, t).Icon, t.Size.IconSm, new UiStyle
+                EditorControls.IconNode("icon", icon, t.Size.IconSm, new UiStyle
                 {
                     FlexShrink = 0.0,
                     Color = t.Color.Text.Secondary,
@@ -865,7 +913,7 @@ public sealed class TimelinePanel : IEditorPanel
                     Key = "name",
                     Style = new UiStyle { FlexShrink = 1.0, MinWidth = 0.0 },
                     Text = new UiText(
-                        clipLabel,
+                        label,
                         EditorControls.TextStyleOf(t.Type.Body),
                         Verbatim: true,
                         MaxLines: 1,
@@ -877,14 +925,21 @@ public sealed class TimelinePanel : IEditorPanel
                     Color = t.Color.Text.Tertiary,
                 }),
             ],
-            OnClick = _ => RunCommand("timeline.pick-clip"),
-        });
+            OnClick = menu?.OnClick,
+            OnPointerDown = menu?.OnPointerDown,
+            OnPointerMove = menu?.OnPointerMove,
+            OnPointerUp = menu?.OnPointerUp,
+        };
+    }
 
+    private static UiNode Toolbar(BuildContext ctx, IReadOnlyList<UiNode> children)
+    {
+        var t = ctx.Tokens;
         return new UiNode
         {
             Key = "timeline-toolbar",
             Role = UiRole.Toolbar,
-            Name = msg.Get(I18nKeys.PanelsTimeline),
+            Name = ctx.Messages.Get(I18nKeys.PanelsTimeline),
             Style = new UiStyle
             {
                 Height = t.Size.Toolbar,
@@ -945,7 +1000,7 @@ public sealed class TimelinePanel : IEditorPanel
                             Position = PositionMode.Absolute,
                             Left = tx + 4.0,
                             Top = 2.0,
-                            Color = t.Color.Text.Tertiary,
+                            Color = Faint(t),
                         },
                         Text = new UiText(fmt.Integer(tick.Frame), labelStyle, Verbatim: true),
                     });
@@ -1099,34 +1154,42 @@ public sealed class TimelinePanel : IEditorPanel
         };
     }
 
+    private bool IsFocused => string.Equals(_options.Surface()?.FocusedPanel(), PanelIds.Timeline, StringComparison.Ordinal);
+
     private UiNode BuildTracks(BuildContext ctx)
     {
-        var t = ctx.Tokens;
-        var msg = ctx.Messages;
-        var s = _options.Surface();
-        var focused = string.Equals(s?.FocusedPanel(), PanelIds.Timeline, StringComparison.Ordinal);
-        var (lane, bodyBox) = _laidOut;
-        var width = lane?.Width ?? 0.0;
-        var count = _document?.Doc?.Channels.Length ?? 0;
-
-        var list = UiTree.VirtualList(
-            key: TracksKey,
-            count: count,
-            rowHeight: t.Size.Row,
-            row: i => BuildTrack(ctx, i, width, focused),
-            style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 }) with
+        var (width, focused) = (_laidOut.Lane?.Width ?? 0.0, IsFocused);
+        return BuildBody(ctx, BuildRows(ctx, i => BuildTrack(ctx, i, width, focused)) with
         {
-            // Not a list to walk through: Up, Down, Home and End move the playhead.
-            Role = UiRole.Group,
-            Name = msg.Get(I18nKeys.TimelineTracks),
-            Focusable = true,
-            DefaultFocus = true,
-            Interactive = true,
             OnPointerDown = PressTracks,
             OnDrag = DragTracks,
             OnPointerUp = e => EditorAsync.Track(ReleaseTracksAsync(), "timeline.release_tracks"),
             OnPointerCancel = CancelTracks,
+        });
+    }
+
+    private UiNode BuildRows(BuildContext ctx, Func<int, UiNode> row) =>
+        UiTree.VirtualList(
+            key: TracksKey,
+            count: TrackCount,
+            rowHeight: ctx.Tokens.Size.Row,
+            row: row,
+            style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 }) with
+        {
+            // Not a list to walk through: Up, Down, Home and End move the playhead.
+            Role = UiRole.Group,
+            Name = ctx.Messages.Get(I18nKeys.TimelineTracks),
+            Focusable = true,
+            DefaultFocus = true,
+            Interactive = true,
         };
+
+    /// <summary>The ruler over <paramref name="below"/>, with the playhead through both.</summary>
+    private UiNode BuildBody(BuildContext ctx, params IReadOnlyList<UiNode> below)
+    {
+        var t = ctx.Tokens;
+        var (lane, bodyBox) = _laidOut;
+        var width = lane?.Width ?? 0.0;
 
         var children = new List<UiNode>(4)
         {
@@ -1146,8 +1209,8 @@ public sealed class TimelinePanel : IEditorPanel
                     BuildRuler(ctx, width),
                 ],
             },
-            list,
         };
+        children.AddRange(below);
 
         if (_view is { } v && bodyBox is { } corner && lane is not null)
         {
@@ -1208,6 +1271,7 @@ public sealed class TimelinePanel : IEditorPanel
     {
         ArgumentNullException.ThrowIfNull(ctx);
         var msg = ctx.Messages;
+        if (Cutscenes.IsOpen) return Panel(BuildCutscene(ctx));
         var body = Target switch
         {
             null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClip), msg.Get(I18nKeys.TimelineSelectHint)),
@@ -1217,40 +1281,44 @@ public sealed class TimelinePanel : IEditorPanel
             _ when _document?.Doc is null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineLoading)),
             _ => BuildTracks(ctx),
         };
-        var children = Target is PlayerTarget && _clip is not null
-            ? new[] { BuildToolbar(ctx), body }
-            : new[] { body };
-
-        return new UiNode
-        {
-            Key = "timeline",
-            Style = new UiStyle
-            {
-                Position = PositionMode.Relative,
-                FlexGrow = 1.0,
-                FlexDirection = FlexDirection.Column,
-                MinHeight = 0.0,
-            },
-            Children = children,
-        };
+        return Panel(Target is PlayerTarget && _clip is not null ? [BuildToolbar(ctx), body] : [body]);
     }
+
+    private static UiNode Panel(IReadOnlyList<UiNode> children) => new()
+    {
+        Key = "timeline",
+        Style = new UiStyle
+        {
+            Position = PositionMode.Relative,
+            FlexGrow = 1.0,
+            FlexDirection = FlexDirection.Column,
+            MinHeight = 0.0,
+        },
+        Children = children,
+    };
 
     /// <summary>Resets target and preview state when a new project opens.</summary>
     public Task OpenedAsync()
     {
         _follow.Opened();
         _posed = false;
+        Cutscenes.Close();
+        (_previewed, _openedOver) = (null, null);
         ShowClip(null);
         Bump();
         return Task.CompletedTask;
     }
 
     /// <summary>Follows component changes in <c>main</c> (null triggers full reread).</summary>
-    public void WorldChanged(AppSession app, IReadOnlySet<string>? components) => _follow.Changed(app, components);
+    public void WorldChanged(AppSession app, IReadOnlySet<string>? components)
+    {
+        _follow.Changed(app, components);
+        if (ReferenceEquals(app, _options.Main)) Cutscenes.WorldChanged(components);
+    }
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
     public EditorTimelineState State() =>
-        new(_clip, _time, _playing, _loop);
+        new(_clip, Cutscenes.Open?.Path, _time, _playing, _loop, Cutscenes.Through);
 
     /// <inheritdoc />
     public void State(JsonObject state) => state["timeline"] = State().ToJson();
@@ -1272,6 +1340,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         if (_gesture is not KeysGesture)
             _document?.Frame();
+        FrameCutscene(frame);
 
         var data = _document?.Doc;
         if (!ReferenceEquals(data, _seen))
@@ -1287,27 +1356,27 @@ public sealed class TimelinePanel : IEditorPanel
         if (isPlayMode)
             EditorAsync.Track(FollowPlayAsync(), "timeline.follow_play");
 
-        if (data is not null && !_view.HasValue)
+        if (HasTracks && !_view.HasValue)
         {
             if (lane is not null && lane.Width > 0.0)
             {
-                _view = TimelineTime.FrameAll(data.Duration, lane.Width);
+                _view = TimelineTime.FrameAll(Duration, lane.Width);
                 Bump();
             }
         }
 
-        if (_playing && data is not null)
+        if (_playing && HasTracks)
         {
             var next = _time + dt;
-            if (next >= data.Duration)
+            if (next >= Duration)
             {
-                if (_loop && data.Duration > 0.0)
+                if (_loop && Duration > 0.0)
                 {
-                    next %= data.Duration;
+                    next %= Duration;
                 }
                 else
                 {
-                    next = data.Duration;
+                    next = Duration;
                     _playing = false;
                 }
             }
@@ -1326,21 +1395,28 @@ public sealed class TimelinePanel : IEditorPanel
         Bump();
     }
 
-    // ---- Command registration (18 commands) ----
+    // ---- Command registration ----
 
     private Func<MessageCatalog, string>? NeedsStop() =>
         _options.Play.Playing ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
 
+    private Func<MessageCatalog, string>? NeedsTracks() =>
+        HasTracks ? null : Cutscenes.IsOpen ? static m => m.Get(I18nKeys.TimelineNoCutsceneShown) : static m => m.Get(I18nKeys.TimelineNoClipShown);
+
     private Func<MessageCatalog, string>? NeedsClip() =>
-        _document?.Doc is null ? static m => m.Get(I18nKeys.TimelineNoClipShown) : null;
+        Cutscenes.IsOpen || _document?.Doc is null ? static m => m.Get(I18nKeys.TimelineNoClipShown) : null;
 
     private Func<MessageCatalog, string>? NeedsEdit() =>
-        NeedsClip() ?? (IsEditable ? null : static m => m.Get(I18nKeys.TimelineReadOnly));
+        NeedsTracks() ?? (Cutscenes.IsOpen ? NeedsCutscene() : IsEditable ? null : static m => m.Get(I18nKeys.TimelineReadOnly));
 
     private List<double> KeyTimes()
     {
         var set = new HashSet<double>();
-        if (_document?.Doc is { } data)
+        if (Cutscenes.Data is { } cutscene)
+        {
+            set.UnionWith(CutsceneRows.SelectMany(row => PartsOf(cutscene, row)).Select(part => CutsceneEditor.SpanOf(cutscene, part, Cutscenes.LengthOf)).SelectMany(static span => new double[] { span.At, span.End }));
+        }
+        else if (_document?.Doc is { } data)
         {
             foreach (var c in data.Channels)
             {
@@ -1352,11 +1428,12 @@ public sealed class TimelinePanel : IEditorPanel
         return sorted;
     }
 
-    /// <summary>Registers all 18 <c>timeline.*</c> Editor commands.</summary>
+    /// <summary>Registers the <c>timeline.*</c> Editor commands.</summary>
     public void Register(EditorCommandRegistry commands)
     {
         ArgumentNullException.ThrowIfNull(commands);
         _registry = commands;
+        RegisterCutscene(commands);
 
         void RegisterStep(string id, string titleKey, Func<double> targetTime) =>
             commands.Register(new EditorCommand(
@@ -1369,7 +1446,7 @@ public sealed class TimelinePanel : IEditorPanel
                     return Task.FromResult<JsonNode?>(null);
                 })
             {
-                Enabled = _ => NeedsClip(),
+                Enabled = _ => NeedsTracks(),
             });
 
         commands.Register(new EditorCommand(
@@ -1385,7 +1462,7 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             Icon = IconName.Play,
-            Enabled = _ => NeedsClip() ?? NeedsStop(),
+            Enabled = _ => NeedsTracks() ?? NeedsStop(),
             Checked = _ => _playing,
         });
 
@@ -1439,7 +1516,7 @@ public sealed class TimelinePanel : IEditorPanel
                 return Task.FromResult<JsonNode?>(null);
             })
         {
-            Enabled = _ => NeedsClip(),
+            Enabled = _ => NeedsTracks(),
         });
 
         commands.Register(new EditorCommand(
@@ -1447,6 +1524,11 @@ public sealed class TimelinePanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsTimelineAddKey),
             Run: async (ctx, _) =>
             {
+                if (Cutscenes.IsOpen)
+                {
+                    await AddCutsceneKeysAsync(ctx.Group);
+                    return null;
+                }
                 var to = _document;
                 if (to is null) return null;
                 var time = TimelineTime.Snap(_time);
@@ -1462,15 +1544,16 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             Icon = IconName.AddKeyframe,
-            Enabled = _ => NeedsEdit(),
+            Enabled = _ => NeedsEdit() ?? (Cutscenes.IsOpen && KeyedParts().Length == 0 ? static m => m.Get(I18nKeys.TimelineNoKeysShown) : null),
         });
 
         commands.Register(new EditorCommand(
-            Id: "timeline.delete-keys",
-            Title: static m => m.Get(I18nKeys.CommandsTimelineDeleteKeys),
+            Id: "timeline.delete",
+            Title: static m => m.Get(I18nKeys.CommandsTimelineDelete),
             Run: async (ctx, _) =>
             {
-                if (_document is { File: { } before } doc)
+                if (Cutscenes.IsOpen) await CommitAsync(static (cutscene, parts) => (CutsceneEditor.Delete(cutscene, parts), []), ctx.Group);
+                else if (_document is { File: { } before } doc)
                 {
                     await doc.CommitAsync(
                         TimelineKeys.DeleteKeys(before, _selected),
@@ -1481,7 +1564,7 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             Icon = IconName.Delete,
-            Enabled = _ => NeedsEdit() ?? (_selected.IsEmpty ? static m => m.Get(I18nKeys.TimelineNoKeys) : null),
+            Enabled = _ => NeedsEdit() ?? NeedsSelected(),
         });
 
         commands.Register(new EditorCommand(
@@ -1497,7 +1580,7 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             ParamsSchema = ClipArgsSchema,
-            Enabled = _ => Clips.Count > 0
+            Enabled = _ => Clips.Count > 0 && !Cutscenes.IsOpen
                 ? null
                 : static m => m.Get(I18nKeys.TimelineNoPlayerShown),
             Ask = async ctx =>
@@ -1607,7 +1690,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Palette = false,
             ParamsSchema = SeekArgsSchema,
-            Enabled = _ => NeedsClip(),
+            Enabled = _ => NeedsTracks(),
         });
 
         commands.Register(new EditorCommand(

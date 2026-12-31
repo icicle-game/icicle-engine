@@ -637,6 +637,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             new MenuCommand("entity.unparent"),
             MenuEntry.Separator,
             new MenuCommand("hierarchy.toggle-hidden", new JsonObject { ["entities"] = JsonUtil.StringArray([row]) }),
+            new MenuCommand("entity.move-to-view"),
             new MenuCommand("viewport.frame-selection"),
             MenuEntry.Separator,
             new MenuCommand("entity.copy-scene-id"),
