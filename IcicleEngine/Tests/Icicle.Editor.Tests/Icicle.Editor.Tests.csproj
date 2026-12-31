@@ -17,6 +17,7 @@
     <ProjectReference Include="../../Src/Icicle.Cutscenes/Icicle.Cutscenes.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics/Icicle.Physics.csproj" />
     <ProjectReference Include="../../Src/Icicle.Nature/Icicle.Nature.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Net/Icicle.Net.csproj" />
     <ProjectReference Include="../../Src/Icicle.Importers/Icicle.Importers.csproj" />
     <ProjectReference Include="../../Src/Icicle.UI/Icicle.UI.csproj" />
     <ProjectReference Include="../../Src/Icicle.Editor/Icicle.Editor.csproj" />

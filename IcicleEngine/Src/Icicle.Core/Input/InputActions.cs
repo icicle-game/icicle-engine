@@ -71,6 +71,8 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
 
     public bool IsTyped(int index) => _typed.Contains(index);
 
+    bool IGoesBack.IsLocal => true;
+
     object IGoesBack.Capture()
     {
         var copy = new InputFrameStore();
@@ -403,6 +405,8 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     private uint _generation;
     public InputDevice LastDevice { get; private set; }
     private readonly Dictionary<int, GamepadSnapshot> _maskedPads = [];
+
+    bool IGoesBack.IsLocal => true;
 
     object IGoesBack.Capture()
     {

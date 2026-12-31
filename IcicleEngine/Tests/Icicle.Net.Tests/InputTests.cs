@@ -51,8 +51,8 @@ public sealed class InputTests
         await using var table = new Table();
         var world = table.Sit().World;
         byte[] right = [(byte)PadKeys.Right, 0, 0, 0, 0, 0, 0, 0];
-        Pad.Definition.Next(world, new Tick(3, 3, [.. right, .. right]));
-        Pad.Definition.Next(world, new Tick(1, 0, default));
+        Pad.Definition.Next(world.GetResourceWords(Pad.Definition.Players), new Tick(3, 3, [.. right, .. right]));
+        Pad.Definition.Next(world.GetResourceWords(Pad.Definition.Players), new Tick(1, 0, default));
         var players = Players<Pad>.In(world);
         Assert.Equal((PadKeys.Right, PadKeys.None, PadKeys.Right), (players[1].Held, players[2].Held, players.Before(2).Held));
     }
@@ -67,10 +67,12 @@ public sealed class InputTests
         Assert.Equal((0u, 1f), (Players<View>.In(world)[1].Held, Players<View>.In(world).Before(1).Zoom));
     }
 
-    [Fact]
-    public async Task ARecordingOfAGameWithOthersPlaysAgainWithoutThem()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task ARecordingOfAGameWithOthersPlaysAgainWithoutThem(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var two = table.Sit();
         two.Records = true;
         var one = table.SitTogether(1)[0];
@@ -90,12 +92,20 @@ public sealed class InputTests
         Assert.Equal(2, two.Runners.Length);
 
         var script = RunScriptCodec.Read(RunScriptCodec.Emit(two.Recorder!.Snapshot()));
-        await using var again = App.Create(new AppOptions([InspectionPlugin.Instance, RunnerGame.Plugin], ExecutorMode: ExecutorMode.Single, Start: script.Recording!.Start));
+        // What was not certain yet is not in it.
+        var steps = script.Recording!.Deltas.Count;
+        Assert.Equal((int)two.Tick - two.Session.Ahead, steps);
+        Assert.DoesNotContain("", script.Recording.Hashes);
+        // In pieces it is the same.
+        RunScript[] pieces = [.. two.Taken.Append(two.Pieces!.Take()).Select(static piece => piece())];
+        Assert.Equal(script.Recording.Hashes, pieces.SelectMany(static piece => piece.Recording!.Hashes));
+        Assert.Equal(script.Steps.OrderBy(static step => step.Frame).Select(static step => (step.Frame, step.Params!.ToJsonString())), pieces.SelectMany(static piece => piece.Steps).OrderBy(static step => step.Frame).Select(static step => (step.Frame, step.Params!.ToJsonString())));
+        await using var again = App.Create(new AppOptions([InspectionPlugin.Instance, RunnerGame.Plugin], ExecutorMode: ExecutorMode.Single, Start: script.Recording.Start));
         await again.StartAsync();
-        var report = await new ScriptRunner(again, script).RunToAsync((int)two.Tick);
+        var report = await new ScriptRunner(again, script).RunToAsync(steps);
         Assert.True(report.Ok);
-        Assert.Equal(two.Tick, (uint)again.World.Resource<TimeData>().Frame);
-        Assert.Equal(two.Hash, WorldHasher.Compute(again.World).Hash);
+        Assert.Equal(steps, (int)again.World.Resource<TimeData>().Frame);
+        Assert.Equal(two.History[steps - 1].Hash, WorldHasher.Compute(again.World).Hash);
         Assert.Equal(2u, again.World.Resource<LocalPlayer>().Number);
     }
 }

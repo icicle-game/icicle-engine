@@ -6,20 +6,24 @@ namespace Icicle.Net.Tests;
 /// <summary>Several Apps of one process in one game, as the Editor and <c>icicle run</c> have them.</summary>
 public sealed class LocalRoomTests
 {
-    private static (Table, Machine[]) Open(int players, double delay, params IRegistrable[] more) =>
-        Open(new PlayTogether(players, new StartData(9, new byte[] { 1 }), delay), more);
+    private static (Table, Machine[]) Open(int players, double delay, params IRegistrable[] more) => Open(players, delay, 0, more);
 
-    private static (Table, Machine[]) Open(PlayTogether game, params IRegistrable[] more)
+    private static (Table, Machine[]) Open(int players, double delay, int ahead, params IRegistrable[] more) =>
+        Open(new PlayTogether(players, new StartData(9, new byte[] { 1 }), delay), ahead, more);
+
+    private static (Table, Machine[]) Open(PlayTogether game, int ahead, params IRegistrable[] more)
     {
-        var table = new Table();
+        var table = new Table { Ahead = ahead };
         var starts = NetPlugin.Instance.Together(game);
         return (table, [.. starts.Select(start => table.Sit(more.Length == 0 ? RunnerGame.Plugin : new PluginDefinition("fault", register: more, requires: [RunnerGame.Plugin]), start))]);
     }
 
-    [Fact]
-    public async Task TheyAreInOneGameFromTheFirstTickAndHaveTheSameWorld()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task TheyAreInOneGameFromTheFirstTickAndHaveTheSameWorld(int ahead)
     {
-        var (table, players) = Open(3, delay: 40);
+        var (table, players) = Open(3, delay: 40, ahead);
         await using var _ = table;
         Assert.Equal([1u, 2u, 3u], players.Select(static player => player.World.Resource<LocalPlayer>().Number));
         var random = new Random(2);
@@ -29,7 +33,7 @@ public sealed class LocalRoomTests
             table.Frames(1);
         }
         Assert.All(players, static player => Assert.Equal((null, 3), (player.FailureCode, player.Runners.Length)));
-        Assert.All(players, static player => Assert.InRange(player.Tick, 590u, 601u));
+        Assert.All(players, static player => Assert.InRange(player.Tick, 590u, 608u));
         Assert.All(players, static player => Assert.Equal(new Tick(7, 0, default).Here, player.History[0].Input!.Data.Span[0]));
         Assert.Equal((9u, 1), (players[2].World.Resource<StartData>().Seed, players[2].World.Resource<StartData>().Data.Length));
         await TogetherTests.AssertTheSameAsync(players);
@@ -44,7 +48,7 @@ public sealed class LocalRoomTests
     [InlineData(0, 0, 100, 6, 12)]
     public async Task ABadNetworkMakesWhatOneDoesComeLater(double delay, double jitter, double loss, int least, int most)
     {
-        var (table, players) = Open(new PlayTogether(2, new StartData(9), delay, jitter, loss));
+        var (table, players) = Open(new PlayTogether(2, new StartData(9), delay, jitter, loss), ahead: 0);
         await using var _ = table;
         table.Frames(300);
         var began = players[0].Tick;
@@ -87,5 +91,22 @@ public sealed class LocalRoomTests
         Assert.Equal(["ICICLE-STEP-42", "ICICLE-STEP-41"], players.Select(static player => player.FailureCode));
         var text = Assert.Single(players[0].App.Log.Read(minLevel: LogLevel.Error).Records).Message;
         Assert.Matches("^The Driver paused: a Step failed: After tick 41 game.Runner.place of \"#\\d+\" is 0 for player 1 and 5 for player 2. The System \"fault.drift\" wrote it last.$", text);
+    }
+
+    [Fact]
+    public async Task ADifferenceIsNamedAlsoWhenBothHavePlayedOnBeforeItWasCertain()
+    {
+        var (table, players) = Open(2, delay: 40, ahead: 8, SystemDefinition.Define("fault.leak", on: CoreSchedules.Update, after: ["game.run"], before: ["game.come"],
+            run: static (World world) =>
+            {
+                if (world.Resource<TimeData>().Frame + 1 != 100 || world.Resource<LocalPlayer>().Number != 2) return;
+                foreach (Mut<Runner> runner in Query<Mut<Runner>>.In(world)) if (runner.Value.Player == 1) runner.Value = runner.Value with { Place = 5 };
+            }));
+        await using var _ = table;
+        table.Frames(200);
+        Assert.All(players, static player => Assert.NotNull(player.FailureCode));
+        var texts = players.Select(static player => Assert.Single(player.App.Log.Read(minLevel: LogLevel.Error).Records).Message).ToArray();
+        // One finds it, which has the World of that tick once more, and the other hears of it.
+        Assert.Contains(texts, static text => text.Contains("After tick 100 game.Runner.place of \"#", StringComparison.Ordinal) && text.Contains("The System \"fault.leak\" wrote it last.", StringComparison.Ordinal));
     }
 }

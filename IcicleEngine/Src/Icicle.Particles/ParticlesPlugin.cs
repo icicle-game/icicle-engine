@@ -355,7 +355,7 @@ public static class ParticlePlugin
                 var effectRef = info?.Ref ?? "";
                 var resetNonce = (uint)sys["resetNonce"]!;
                 tracked.TryGetValue(entity, out var entry);
-                var forceReset = false;
+                var (forceReset, isNew) = (false, false);
 
                 if (entry is not null && (entry.EffectHandle != effectH || entry.EffectGeneration != gen))
                 {
@@ -386,6 +386,7 @@ public static class ParticlePlugin
                     tracked[entity] = entry;
                     refused.Remove(entity);
                     forceReset = true;
+                    isNew = true;
                 }
 
                 if (resetNonce != entry.ResetNonce)
@@ -404,8 +405,9 @@ public static class ParticlePlugin
 
                 if (cmdByEntity.TryGetValue(entity, out var cmd))
                 {
-                    prevTime = cmd.PrevTime;
                     nextTime = cmd.NextTime;
+                    // What it emitted in Steps that nobody was shown comes now, and nothing comes twice.
+                    prevTime = !ctx.WentBack ? cmd.PrevTime : isNew ? Math.Max(0.0, nextTime - cmd.StepCount * (double)cmd.Dt) : Math.Min(nextTime, entry.LastTime);
                     dt = cmd.Dt;
                     stepCount = cmd.StepCount;
                     entry.LastTime = cmd.NextTime;

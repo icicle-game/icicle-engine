@@ -63,13 +63,22 @@ internal sealed class Seat : IDisposable, ICarriesSeat
     /// <summary>By how many ticks the input was early that the relay got last, null when it told of none since this was read.</summary>
     public int? Early { get; set; }
 
+    /// <summary>The first tick whose input <see cref="Early"/> tells of. That for earlier ones was sent before the delay was what it is now.</summary>
+    public uint EarlyFrom { get; set; }
+
     public (NetProblem Problem, string Text)? Over { get; private set; }
 
     /// <summary>What runs in each frame, with the seconds since the one before, for one that keeps the time of several.</summary>
     public Action<double>? OnFrame { get; init; }
 
-    /// <summary>What runs after each tick was played, for one that compares the Worlds of several.</summary>
-    public Action<uint, PluginContext>? OnPlayed { get; init; }
+    /// <summary>What runs after each tick was played, for one that compares the Worlds of several, and whether it is sealed. One that is not may be played again.</summary>
+    public Action<uint, PluginContext, bool>? OnPlayed { get; init; }
+
+    /// <summary>What runs once a tick is sealed as it was played, with what plays it once more to look at it, after which the game cannot go on.</summary>
+    public Action<uint, Action>? OnSettled { get; init; }
+
+    /// <summary>Whether a frame of the App is to be one tick and no other, so that nothing is played before it is sealed.</summary>
+    public bool IsInTurns { get; init; }
 
     public double Now => _now();
 
@@ -162,7 +171,7 @@ internal sealed class Seat : IDisposable, ICarriesSeat
                 }
                 if ((_waitingBytes += ticks.Length) > MostWaitingBytes) return false;
                 _ticks.Enqueue(ticks);
-                if ((sbyte)early != sbyte.MaxValue) Early = Math.Min(Early ?? sbyte.MaxValue, (sbyte)early);
+                if ((sbyte)early != sbyte.MaxValue && Received + (sbyte)early >= EarlyFrom) Early = Math.Min(Early ?? sbyte.MaxValue, (sbyte)early);
                 return true;
             case ToPlayer.Over:
                 if (!reader.Byte(out var why) || !reader.Text(255, out var text)) return false;

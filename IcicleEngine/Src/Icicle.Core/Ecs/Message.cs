@@ -391,9 +391,18 @@ public sealed unsafe class MessageStore : IDisposable
         var clampedFrom = Math.Max(from, log.First);
         var clampedTo = Math.Min(to, log.End);
         var count = Math.Max(0L, clampedTo - clampedFrom);
-        var isDirect = typed?.IsDirect ?? (m.Schema.FullMask is null && Unsafe.SizeOf<T>() == log.StrideWords * 4);
         var segs = count > 0 ? CollectionsMarshal.AsSpan(log.Segments)[log.Head..] : ReadOnlySpan<nint>.Empty;
-        return new TypedMessageEnumerable<T>(segs, typed?.Codec ?? new(m.Schema, null, null), log.PerSegment, log.StrideWords, clampedFrom - log.Base, count, isDirect);
+        return new TypedMessageEnumerable<T>(segs, typed?.Codec ?? new(m.Schema, null, null), log.PerSegment, log.StrideWords, clampedFrom - log.Base, count, IsDirect<T>(m, typed));
+    }
+
+    private static bool IsDirect<T>(MessageDefinition m, MessageDefinition<T>? typed) where T : unmanaged =>
+        typed?.IsDirect ?? (m.Schema.FullMask is null && Unsafe.SizeOf<T>() == Math.Max(1, m.Schema.StrideWords) * 4);
+
+    /// <summary>The first <paramref name="count"/> Messages of one piece of memory.</summary>
+    internal static TypedMessageEnumerable<T> Typed<T>(MessageDefinition m, ReadOnlySpan<nint> piece, int count) where T : unmanaged
+    {
+        var typed = m as MessageDefinition<T>;
+        return new(piece, typed?.Codec ?? new(m.Schema, null, null), count, Math.Max(1, m.Schema.StrideWords), 0, count, IsDirect(m, typed));
     }
 
     internal EntityMessageEnumerable ReadEntities(MessageDefinition m, long from, long to)
@@ -410,6 +419,14 @@ public sealed unsafe class MessageStore : IDisposable
         var count = Math.Max(0L, clampedTo - clampedFrom);
         var segs = count > 0 ? CollectionsMarshal.AsSpan(log.Segments)[log.Head..] : ReadOnlySpan<nint>.Empty;
         return new EntityMessageEnumerable(segs, log.PerSegment, log.StrideWords, clampedFrom - log.Base, count);
+    }
+
+    /// <summary>The words of one Message that can still be read.</summary>
+    internal ReadOnlySpan<uint> WordsAt(MessageDefinition m, long seq)
+    {
+        var log = LogOf(m);
+        var (segment, slot) = Math.DivRem(seq - log.Base, log.PerSegment);
+        return new((uint*)log.Segments[log.Head + (int)segment] + slot * log.StrideWords, log.StrideWords);
     }
 
     internal long Count(MessageDefinition m, long from, long to)
@@ -529,13 +546,17 @@ public sealed unsafe class MessageStore : IDisposable
 }
 
 /// <summary>Per-System reader cursor over a <see cref="MessageStore"/>; advances only when enumerated.</summary>
-public sealed class MessageReader
+public sealed unsafe class MessageReader
 {
     private readonly MessageStore _store;
     private readonly MessageDefinition _message;
     private long _cursor;
     private long _from;
     private long _to;
+    private List<uint>? _late;
+    // Where the enumerators find the late ones and those of the window in one piece.
+    private uint[] _all = [];
+    private readonly nint[] _segment = new nint[1];
 
     public MessageReader(MessageStore store, MessageDefinition message)
     {
@@ -546,6 +567,8 @@ public sealed class MessageReader
 
     /// <summary>The number of the first Message it has not read.</summary>
     internal long Cursor { get => _cursor; set => _cursor = value; }
+
+    internal MessageDefinition Message => _message;
 
     public bool WasIterated { get; private set; }
     public (long From, long To) Window => (_from, _to);
@@ -565,13 +588,40 @@ public sealed class MessageReader
         WasIterated = false;
     }
 
-    public void MarkIteratedElsewhere() => _cursor = _to;
+    public void MarkIteratedElsewhere() => (WasIterated, _cursor) = (true, _to);
+
+    /// <summary>Adds a Message that came while its System did not run, because a Step was made again. It is read before those of the window.</summary>
+    internal void AddLate(ReadOnlySpan<uint> words) => (_late ??= []).AddRange(words);
+
+    /// <summary>Leaves none in the window.</summary>
+    internal void SkipWindow() => _from = _cursor = _to;
+
+    internal void ForgetLate() => _late?.Clear();
+
+    /// <summary>For a reader of the same System on another thread.</summary>
+    internal void ShareLate(MessageReader other) => _late = other._late;
+
+    /// <summary>Where to read when there are late ones: all of them, and then the window.</summary>
+    private ReadOnlySpan<nint> WithLate(out int count)
+    {
+        var stride = Math.Max(1, _message.Schema.StrideWords);
+        count = _late!.Count / stride + (int)(_to - _from);
+        if (_all.Length < count * stride) _all = GC.AllocateUninitializedArray<uint>(Math.Max(64, 2 * count * stride), pinned: true);
+        _late.CopyTo(_all);
+        for (var (seq, at) = (_from, _late.Count); seq < _to; seq++, at += stride) _store.WordsAt(_message, seq).CopyTo(_all.AsSpan(at));
+        _segment[0] = (nint)System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(_all, 0);
+        return _segment;
+    }
+
+    private void Iterate() => (WasIterated, _cursor) = (true, _to);
 
     public IEnumerable<Dictionary<string, object?>> Read()
     {
-        WasIterated = true;
-        _cursor = _to;
-        return _store.Read(_message, _from, _to);
+        Iterate();
+        var window = _store.Read(_message, _from, _to);
+        if (_late is not { Count: > 0 } late) return window;
+        var words = late.ToArray();
+        return Enumerable.Range(0, words.Length / _message.Schema.StrideWords).Select(i => _message.Schema.ReadRecord(words, i * _message.Schema.StrideWords)).Concat(window);
     }
 
     public TypedMessageEnumerable<T> Read<T>() where T : unmanaged
@@ -581,25 +631,22 @@ public sealed class MessageReader
             throw new InvalidOperationException(
                 $"Message \"{_message.Id}\" is typed and cannot be read as {typeof(T).Name}.");
         }
-        var result = _store.ReadTyped<T>(_message, _from, _to);
-        WasIterated = true;
-        _cursor = _to;
+        var result = _late is { Count: > 0 } ? MessageStore.Typed<T>(_message, WithLate(out var count), count) : _store.ReadTyped<T>(_message, _from, _to);
+        Iterate();
         return result;
     }
 
     public EntityMessageEnumerable ReadEntities()
     {
-        var result = _store.ReadEntities(_message, _from, _to);
-        WasIterated = true;
-        _cursor = _to;
+        var result = _late is { Count: > 0 } ? new EntityMessageEnumerable(WithLate(out var count), count, _message.Schema.StrideWords, 0, count) : _store.ReadEntities(_message, _from, _to);
+        Iterate();
         return result;
     }
 
     public long DrainCount()
     {
-        var count = _store.Count(_message, _from, _to);
-        WasIterated = true;
-        _cursor = _to;
+        var count = _store.Count(_message, _from, _to) + (_late?.Count ?? 0) / Math.Max(1, _message.Schema.StrideWords);
+        Iterate();
         return count;
     }
 }

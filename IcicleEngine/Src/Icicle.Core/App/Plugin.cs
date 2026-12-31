@@ -110,8 +110,9 @@ public sealed class PluginContext
 {
     private readonly Action<Action> _onStep;
 
-    internal PluginContext(IRegistry registry, World world, IHost host, EngineLog log, Action<Action> onStep, Action<Action> onSystemsRun, Func<uint, string?> writerAt)
+    internal PluginContext(App app, IRegistry registry, World world, IHost host, EngineLog log, Action<Action> onStep, Action<Action> onSystemsRun, Func<uint, string?> writerAt)
     {
+        App = app;
         OnSystemsRun = onSystemsRun;
         WriterAt = writerAt;
         Log = log;
@@ -121,6 +122,7 @@ public sealed class PluginContext
         _onStep = onStep;
     }
 
+    internal App App { get; }
     internal EngineLog Log { get; }
 
     /// <summary>As <see cref="App.OnSystemsRun"/>.</summary>

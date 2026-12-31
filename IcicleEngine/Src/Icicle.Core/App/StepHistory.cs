@@ -52,7 +52,7 @@ public sealed class StepHistory
     public MissedChange? Missing { get; private set; }
 
     /// <summary>The last Step that the game can continue from, 0 for none.</summary>
-    public uint ContinuesTo => _recorder is null ? 0 : Missing?.Step ?? Last;
+    public uint ContinuesTo => _recorder is null ? 0 : Math.Min(Missing?.Step ?? Last, (uint)_recorder.Count);
 
     /// <summary>How far a run up to the Step shown has come that is to take the place of this App, null while there is none.</summary>
     public uint? Continuing => _ran < 0 ? null : (uint)_ran;
@@ -245,6 +245,17 @@ public sealed class StepHistory
             // What the two share is the next one's alone now.
             Bytes += next.Bytes - next.OwnBytes - oldest!.Bytes;
             _spare.Add(oldest, next);
+        }
+    }
+
+    /// <summary>Drops the Steps that the game went back over.</summary>
+    internal void Forget()
+    {
+        for (var now = _app.World.GetResource(CoreResources.Time).Frame; Last > now && Last > First; Last--)
+        {
+            _images.Remove(Last, out var newest);
+            Bytes -= newest!.OwnBytes;
+            _spare.Add(newest, _images[Last - 1]);
         }
     }
 

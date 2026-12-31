@@ -1065,6 +1065,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public List<uint> Deps { get; } = deps ?? [];
         public bool Previewed { get; } = previewed;
         public byte[]? Encoded { get; } = encoded;
+        public bool IsOfThisMachine => Kind == PendingKind.Load && Slot.IsOfThisMachine;
     }
 
     private sealed class AssetSlot(uint handle, string kind, string path)
@@ -1099,7 +1100,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
         public int AppliedGeneration { get; set; }
         /// <summary>Position of this Asset's latest load among all requests to the store.</summary>
-        public long Request { get; set; }
+        public long Request { get; private set; }
+        /// <summary>Whether only Systems that no other player has asked for it, so that it may come in any Step.</summary>
+        public bool IsOfThisMachine { get; set; }
         public object? Data
         {
             get => Volatile.Read(ref _data);
@@ -1113,6 +1116,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public AssetImport? Import { get; set; }
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
+
+        public void Ask(long request) => (Request, IsOfThisMachine) = (request, Retakes.IsOfThisMachine);
         public int GenerationBeforeRelease { get; set; }
 
         /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
@@ -1607,6 +1612,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (FindSlotLocked(canonical, kind, path) is { } existing)
             {
+                existing.IsOfThisMachine &= Retakes.IsOfThisMachine;
                 if (existing.PendingRelease) ReacquireChainLocked(existing);
                 else if (existing.State is AssetState.Failed or AssetState.Released) RetryLocked(existing);
                 return existing.Handle;
@@ -1620,8 +1626,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     private AssetSlot RegisterSlotLocked(string kind, string path)
     {
+        Retakes.RefuseGuess();
         var handle = _nextHandle++;
-        var slot = new AssetSlot(handle, kind, path) { Request = ++_requests };
+        var slot = new AssetSlot(handle, kind, path);
+        slot.Ask(++_requests);
         _byHandle[handle] = slot;
         _byRef[slot.Ref] = slot;
         var slots = _slots;
@@ -1659,10 +1667,11 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     private void RetryLocked(AssetSlot slot)
     {
+        Retakes.RefuseGuess();
         slot.State = AssetState.Loading;
         slot.Error = null;
         slot.Generation++;
-        slot.Request = ++_requests;
+        slot.Ask(++_requests);
         StartLoadLocked(slot);
     }
 
@@ -1674,6 +1683,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         while (pending.TryPop(out var slot))
         {
             if (!slot.PendingRelease) continue;
+            Retakes.RefuseGuess();
             RevokeReleaseLocked(slot);
             foreach (var dep in DependsOn(slot.Handle))
                 if (TryGetSlotLockFree(dep) is { PendingRelease: true } child) pending.Push(child);
@@ -1697,6 +1707,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     private AssetSlot BeginUpdateLocked(AssetSlot slot)
     {
+        Retakes.RefuseGuess();
         if (slot.State is AssetState.Released or AssetState.Failed)
         {
             slot.State = AssetState.Loading;
@@ -1704,7 +1715,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
         slot.PendingRelease = false;
         slot.Generation++;
-        slot.Request = ++_requests;
+        slot.Ask(++_requests);
         return slot;
     }
 
@@ -1747,6 +1758,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (_byRef.TryGetValue(inline.Ref, out var existing) && existing.State != AssetState.Released)
             {
+                if (existing.PendingRelease) Retakes.RefuseGuess();
                 RevokeReleaseLocked(existing);
                 return existing.Handle;
             }
@@ -1867,6 +1879,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             var slot = FindSlotLocked(canonical, kind, path);
             if (slot is null || slot.State == AssetState.Released || slot.PendingRelease)
                 return false;
+            Retakes.RefuseGuess();
             slot.GenerationBeforeRelease = slot.Generation;
             slot.Generation++;
             slot.PendingRelease = true;
@@ -1890,6 +1903,15 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     {
         get { lock (_gate) return _inflight.Count > 0; }
     }
+
+    /// <summary>Whether something waits for the start of a Step to be there, or gone, for every player.</summary>
+    internal bool HasArrived
+    {
+        get { lock (_gate) return _commitQueue.Exists(static commit => !commit.IsOfThisMachine); }
+    }
+
+    /// <summary>What may come at the start of a Step: what every player gets in the same one, and what only this machine asked for.</summary>
+    internal (bool ForAll, bool OfThisMachine) Admits { get; set; } = (true, true);
 
     /// <summary>Waits until every in-flight load/import/decode (including transitive dependencies) has completed.</summary>
     public async Task SettledAsync(CancellationToken cancellationToken = default)
@@ -1932,8 +1954,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             {
                 // The queue fills as decodes finish, which depends on the machine. Whoever admits Assets
                 // to a full budget must see the same order on every run.
-                ready = [.. _commitQueue.OrderBy(static c => c.Request)];
-                _commitQueue.Clear();
+                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? Admits.OfThisMachine : Admits.ForAll;
+                ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(static c => c.Request)];
+                _commitQueue.RemoveAll(IsAdmitted);
             }
         }
 

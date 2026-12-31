@@ -53,6 +53,9 @@ internal sealed class LocalRoom
         /// <summary>The World after each tick that some of the others have still to play.</summary>
         public Dictionary<uint, (ulong Hash, WorldImage World)> Played { get; } = [];
 
+        /// <summary>The last tick that stays as it was played.</summary>
+        public uint Settled { get; private set; }
+
         public Seat? Take(InputDefinition? input)
         {
             lock (room._gate)
@@ -63,7 +66,9 @@ internal sealed class LocalRoom
                 Seat = new(() => line, () => room._now, new("HERE", "", input?.Schema.Size ?? 0, room._players.Length, room._relay.Relay.Rooms == 0 ? room._game.Start : null))
                 {
                     OnFrame = Pass,
+                    IsInTurns = room._game.InTurns,
                     OnPlayed = Compare,
+                    OnSettled = Settle,
                 };
                 while (Seat is { Player: 0, Over: null }) Seat.Pump();
                 // All of them are in the game from its first tick on.
@@ -84,7 +89,7 @@ internal sealed class LocalRoom
             }
         }
 
-        private void Compare(uint tick, PluginContext game)
+        private void Compare(uint tick, PluginContext game, bool isSealed)
         {
             lock (room._gate)
             {
@@ -92,7 +97,27 @@ internal sealed class LocalRoom
                 if (room._differs is null)
                 {
                     Played[tick] = (NetSession.HashOf(game.World), _last = game.World.Capture(_last));
-                    room.Compare(tick, this);
+                    if (isSealed) Compare(tick);
+                }
+                if (room._differs is { } differs) throw new IcicleError(IcicleErrorCodes.NotTheSame, differs, hint: Hint);
+            }
+        }
+
+        private void Compare(uint tick)
+        {
+            Settled = tick;
+            room.Compare(tick, this);
+        }
+
+        private void Settle(uint tick, Action playAgain)
+        {
+            lock (room._gate)
+            {
+                if (room._differs is null)
+                {
+                    // Which System wrote what is known of the last Step alone.
+                    if (room.Other(tick, this) is not null) playAgain();
+                    Compare(tick);
                 }
                 if (room._differs is { } differs) throw new IcicleError(IcicleErrorCodes.NotTheSame, differs, hint: Hint);
             }
@@ -125,15 +150,17 @@ internal sealed class LocalRoom
             .Where(system => system.Value.Params.Values.Any(param => param is { IsWrite: true, Resource: { } written } && written.Id == resource)).Select(static system => system.Id);
     }
 
+    private IEnumerable<Player> OthersOf(Player player) => _players.Where(other => other != player && other.Seat is { IsOver: false });
+
+    /// <summary>One whose World is not the same after <paramref name="tick"/>, null when there is none.</summary>
+    private Player? Other(uint tick, Player player) =>
+        OthersOf(player).FirstOrDefault(other => other.Settled >= tick && other.Played.TryGetValue(tick, out var there) && there.Hash != player.Played[tick].Hash);
+
     private void Compare(uint tick, Player player)
     {
-        var others = _players.Where(other => other != player && other.Seat is { IsOver: false }).ToArray();
-        foreach (var other in others)
-        {
-            if (other.Played.TryGetValue(tick, out var there) && there.Hash != player.Played[tick].Hash) _differs ??= Difference(tick, other, player);
-        }
+        if (Other(tick, player) is { } other) _differs = Difference(tick, other, player);
         // Everybody has played what the last one has.
-        var all = others.Select(static other => other.Seat!.Played).Append(tick).Min();
+        var all = OthersOf(player).Select(static other => other.Settled).Append(tick).Min();
         foreach (var one in _players)
         {
             foreach (var old in one.Played.Keys.Where(old => old <= all).ToArray()) one.Played.Remove(old);

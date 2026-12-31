@@ -99,7 +99,8 @@ public sealed record RunRecording(uint Seed, string Scene, string Build, string 
 
 /// <summary>
 /// Opt-in recording from the first Step to the one that fails, which it holds. Text, IME, clipboard data and file drops never
-/// enter the script, but for a whole one, which must not leave the process.
+/// enter the script, but for a whole one, which must not leave the process. Of a game that goes back over its Steps it holds those
+/// that are certain, as they were made last.
 /// </summary>
 public sealed class GameplayRecorder
 {
@@ -115,6 +116,8 @@ public sealed class GameplayRecorder
     private long _assetCursor;
     private long _step;
     private uint _fills;
+    // How many Steps are certain, in a game that goes back over them.
+    private int _settled = int.MaxValue;
 
     /// <param name="hashEvery">Every how many Steps one World Hash is taken.</param>
     /// <param name="windowSize">The size of the main Window in pixels and its scale: the interface of the game is laid out and hit in it.</param>
@@ -128,6 +131,22 @@ public sealed class GameplayRecorder
         _info = new(seed, scene, build, content, [], [], 0) { Data = app.Start.Data };
         _assetCursor = app.Assets.Changes.End;
         _step = Stepped;
+        if (app.Retakes is { } retakes)
+        {
+            _settled = 0;
+            retakes.Settled += input =>
+            {
+                if (input is not null) _steps.Inputs.Add((_settled, [input]));
+                _settled++;
+            };
+            retakes.MadeAgain += () =>
+            {
+                var step = (int)app.World.GetResource(CoreResources.Time).Frame - 1;
+                if (Failure is not null) return;
+                _steps.Hashes[step - _steps.First] = Hash(step);
+                RecordAssets(step);
+            };
+        }
         app.OnStep(() =>
         {
             // The App also calls after it has drawn again without a Step.
@@ -140,7 +159,15 @@ public sealed class GameplayRecorder
             {
                 if (Failure is not null) return;
                 Failure = failure;
-                Record();
+                if (_settled > _steps.Done)
+                {
+                    Record();
+                    return;
+                }
+                // It is recorded from the first time it was made, and those after it never were.
+                _steps.SplitAt(_settled);
+                _steps.Hashes[^1] = "";
+                RecordAssets(_settled - 1);
             });
         }
     }
@@ -149,13 +176,14 @@ public sealed class GameplayRecorder
     public Exception? Failure { get; private set; }
 
     /// <summary>How many Steps were recorded, the one that failed among them.</summary>
-    public int Count => _steps.Done;
+    public int Count => Math.Min(_steps.Done, _settled);
 
     private long Stepped => _app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
 
     /// <summary>Consecutive Steps, the first of them after <paramref name="first"/> others.</summary>
     private sealed class Steps(int first)
     {
+        public int First => first;
         public readonly List<RunScriptStep> Calls = [];
         public readonly List<(int Frame, List<HostInputEvent> Events)> Inputs = [];
         public readonly List<double> Deltas = [];
@@ -165,6 +193,27 @@ public sealed class GameplayRecorder
 
         /// <summary>How many Steps there were before the one that comes next.</summary>
         public int Done => first + Deltas.Count;
+
+        /// <summary>Takes away the Steps after the first <paramref name="steps"/> of the game.</summary>
+        public Steps SplitAt(int steps)
+        {
+            var rest = new Steps(steps);
+            Move(Calls, rest.Calls, call => call.Frame >= steps);
+            Move(Inputs, rest.Inputs, input => input.Frame >= steps);
+            Move(Assets, rest.Assets, asset => asset.Frame >= steps);
+            var kept = steps - first;
+            rest.Deltas.AddRange(Deltas[kept..]);
+            rest.Hashes.AddRange(Hashes[kept..]);
+            Deltas.RemoveRange(kept, Deltas.Count - kept);
+            Hashes.RemoveRange(kept, Hashes.Count - kept);
+            return rest;
+        }
+
+        private static void Move<T>(List<T> from, List<T> to, Predicate<T> isMoved)
+        {
+            to.AddRange(from.FindAll(isMoved));
+            from.RemoveAll(isMoved);
+        }
 
         public RunScript ToScript(RunRecording info, int steps) => new(RunScript.CurrentFormat,
             [
@@ -179,13 +228,13 @@ public sealed class GameplayRecorder
     }
 
     /// <summary>What was recorded, of the first <paramref name="steps"/> Steps alone when given. Not for a recording that is taken away in pieces.</summary>
-    public RunScript Snapshot(int steps = int.MaxValue) => _steps.ToScript(_info, steps);
+    public RunScript Snapshot(int steps = int.MaxValue) => _steps.ToScript(_info, Math.Min(steps, _settled));
 
     /// <summary>Takes away what was recorded since the last call. What it returns writes that down, on any thread.</summary>
     public Func<RunScript> Take()
     {
         var taken = _steps;
-        _steps = new(taken.Done);
+        _steps = taken.SplitAt(Count);
         return () => taken.ToScript(_info, int.MaxValue);
     }
 
@@ -239,19 +288,24 @@ public sealed class GameplayRecorder
             }
             if (events.Count > 0) _steps.Inputs.Add((_steps.Done, events));
         }
-        var feed = _app.Assets.Changes;
-        if (feed.End != _assetCursor)
-        {
-            if (feed.Start > _assetCursor) _steps.Omitted++;
-            var changes = feed.ReadSince(_assetCursor);
-            _assetCursor = changes.Cursor;
-            foreach (var change in changes.Records)
-                if (change.Event == "renamed") _steps.Omitted++;
-                else _steps.Assets.Add(new(_steps.Done, change.Handle, change.Event));
-        }
+        RecordAssets(_steps.Done);
         _steps.Deltas.Add(_app.Clock.UnscaledDelta);
         // A Step that failed left the World half-way.
-        _steps.Hashes.Add(Failure is null && _steps.Done % _hashEvery == 0 ? WorldHasher.Compute(world, _app.Assets.ResolveCanonicalForHash).Hash : "");
+        _steps.Hashes.Add(Failure is null ? Hash(_steps.Done - 1) : "");
+    }
+
+    private string Hash(int step) => (step + 1) % _hashEvery == 0 ? WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash : "";
+
+    private void RecordAssets(int step)
+    {
+        var feed = _app.Assets.Changes;
+        if (feed.End == _assetCursor) return;
+        if (feed.Start > _assetCursor) _steps.Omitted++;
+        var changes = feed.ReadSince(_assetCursor);
+        _assetCursor = changes.Cursor;
+        foreach (var change in changes.Records)
+            if (change.Event == "renamed") _steps.Omitted++;
+            else _steps.Assets.Add(new(step, change.Handle, change.Event));
     }
 }
 

@@ -20,6 +20,7 @@ public sealed class SeveralPlayersTests
     private string? _paused;
     private string? _gone;
     private string _inputOf = "editor";
+    private readonly Dictionary<string, (int Ahead, int Tick, int Corrections)> _net = [];
 
     public SeveralPlayersTests()
     {
@@ -30,6 +31,7 @@ public sealed class SeveralPlayersTests
             "app.info" => new JsonObject { ["time"] = 1.0, ["frame"] = 60, ["paused"] = app == _paused },
             "host.apps" => new JsonArray(new JsonObject { ["appId"] = "main", ["lastError"] = "Old." }, new JsonObject { ["appId"] = "play", ["lastError"] = _paused == "play" ? "The Worlds are not the same." : null }, new JsonObject { ["appId"] = "play2", ["lastError"] = "The Worlds are not the same." }),
             "host.window" => new JsonObject { ["inputFocus"] = new JsonObject { ["appId"] = _inputOf } },
+            "net.state" => _net.TryGetValue(app, out var net) ? new JsonObject { ["ahead"] = net.Ahead, ["tick"] = net.Tick, ["corrections"] = net.Corrections } : new JsonObject { ["ahead"] = 0 },
             _ => new JsonObject(),
         });
         var selection = new SelectionModel();
@@ -183,6 +185,30 @@ public sealed class SeveralPlayersTests
         }
         var (stats, picture) = (_tree.FindKey("stats-corner")!.Rect, _tree.FindKey("game-picture")!.Rect);
         Assert.InRange(stats.X + stats.Width, picture.X, picture.X + picture.Width);
+    }
+
+    [Fact]
+    public async Task BelowEachPictureStandsHowFarAheadItIs()
+    {
+        await StartAsync(players: 2);
+        var now = 0.0;
+        async Task<string[]> ReadAsync()
+        {
+            _play.Session.Frame(now += 1000);
+            await Task.Yield();
+            CorePanelTestHarness.BuildTwoFrames(_tree);
+            return [.. new[] { "player-1", "player-2" }.Select(player => _tree.FindKey(player)!.Node.Children!.Last().Children!.ElementAtOrDefault(1)?.Text?.Text ?? "")];
+        }
+
+        // Those who wait for each other are not ahead.
+        Assert.Equal(["", ""], await ReadAsync());
+        _net["play"] = (6, 600, 10);
+        _net["play2"] = (4, 600, 0);
+        await ReadAsync();
+        // Two seconds later.
+        _net["play"] = (7, 720, 16);
+        _net["play2"] = (4, 720, 0);
+        Assert.Equal(["Ahead by 7 · corrected 3/s", "Ahead by 4 · corrected 0/s"], await ReadAsync());
     }
 
     [Fact]

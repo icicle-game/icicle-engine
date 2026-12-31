@@ -327,6 +327,14 @@ _Avoid_: Lobby, Match, Channel
 玩家的操作过几个 Tick 才生效，好让它在那之前到达所有人。随线路自动变化。
 _Avoid_: Lag, Ping, Latency（那是线路的）
 
+**Ahead**（领先）:
+这台机器走在封好的 Tick 前面多少拍。这些拍里别人做什么是猜的：还和刚才一样。
+_Avoid_: Prediction window, Lookahead
+
+**Correction**（改正）:
+封好的 Tick 和猜的不同，于是回到它之前的 Step Image，带着真正的输入重新走到现在。
+_Avoid_: Rollback（只指回到过去的那一半）, Resimulation, Desync（那是 World 真的不同）
+
 **Build Id**:
 由游戏的 C# 源码、引擎版本和资源算出的编号，桌面版和网页版相同。编号不同的玩家不能进同一个房间。
 _Avoid_: Version, Build timestamp

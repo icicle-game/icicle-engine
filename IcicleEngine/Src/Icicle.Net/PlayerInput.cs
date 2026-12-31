@@ -91,10 +91,13 @@ public abstract class InputDefinition : IDefinedEntry
         if (player is > 0 and <= MostPlayers) (before ? _before : _now).Read(world.GetResourceWords(Players), (int)player - 1, row);
     }
 
+    /// <summary>Who is here, as the words of <see cref="Players"/> say.</summary>
+    internal uint HereIn(ReadOnlySpan<uint> words) => _here.Read(words, 0);
+
     /// <summary>Goes on by a tick: whoever is not here does nothing, and of the others <paramref name="tick"/> says what has changed.</summary>
-    internal void Next(World world, in Tick tick)
+    /// <param name="words">Those of <see cref="Players"/>.</param>
+    internal void Next(Span<uint> words, in Tick tick)
     {
-        var words = world.GetResourceWords(Players);
         _hereBefore.Write(words, 0, _here.Read(words, 0));
         _here.Write(words, 0, tick.Here);
         Span<uint> row = stackalloc uint[MostBytes / 4];
@@ -225,6 +228,8 @@ internal sealed class LocalInput : IResource<LocalInput>, IGoesBack
     public static ResourceDefinition<LocalInput> Definition { get; } = ResourceDefinition.DefineObject<LocalInput>("icicle.net.LocalInput", state: false);
 
     public uint[] Row { get; } = new uint[InputDefinition.MostBytes / 4];
+
+    bool IGoesBack.IsLocal => true;
 
     object IGoesBack.Capture() => Row.Clone();
 

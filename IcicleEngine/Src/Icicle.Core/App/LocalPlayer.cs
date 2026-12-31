@@ -14,6 +14,8 @@ public sealed class LocalPlayer : IResource<LocalPlayer>, IGoesBack
     /// <summary>Whether what is for <paramref name="player"/> is seen and heard at this machine; 0 is for all.</summary>
     public bool Sees(uint player) => player == 0 || player == Number;
 
+    bool IGoesBack.IsLocal => true;
+
     object IGoesBack.Capture() => Number;
 
     void IGoesBack.GoBack(object image) => Number = (uint)image;

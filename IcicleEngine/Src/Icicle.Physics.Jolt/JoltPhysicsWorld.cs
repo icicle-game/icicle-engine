@@ -59,7 +59,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     private KeyValuePair<Entity, uint>[]? _bodyCopy;
     private KeyValuePair<Entity, JointEntry>[]? _jointCopy;
     private KeyValuePair<Entity, CharacterEntry>[]? _characterCopy;
-    private uint _spareImage;
+    private readonly Stack<uint> _spareImages = [];
 
     private sealed record Image(
         JoltPhysicsWorld Of, uint Handle, KeyValuePair<Entity, uint>[] Bodies, KeyValuePair<Entity, JointEntry>[] Joints, KeyValuePair<Entity, CharacterEntry>[] Characters) : IDisposable
@@ -1245,8 +1245,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     public override object Capture()
     {
         ThrowIfDisposed();
-        var handle = _bridge.WorldCapture(_world, _spareImage);
-        _spareImage = 0u;
+        var handle = _bridge.WorldCapture(_world, _spareImages.TryPop(out var spare) ? spare : 0u);
         if (handle == 0u) throw new InvalidOperationException("Jolt made no image of its world.");
         return new Image(this, handle, _bodyCopy ??= [.. _bodies], _jointCopy ??= [.. _joints], _characterCopy ??= [.. _characters]);
     }
@@ -1274,11 +1273,11 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         foreach (var (entity, entry) in was) entries.Add(entity, entry);
     }
 
-    /// <summary>One image is kept for the next Capture to write over: rollback drops one and takes one in every Step.</summary>
+    /// <summary>Some images are kept for the next ones to write over: a game that goes back drops many at once and takes as many again.</summary>
     private void Drop(uint image)
     {
         if (_disposed) return;
-        if (_spareImage == 0u) _spareImage = image;
+        if (_spareImages.Count < 16) _spareImages.Push(image);
         else _bridge.WorldDropImage(_world, image);
     }
 

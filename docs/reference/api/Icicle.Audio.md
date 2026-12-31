@@ -99,7 +99,7 @@ Used in: PhysicsPile.
 
 - `string PluginName = "icicle.audio"`
 - `string AudioSetId = "icicle.audio"`
-- `string StepSystemId = "icicle.audio.step"`: The System of `CoreSchedules.PostUpdate` that starts and stops sounds: a `PlaySound` sent before it is heard in the same Step.
+- `string StepSystemId = "icicle.audio.step"`: The System of `CoreSchedules.PostUpdate` that moves every `AudioSource` on: a `PlaySound` sent before it is heard in the same Step.
 - `SystemSetDefinition AudioSet`
 - `SystemDefinition StepSystem`
 - `PluginDefinition Instance`: Plays every `AudioSource` and `PlaySound`; a Project turns it on with `[plugins."icicle.audio"]` in `project.icicle`.

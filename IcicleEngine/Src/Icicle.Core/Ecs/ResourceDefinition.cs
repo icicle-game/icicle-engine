@@ -35,6 +35,8 @@ public class ResourceDefinition : IDefinedEntry
     public bool IsObject { get; }
     public bool IsState { get; }
     public bool ThreadSafe { get; }
+    /// <summary>Whether it is an object that goes back with the Steps of the game, as <see cref="IGoesBack"/> says.</summary>
+    internal virtual bool GoesBack => false;
     public IValueSerializer? Serializer { get; }
 
     IRegistryKind IDefinedEntry.Kind => Kind;
@@ -108,6 +110,8 @@ public sealed class ResourceDefinition<T> : ResourceDefinition
     }
 
     /// <summary>The value in <paramref name="world"/>; null for an object nobody inserted.</summary>
+    internal override bool GoesBack => typeof(T).IsAssignableTo(typeof(IGoesBack));
+
     internal T? Of(World world) => _of(world, this);
 
     internal void Put(World world, T value) => _put(world, this, value);

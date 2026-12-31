@@ -385,7 +385,7 @@ public sealed class BytesTests
         {
             // Yaw, a gap, and the two of At.
             byte[] bytes = [.. BitConverter.GetBytes(1f), 0, 0, 0, 0, .. BitConverter.GetBytes(2f), .. BitConverter.GetBytes(wrong)];
-            Aim.Definition.Next(world, new Tick(1, 1, bytes));
+            Aim.Definition.Next(world.GetResourceWords(Aim.Definition.Players), new Tick(1, 1, bytes));
             Assert.Equal(new Aim(), Players<Aim>.In(world)[1]);
         }
     }
@@ -398,7 +398,7 @@ public sealed class BytesTests
         await using var table = new Table();
         var world = table.Sit().World;
         byte[] bytes = [.. BitConverter.GetBytes(held), .. BitConverter.GetBytes(look)];
-        Pad.Definition.Next(world, new Tick(1, 1, bytes));
+        Pad.Definition.Next(world.GetResourceWords(Pad.Definition.Players), new Tick(1, 1, bytes));
         var players = Players<Pad>.In(world);
         Assert.True(players.Here.Contains(1));
         Assert.Equal(new Pad(), players[1]);

@@ -16,6 +16,7 @@ using Icicle.Editor.Selection;
 using Icicle.Editor.Themes;
 using Icicle.Editor.Timeline;
 using Icicle.Editor.Undo;
+using Icicle.Net;
 using Icicle.Editor.Vfx;
 using Icicle.Gpu;
 using Icicle.UI;
@@ -104,7 +105,7 @@ internal static class CorePanelTestHarness
     {
         private static readonly Lazy<Dictionary<string, (JsonObject Params, JsonObject Result, InspectionEffect Effect)>> Declared = new(static () =>
         {
-            return App.Assemble([InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, DevConsolePlugin.Instance]).Registry
+            return App.Assemble([InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, PluginRef.From(NetPlugin.Instance), DevConsolePlugin.Instance]).Registry
                 .GetEntries(InspectionMethodDefinition.Kind)
                 .Select(static e => (e.Id, e.Value.ParamsSchema, e.Value.ResultSchema, e.Value.Effect))
                 .Concat(Host(static (_, _) => null).Select(static m => (m.Id, m.ParamsSchema, m.ResultSchema, m.Effect)))
@@ -556,8 +557,12 @@ public sealed class AssetsPanelTests
         await rig.StartAsync();
         var thumbs = new AssetThumbnails(rig.Main, rig.Assets, static () => { }, maxTries: 2, retryDelayMs: 20);
 
-        Assert.Null(thumbs.Get("icicle.material", "assets/slow.material"));
-        Assert.Null(thumbs.Get("icicle.material", "assets/quick.material"));
+        // On the thread of the Editor, where it goes on too.
+        rig.Run(() =>
+        {
+            Assert.Null(thumbs.Get("icicle.material", "assets/slow.material"));
+            Assert.Null(thumbs.Get("icicle.material", "assets/quick.material"));
+        });
         await rig.UntilAsync(() => thumbs.Get("icicle.material", "assets/slow.material") is not null);
         Assert.Equal((6, 1), (asked.Count(static name => name == "slow.material"), asked.Count(static name => name == "quick.material")));
         Assert.True(asked.IndexOf("quick.material") < 5, string.Join(' ', asked));

@@ -31,8 +31,8 @@ public sealed class HostedTogetherTests
         Assert.Equal((1u, 2u, 4u, 4u), (one.World.Resource<LocalPlayer>().Number, two.World.Resource<LocalPlayer>().Number, one.Seed, two.Seed));
         var now = 1000.0;
         for (var i = 0; i < 120; i++) host.Tick(now += 1000.0 / 60);
-        // There and back again takes six ticks.
-        Assert.InRange(two.World.Resource<NetSession>().Delay, 6, 9);
+        // There and back again takes six ticks, which a player is ahead or waits.
+        Assert.InRange(two.World.Resource<NetSession>().Ahead + two.World.Resource<NetSession>().Delay, 6, 9);
         two.World.Resource<InputFrameStore>().Queue([new KeyInputEvent("main", KeyPhase.Down, "Space", " ")]);
         for (var i = 0; i < 30; i++) host.Tick(now += 1000.0 / 60);
         foreach (var app in new[] { one, two })

@@ -15,7 +15,7 @@ icicle editor Lake
 2. 选 2，再按运行。游戏视图分成两块，每名玩家一块，各有自己的 World 和画面。
 3. 点哪一块，键盘和鼠标就给哪名玩家，下面的名字会变色。`Shift+F1` 收回。
 
-项目设置的**多人游戏**一页可以给两人之间加上不好的网络：延迟、抖动和丢包。玩家自己的操作也会来得更晚，因为它要等到人人都收到才生效。这几项只在编辑器里有用。
+项目设置的**多人游戏**一页可以给两人之间加上不好的网络：延迟、抖动和丢包。这几项只在编辑器里有用。每块画面下方写着那名玩家的游戏领先几拍、每秒改正几次，意思见[操作马上生效](#操作马上生效)。
 
 ![编辑器里的两名玩家，各有自己的画面](../images/several-players.webp)
 
@@ -153,6 +153,34 @@ if (session.ProblemText is { } problem) rows.Add(Text("problem", problem, 14, Ro
 
 所有人要用同一个版本。版本不同时，中继会拒绝加入。桌面版和网页版从同样的源码和资源发布，就是同一个版本。
 
+## 操作马上生效
+
+游戏不等别人的消息。玩家自己的操作当拍就生效，别人这时在做什么是猜的：还和刚才一样。消息到了，发现猜错，游戏就退回那一拍，带着真正的输入重新走到现在。重走的几步不画出来，改正过的角色在画面上很快滑到该在的地方。
+
+线路的往返时间决定自己的操作晚几拍生效：
+
+| 往返 | 领先 8 拍 | 等所有人（领先 0） |
+| --- | --- | --- |
+| 40 毫秒 | 0 拍 | 5 拍 |
+| 80 毫秒 | 0 拍 | 7 拍 |
+| 150 毫秒 | 3 拍 | 11 拍 |
+
+一拍是六十分之一秒。丢包会让操作更晚：往返 80 毫秒、丢包百分之一时，分别是 9 拍和 15 拍。
+
+项目设置的**多人游戏**一页里有三项：
+
+- **最多领先**是 8 拍。线路需要更多时，多出来的变成延迟。设为 0，游戏不猜，等所有人的消息到了才走。
+- **最小延迟**是 0 拍，不领先的游戏至少 1 拍。调大后操作晚一点生效，要猜的就少一点，别人的角色也滑得更少。
+- **最大延迟**是 15 拍。
+
+动作、平台、竞速和合作闯关保持 8。回合制、策略和解谜设为 0 就够，有几百个物体同时在动的物理游戏也设为 0：一次改正要在一帧里重走领先的几步。哪台电脑重走得太慢，引擎就让它少领先几拍，操作随之晚一点，画面仍然流畅。
+
+写游戏时要记住三件事：
+
+- **World 外的状态会出错**，即使它在每台机器上都一样，因为它不会退回去。见[下面的第二条规矩](#让每台机器都一样)。
+- **发生过的不收回。**声音、日志和屏幕上的字不会重复，但猜错而响了的一声就是响了。保存等到确定才写。
+- **资产在开局前加载好。**一局中间新要一个资产，游戏会停到这一拍确定为止。
+
 ## 中继
 
 玩家不直接相连，都连到一个中继。它只转发输入，不懂游戏，也不读写文件。
@@ -186,6 +214,27 @@ play.example.com {
 
 **二、状态放进 World。**放在 Component 或 Resource 里，不放在类的字段、静态变量或闭包里。随机数用 `Rng`。
 
+放不进去的，例如自己写的原生库或一个很大的数组，做成 Object Resource，并实现 `IGoesBack`，引擎退回去时就会带上它：
+
+```csharp
+public sealed class Tides : IResource<Tides>, IGoesBack
+{
+    public static ResourceDefinition<Tides> Definition { get; } = ResourceDefinition.DefineObject<Tides>("game.Tides", state: false);
+
+    private readonly List<float> _levels = [];
+
+    // A copy that nothing changes any more.
+    public object Capture() => _levels.ToArray();
+
+    // The same copy may be needed again. If it is IDisposable, it is disposed when it is not.
+    public void GoBack(object image)
+    {
+        _levels.Clear();
+        _levels.AddRange((float[])image);
+    }
+}
+```
+
 **三、只有这台机器知道的事，不写进 World。**按键、窗口大小、存档、时钟都是。要影响游戏，就经过输入。一个 System 既读这些又写 World，游戏不会启动，并说明是哪一个：
 
 ```text
@@ -206,7 +255,7 @@ icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.r
 icicle run Lake --frames 600 --sync-test 8
 ```
 
-第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。没有脚本也能用，例如 `icicle run Lake --players 3 --frames 600`。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出漏在 World 外面的状态。带物理的游戏目前会报不同，因为物理还不能倒退。
+第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。没有脚本也能用，例如 `icicle run Lake --players 3 --frames 600`。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出漏在 World 外面的状态。
 
 ## 自己重新开始一局
 
@@ -221,6 +270,5 @@ static void StartAgain(IHost host, byte level) =>
 
 ## 目前没有的
 
-- 手感：玩家自己的操作也要等大约五十毫秒以上才生效。适合合作、策略和节奏不极端的动作游戏。
 - 分屏、语音、聊天、找人配对、换主机。
 - 分担计算：每台机器都要算得动整个 World，人多不会更轻松。

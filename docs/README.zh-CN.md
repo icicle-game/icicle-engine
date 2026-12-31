@@ -18,7 +18,7 @@
 | [声音](guides/sound.md) | 声音从哪里来，房间的回声、墙和耳机 |
 | [地形和植物](guides/terrain-and-plants.md) | 堆山，种草种树，起风 |
 | [水](guides/water.md) | 海、湖和池塘：东西会浮，角色能游泳 |
-| [几个人一起玩](guides/several-players.md) | 联网、房间、中继，以及怎样找出让玩家不同的地方 |
+| [几个人一起玩](guides/several-players.md) | 联网、房间、中继、操作马上生效，以及怎样找出让玩家不同的地方 |
 | [玩法零件](guides/building-blocks.md) | 瓦片地图、逐帧动画、跟随相机、多语言 |
 | [命令行](guides/dev-console.md) | 在运行的游戏里改设置 |
 | [回看与继续](guides/rewind.md) | 在编辑器里回到过去的一步，从那里重新玩 |

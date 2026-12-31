@@ -91,6 +91,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     public IReadOnlyList<CameraView> Views => _views;
 
     // Where the pointer is in the World goes by the View it was over.
+    bool IGoesBack.IsLocal => true;
+
     object IGoesBack.Capture() => (_extracted, _views);
 
     void IGoesBack.GoBack(object image) => (_extracted, _views) = ((List<CameraView>, List<CameraView>))image;

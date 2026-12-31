@@ -85,15 +85,17 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.vrm.springBone.prepare` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.GlobalTransform`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringJoint` | `icicle.vrm.SpringChain`, `icicle.vrm.SpringColliderWorld` | `icicle.vrm.materials` |
 | `icicle.vrm.springBone` [`icicle.pose`] *play* | `icicle.ChildOf`, `icicle.Hierarchy`, `icicle.Time`, `icicle.vrm.SpringChain`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringColliderWorld` | `icicle.GlobalTransform`, `icicle.Transform`, `icicle.vrm.SpringJoint` | `icicle.vrm.materials` |
 | `icicle.vrm.expressions` *play* | `icicle.AnimationTarget`, `icicle.Assets`, `icicle.Hierarchy`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.MorphWeights` | `icicle.vrm.materials` |
-| `icicle.vrm.materials` *play* | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
-| `icicle.vrm.materials.preview` | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.ExpressionPreview`, `icicle.vrm.Model` | `icicle.AssetEvent`, `icicle.Assets` | `icicle.vrm.materials` |
+| `icicle.vrm.materials` *play* | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.Assets` | `icicle.vrm.materials` |
+| `icicle.vrm.materials.show` *play* | `icicle.vrm.Expressions`, `icicle.vrm.Model` | `icicle.Assets` | `icicle.vrm.materials` |
+| `icicle.vrm.materials.preview` | `icicle.Hierarchy`, `icicle.MaterialOverrides`, `icicle.MeshRenderer`, `icicle.vrm.ExpressionPreview`, `icicle.vrm.Model` | `icicle.Assets` | `icicle.vrm.materials` |
 | `icicle.physics.interpolate` [`icicle.transform`] *play* | `icicle.FixedTime`, `icicle.Hierarchy`, `icicle.StepPoses`, `icicle.Transform` | `icicle.GlobalTransform` | `icicle.physics.jolt` |
 | `icicle.volume.update` [`icicle.volume`] *play* | `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.KillVolume`, `icicle.Time`, `icicle.Transform`, `icicle.TriggerVolume`, `icicle.Volume`, `icicle.VolumeOverlapState`, `icicle.VolumeTarget`, `icicle.VolumeVisits` | `icicle.VolumeEntered`, `icicle.VolumeExited`, `icicle.VolumeHazard`, `icicle.VolumeStayed` |  |
 | `icicle.visibility.propagate` | `icicle.ChildOf`, `icicle.Visibility`, `removed(icicle.ChildOf)`, `removed(icicle.Visibility)` | `icicle.InheritedVisibility` |  |
 | `icicle.sort2d.keys` | `icicle.GlobalTransform`, `icicle.Sorting`, `icicle.SortingLayers` | `icicle.SortKey` |  |
 | `icicle.cutscene.camera` [`icicle.view`] | the World | the World | `icicle.cutscene` |
 | `icicle.streaming.update` | the World | the World |  |
-| `icicle.audio.step` [`icicle.audio`] *play* | `added(icicle.AudioSource)`, `icicle.AssetEvent`, `icicle.Assets`, `icicle.AudioListener`, `icicle.AudioMixer`, `icicle.AudioRuntime`, `icicle.AudioVolume`, `icicle.ConsoleValues`, `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.LocalPlayer`, `icicle.PlaySound`, `icicle.Time`, `icicle.Transform`, `icicle.Volume`, `removed(icicle.AudioSource)` | `icicle.AudioFinished`, `icicle.AudioSource` | `icicle.audio` |
+| `icicle.audio.step` [`icicle.audio`] *play* | `added(icicle.AudioSource)`, `icicle.Assets`, `icicle.AudioRuntime`, `icicle.GlobalTransform`, `icicle.Time` | `icicle.AudioFinished`, `icicle.AudioSource` | `icicle.audio` |
+| `icicle.audio.hear` [`icicle.audio`] *play* | `icicle.AssetEvent`, `icicle.Assets`, `icicle.AudioFinished`, `icicle.AudioListener`, `icicle.AudioMixer`, `icicle.AudioRuntime`, `icicle.AudioSource`, `icicle.AudioVolume`, `icicle.ConsoleValues`, `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.LocalPlayer`, `icicle.PlaySound`, `icicle.Time`, `icicle.Transform`, `icicle.Volume`, `removed(icicle.AudioSource)` |  | `icicle.audio` |
 
 ## icicle.last
 

@@ -192,6 +192,46 @@ public sealed class ScheduleRuns
         }
     }
 
+    /// <summary>Has the Steps go by <paramref name="retakes"/>, for a game that goes back.</summary>
+    internal void Join(Retakes retakes, Func<string, bool> isLocal)
+    {
+        _retakes = retakes;
+        foreach (var state in _schedules.Values)
+        {
+            state.Retakes = retakes;
+            foreach (var run in state.All) run.IsLocal = state.Schedule is CoreSchedules.Extract or CoreSchedules.Render || isLocal(run.Id);
+        }
+    }
+
+    private Retakes? _retakes;
+
+    /// <summary>Notes that the Step has been made to its end after all.</summary>
+    internal void MissNone()
+    {
+        foreach (var run in Systems) run.HasMissed = false;
+    }
+
+    /// <summary>Notes that a Step whose guess failed did not come to this Schedule.</summary>
+    internal void Miss(string schedule)
+    {
+        foreach (var run in _schedules[schedule].All) run.HasMissed |= run.IsLocal;
+    }
+
+    /// <summary>Tells the Systems of this machine alone which Entity has got or lost a Component since they ran.</summary>
+    internal void Tell(ComponentDefinition component, bool isAdded, Entity entity)
+    {
+        foreach (var run in Systems) if (run.IsLocal) run.Tell(component, isAdded, entity);
+    }
+
+    /// <summary>Has the Systems of this machine alone look at what differed in the comparison with this number when they run next.</summary>
+    internal void Look(int comparison)
+    {
+        foreach (var run in Systems)
+        {
+            if (run.IsLocal) run.Look(comparison);
+        }
+    }
+
     /// <summary>The System that wrote what has <paramref name="tick"/> for its change tick, when it did so in the last Step; null for what Commands wrote.</summary>
     internal string? WriterAt(uint tick) => _schedules.Values.SelectMany(static state => state.All).FirstOrDefault(run => run.Tick == tick)?.Id;
 
@@ -247,16 +287,16 @@ public sealed class ScheduleRuns
 
     private IEnumerable<SystemRunState> Systems => _schedules.Values.SelectMany(static schedule => schedule.All);
 
-    internal Image Capture() => new(
-        [.. Systems.SelectMany(static system => system.Queries).Select(static query => query.Runs)],
-        [.. Systems.SelectMany(static system => system.Readers).Select(static reader => reader.Cursor)]);
+    private (Query[] Queries, MessageReader[] Readers)? _all;
+    private (Query[] Queries, MessageReader[] Readers) All => _all ??=
+        ([.. Systems.SelectMany(static system => system.Queries)], [.. Systems.SelectMany(static system => system.Readers)]);
+
+    internal Image Capture() => new(Array.ConvertAll(All.Queries, static query => query.Runs), Array.ConvertAll(All.Readers, static reader => reader.Cursor));
 
     internal void Put(Image image)
     {
-        var at = 0;
-        foreach (var query in Systems.SelectMany(static system => system.Queries)) query.Runs = image.Queries[at++];
-        at = 0;
-        foreach (var reader in Systems.SelectMany(static system => system.Readers)) reader.Cursor = image.Readers[at++];
+        for (var i = 0; i < All.Queries.Length; i++) All.Queries[i].Runs = image.Queries[i];
+        for (var i = 0; i < All.Readers.Length; i++) All.Readers[i].Cursor = image.Readers[i];
     }
 
     /// <summary>The Systems of <paramref name="schedules"/> run next as if for the first time: whatever is there counts as changed.</summary>
@@ -365,6 +405,16 @@ public sealed class ScheduleRuns
         internal int NextSlice;
         internal bool DispatchedToWorkers;
         internal bool HandedBack;
+
+        /// <summary>Whether only this machine has it: see <see cref="Retakes"/>.</summary>
+        internal bool IsLocal;
+        /// <summary>Whether it is local and has yet to run in a Step whose guess failed.</summary>
+        internal bool HasMissed;
+        /// <summary>Whether it is left out in this Step.</summary>
+        internal bool IsLeftOut;
+        private bool _wentBack;
+        // Which Entities got or lost a Component since it ran, although it knows them otherwise.
+        private Dictionary<(ComponentDefinition Component, Entity Entity), bool>? _told;
         internal int CoveredSlices;
         internal int InFlightTasks;
         internal SliceOutput?[]? WorkerOutputs;
@@ -496,11 +546,77 @@ public sealed class ScheduleRuns
             foreach (var r in _readers.Values) r.BeginWindow();
             PendingCommands.Clear();
             PendingLogs.Clear();
+            WorkerOutputs = null;
+            if (Owner.Retakes is { } retakes && Prepare(retakes))
+            {
+                SliceCount = 0;
+                NextSlice = ExpectedCount;
+                return 0;
+            }
 
             SliceCount = _slicedQuery is not null ? _slicedQuery.SliceCount(System.SlicePartitions ?? 1) : 0;
-            WorkerOutputs = null;
             if (Owner.Options.Now?.Invoke() is double nowMs) StartedMs = nowMs;
             return SliceCount;
+        }
+
+        /// <summary>Says whether the System is left out of this Step, and readies its readers.</summary>
+        private bool Prepare(Retakes retakes)
+        {
+            // After a guess has failed the World is half-way. The input is still taken in, or it would be lost.
+            var isLeftOut = retakes.HasFailed && !(IsLocal && Owner.Schedule == CoreSchedules.First);
+            if (IsLocal && retakes.IsAgain) isLeftOut |= !(HasMissed && retakes.IsRest);
+            else if (IsLocal && isLeftOut) HasMissed = true;
+            IsLeftOut = isLeftOut;
+            if (!IsLocal) return isLeftOut;
+            foreach (var reader in _readers.Values)
+            {
+                if (reader.Message.Tracks is null) retakes.Sift(Id, reader);
+                // The comparison with what it saw last tells better who came and went.
+                else if (isLeftOut) reader.SkipWindow();
+                else if (_told is { Count: > 0 }) ReadTold(reader, reader.Message.Tracks);
+            }
+            return isLeftOut;
+        }
+
+        internal void Look(int comparison)
+        {
+            _wentBack = true;
+            foreach (var query in _queries.Values) if (query.SeenAt == 0) query.SeenAt = comparison;
+        }
+
+        internal void Tell(ComponentDefinition component, bool isAdded, Entity entity)
+        {
+            if (!_readers.Values.Any(reader => ReferenceEquals(reader.Message.Tracks, component))) return;
+            // One that came and went meanwhile, or the other way round, is as it was.
+            if (!(_told ??= []).Remove((component, entity))) _told[(component, entity)] = isAdded;
+        }
+
+        /// <summary>
+        /// Makes a reader of Lifecycle Messages tell the way from what the System knows to what there is now. Entities that are made again
+        /// have the numbers they had, so the Messages alone could say that one came twice.
+        /// </summary>
+        private void ReadTold(MessageReader reader, ComponentDefinition component)
+        {
+            var world = Owner.World;
+            var isAdded = ReferenceEquals(reader.Message, LifecycleMessage.Added(component));
+            foreach (var ((told, entity), came) in _told!)
+            {
+                if (ReferenceEquals(told, component) && came == isAdded && world.Has(entity, component) == came) reader.AddLate([(uint)(entity.Raw & 0xFFFF_FFFFUL), (uint)(entity.Raw >> 32)]);
+            }
+            for (var (at, to) = reader.Window; at < to; at++)
+            {
+                var words = world.Messages.WordsAt(reader.Message, at);
+                if (!_told.ContainsKey((component, new Entity(words[0] | ((ulong)words[1] << 32))))) reader.AddLate(words);
+            }
+            reader.SkipWindow();
+        }
+
+        private void Body(SystemContext context, IReadOnlyList<QuerySlice>? slices)
+        {
+            context.WentBack = _wentBack;
+            if (Owner.Retakes is not { } retakes) System.RunBody(context, slices);
+            else if (IsLocal) Retakes.RunLocal(System, context, slices);
+            else retakes.Try(System, context, slices);
         }
 
         private SystemContext BuildAppContext(QuerySlice? slice, SliceOutput output)
@@ -557,6 +673,7 @@ public sealed class ScheduleRuns
                 {
                     var (wf, wt) = r.Window;
                     ws.Readers[name].ResumeWindow(wf, wt);
+                    ws.Readers[name].ShareLate(r);
                 }
 
                 SystemContext MakeWorkerContext(QuerySlice? slice, SliceOutput output)
@@ -593,7 +710,7 @@ public sealed class ScheduleRuns
                 {
                     var outSingle = ExecutorPools.RentOutput();
                     outputs[0] = outSingle;
-                    System.Run(MakeWorkerContext(null, outSingle));
+                    Body(MakeWorkerContext(null, outSingle), null);
                     RecordIterated(outSingle);
                     return outputs;
                 }
@@ -603,7 +720,7 @@ public sealed class ScheduleRuns
                 {
                     var batchOut = ExecutorPools.RentOutput();
                     if (outputs.Length > 0) outputs[0] = batchOut;
-                    System.RunSlices(MakeWorkerContext(null, batchOut), slices);
+                    Body(MakeWorkerContext(null, batchOut), slices);
                     RecordIterated(batchOut);
                     return outputs;
                 }
@@ -612,7 +729,7 @@ public sealed class ScheduleRuns
                 {
                     var sliceOut = ExecutorPools.RentOutput();
                     outputs[i] = sliceOut;
-                    System.Run(MakeWorkerContext(slices[i], sliceOut));
+                    Body(MakeWorkerContext(slices[i], sliceOut), null);
                     RecordIterated(sliceOut);
                 }
                 return outputs;
@@ -663,6 +780,7 @@ public sealed class ScheduleRuns
         public void RunSlices(int from, int to)
         {
             Owner.AssertOpen();
+            if (IsLeftOut) return;
             if (DispatchedToWorkers)
                 throw new InvalidOperationException($"System \"{Id}\" was already dispatched to workers.");
             if (Phase != RunPhase.Started || from != NextSlice || to < from || to > SliceCount)
@@ -678,7 +796,7 @@ public sealed class ScheduleRuns
                 var output = ExecutorPools.RentOutput();
                 try
                 {
-                    System.Run(BuildAppContext(null, output));
+                    Body(BuildAppContext(null, output), null);
                 }
                 finally
                 {
@@ -693,7 +811,7 @@ public sealed class ScheduleRuns
                     var output = ExecutorPools.RentOutput();
                     try
                     {
-                        System.RunSlices(BuildAppContext(null, output), mine);
+                        Body(BuildAppContext(null, output), mine);
                     }
                     finally
                     {
@@ -707,7 +825,7 @@ public sealed class ScheduleRuns
                         var output = ExecutorPools.RentOutput();
                         try
                         {
-                            System.Run(BuildAppContext(mine[i], output));
+                            Body(BuildAppContext(mine[i], output), null);
                         }
                         finally
                         {
@@ -744,6 +862,7 @@ public sealed class ScheduleRuns
                 throw new InvalidOperationException($"System \"{Id}\" finished before worker results were merged.");
             if (NextSlice != ExpectedCount)
                 throw new InvalidOperationException($"System \"{Id}\" finished after running {NextSlice} of {ExpectedCount} slices.");
+            if (IsLocal && !IsLeftOut) End(Owner.Retakes!);
 
             if (Owner.Options.Now?.Invoke() is double nowMs)
             {
@@ -752,6 +871,19 @@ public sealed class ScheduleRuns
             }
             Phase = RunPhase.Finished;
             if (Access.Exclusive) Owner.Sync();
+        }
+
+        private void End(Retakes retakes)
+        {
+            (HasMissed, _wentBack) = (false, false);
+            _told?.Clear();
+            foreach (var query in _queries.Values) query.SeenAt = 0;
+            foreach (var reader in _readers.Values)
+            {
+                if (!reader.WasIterated) continue;
+                reader.ForgetLate();
+                retakes.Remember(Id, reader);
+            }
         }
 
         public void Run()
@@ -780,6 +912,7 @@ public sealed class ScheduleRuns
             PlanEdit = new SchedulePlan(Edit, edit: true);
         }
         public bool EditOnly { get; set; }
+        public Retakes? Retakes { get; set; }
         public ScheduleRecording? Recording { get; set; }
         public uint BaseTick { get; private set; }
         public bool Began { get; set; }
@@ -801,6 +934,7 @@ public sealed class ScheduleRuns
                 r.NextSlice = 0;
                 r.DispatchedToWorkers = false;
                 r.HandedBack = false;
+                r.IsLeftOut = false;
                 r.CoveredSlices = 0;
                 r.InFlightTasks = 0;
                 r.WorkerOutputs = null;
@@ -820,7 +954,11 @@ public sealed class ScheduleRuns
                     for (var i = 0; i < r.PendingCommands.Count; i++)
                     {
                         var buf = r.PendingCommands[i];
-                        try { buf.Replay(World); }
+                        try
+                        {
+                            if (Retakes is { IsGuess: true } guess) guess.Try(buf);
+                            else buf.Replay(World);
+                        }
                         finally { ExecutorPools.ReturnCommands(buf); }
                     }
                 }
@@ -835,7 +973,7 @@ public sealed class ScheduleRuns
                 for (var i = 0; i < r.PendingLogs.Count; i++)
                 {
                     var list = r.PendingLogs[i];
-                    WriteEntries(r.Id, list);
+                    WriteEntries(r, list);
                     ExecutorPools.ReturnLogList(list);
                 }
                 r.PendingLogs.Clear();
@@ -844,7 +982,7 @@ public sealed class ScheduleRuns
                     foreach (var output in r.WorkerOutputs)
                     {
                         if (output is null) continue;
-                        WriteEntries(r.Id, output.Logs);
+                        WriteEntries(r, output.Logs);
                         foreach (var cmd in output.Commands) ExecutorPools.ReturnCommands(cmd);
                         ExecutorPools.ReturnOutput(output);
                     }
@@ -853,16 +991,20 @@ public sealed class ScheduleRuns
             }
         }
 
-        private void WriteEntries(string source, List<BufferedLogEntry> list)
+        private void WriteEntries(SystemRunState run, List<BufferedLogEntry> list)
         {
+            // What only this machine has runs once. The others say what they said before the game went back.
+            var retakes = run.IsLocal ? null : Retakes;
             foreach (var entry in list)
             {
                 switch (entry.Kind)
                 {
                     case 0:
-                        Options.Log.Write(entry.Level, source, entry.Text, entry.Data);
+                        if (retakes?.IsNew(new(run.Id, entry.Text)) != false) Options.Log.Write(entry.Level, run.Id, entry.Text, entry.Data);
                         break;
                     case 1:
+                        // A line with a key takes the place of the one there is, and one for a single Step stands there from the last.
+                        if (entry.Line is { Key: null, Seconds: not 0.0 } ? retakes?.IsNew(new(run.Id, entry.Text)) == false : entry.Line.Seconds is 0.0 && retakes is { IsAgain: true }) break;
                         Options.Screen.Print(entry.Text, entry.Line.Key, entry.Line.Seconds, entry.Line.Color, entry.Line.Window);
                         break;
                     case 2:
@@ -1234,7 +1376,11 @@ public sealed class ParallelExecutor : IExecutor
                 }
 
                 var slices = r.Start();
-                if (!r.Sliced)
+                if (r.IsLeftOut)
+                {
+                    empty.Add(r);
+                }
+                else if (!r.Sliced)
                 {
                     pending.Add(r);
                     Submit(r, 0, 0);

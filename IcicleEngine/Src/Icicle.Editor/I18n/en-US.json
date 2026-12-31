@@ -847,7 +847,8 @@
     "icicle.physics.jolt.substeps": "Into how many parts each Step is split. More keeps fast bodies and tall stacks steady, and costs as many times the work.",
     "icicle.physics.jolt.interpolate": "Draws bodies between their last two Steps, so that they move smoothly at every frame rate.",
     "icicle.particles.budget": "The most GPU memory for all particles, in bytes. Without it only the GPU sets a limit.",
-    "icicle.net.leastDelay": "The fewest ticks until what a player does counts, each a 60th of a second. More hides an uneven connection.",
+    "icicle.net.ahead": "How far the game may guess ahead, in ticks of a 60th of a second. What the connection needs beyond that becomes delay. With 0 it waits for all.",
+    "icicle.net.leastDelay": "The fewest ticks until what a player does counts. The later, the less has to be guessed.",
     "icicle.net.mostDelay": "The most ticks until what a player does counts. On a worse connection it comes late, for that player alone."
   },
   "palette": {
@@ -1084,6 +1085,8 @@
     "upscalerHint": "{name} isn't available, so the Viewport renders at full size.",
     "gameNotPlaying": "Not playing.",
     "gamePlayer": "Player {number}",
+    "gameAhead": "Ahead by {ticks} · corrected {corrections}/s",
+    "gameAheadHint": "How many ticks the game of this player is ahead of what is certain, and how often it went back because another player did something else than it had guessed.",
     "gameRelease": "Shift+F1 to release",
     "gameSize": "Game Size",
     "gameScale": "Game Scale",
@@ -2188,6 +2191,7 @@
     "icicle.physics.jolt.velocityIterations": "Velocity Iterations",
     "icicle.physics.jolt.substeps": "Substeps",
     "icicle.physics.jolt.interpolate": "Interpolate",
+    "icicle.net.ahead": "Most Ahead",
     "icicle.net.leastDelay": "Least Delay",
     "icicle.net.mostDelay": "Most Delay",
     "icicle.particles.budget": "Memory Budget (Bytes)",

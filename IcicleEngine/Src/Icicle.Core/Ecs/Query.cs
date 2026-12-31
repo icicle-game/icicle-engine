@@ -212,6 +212,7 @@ public sealed class Query
         _tick = tick;
         _lastRun = lastRun;
         Only = only;
+        SeenAt = parent.SeenAt;
         WrittenBesideSlices = parent.WrittenBesideSlices;
     }
 
@@ -219,6 +220,12 @@ public sealed class Query
     public QuerySpec Spec => _spec;
     public uint? LastRun => _lastRun;
     internal QuerySlice? Only { get; set; }
+
+    /// <summary>
+    /// The first comparison of the World that the System of this Query has not seen the outcome of, 0 for none: what differed since
+    /// counts as changed, whenever it was written.
+    /// </summary>
+    internal int SeenAt { get; set; }
 
     /// <summary>The parallel System that has this Query, when it writes with it and splits another; null for any other Query.</summary>
     internal string? WrittenBesideSlices { get; set; }
@@ -235,6 +242,7 @@ public sealed class Query
         _tick = tick;
         _lastRun = lastRun;
         Only = only;
+        SeenAt = parent.SeenAt;
     }
 
     public void Begin()
@@ -336,7 +344,7 @@ public sealed class Query
         var ticks = chunk.Ticks;
         foreach (var slot in match.ChangedSlots)
         {
-            if (unchecked((int)(Volatile.Read(ref ticks[slot]) - last)) <= 0) return false;
+            if (unchecked((int)(Volatile.Read(ref ticks[slot]) - last)) <= 0 && (SeenAt == 0 || !chunk.DiffersSince(slot, SeenAt))) return false;
         }
         return true;
     }

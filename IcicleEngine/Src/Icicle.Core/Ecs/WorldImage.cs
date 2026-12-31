@@ -29,7 +29,8 @@ public sealed class WorldImage
         object?[] Objects);
 
     /// <summary>Arrays of images that went, to fill again: what is kept for thousands of Steps costs the garbage collector its most.</summary>
-    internal sealed class Arrays
+    /// <param name="images">As many as this many images take are kept.</param>
+    internal sealed class Arrays(int images = 1)
     {
         private readonly Dictionary<int, Stack<byte[]>> _byLength = [];
         private long _bytes;
@@ -48,10 +49,10 @@ public sealed class WorldImage
         }
 
         /// <summary>Takes the arrays of <paramref name="gone"/>, which nobody reads any more, but for those that <paramref name="next"/> shares.</summary>
-        public void Add(WorldImage gone, WorldImage next)
+        public void Add(WorldImage gone, WorldImage? next)
         {
             // Lengths that no image has any more would stay for ever.
-            if (_bytes > next.Bytes) Clear();
+            if (_bytes > images * (next ?? gone).Bytes) Clear();
 
             void Give(byte[] array, byte[]? kept)
             {
@@ -61,14 +62,14 @@ public sealed class WorldImage
                 _bytes += array.Length;
             }
 
-            void GiveAll(byte[][] pages, byte[][] kept)
+            void GiveAll(byte[][] pages, byte[][]? kept)
             {
-                for (var i = 0; i < pages.Length; i++) Give(pages[i], i < kept.Length ? kept[i] : null);
+                for (var i = 0; i < pages.Length; i++) Give(pages[i], i < kept?.Length ? kept[i] : null);
             }
 
             for (var a = 0; a < gone.Held.Archetypes.Length; a++)
             {
-                var (chunks, kept) = (gone.Held.Archetypes[a], next.Held.Archetypes[a]);
+                var (chunks, kept) = (gone.Held.Archetypes[a], next?.Held.Archetypes.ElementAtOrDefault(a) ?? []);
                 for (var c = 0; c < chunks.Length; c++)
                 {
                     var (old, now) = (chunks[c], c < kept.Length ? kept[c] : null);
@@ -81,9 +82,9 @@ public sealed class WorldImage
                     }
                 }
             }
-            GiveAll(gone.Held.Locations, next.Held.Locations);
-            GiveAll(gone.Held.FreeIndices, next.Held.FreeIndices);
-            GiveAll(gone.Held.Resources, next.Held.Resources);
+            GiveAll(gone.Held.Locations, next?.Held.Locations);
+            GiveAll(gone.Held.FreeIndices, next?.Held.FreeIndices);
+            GiveAll(gone.Held.Resources, next?.Held.Resources);
         }
     }
 
@@ -238,6 +239,7 @@ public sealed unsafe partial class World
         if (!ReferenceEquals(image.World, this)) throw new ArgumentException("The image is one of another World.", nameof(image));
         _present ??= Capture(image);
         Put(image.Held);
+        Replacements++;
         Shown = image;
     }
 
@@ -246,16 +248,61 @@ public sealed unsafe partial class World
     {
         if (_present is not { } present) return;
         Put(present.Held);
+        Replacements++;
         _present = null;
         Shown = null;
     }
 
     /// <summary>Puts <paramref name="image"/> in the place of the content for good: the World goes on from there.</summary>
-    internal void GoBack(WorldImage image)
+    /// <param name="soon">Whether it is soon where it was, so that who keeps something per Entity goes on with that: <see cref="NoteDifferences"/> tells what is other then.</param>
+    internal void GoBack(WorldImage image, bool soon = false)
     {
         if (!ReferenceEquals(image.World, this)) throw new ArgumentException("The image is one of another World.", nameof(image));
         if (Shown is not null) throw new InvalidOperationException("The World shows an image: return to the present first.");
         Put(image.Held);
+        if (!soon) Replacements++;
+    }
+
+    /// <summary>How often <see cref="NoteDifferences"/> has compared.</summary>
+    internal int Comparisons { get; private set; }
+
+    /// <summary>
+    /// Compares the content with <paramref name="before"/>, which some have seen last: for a Query whose <see cref="Query.SeenAt"/> is
+    /// this comparison, all that differs counts as changed. <paramref name="told"/> gets the Entities that a tracked Component came
+    /// to or went from, for which there may be no Lifecycle Message.
+    /// </summary>
+    internal WorldImage NoteDifferences(WorldImage before, WorldImage.Arrays? spare, Action<ComponentDefinition, bool, Entity> told)
+    {
+        var now = Capture(before, spare);
+        Comparisons++;
+        Dictionary<Entity, Archetype>? had = null, has = null;
+        for (var a = 0; a < now.Held.Archetypes.Length; a++)
+        {
+            var (chunks, others) = (now.Held.Archetypes[a], before.Held.Archetypes.ElementAtOrDefault(a) ?? []);
+            for (var c = 0; c < Math.Max(chunks.Length, others.Length); c++)
+            {
+                var (one, other) = (chunks.ElementAtOrDefault(c), others.ElementAtOrDefault(c));
+                if (ReferenceEquals(one, other)) continue;
+                var moved = !ReferenceEquals(one?.Entities, other?.Entities);
+                if (one is not null) _archetypes[a].ChunkList[c].NoteDifferences(Comparisons, slot => moved || !ReferenceEquals(one.Columns[slot], other!.Columns[slot]));
+                if (!moved) continue;
+                foreach (var entity in MemoryMarshal.Cast<byte, Entity>((other?.Entities).AsSpan())) (had ??= [])[entity] = _archetypes[a];
+                foreach (var entity in MemoryMarshal.Cast<byte, Entity>((one?.Entities).AsSpan())) (has ??= [])[entity] = _archetypes[a];
+            }
+        }
+        foreach (var (entity, archetype) in had ?? [])
+        {
+            var next = has?.GetValueOrDefault(entity);
+            if (ReferenceEquals(next, archetype)) continue;
+            foreach (var component in archetype.Components) if (component.Track && next?.Has(component) != true) told(component, false, entity);
+        }
+        foreach (var (entity, archetype) in has ?? [])
+        {
+            var last = had?.GetValueOrDefault(entity);
+            if (ReferenceEquals(last, archetype)) continue;
+            foreach (var component in archetype.Components) if (component.Track && last?.Has(component) != true) told(component, true, entity);
+        }
+        return now;
     }
 
     private void Put(WorldImage.Content image)
@@ -321,7 +368,6 @@ public sealed unsafe partial class World
         for (var i = 0; i < _stamps.Length; i++) _stamps[i]++;
         Revision++;
         Structure++;
-        Replacements++;
         Observe?.Invoke(StructuralChangeKind.Replace, Entity.None, []);
     }
 }

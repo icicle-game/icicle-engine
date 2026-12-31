@@ -108,7 +108,7 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
     public List<ContactEvent> StartedEvents { get; } = [];
     public List<ContactEndEvent> EndedEvents { get; } = [];
 
-    private Image? _spare;
+    private readonly Stack<Image> _spare = [];
 
     /// <summary>What the next Step goes by. The rest is worked out anew in every FixedUpdate before it is read.</summary>
     private sealed class Image(PhysicsSyncState of) : IDisposable
@@ -121,13 +121,15 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
         public bool HadVolumeOverrides;
         public TeleportLedger.Image Teleports;
 
-        public void Dispose() => of._spare = this;
+        public void Dispose()
+        {
+            if (of._spare.Count < 16) of._spare.Push(this);
+        }
     }
 
     public object Capture()
     {
-        var image = _spare ?? new Image(this);
-        _spare = null;
+        var image = _spare.TryPop(out var spare) ? spare : new Image(this);
         image.Bodies.Clear();
         foreach (var (entity, body) in Bodies) image.Bodies.Add((entity, body, body.Last));
         image.TouchedBodies = [.. TouchedBodies];

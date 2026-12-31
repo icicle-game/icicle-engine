@@ -691,7 +691,7 @@ public static class HeadlessRunner
         if (Array.Exists(scripts, static script => script.Recording is not null))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "A recording holds what all players did.", hint: "Run it without --players.");
         var launch = players[0].Launch;
-        var starts = launch.Engine.Together(new PlayTogether(players.Count, launch.Start ?? new StartData(launch.Seed ?? 0)));
+        var starts = launch.Engine.Together(new PlayTogether(players.Count, launch.Start ?? new StartData(launch.Seed ?? 0), InTurns: true));
         var frames = players.Select((player, i) => Math.Max(
             player.Frames ?? 0, scripts[i].Steps.Select(static step => step.Frame).Concat(player.Shots?.Select(static shot => shot.Frame) ?? []).DefaultIfEmpty(1).Max())).Max();
         var turns = new PlayerTurns(players.Count);

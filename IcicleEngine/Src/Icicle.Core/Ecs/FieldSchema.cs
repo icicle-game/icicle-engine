@@ -912,6 +912,19 @@ public sealed class ComponentSchema
     private readonly BoundedLeaf[] _bounded;
     private readonly SchemaField[] _required;
 
+    /// <summary>For each word whether it belongs to a number with a fraction.</summary>
+    internal bool[] Fractions()
+    {
+        var words = new bool[StrideWords];
+        void Mark(FieldSchema field, int at)
+        {
+            for (var i = 0; field.Element is { } item && i < field.ElementCount; i++) Mark(item, at + field.ItemWordOffset(i));
+            if (field.Kind is FieldKind.F32 or FieldKind.F64) words.AsSpan(at, field.WordCount).Fill(true);
+        }
+        foreach (var field in Fields) Mark(field.Field, field.WordOffset);
+        return words;
+    }
+
     /// <summary>Whether a record of a Message with these fields can be one that is not sent.</summary>
     internal bool CanBeRefused { get; }
 

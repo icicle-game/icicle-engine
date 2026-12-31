@@ -6,7 +6,8 @@ namespace Icicle.Core;
 /// <param name="Delay">Milliseconds from an App to the relay between them, and as many back.</param>
 /// <param name="Jitter">Up to how many milliseconds longer it takes now and then.</param>
 /// <param name="Loss">How many of a hundred packets are lost and sent again.</param>
-public sealed record PlayTogether(int Players, StartData Start, double Delay = 0, double Jitter = 0, double Loss = 0);
+/// <param name="InTurns">Whether the Apps make one Step each by turns, so that none plays a Step before all have told what they do in it.</param>
+public sealed record PlayTogether(int Players, StartData Start, double Delay = 0, double Jitter = 0, double Loss = 0, bool InTurns = false);
 
 /// <summary>A Plugin that can put several Apps of one process into one game; the Editor and <c>icicle run</c> ask it to.</summary>
 public interface IPlaysTogether

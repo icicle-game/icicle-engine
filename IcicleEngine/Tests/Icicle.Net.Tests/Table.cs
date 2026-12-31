@@ -76,21 +76,30 @@ internal sealed class Table : IAsyncDisposable
     public double Seconds { get; private set; } = 100;
     public MemoryRelay Relay { get; }
 
+    /// <summary>How many ticks the machines may be ahead of what is sealed.</summary>
+    public int Ahead { get; init; }
+
+    /// <summary>Whether reading a file takes time. If not, each picture waits until all that was asked for has been read.</summary>
+    public bool ReadsTakeTime { get; init; }
+
+    /// <summary>Whether every App of the machines is recorded.</summary>
+    public bool Records { get; init; }
+
     /// <summary>Connects the machines in place of the relay in memory. The clock is then the real one.</summary>
     public Func<Uri, IHostConnection>? Connect { get; init; }
 
     public Machine Sit(PluginDefinition? game = null, StartData? start = null, JsonObject? options = null)
     {
-        var machine = new Machine(this, game ?? RunnerGame.Plugin, options);
+        var machine = new Machine(this, game ?? RunnerGame.Plugin, options ?? new() { ["ahead"] = Ahead, ["leastDelay"] = Ahead > 0 ? 0 : 2 });
         machine.Begin(start);
         _machines.Add(machine);
         return machine;
     }
 
     /// <summary>Sits down as many as told, who are in one room once this returns.</summary>
-    public Machine[] SitTogether(int players, string address = "ws://relay")
+    public Machine[] SitTogether(int players, string address = "ws://relay", PluginDefinition? game = null)
     {
-        Machine[] all = [.. Enumerable.Range(0, players).Select(_ => Sit())];
+        Machine[] all = [.. Enumerable.Range(0, players).Select(_ => Sit(game))];
         all[0].Session.Create(address, "sea", players);
         Until(() => all[0].Session.State == NetState.Playing);
         foreach (var other in all.Skip(1))
@@ -144,7 +153,9 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     public World World => App.World;
     public NetSession Session => World.Resource<NetSession>();
     public uint Tick => (uint)World.Resource<TimeData>().Frame;
-    public string Hash => WorldHasher.Compute(World).Hash;
+    public string Hash => HashOf(App);
+
+    private static string HashOf(App app) => WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
 
     /// <summary>In the order of their players.</summary>
     public Runner[] Runners
@@ -157,8 +168,11 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
         }
     }
 
-    /// <summary>What the relay had sealed for each tick, and the World after it.</summary>
-    public List<(PlayersInputEvent? Input, string Hash)> History { get; private set; } = [];
+    private List<PlayersInputEvent?> _sealed = [];
+    private List<string> _hashes = [];
+
+    /// <summary>What the relay had sealed for each tick, and the World after it as it was played last.</summary>
+    public IReadOnlyList<(PlayersInputEvent? Input, string Hash)> History => [.. _sealed.Zip(_hashes)];
 
     /// <summary>The connections it has made.</summary>
     public List<MemoryRelay.Line> Lines { get; } = [];
@@ -171,7 +185,16 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     bool IHost.Threads => false;
     bool IHost.CanBlock => true;
     int IHost.CoreBudget => 1;
-    double? IHost.Now() => table.Seconds * 1000;
+    double? IHost.Now() => (table.Seconds + _spent) * 1000;
+
+    /// <summary>How long this computer takes for a Step. While it computes it shows no picture.</summary>
+    public double StepSeconds { get; set; }
+    private double _spent;
+    private double _busyUntil;
+
+    /// <summary>How many pictures it has shown.</summary>
+    public int Pictures { get; private set; }
+
     public string? Build { get; set; } = "build 1";
 
     IHostConnection IHost.Connect(Uri address)
@@ -222,12 +245,37 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     private void Open(App app)
     {
         App = app;
-        History = [];
-        app.OnStep(() =>
+        (_sealed, _hashes) = ([], []);
+        var (inputs, hashes) = (_sealed, _hashes);
+        if (app.Retakes is { } retakes)
         {
-            if (Tick > History.Count) History.Add((World.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault(), Hash));
-        });
-        if (Records) Recorder = new(app, World.Resource<StartData>().Seed);
+            retakes.Settled += input => inputs.Add((PlayersInputEvent?)input);
+            void Note()
+            {
+                _spent += StepSeconds;
+                var tick = (int)app.World.Resource<TimeData>().Frame;
+                if (tick > hashes.Count) hashes.Add("");
+                hashes[tick - 1] = HashOf(app);
+            }
+            app.OnStep(Note);
+            retakes.MadeAgain += Note;
+        }
+        else
+        {
+            app.OnStep(() =>
+            {
+                if (Tick <= hashes.Count) return;
+                inputs.Add(World.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault());
+                hashes.Add(Hash);
+            });
+        }
+        if (Records || table.Records)
+        {
+            Recorder = new(app, World.Resource<StartData>().Seed);
+            Pieces = new(app, World.Resource<StartData>().Seed);
+            var (pieces, taken) = (Pieces, Taken = []);
+            app.OnStep(() => taken.Add(pieces.Take()));
+        }
         AppDriver.Start(app, _frames.Enqueue);
     }
 
@@ -235,16 +283,23 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     public bool Records { get; set; }
     public GameplayRecorder? Recorder { get; private set; }
 
+    /// <summary>One from which what there is is taken after each new Step, as when it is written to the disk while the game runs.</summary>
+    public GameplayRecorder? Pieces { get; private set; }
+    public List<Func<RunScript>> Taken { get; private set; } = [];
+
     /// <summary>Plays the same without any network, and gives the World after each tick.</summary>
-    public async Task<string[]> PlayAgainAsync()
+    public async Task<string[]> PlayAgainAsync(Action<App>? after = null)
     {
         await using var app = Create(World.Resource<StartData>());
-        return [.. History.Select(tick =>
+        string[] hashes = [.. History.Select(tick =>
         {
+            app.Assets.SettledAsync().GetAwaiter().GetResult();
             app.World.Resource<InputFrameStore>().Queue([tick.Input!]);
             app.Step(1.0 / 60);
-            return WorldHasher.Compute(app.World).Hash;
+            return HashOf(app);
         })];
+        after?.Invoke(app);
+        return hashes;
     }
 
     private App Create(StartData? start)
@@ -256,7 +311,7 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
 
     public void Frame()
     {
-        if (Hangs) return;
+        if (Hangs || table.Seconds < _busyUntil) return;
         if (_next is { } next)
         {
             _next = null;
@@ -264,7 +319,10 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
             App.DisposeAsync().AsTask().GetAwaiter().GetResult();
             Open(next);
         }
+        if (!table.ReadsTakeTime) App.Assets.SettledAsync().GetAwaiter().GetResult();
         if (_frames.TryDequeue(out var frame)) frame(table.Seconds * 1000);
+        Pictures++;
+        (_busyUntil, _spent) = (table.Seconds + _spent, 0);
     }
 
     /// <summary>Presses and releases keys at random.</summary>

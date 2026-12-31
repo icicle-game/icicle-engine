@@ -8,8 +8,8 @@ public static class AudioPlugin
     public const string PluginName = "icicle.audio";
     public const string AudioSetId = "icicle.audio";
     /// <summary>
-    /// The System of <see cref="CoreSchedules.PostUpdate"/> that starts and stops sounds: a <see cref="PlaySound"/> sent before
-    /// it is heard in the same Step.
+    /// The System of <see cref="CoreSchedules.PostUpdate"/> that moves every <see cref="AudioSource"/> on: a <see cref="PlaySound"/>
+    /// sent before it is heard in the same Step.
     /// </summary>
     public const string StepSystemId = "icicle.audio.step";
 
@@ -34,20 +34,38 @@ public static class AudioPlugin
         paramsMap: new()
         {
             ["time"] = SystemParam.Res(CoreResources.Time),
+            ["runtime"] = SystemParam.Res(AudioResources.AudioRuntime),
+            ["assets"] = SystemParam.Res(CoreResources.Assets),
+            ["addedSources"] = SystemParam.ReadMessages(LifecycleMessage.Added(AudioComponents.AudioSource)),
+            ["sources"] = SystemParam.Query([QueryTerm.Write(AudioComponents.AudioSource), QueryTerm.Opt(CoreComponents.GlobalTransform)]),
+            ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
+        },
+        run: static ctx => ctx.Resource<AudioRuntime>("runtime").StepSources(ctx.Resource<TimeData>("time").Dt, ctx.Resource<AssetStore>("assets"), ctx.MessagesReader("addedSources"), ctx.Query("sources"), ctx.MessagesWriter("finished")));
+
+    /// <summary>What the loudspeaker of this machine plays. In a game for several players each has another one, so it writes nothing into the World.</summary>
+    private static readonly SystemDefinition HearSystem = SystemDefinition.Define(
+        "icicle.audio.hear",
+        on: CoreSchedules.PostUpdate,
+        @in: [AudioSetId],
+        after: [TransformPlugin.TransformSetId, TransformPlugin.ViewSetId, StepSystemId],
+        edit: EditPolicy.Skip,
+        pinned: true,
+        paramsMap: new()
+        {
+            ["time"] = SystemParam.Res(CoreResources.Time),
             ["mixer"] = SystemParam.Res(AudioResources.AudioMixer),
             ["console"] = SystemParam.Res(ConsoleValues.Resource),
             ["runtime"] = SystemParam.Res(AudioResources.AudioRuntime),
             ["assets"] = SystemParam.Res(CoreResources.Assets),
             ["assetEvents"] = SystemParam.ReadMessages(CoreMessages.AssetEvent),
-            ["addedSources"] = SystemParam.ReadMessages(LifecycleMessage.Added(AudioComponents.AudioSource)),
             ["removedSources"] = SystemParam.ReadMessages(LifecycleMessage.Removed(AudioComponents.AudioSource)),
-            ["sources"] = SystemParam.Query([QueryTerm.Write(AudioComponents.AudioSource), QueryTerm.Opt(CoreComponents.GlobalTransform)]),
+            ["finished"] = SystemParam.ReadMessages(AudioMessages.AudioFinished),
+            ["sources"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioSource), QueryTerm.Opt(CoreComponents.GlobalTransform)]),
             ["listeners"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["player"] = SystemParam.Res(LocalPlayer.Definition),
             ["plays"] = SystemParam.ReadMessages(AudioMessages.PlaySound),
-            ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
         },
         run: static ctx =>
         {
@@ -58,19 +76,19 @@ public static class AudioPlugin
 
             try
             {
-                runtime.SyncStep(
+                runtime.HearStep(
                     dt,
+                    ctx.WentBack,
                     in mixer,
                     store,
                     ctx.MessagesReader("assetEvents"),
-                    ctx.MessagesReader("addedSources"),
                     ctx.MessagesReader("removedSources"),
+                    ctx.MessagesReader("finished"),
                     ctx.Query("listeners"),
                     ctx.Query("sources"),
                     ctx.Query("audioVolumes"),
                     ctx.Hierarchy,
-                    ctx.Resource<LocalPlayer>("player"),
-                    ctx.MessagesWriter("finished"));
+                    ctx.Resource<LocalPlayer>("player"));
             }
             finally
             {
@@ -104,6 +122,7 @@ public static class AudioPlugin
             AudioSet,
             SyncClock,
             StepSystem,
+            HearSystem,
             AudioInspectionMethods.Status,
             AudioInspectionMethods.SetBus,
             AudioInspectionMethods.Play,

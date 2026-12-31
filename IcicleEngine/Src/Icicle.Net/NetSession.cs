@@ -37,7 +37,9 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     private const double CatchUpSeconds = 0.05;
     private const double TooSlowAfter = 10;
     private const double SteadyFor = 10;
-    private const double SpareFor = 2;
+    private const double SteadyWithin = 2;
+    /// <summary>What of the time of a picture may go into Steps that are made again.</summary>
+    private const double AgainSeconds = 0.008;
 
     public static ResourceDefinition<NetSession> Definition { get; } = ResourceDefinition.DefineObject<NetSession>("icicle.net.Session", state: false);
 
@@ -45,7 +47,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     private readonly World _world;
     private readonly IHost _host;
     private readonly EngineLog _log;
-    private readonly (int Least, int Most) _bounds;
+    private readonly NetOptions _options;
     private readonly InputDefinition? _input;
     private readonly LocalInput _local;
 
@@ -55,29 +57,41 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     private double _due = 1;
     private bool _isHere;
     private bool _askedIn;
-    private int _spare;
-    private double _spareSince;
+    // Null where nothing is played before it is sealed.
+    private readonly Foresight? _foresight;
+    // By how many ticks the input has to be ahead of what is sealed, and how many of them the game is ahead itself.
+    private int _reach = 3;
+    private int _lead;
+    // The most that this machine can be ahead, for after a wrong guess it makes so many Steps again in one picture.
+    private int _affordable;
+    private int _again;
+    private double _againSeconds;
+    private int _leastWanted;
+    private int _mostWanted;
+    private double _wantedSince;
 
     // Of the input that is sent.
     private uint _sentUpTo;
     private readonly uint[] _sent = new uint[InputDefinition.MostBytes / 4];
-    private uint _settledFrom;
     private double _steadySince;
+    private int _leastEarly = int.MaxValue;
 
     // Of catching up.
     private double _slowSince = double.NaN;
     private long _leastBehind;
 
-    internal NetSession(PluginContext context, (int Least, int Most) bounds, InputDefinition? input, LocalInput local)
+    internal NetSession(PluginContext context, NetOptions options, InputDefinition? input, LocalInput local)
     {
-        (_context, _world, _host, _log, _bounds, _input, _local) = (context, context.World, context.Host, context.Log, bounds, input, local);
-        Delay = Math.Clamp(3, bounds.Least, bounds.Most);
+        (_context, _world, _host, _log, _options, _input, _local) = (context, context.World, context.Host, context.Log, options, input, local);
         if ((_world.Resource<StartData>().Carried as ICarriesSeat)?.Take(input) is { } seat)
         {
             _seat = seat;
             _world.Resource<LocalPlayer>().Number = seat.Player;
             _steadySince = seat.Now;
+            if (options.Ahead > 0 && input is not null && !seat.IsInTurns) _foresight = new(context, seat, input, local, options.Ahead);
+            if (_foresight is not null) _affordable = options.Ahead;
         }
+        Reach(3);
     }
 
     /// <summary>Whether this machine plays alone or with others.</summary>
@@ -98,8 +112,14 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     /// <summary>How many ticks later what a player does counts, so that it is with all by then. It follows the connection.</summary>
     public int Delay { get; private set; }
 
-    /// <summary>How many ticks the others have played that this machine has not.</summary>
-    public int Behind => _seat is { } seat ? (int)(seat.Received - seat.Played) : 0;
+    /// <summary>How many ticks are sealed that this machine has not played.</summary>
+    public int Behind => _seat is { } seat ? (int)Math.Max(0, (long)seat.Received - Played(seat)) : 0;
+
+    /// <summary>How many ticks this machine has played that are not sealed: what the others do in them is guessed.</summary>
+    public int Ahead => _foresight?.Count ?? 0;
+
+    /// <summary>How often the others did something else than was guessed, so that this machine went back and played on from there.</summary>
+    public int Corrections => _foresight?.Corrections ?? 0;
 
     /// <summary>
     /// Makes a room and begins the game anew in it, from its start Scene. Nothing waits for that: <see cref="State"/> and
@@ -247,6 +267,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             seat.Dispose();
             _seat = null;
             _due = 1;
+            _foresight?.Stop();
             Fail(over.Problem, over.Text);
             Alone(0, step);
             return;
@@ -255,12 +276,26 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             throw new IcicleError(IcicleErrorCodes.BadState, "The GameClock was stopped or its speed changed on this machine, while the others play on.",
                 hint: "Send the wish to pause in the input, and let a System of the game stand still for all.");
 
+        _foresight?.Settle();
+        if (_foresight is not null) Here(_foresight.IsHere);
         if (Behind > FarBehind) CatchUp(seat, elapsed, step);
         else Keep(seat, elapsed, step);
 
+        if (_foresight is not null) Here(_foresight.IsHere);
         if (_isHere || _askedIn || seat.IsLost || Behind > InHand) return;
         _askedIn = true;
         seat.SendReady();
+    }
+
+    /// <summary>The last tick played.</summary>
+    private uint Played(Seat seat) => _foresight?.Played ?? seat.Played;
+
+    private void Here(bool isHere)
+    {
+        // Who was away for long has to ask again.
+        if (isHere == _isHere) return;
+        (_isHere, _askedIn) = (isHere, false);
+        if (isHere) _due += _lead;
     }
 
     /// <summary>Plays what is due, and a little more while too much is waiting.</summary>
@@ -268,15 +303,34 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     {
         _slowSince = double.NaN;
         _due += elapsed / Relay.TickSeconds;
-        var count = Math.Clamp(Math.Max((int)Math.Round(_due), Behind - InHand), 0, Math.Min(Behind, MostSteps));
+        // After it went back, the game first comes to where it was.
+        var again = _foresight is { } foresight ? (int)(foresight.Seen - foresight.Played) : 0;
+        var seen = Played(seat) + again;
+        var most = seat.Received + (_isHere ? _affordable : 0);
+        int Wanted() => (int)(seat.Received + (_isHere ? _lead : 0) - (_foresight?.Seen ?? seat.Played));
+        var count = (int)Math.Clamp(Math.Max(Math.Round(_due), Wanted() - InHand), 0, Math.Clamp(most - seen, 0, MostSteps));
         // What did not come in time is due as soon as it is here, and no sooner than a tick after the last.
         _due = Math.Clamp(_due - count, -1, 1);
-        for (var i = 1; i <= count && Play(seat, step, draw: i == count); i++) Send(seat);
+        count += again;
+        var began = seat.Now;
+        for (var i = 1; i <= count && Play(seat, step, draw: i == count, mayGuess: _isHere, sends: true); i++)
+        {
+            if (i == again) (_again, _againSeconds) = (_again + again, _againSeconds + seat.Now - began);
+        }
         // What waits all the time makes the player wait and hides nothing.
-        _spare = Math.Min(_spare, Behind);
-        if (seat.Now - _spareSince <= SpareFor) return;
-        if (_spare > 0) _due++;
-        (_spare, _spareSince) = (int.MaxValue, seat.Now);
+        (_leastWanted, _mostWanted) = (Math.Min(_leastWanted, Wanted()), Math.Max(_mostWanted, Wanted()));
+        if (seat.Now - _wantedSince <= SteadyWithin) return;
+        if (_leastWanted > 0) _due++;
+        else if (_mostWanted < 0) _due--;
+        if (_again > 0)
+        {
+            var affordable = Math.Clamp((int)(AgainSeconds * _again / Math.Max(_againSeconds, 1e-9)), 1, _options.Ahead);
+            // One more at a time, since each has the picture leap a little.
+            _affordable = Math.Min(affordable, _affordable + 1);
+            Reach(_reach);
+            (_again, _againSeconds) = (0, 0);
+        }
+        (_leastWanted, _mostWanted, _wantedSince) = (int.MaxValue, int.MinValue, seat.Now);
     }
 
     private void CatchUp(Seat seat, double elapsed, MakeStep step)
@@ -284,80 +338,103 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
         var began = Stopwatch.GetTimestamp();
         while (Behind > 1 && Stopwatch.GetElapsedTime(began).TotalSeconds < CatchUpSeconds)
         {
-            if (!Play(seat, step, draw: false)) return;
+            if (!Play(seat, step, draw: false, mayGuess: false, sends: false)) return;
         }
-        Play(seat, step, draw: true);
+        Play(seat, step, draw: true, mayGuess: false, sends: false);
         if (double.IsNaN(_slowSince) || Behind < _leastBehind) (_slowSince, _leastBehind) = (seat.Now, Behind - Behind / 20);
         else if (seat.Now - _slowSince > TooSlowAfter) seat.End(NetProblem.TooSlow, "");
     }
 
-    /// <summary>Makes the Step of the next tick; false while Assets are loading, which come into the World of each player in the same tick.</summary>
-    private bool Play(Seat seat, MakeStep step, bool draw)
+    /// <summary>Makes the Step of the next tick; false while Assets are loading, which come into the World of each player in the same tick, and when it cannot be guessed.</summary>
+    private bool Play(Seat seat, MakeStep step, bool draw, bool mayGuess, bool sends)
     {
+        bool isPlayed;
+        if (_foresight is { } foresight)
+        {
+            var seen = foresight.Seen;
+            isPlayed = foresight.Play(step, draw, mayGuess);
+            // What the player does in a tick is read once, also when the tick itself came to nothing.
+            if (sends && foresight.Seen > seen) Send(seat, foresight.Seen, foresight.Seen > seat.Played ? foresight.Seen : foresight.Seen + 1);
+            return isPlayed;
+        }
         if (_world.Resource<AssetStore>().IsLoading) return false;
-        _world.Resource<InputFrameStore>().Queue([new PlayersInputEvent(seat.Player, seat.TakeTick())]);
+        var tick = seat.TakeTick();
+        Here((tick.Span[0] >> (int)(seat.Player - 1) & 1) != 0);
+        _world.Resource<InputFrameStore>().Queue([new PlayersInputEvent(seat.Player, tick)]);
         step(Relay.TickSeconds, draw);
-        seat.OnPlayed?.Invoke(seat.Played, _context);
+        seat.OnPlayed?.Invoke(seat.Played, _context, true);
+        if (!sends) return true;
+        Send(seat, seat.Played, seat.Played + 1);
+        if (_isHere && seat.Played % Relay.HashEvery == 0) seat.SendHash(seat.Played, HashOf(_world));
         return true;
     }
 
-    /// <summary>Sends what the player does, for the tick that comes so much later that it is with all by then.</summary>
-    private void Send(Seat seat)
+    /// <summary>Sends what the player did in <paramref name="tick"/>, for the tick that comes so much later that it is with all by then.</summary>
+    /// <param name="first">The first tick that it can count for.</param>
+    private void Send(Seat seat, uint tick, uint first)
     {
         if (!_isHere && !_askedIn) return;
         var row = _local.Row.AsSpan();
-        Follow(seat, row.SequenceEqual(_sent));
-        for (var tick = Math.Max(_sentUpTo, seat.Played) + 1; tick <= seat.Played + Delay; tick++)
+        Follow(seat, tick, row.SequenceEqual(_sent));
+        for (var to = Math.Max(_sentUpTo + 1, first); to <= tick + Delay; to++)
         {
-            seat.SendInput(tick, MemoryMarshal.AsBytes(row)[.._input!.Schema.Size]);
-            _sentUpTo = tick;
+            seat.SendInput(to, MemoryMarshal.AsBytes(row)[.._input!.Schema.Size]);
+            _foresight?.Sent(to, row);
+            _sentUpTo = to;
         }
         row.CopyTo(_sent);
-        if (_isHere && seat.Played % Relay.HashEvery == 0) seat.SendHash(seat.Played, HashOf(_world));
     }
 
     internal static ulong HashOf(World world) =>
         ulong.Parse(WorldHasher.Compute(world, world.Resource<AssetStore>().ResolveCanonicalForHash).Hash, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
-    /// <summary>Makes the delay as long as the connection needs. It gets shorter only when that skips nothing the player did.</summary>
-    private void Follow(Seat seat, bool unchanged)
+    /// <summary>Has the input as far ahead as the connection needs. It gets less only when that skips nothing the player did.</summary>
+    private void Follow(Seat seat, uint tick, bool unchanged)
     {
         var early = seat.Early;
         seat.Early = null;
-        // What is told of an input that was sent before the last change says nothing of the delay now.
-        if (early is null || seat.Received < _settledFrom) return;
+        if (early is null) return;
         if (early < 0)
         {
-            Delay = Math.Min(Delay - early.Value, _bounds.Most);
-            _settledFrom = seat.Played + (uint)Delay;
+            var lead = _lead;
+            Reach(_reach - early.Value);
+            seat.EarlyFrom = (uint)(tick + _lead - lead + Delay);
         }
-        if (early < 2) _steadySince = seat.Now;
-        else if (unchanged && Delay > _bounds.Least && seat.Now - _steadySince > SteadyFor)
+        _leastEarly = Math.Min(_leastEarly, early.Value);
+        if (early < 2) (_steadySince, _leastEarly) = (seat.Now, int.MaxValue);
+        else if ((unchanged || Delay == _options.LeastDelay) && seat.Now - _steadySince > SteadyFor)
         {
-            Delay--;
-            _steadySince = seat.Now;
+            // The player does not see the delay go. Where the game is ahead itself, the picture halts for a tick each time.
+            Reach(_reach - Math.Clamp(Delay - _options.LeastDelay, 1, _leastEarly - 1));
+            (_steadySince, _leastEarly) = (seat.Now, int.MaxValue);
         }
+    }
+
+    /// <summary>The game is ahead as far as it may and can be, and what is still missing the player has to wait.</summary>
+    private void Reach(int ticks)
+    {
+        _reach = Math.Clamp(ticks, Math.Max(1, _options.LeastDelay), _options.MostDelay + _affordable);
+        var lead = Math.Clamp(_reach - _options.LeastDelay, 0, _affordable);
+        _due += lead - _lead;
+        (_lead, Delay) = (lead, _reach - lead);
     }
 
     /// <summary>Puts what the players do in this tick into the World: what the relay has sealed, or the one player there is.</summary>
     internal void Seal()
     {
         var player = _world.Resource<LocalPlayer>();
-        var sealedTick = _world.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault();
+        var sealedTick = _foresight is not null ? _foresight.Now() : _world.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault();
         if (sealedTick is not null)
         {
             var bytes = _input?.Schema.Size ?? 0;
             if (sealedTick.Player is 0 or > InputDefinition.MostPlayers || !Tick.TryRead(sealedTick.Data.Span, bytes, out var tick, out var length) || length != sealedTick.Data.Length)
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, "The input of the players is of another version of the game.");
             player.Number = sealedTick.Player;
-            _input?.Next(_world, tick);
-            var isHere = (tick.Here >> (int)(player.Number - 1) & 1) != 0;
-            // Who was away for long has to ask again.
-            if (isHere != _isHere) (_isHere, _askedIn) = (isHere, false);
+            _input?.Next(_world.GetResourceWords(_input.Players), tick);
             return;
         }
         var me = (byte)(1 << (int)(player.Number - 1));
-        _input?.Next(_world, new Tick(me, me, MemoryMarshal.AsBytes(_local.Row.AsSpan())[..(_input?.Schema.Size ?? 0)]));
+        _input?.Next(_world.GetResourceWords(_input.Players), new Tick(me, me, MemoryMarshal.AsBytes(_local.Row.AsSpan())[..(_input?.Schema.Size ?? 0)]));
     }
 
     internal void Dispose()

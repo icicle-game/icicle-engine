@@ -43,6 +43,9 @@ public sealed record PlayMissed(long Step, string Kind, string What, string? Of)
 /// <param name="Loss">How many of a hundred packets are lost and sent again.</param>
 public readonly record struct PlayNetwork(double Delay, double Jitter, double Loss);
 
+/// <summary>How far the App of a player is ahead of what is certain, in ticks, and how often in the last second it went back because another player did something else than it had guessed.</summary>
+public readonly record struct PlayAhead(int Ticks, int Corrections);
+
 /// <param name="Game">The App of player 1, which all tools of the Editor look at.</param>
 /// <param name="Others">Those of the players after it, whose pictures the Game View shows as well.</param>
 public sealed record PlaySessionOptions(
@@ -67,6 +70,8 @@ public sealed class PlaySession
     /// <summary>The Plugin of a game for several; without it there is one player.</summary>
     internal const string NetPlugin = "icicle.net";
     private const double ClockMs = 100.0;
+    // Slow enough to be read.
+    private const double AheadMs = 1000.0;
 
     private readonly PlaySessionOptions _options;
     private readonly List<Action> _entered = [];
@@ -84,6 +89,8 @@ public sealed class PlaySession
     private bool _busy;
     private bool _creating;
     private readonly AppPoll _clockPoll;
+    private readonly AppPoll _aheadPoll;
+    private IReadOnlyList<(PlayAhead Shown, long Tick, long Corrections)> _ahead = [];
     private PlayPast? _past;
     private long? _target;
     private bool _showing;
@@ -102,6 +109,9 @@ public sealed class PlaySession
 
     /// <summary>The Apps of the players who play now, the first that of player 1; empty while nobody does.</summary>
     public IReadOnlyList<AppSession> Games => _playing ? _games : [];
+
+    /// <summary>How far each of several players is ahead, in the order of <see cref="Games"/>; empty until it is known, and in a game whose players wait for each other.</summary>
+    public IReadOnlyList<PlayAhead> Ahead => _playing && _ahead.Any(static one => one.Shown != default) ? [.. _ahead.Select(static one => one.Shown)] : [];
 
     /// <summary>The past Steps of a paused Play App, null while it runs. <see cref="PlayPast.Shown"/> is already the Step on its way.</summary>
     public PlayPast? Past => _target is { } target ? _past.GetValueOrDefault() with { Shown = target } : _past;
@@ -142,7 +152,7 @@ public sealed class PlaySession
         _left.Add(listener);
     }
 
-    /// <summary>Runs <paramref name="listener"/> whenever the state, the clock or the past Steps of the Play App change.</summary>
+    /// <summary>Runs <paramref name="listener"/> whenever the state, the clock or the past Steps of the Play App change, or how far ahead it is.</summary>
     public void OnMoved(Action listener)
     {
         ArgumentNullException.ThrowIfNull(listener);
@@ -159,6 +169,7 @@ public sealed class PlaySession
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _clockPoll = options.Game.Poll("play.poll_clock", ClockMs, ReadClockAsync, ApplyClock);
+        _aheadPoll = options.Game.Poll("play.poll_ahead", AheadMs, () => Task.WhenAll(_games.Select(static game => game.CallAsync("net.state", new JsonObject()))), ApplyAhead);
     }
 
     /// <summary>Finds out whether the open Project is a game for several; to be called for each build of it.</summary>
@@ -214,6 +225,7 @@ public sealed class PlaySession
         if (told) _options.Changed();
 
         if (_state != PlayState.Stopped && !_busy) _clockPoll.Tick(now);
+        if (_state == PlayState.Running && !_busy && _games.Count > 1) _aheadPoll.Tick(now);
     }
 
     public void Register(EditorCommandRegistry registry)
@@ -266,7 +278,8 @@ public sealed class PlaySession
                 }
                 // A clock read from an earlier Play must neither set this Play's clock nor stop it.
                 _clockPoll.Forget();
-                _clock = default;
+                _aheadPoll.Forget();
+                (_clock, _ahead) = (default, []);
                 SetState(PlayState.Running);
                 return null;
             })
@@ -562,6 +575,19 @@ public sealed class PlaySession
         SetClock(info);
         if (paused) _past = read.Past ?? _past;
         if ((_clock, _past) != was) Moved();
+    }
+
+    private void ApplyAhead(JsonNode?[] states)
+    {
+        long Number(JsonNode? state, string key) => JsonNodeHelpers.TryGetInt64(state?[key], out var number) ? number : 0;
+        var was = _ahead;
+        _ahead = [.. states.Select((state, i) =>
+        {
+            var (tick, corrections) = (Number(state, "tick"), Number(state, "corrections"));
+            var (from, before) = i < was.Count ? (was[i].Tick, was[i].Corrections) : (0, 0);
+            return (new PlayAhead((int)Number(state, "ahead"), (int)Math.Round((corrections - before) * 60.0 / Math.Max(1, tick - from))), tick, corrections);
+        })];
+        if (!_ahead.Select(static one => one.Shown).SequenceEqual(was.Select(static one => one.Shown))) Moved();
     }
 
     /// <summary>Pauses the others too, and says why the one has stopped.</summary>

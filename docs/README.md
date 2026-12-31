@@ -20,7 +20,7 @@ The guides and concepts are written in Chinese for now. The tutorial and the ref
 | [Sound](guides/sound.md) | Where a sound comes from, rooms with an echo, walls, headphones |
 | [Terrain and plants](guides/terrain-and-plants.md) | Raise hills, sow grass and trees, and let the wind blow |
 | [Water](guides/water.md) | Seas, lakes and ponds in which things float and characters swim |
-| [Several players](guides/several-players.md) | One game over a network: rooms, the relay, and what makes players differ |
+| [Several players](guides/several-players.md) | One game over a network: rooms, the relay, answering each player at once, and what makes players differ |
 | [Building blocks](guides/building-blocks.md) | Tile maps, sprite frames, a camera that follows, languages |
 | [Dev Console](guides/dev-console.md) | Change settings of the running game |
 | [Rewind](guides/rewind.md) | Go back to a past Step in the Editor, and play on from there |

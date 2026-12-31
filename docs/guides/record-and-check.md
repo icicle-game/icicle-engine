@@ -86,7 +86,7 @@ icicle run Trail --script Trail/checks.run --shot 34:walked --out Shots   # 第 
 icicle run Trail --script Trail/checks.run --sync-test 8
 ```
 
-它在每一步之后倒退 8 步，用同样的输入再走一遍。结果不同就停下，并说出是哪个 Entity 的哪个 Component、两次各是什么值。原因多半是一个值放在类的字段、静态变量或闭包里，把它移进 Component 或 Resource。带物理的游戏目前会报不同，因为物理还不能倒退。
+它在每一步之后倒退 8 步，用同样的输入再走一遍。结果不同就停下，并说出是哪个 Entity 的哪个 Component、两次各是什么值。原因多半是一个值放在类的字段、静态变量或闭包里，把它移进 Component 或 Resource。
 
 ## 找出两次运行从哪里开始不同
 

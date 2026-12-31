@@ -34,7 +34,9 @@ Used in: LakeLights.
 - `NetProblem Problem`: Why there is no game with others, or none any more. It stays until the next try.
 - `string? ProblemText`: The same as a sentence in English, null while there is no problem.
 - `int Delay`: How many ticks later what a player does counts, so that it is with all by then. It follows the connection.
-- `int Behind`: How many ticks the others have played that this machine has not.
+- `int Behind`: How many ticks are sealed that this machine has not played.
+- `int Ahead`: How many ticks this machine has played that are not sealed: what the others do in them is guessed.
+- `int Corrections`: How often the others did something else than was guessed, so that this machine went back and played on from there.
 - `void Create(string address, string room, int players, ReadOnlyMemory<byte> data = default(ReadOnlyMemory<byte>))`: Makes a room and begins the game anew in it, from its start Scene. Nothing waits for that: `NetSession.State` and `NetSession.Problem` tell how it went. Others come with `NetSession.Join` at any time; a game that is to begin with all of them waits in its own Systems until they are here.
 - `void Join(string address, string room)`: Joins a room that somebody has made, as `NetSession.Create` does.
 - `void Leave()`: Leaves the room and begins the game anew, alone.

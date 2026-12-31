@@ -14,6 +14,12 @@ public interface IGoesBack
 
     /// <summary>Makes it as it was when it gave <paramref name="image"/>, which can be used again.</summary>
     void GoBack(object image);
+
+    /// <summary>
+    /// Whether it is another at each player, such as the keys held: it stays as it is when a game for several goes back because one of
+    /// them did something else than was thought.
+    /// </summary>
+    internal bool IsLocal => false;
 }
 
 /// <summary>

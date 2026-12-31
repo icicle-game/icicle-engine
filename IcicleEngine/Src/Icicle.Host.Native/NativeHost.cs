@@ -111,7 +111,7 @@ public sealed class NativeHost : IRenderHost
 
     public IHostConnection Connect(Uri address) => new WebSocketConnection(address);
 
-    public Task StartAgainAsync(StartData start) => _startAgain(start);
+    public Task StartAgainAsync(StartData start) => Retakes.WhenCertain(() => _startAgain(start));
 
     /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically (local host allows external output paths like <c>--out</c>).</summary>
     public Task WriteImageAsync(string path, RgbaImage image, CancellationToken cancellationToken = default)

@@ -15,6 +15,9 @@ internal static class AudioTuning
     public const float AirCutoff = 8_000f;
     public const float AirDistance = 30f;
 
+    /// <summary>Seconds of a clip by which a sound may be off after the game has corrected itself. To begin anew would be heard.</summary>
+    public const float Unnoticed = 0.25f;
+
     /// <summary>Meters per second.</summary>
     public const float SpeedOfSound = 343f;
 

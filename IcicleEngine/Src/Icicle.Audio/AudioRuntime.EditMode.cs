@@ -79,7 +79,7 @@ public sealed partial class AudioRuntime
                     return;
                 }
             }
-            SoundSource(voice, entity, source with { Time = voice.Time }, position, store, clip, passed, time, in buses);
+            SoundSource(voice, entity, source with { Time = (float)time }, position, store, clip, passed, wentBack: false, in buses);
             voice.Time = (float)time;
         });
         foreach (var (entity, voice) in _entityVoices)

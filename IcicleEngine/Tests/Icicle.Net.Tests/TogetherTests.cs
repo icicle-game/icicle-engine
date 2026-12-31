@@ -101,8 +101,10 @@ public sealed class TogetherTests
     }
 
     /// <summary>It is there for all in the same tick, whoever has read it first.</summary>
-    [Fact]
-    public async Task OneWhoReadsAnAssetForLongerHasTheSameWorld()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneWhoReadsAnAssetForLongerHasTheSameWorld(int ahead)
     {
         const string Big = "big.text:a.big";
         static PluginDefinition Game(Task read) => new("big", requires: [RunnerGame.Plugin], register:
@@ -122,7 +124,7 @@ public sealed class TogetherTests
                 else if (players[1].Held.HasFlag(PadKeys.Jump)) assets.Load(Big);
             }),
         ]);
-        await using var table = new Table(delay: 20);
+        await using var table = new Table(delay: 20) { Ahead = ahead, ReadsTakeTime = true };
         var read = new TaskCompletionSource();
         Machine[] players = [table.Sit(Game(Task.CompletedTask)), table.Sit(Game(read.Task))];
         players[0].Session.Create("ws://relay", "sea", 2);
@@ -138,10 +140,12 @@ public sealed class TogetherTests
         await AssertTheSameAsync(players);
     }
 
-    [Fact]
-    public async Task EveryTapCountsOnceWhateverTheConnectionDoes()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task EveryTapCountsOnceWhateverTheConnectionDoes(int ahead)
     {
-        await using var table = new Table(delay: 40, jitter: 15);
+        await using var table = new Table(delay: 40, jitter: 15) { Ahead = ahead };
         var players = table.SitTogether(2);
         table.Frames(600);
         for (var i = 0; i < 100; i++)
@@ -154,10 +158,12 @@ public sealed class TogetherTests
         Assert.All(players, static player => Assert.Equal([50u, 50u], player.Runners.Select(static runner => runner.Jumps)));
     }
 
-    [Fact]
-    public async Task WorldsThatComeApartEndTheGameForBothAndAreNamed()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WorldsThatComeApartEndTheGameForBothAndAreNamed(int ahead)
     {
-        await using var table = new Table(delay: 20);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
         var players = table.SitTogether(2);
         table.Frames(50);
         players[1].World.Spawn(new Runner { Player = 1, Place = 9 });

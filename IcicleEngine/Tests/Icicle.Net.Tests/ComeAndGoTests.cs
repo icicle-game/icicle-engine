@@ -16,10 +16,12 @@ public sealed class ComeAndGoTests
         }
     }
 
-    [Fact]
-    public async Task OneWhoComesAfterFiftySecondsHasTheSameWorldAndPlays()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneWhoComesAfterFiftySecondsHasTheSameWorldAndPlays(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var one = table.SitTogether(1)[0];
         var other = table.Sit();
         one.Session.Leave();
@@ -30,16 +32,18 @@ public sealed class ComeAndGoTests
 
         other.Session.Join("ws://relay", "SEA ");
         table.Until(() => other.Session.State == NetState.Playing);
-        Assert.InRange((int)one.Tick - (int)other.Tick, -5, 5);
+        Assert.InRange((int)one.Tick - (int)other.Tick, -9, 9);
         Play(table, 300, one, other);
         Assert.Equal(2, one.Runners.Length);
         await TogetherTests.AssertTheSameAsync(one, other);
     }
 
-    [Fact]
-    public async Task OneWhoLeavesIsGoneForTheOthersAndPlaysOnAlone()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneWhoLeavesIsGoneForTheOthersAndPlaysOnAlone(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         Play(table, 100, players);
         players[1].Session.Leave();
@@ -57,10 +61,12 @@ public sealed class ComeAndGoTests
         await TogetherTests.AssertTheSameAsync(players[0], third);
     }
 
-    [Fact]
-    public async Task OneWhoStandsStillHoldsNobodyUpAndIsInAgainWhenItGoesOn()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneWhoStandsStillHoldsNobodyUpAndIsInAgainWhenItGoesOn(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         players[1].Press("KeyD");
         table.Frames(60);
@@ -81,11 +87,12 @@ public sealed class ComeAndGoTests
     }
 
     [Theory]
-    [InlineData(100)]
-    [InlineData(2500)]
-    public async Task AConnectionThatBreaksIsMadeAgainWithoutBeginningAnew(int after)
+    [InlineData(100, 0)]
+    [InlineData(100, 8)]
+    [InlineData(2500, 0)]
+    public async Task AConnectionThatBreaksIsMadeAgainWithoutBeginningAnew(int after, int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         Play(table, after, players);
         var (app, tick) = (players[1].App, players[1].Tick);
@@ -202,10 +209,12 @@ public sealed class ComeAndGoTests
         Assert.Equal((NetState.Alone, NetProblem.ConnectionLost), (players[1].Session.State, players[1].Session.Problem));
     }
 
-    [Fact]
-    public async Task WhenTheRelayIsGoneForGoodTheGameGoesOnAlone()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhenTheRelayIsGoneForGoodTheGameGoesOnAlone(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         Play(table, 100, players);
         table.Relay.IsDown = true;

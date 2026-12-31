@@ -23,7 +23,10 @@ public abstract class HostStorage : IResource<HostStorage>
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(value);
-        lock (_writing) _written = WriteAfterAsync(_written, key, value);
+        Retakes.WhenCertain(() =>
+        {
+            lock (_writing) _written = WriteAfterAsync(_written, key, value);
+        });
     }
 
     private async Task WriteAfterAsync(Task before, string key, string value)

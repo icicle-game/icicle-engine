@@ -43,7 +43,8 @@ Lets up to 8 people play one game over a network.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `leastDelay` | whole number, 1 to 30 | `2` | The fewest ticks until what a player does counts, each a 60th of a second. More hides an uneven connection. |
+| `ahead` | whole number, 0 to 30 | `8` | How far the game may guess ahead, in ticks of a 60th of a second. What the connection needs beyond that becomes delay. With 0 it waits for all. |
+| `leastDelay` | whole number, 0 to 30 | `0` | The fewest ticks until what a player does counts. The later, the less has to be guessed. |
 | `mostDelay` | whole number, 1 to 30 | `15` | The most ticks until what a player does counts. On a worse connection it comes late, for that player alone. |
 
 ### icicle.particles

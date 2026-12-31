@@ -156,68 +156,15 @@ public static class VrmMaterialsPlugin
         Query renderers,
         Hierarchy hierarchy,
         AssetStore assets,
-        MessageWriter events,
         Commands commands,
         Dictionary<Entity, Dictionary<uint, uint>> clones,
         Entity root,
         uint vrmHandle,
         float[] input,
-        IEnumerable<Entity> fromEntities)
+        IEnumerable<Entity> fromEntities,
+        bool changes)
     {
-        if (vrmHandle == 0u) return;
-        var data = assets.GetData<VrmModelData>(vrmHandle);
-        if (data is null) return;
-
-        var weights = VrmPlugin.EvaluateExpressions(data, input);
-        var binds = new Dictionary<string, List<Bind>>(StringComparer.Ordinal);
-        var allRefs = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < data.Expressions.Count; i++)
-        {
-            var moves = MovesOf(data.Expressions[i]);
-            var w = i < weights.Length ? weights[i] : 0f;
-            foreach (var m in moves)
-            {
-                allRefs.Add(m.Material);
-                if (w == 0f) continue;
-                if (!binds.TryGetValue(m.Material, out var list))
-                {
-                    list = [];
-                    binds[m.Material] = list;
-                }
-                list.Add(new Bind(m.Material, m.Name, m.Target, w));
-            }
-        }
-
-        if (!clones.TryGetValue(root, out var of)) of = [];
-        foreach (var matRef in allRefs)
-        {
-            var matOpt = assets.Lookup(matRef);
-            if (matOpt is not uint material || material == 0u) continue;
-            var baseMat = assets.GetData<MaterialData>(material);
-            if (baseMat is null) continue;
-
-            var hasBinds = binds.TryGetValue(matRef, out var matBinds);
-            var next = Blend(baseMat, hasBinds ? matBinds! : []);
-            if (!of.TryGetValue(material, out var clone))
-            {
-                if (!hasBinds) continue;
-                var colon = matRef.IndexOf(':');
-                var name = (colon >= 0 ? matRef[(colon + 1)..] : matRef).Replace('#', '/');
-                var created = assets.Create($"icicle.material:#vrm/{root.Raw}/{name}", next);
-                of[material] = created;
-                clones[root] = of;
-                continue;
-            }
-
-            var now = assets.GetData<MaterialData>(clone);
-            if (now is null || MaterialsEqual(now, next)) continue;
-            var cloneInfo = assets.GetInfo(clone);
-            if (cloneInfo is null) continue;
-            assets.Replace(cloneInfo.Ref, next);
-            events.Write(new Dictionary<string, object?> { ["asset"] = clone, ["event"] = "reloaded" });
-        }
-
-        if (of.Count == 0) return;
+        if (BlendMaterials(assets, clones, root, vrmHandle, input, makes: true, changes) is not { Count: > 0 } of) return;
 
         void Visit(Entity e)
         {
@@ -272,6 +219,71 @@ public static class VrmMaterialsPlugin
         foreach (var e in fromEntities) Visit(e);
     }
 
+    /// <summary>
+    /// Gives a figure a material of its own for each that one of its expressions moves, and has those it has look as the expressions say.
+    /// </summary>
+    /// <param name="makes">Whether it does the first.</param>
+    /// <param name="changes">Whether it does the second.</param>
+    /// <returns>Its own materials by those they stand for.</returns>
+    private static Dictionary<uint, uint>? BlendMaterials(AssetStore assets, Dictionary<Entity, Dictionary<uint, uint>> clones, Entity root, uint vrmHandle, float[] input, bool makes, bool changes)
+    {
+        if (vrmHandle == 0u) return null;
+        var data = assets.GetData<VrmModelData>(vrmHandle);
+        if (data is null) return null;
+
+        var weights = VrmPlugin.EvaluateExpressions(data, input);
+        var binds = new Dictionary<string, List<Bind>>(StringComparer.Ordinal);
+        var allRefs = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < data.Expressions.Count; i++)
+        {
+            var moves = MovesOf(data.Expressions[i]);
+            var w = i < weights.Length ? weights[i] : 0f;
+            foreach (var m in moves)
+            {
+                allRefs.Add(m.Material);
+                if (w == 0f) continue;
+                if (!binds.TryGetValue(m.Material, out var list))
+                {
+                    list = [];
+                    binds[m.Material] = list;
+                }
+                list.Add(new Bind(m.Material, m.Name, m.Target, w));
+            }
+        }
+
+        if (!clones.TryGetValue(root, out var of)) of = [];
+        foreach (var matRef in allRefs)
+        {
+            var matOpt = assets.Lookup(matRef);
+            if (matOpt is not uint material || material == 0u) continue;
+            var baseMat = assets.GetData<MaterialData>(material);
+            if (baseMat is null) continue;
+
+            var hasBinds = binds.TryGetValue(matRef, out var matBinds);
+            var isMade = of.TryGetValue(material, out var clone);
+            if (isMade && !changes) continue;
+            var next = Blend(baseMat, hasBinds ? matBinds! : []);
+            if (!isMade)
+            {
+                if (!hasBinds || !makes) continue;
+                var colon = matRef.IndexOf(':');
+                var name = (colon >= 0 ? matRef[(colon + 1)..] : matRef).Replace('#', '/');
+                var created = assets.Create($"icicle.material:#vrm/{root.Raw}/{name}", next);
+                of[material] = created;
+                clones[root] = of;
+                continue;
+            }
+
+            var now = assets.GetData<MaterialData>(clone);
+            if (now is null || MaterialsEqual(now, next)) continue;
+            var cloneInfo = assets.GetInfo(clone);
+            if (cloneInfo is null) continue;
+            assets.Replace(cloneInfo.Ref, next);
+        }
+
+        return of;
+    }
+
     public static SystemDefinition MaterialsSystem { get; } = SystemDefinition.Define(
         "icicle.vrm.materials",
         on: CoreSchedules.PostUpdate,
@@ -283,7 +295,6 @@ public static class VrmMaterialsPlugin
             ["renderers"] = SystemParam.Query([QueryTerm.Read(MeshRendererComponents.MeshRenderer), QueryTerm.Opt(MeshRendererComponents.MaterialOverrides)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["assets"] = SystemParam.ResMut(AssetStore.Resource),
-            ["events"] = SystemParam.WriteMessages(CoreMessages.AssetEvent),
             ["commands"] = SystemParam.Commands(),
         },
         run: ctx =>
@@ -291,13 +302,33 @@ public static class VrmMaterialsPlugin
             var roots = ctx.Query("roots");
             var renderers = ctx.Query("renderers");
             var assets = ctx.Resource<AssetStore>("assets");
-            var events = ctx.MessagesWriter("events");
             var clones = ClonesIn(assets, roots.Has);
             roots.ForEach((root, row) =>
             {
                 var vrm = row.GetField<uint>(VrmComponents.Model, "vrm");
                 var weights = TryToFloatArray(row.GetField(VrmComponents.Expressions, "weights")) ?? [];
-                BlendRoot(renderers, ctx.Hierarchy, assets, events, ctx.Commands, clones, root, vrm, weights, [root]);
+                BlendRoot(renderers, ctx.Hierarchy, assets, ctx.Commands, clones, root, vrm, weights, [root], changes: false);
+            });
+        });
+
+    /// <summary>Changes the materials that <see cref="MaterialsSystem"/> has made. They are only seen, so in a game for several players nobody else has to know when.</summary>
+    private static readonly SystemDefinition ShowSystem = SystemDefinition.Define(
+        "icicle.vrm.materials.show",
+        on: CoreSchedules.PostUpdate,
+        after: [TransformPlugin.PoseSetId, MaterialsSystem.Id],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.Expressions)]),
+            ["assets"] = SystemParam.ResMut(AssetStore.Resource),
+        },
+        run: static ctx =>
+        {
+            var assets = ctx.Resource<AssetStore>("assets");
+            if (!ClonesOf.TryGetValue(assets, out var clones)) return;
+            ctx.Query("roots").ForEach((root, row) =>
+            {
+                if (clones.ContainsKey(root)) BlendMaterials(assets, clones, root, row.GetField<uint>(VrmComponents.Model, "vrm"), TryToFloatArray(row.GetField(VrmComponents.Expressions, "weights")) ?? [], makes: false, changes: true);
             });
         });
 
@@ -312,7 +343,6 @@ public static class VrmMaterialsPlugin
             ["renderers"] = SystemParam.Query([QueryTerm.Read(MeshRendererComponents.MeshRenderer), QueryTerm.Opt(MeshRendererComponents.MaterialOverrides)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["assets"] = SystemParam.ResMut(AssetStore.Resource),
-            ["events"] = SystemParam.WriteMessages(CoreMessages.AssetEvent),
             ["commands"] = SystemParam.Commands(),
         },
         run: ctx =>
@@ -320,7 +350,6 @@ public static class VrmMaterialsPlugin
             var roots = ctx.Query("roots");
             var renderers = ctx.Query("renderers");
             var assets = ctx.Resource<AssetStore>("assets");
-            var events = ctx.MessagesWriter("events");
             var clones = ClonesIn(assets, roots.Has);
             var previewed = PreviewedOf.GetValue(assets, static _ => []);
             previewed.RemoveWhere(r => !roots.Has(r));
@@ -332,7 +361,7 @@ public static class VrmMaterialsPlugin
                 var weights = hasPreview
                     ? TryToFloatArray(row.GetField(VrmComponents.ExpressionPreview, "weights")) ?? []
                     : [];
-                BlendRoot(renderers, ctx.Hierarchy, assets, events, ctx.Commands, clones, root, vrm, weights, ctx.Hierarchy.Children(root));
+                BlendRoot(renderers, ctx.Hierarchy, assets, ctx.Commands, clones, root, vrm, weights, ctx.Hierarchy.Children(root), changes: true);
                 if (hasPreview) previewed.Add(root);
                 else previewed.Remove(root);
             });
@@ -341,5 +370,5 @@ public static class VrmMaterialsPlugin
     public static PluginDefinition Plugin { get; } = new(
         "icicle.vrm.materials",
         requires: [VrmPlugin.Instance, MeshRendererPlugin.Plugin],
-        register: [MaterialsSystem, PreviewSystem]);
+        register: [MaterialsSystem, ShowSystem, PreviewSystem]);
 }

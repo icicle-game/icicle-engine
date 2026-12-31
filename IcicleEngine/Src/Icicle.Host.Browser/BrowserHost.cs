@@ -84,7 +84,7 @@ public sealed class BrowserHost : IHost, IDisposable
     public IHostConnection Connect(Uri address) => OperatingSystem.IsBrowser() ? new BrowserConnection(address)
         : throw new IcicleError(IcicleErrorCodes.BadState, "Only a browser has the network of this Host.");
 
-    public Task StartAgainAsync(StartData start) => (StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync)(start);
+    public Task StartAgainAsync(StartData start) => Retakes.WhenCertain(() => (StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync)(start));
 
     public BrowserInput BrowserInput { get; }
     public BrowserAudio BrowserAudio { get; }

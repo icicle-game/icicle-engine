@@ -305,6 +305,13 @@ public sealed class SystemContext : ISystemParam<SystemContext>
     public uint Tick { get; private set; }
     public QuerySlice? CurrentSlice { get; private set; }
     public bool IsEditMode { get; }
+
+    /// <summary>
+    /// Whether the World went back since this System, which only this machine has, ran last: another player did something else than was
+    /// guessed. It may be a little earlier or later than it was, or where it never was.
+    /// </summary>
+    public bool WentBack { get; internal set; }
+
     /// <summary>The World whatever the System declared, to ask which Entities live or to key what it keeps beside the World. What it reads or writes of Components it still declares.</summary>
     internal World UndeclaredWorld => _world;
 
@@ -417,6 +424,13 @@ public sealed partial class SystemDefinition : IDefinedEntry
     public IReadOnlyDictionary<string, SystemParam> Params { get; }
     public Action<SystemContext> Run { get; }
     public Action<SystemContext, IReadOnlyList<QuerySlice>>? RunSlices { get; }
+
+    internal void RunBody(SystemContext context, IReadOnlyList<QuerySlice>? slices)
+    {
+        if (slices is null) Run(context);
+        else RunSlices!(context, slices);
+    }
+
     public bool Pinned { get; }
     public EditPolicy? Edit { get; }
     public string? ParallelParam { get; }

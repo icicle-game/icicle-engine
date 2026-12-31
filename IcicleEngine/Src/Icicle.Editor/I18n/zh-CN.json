@@ -847,7 +847,8 @@
     "icicle.physics.jolt.substeps": "把每一步再分成几小步。越多，高速物体和高塔越稳，计算量也成倍增加。",
     "icicle.physics.jolt.interpolate": "在最近两步之间平滑地绘制刚体，任何帧率下都看着连贯。",
     "icicle.particles.budget": "所有粒子最多占用的显存，单位是字节。不填则只受 GPU 限制。",
-    "icicle.net.leastDelay": "玩家的操作最少在多少拍之后生效，一拍是六十分之一秒。调大可以掩盖不稳定的连接。",
+    "icicle.net.ahead": "游戏先猜着走，最多领先别人多少拍，一拍是六十分之一秒。线路需要更多时，其余算进延迟。设为 0 就等所有人。",
+    "icicle.net.leastDelay": "玩家的操作最少在多少拍之后生效：越晚，要猜的越少。",
     "icicle.net.mostDelay": "玩家的操作最多在多少拍之后生效。连接更差时，只有那名玩家自己的操作会来迟。"
   },
   "palette": {
@@ -1084,6 +1085,8 @@
     "upscalerHint": "{name} 不可用，视口按原尺寸渲染。",
     "gameNotPlaying": "未在运行。",
     "gamePlayer": "玩家 {number}",
+    "gameAhead": "领先 {ticks} 拍 · 每秒改正 {corrections} 次",
+    "gameAheadHint": "这名玩家的游戏比已经确定的部分领先多少，以及因为别人做的和猜的不同而退回重算的次数。",
     "gameRelease": "Shift+F1 释放输入",
     "gameSize": "游戏尺寸",
     "gameScale": "游戏缩放",
@@ -2188,6 +2191,7 @@
     "icicle.physics.jolt.velocityIterations": "速度迭代次数",
     "icicle.physics.jolt.substeps": "子步数",
     "icicle.physics.jolt.interpolate": "插值",
+    "icicle.net.ahead": "最多领先",
     "icicle.net.leastDelay": "最小延迟",
     "icicle.net.mostDelay": "最大延迟",
     "icicle.particles.budget": "内存预算（字节）",

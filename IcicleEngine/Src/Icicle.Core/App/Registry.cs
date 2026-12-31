@@ -251,6 +251,7 @@ public static partial class RegistryRules
         "physics",
         "ai",
         "nav",
+        "net",
         "volume",
         "audio",
         "input",

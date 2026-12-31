@@ -189,7 +189,7 @@ public sealed class App : IAsyncDisposable
         _stepNumber = stepNumber;
         world.InsertObjectResource(CoreResources.Clock, Clock);
         _collectProfile = collectProfile;
-        _pluginContext = new PluginContext(registry, world, host, log, OnStep, OnSystemsRun, runs.WriterAt);
+        _pluginContext = new PluginContext(this, registry, world, host, log, OnStep, OnSystemsRun, runs.WriterAt);
     }
 
     public GameClock Clock { get; } = new();
@@ -238,26 +238,34 @@ public sealed class App : IAsyncDisposable
     /// <summary>
     /// An image of all that the next Step goes by, to go back to. What is equal in <paramref name="previous"/> is shared with it.
     /// </summary>
-    public StepImage Capture(StepImage? previous = null)
+    public StepImage Capture(StepImage? previous = null) => Capture(previous, null, ofAll: false);
+
+    /// <param name="spare">What to write into.</param>
+    /// <param name="ofAll">Whether to leave out what only this machine has, such as the keys held.</param>
+    internal StepImage Capture(StepImage? previous, WorldImage.Arrays? spare, bool ofAll)
     {
         using var turn = _turns.Begin();
         ObjectDisposedException.ThrowIf(!turn.Open, this);
-        return new(World.Capture(previous?.World), World.Messages.Capture(), _runs.Capture(),
-            [.. World.ObjectResources.OfType<IGoesBack>().Distinct().Select(static resource => (resource, resource.Capture()))], _ranStartup);
+        return new(World.Capture(previous?.World, spare), World.Messages.Capture(), _runs.Capture(),
+            [.. World.ObjectResources.OfType<IGoesBack>().Where(resource => !ofAll || !resource.IsLocal).Distinct().Select(static resource => (resource, resource.Capture()))], _ranStartup);
     }
 
     /// <summary>Makes the App as it was at <paramref name="image"/>: the next Step is the one that followed then, with the same Entities.</summary>
-    public void GoBack(StepImage image)
+    public void GoBack(StepImage image) => GoBack(image, soon: false);
+
+    /// <param name="soon"><inheritdoc cref="World.GoBack" path="/param[@name='soon']"/></param>
+    internal void GoBack(StepImage image, bool soon)
     {
         ArgumentNullException.ThrowIfNull(image);
         using var turn = _turns.Begin();
         ObjectDisposedException.ThrowIf(!turn.Open, this);
         var objects = image.Objects;
-        World.GoBack(image.World);
+        World.GoBack(image.World, soon);
         World.Messages.Put(image.Messages);
         _runs.Put(image.Systems);
         foreach (var (resource, was) in objects) resource.GoBack(was);
         _ranStartup = image.RanStartup;
+        History?.Forget();
     }
 
     /// <summary>Runs <paramref name="action"/> on the calling thread as a turn on the World, which nothing else touches meanwhile; throws once the App is disposed.</summary>
@@ -563,6 +571,20 @@ public sealed class App : IAsyncDisposable
     /// <summary>A Step that leaves out the <c>Render</c> Schedule unless it is to <paramref name="draw"/>: the World comes out the same.</summary>
     internal void Step(double dt, bool draw)
     {
+        if (Retakes is { } retakes) retakes.Step(dt, draw, retakes.Next.Take, retakes.Next.Input);
+        else Step(dt, draw, null);
+    }
+
+    /// <summary>Has the App make Steps that it may go back over. To be asked for before the first Step.</summary>
+    /// <inheritdoc cref="Retakes(App, ScheduleRuns, int, Func{string, bool}, Func{ResourceDefinition, bool})" path="/param"/>
+    internal Retakes GoOver(int images, Func<string, bool> isLocal, Func<ResourceDefinition, bool> isLocalResource) => Retakes = new(this, _runs, images, isLocal, isLocalResource);
+
+    /// <summary>What has the App go back over its Steps, null for one that never does.</summary>
+    internal Retakes? Retakes { get; private set; }
+
+    /// <summary>False when <paramref name="retakes"/> had it guess, and that came to nothing.</summary>
+    internal bool Step(double dt, bool draw, Retakes? retakes)
+    {
         if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
         if (!double.IsFinite(dt) || dt < 0.0)
@@ -575,7 +597,8 @@ public sealed class App : IAsyncDisposable
         if (World.Shown is not null) History!.Show(null);
         _turns.SystemsRun = true;
         var isEdit = Mode == AppMode.Edit;
-        var step = ++_stepNumber.Value;
+        var isAgain = retakes is { IsAgain: true };
+        var step = isAgain ? _stepNumber.Value : ++_stepNumber.Value;
         var timeWords = World.GetResourceWords(CoreResources.Time);
         var timeFrame = TimeFrame.Read(timeWords, 0);
         var prevScheduleMs = _scheduleMs;
@@ -595,7 +618,7 @@ public sealed class App : IAsyncDisposable
             var sourceDelta = dt;
             if (!isEdit) dt = Clock.Advance(dt);
             var stopped = !isEdit && Clock.Stopped;
-            _screen.Step(isEdit ? 0.0 : sourceDelta);
+            if (!isAgain) _screen.Step(isEdit ? 0.0 : sourceDelta);
             if (!isEdit)
             {
                 TimeDt.Write(timeWords, 0, (float)dt);
@@ -604,6 +627,12 @@ public sealed class App : IAsyncDisposable
 
             foreach (var sched in _schedules)
             {
+                if (retakes is { HasFailed: true })
+                {
+                    if (!isAgain) _runs.Miss(sched.Id);
+                    continue;
+                }
+                if (sched.Id == CoreSchedules.Extract) retakes?.BeginPicture(dt);
                 if (!draw && sched.Id == CoreSchedules.Render) continue;
                 var startMs = Host.Now();
                 var recording = spans is not null ? new ScheduleRecording(spans, 0) : null;
@@ -618,7 +647,8 @@ public sealed class App : IAsyncDisposable
                     var fixedWords = World.GetResourceWords(CoreResources.FixedTime);
                     var fixedStep = (double)FixedStep.Read(fixedWords, 0);
                     var maxSteps = FixedMaxSteps.Read(fixedWords, 0);
-                    var input = World.FindObjectResource<InputStateStore>(CoreResources.InputState);
+                    // The input that the player gives has been taken in.
+                    var input = isAgain ? null : World.FindObjectResource<InputStateStore>(CoreResources.InputState);
                     input?.QueueFixedChanges(!stopped && fixedStep > 0.0 && maxSteps > 0);
                     if (stopped) continue;
                     var acc = FixedAccumulator.Read(fixedWords, 0) + dt;
@@ -696,12 +726,17 @@ public sealed class App : IAsyncDisposable
         {
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
+            retakes?.EndPicture();
             _turns.SystemsRun = false;
             for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();
         }
 
+        if (retakes is { HasFailed: true }) return false;
         History?.Record();
+        if (retakes is { IsAgain: true, IsRest: false }) return true;
+        if (isAgain) _runs.MissNone();
         for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
+        return true;
     }
 
     public bool Redraw() => Redraw(onlyDraws: false);

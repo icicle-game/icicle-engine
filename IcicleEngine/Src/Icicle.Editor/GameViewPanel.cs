@@ -176,7 +176,7 @@ public sealed class GameViewPanel : IEditorPanel
     {
         var games = _options.Play.Games;
         if (games.Count < 2) return Picture(ctx, 0, fitted);
-        var (t, m, (columns, _)) = (ctx.Tokens, ctx.Messages, Tiles());
+        var (t, m, (columns, _), ahead) = (ctx.Tokens, ctx.Messages, Tiles(), _options.Play.Ahead);
         UiNode Tile(int player) => new()
         {
             Key = $"player-{player + 1}",
@@ -197,7 +197,7 @@ public sealed class GameViewPanel : IEditorPanel
                 new UiNode
                 {
                     Key = "name",
-                    Style = new UiStyle { FlexDirection = FlexDirection.Row, Height = NameHeight, AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center },
+                    Style = new UiStyle { FlexDirection = FlexDirection.Row, Height = NameHeight, Gap = t.Space[1], AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center },
                     Children =
                     [
                         new UiNode
@@ -211,6 +211,7 @@ public sealed class GameViewPanel : IEditorPanel
                                 Color = _inputTo == games[player].Id ? t.Color.Text.OnAccent : t.Color.Text.Secondary,
                             },
                         },
+                        .. player < ahead.Count ? [Ahead(ctx, ahead[player])] : (UiNode[])[],
                     ],
                 },
             ],
@@ -228,6 +229,19 @@ public sealed class GameViewPanel : IEditorPanel
                     Children = [.. row.Select(Tile)],
                 }),
             ],
+        };
+    }
+
+    private static UiNode Ahead(BuildContext ctx, PlayAhead ahead)
+    {
+        var (t, m) = (ctx.Tokens, ctx.Messages);
+        var text = m.Format(I18nKeys.ViewportGameAhead, ("ticks", m.Formatters.Integer(ahead.Ticks)), ("corrections", m.Formatters.Integer(ahead.Corrections)));
+        return new()
+        {
+            Key = "ahead",
+            Text = new UiText(text, EditorControls.TextStyleOf(t.Type.Caption), MaxLines: 1),
+            Tooltip = new UiTooltip(text, Description: m.Get(I18nKeys.ViewportGameAheadHint)),
+            Style = new UiStyle { Color = t.Color.Text.Tertiary },
         };
     }
 

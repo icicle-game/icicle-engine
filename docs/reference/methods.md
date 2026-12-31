@@ -300,6 +300,12 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 *read* Reports polygon and portal counts of the active baked NavMesh.
 
+## net
+
+### net.state
+
+*read* Reads how the game with others goes on this machine: state (alone, connecting, joining, playing or returning), the player's number, the tick played last, how many ticks it is ahead of what is certain (0 when it waits for the others), how many ticks later what the player does counts, how many ticks have come that it has not played yet, how often it went back because another player did something else than was guessed, and problem, which tells why there is no game with others (null when nothing went wrong).
+
 ## particles
 
 ### particles.burst

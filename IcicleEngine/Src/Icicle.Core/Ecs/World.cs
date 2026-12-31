@@ -163,6 +163,18 @@ public sealed unsafe class Chunk : IDisposable
     internal Span<Entity> AllEntities => new(_base, Capacity);
     public Span<uint> Ticks => new(_base + _ticksOffset, Archetype.Components.Count);
 
+    // For each Component the last comparison in which it differed; none in a game that never goes back.
+    private int[]? _differedAt;
+
+    /// <summary>Whether the values of a Component here were others in the comparison with this number or a later one: see <see cref="World.NoteDifferences"/>.</summary>
+    internal bool DiffersSince(int slot, int comparison) => _differedAt is { } at && at[slot] >= comparison;
+
+    internal void NoteDifferences(int comparison, Func<int, bool> differs)
+    {
+        _differedAt ??= new int[Archetype.Components.Count];
+        for (var slot = 0; slot < _differedAt.Length; slot++) if (differs(slot)) _differedAt[slot] = comparison;
+    }
+
     /// <summary>
     /// The values of <paramref name="component"/> for every row; false when the Entities here lack it, or when it holds an object
     /// or nothing.

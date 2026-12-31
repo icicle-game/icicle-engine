@@ -39,7 +39,7 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>, IGoe
     /// <summary>What an Entity shows now.</summary>
     private sealed record Shown(uint Material, string Name, TerrainField Field);
 
-    private Dictionary<Entity, Shown> _shown = [];
+    private readonly Dictionary<Entity, Shown> _shown = [];
     /// <summary>The heights that the meshes of each file are made from, and how many of them there are along a side.</summary>
     private readonly Dictionary<string, (TerrainField Field, int Across)> _baked = new(StringComparer.Ordinal);
     private Dictionary<Entity, string> _refused = [];
@@ -55,16 +55,23 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>, IGoe
         pinned: true,
         run: static (World world, TerrainGround ground, AssetStore assets, SystemLogger log) => ground.Update(world, assets, log));
 
-    object IGoesBack.Capture() => (new Dictionary<Entity, Shown>(_shown), _hasColliders);
+    /// <summary>The ground that is there now: the old one while another is on its way; null where there is none yet.</summary>
+    public TerrainField? Of(Entity terrain) => _shown.GetValueOrDefault(terrain)?.Field;
+
+    private sealed record Image(KeyValuePair<Entity, Shown>[] Shown, bool HasColliders);
+
+    private static readonly Image Nothing = new([], false);
+
+    // The meshes are Assets, which do not go back, and neither does what is known of them.
+    object IGoesBack.Capture() => _shown.Count == 0 && !_hasColliders ? Nothing : new Image([.. _shown], _hasColliders);
 
     void IGoesBack.GoBack(object image)
     {
-        var (shown, hasColliders) = ((Dictionary<Entity, Shown>, bool))image;
-        (_shown, _hasColliders) = (new(shown), hasColliders);
+        var was = (Image)image;
+        _shown.Clear();
+        foreach (var (entity, shown) in was.Shown) _shown[entity] = shown;
+        _hasColliders = was.HasColliders;
     }
-
-    /// <summary>The ground that is there now: the old one while another is on its way; null where there is none yet.</summary>
-    public TerrainField? Of(Entity terrain) => _shown.GetValueOrDefault(terrain)?.Field;
 
     private void Update(World world, AssetStore assets, SystemLogger log)
     {
@@ -155,7 +162,6 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>, IGoe
     {
         var across = Across(field);
         var (before, made) = _baked.GetValueOrDefault(name);
-        _baked[name] = (field, Math.Max(made, across));
         var isReady = true;
         for (var z = 0; z < across; z++)
         for (var x = 0; x < across; x++)
@@ -167,6 +173,7 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>, IGoe
                 : assets.Create(Reference(name, x, z), TerrainTiles.Bake(field, left, near));
             isReady &= assets.GetState(mesh) == AssetState.Ready;
         }
+        _baked[name] = (field, Math.Max(made, across));
         return isReady;
     }
 
