@@ -172,6 +172,33 @@ public sealed class EditModeSoundTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task AClipThatTheHostCannotDecodeIsReportedOnceAndOthersCanBePlayed()
+    {
+        await StartAsync();
+        _heard.FailLoad = true;
+        await Assert.ThrowsAsync<IcicleError>(() => _client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" }));
+        _app.Step(0);
+        Assert.Empty((await _client.CallAsync("audio.status", new JsonObject()))!["activeVoices"]!.AsArray());
+
+        _heard.FailLoad = false;
+        await _client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" });
+        Assert.Single(_heard.Played);
+    }
+
+    [Fact]
+    public async Task ListeningThatFailsLeavesNothingPlaying()
+    {
+        await StartAsync();
+        Source(default, AudioSourceFlags.Autoplay | AudioSourceFlags.Loop);
+        await ListenAsync(0);
+        _clip = await LoadAsync("b.wav");
+        Source(default, AudioSourceFlags.Autoplay | AudioSourceFlags.Loop);
+        _heard.FailLoad = true;
+        await Assert.ThrowsAsync<IcicleError>(() => ListenAsync(0.1));
+        Assert.Equal(Assert.Single(_heard.Played).VoiceId, Assert.Single(_heard.Stopped));
+    }
+
+    [Fact]
     public async Task ListeningIsOnlyForAWorldThatDoesNotPlay()
     {
         await StartAsync();

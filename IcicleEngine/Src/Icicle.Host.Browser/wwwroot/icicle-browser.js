@@ -2349,10 +2349,12 @@ function createAudioOutput(decoded, statusChanged) {
     voice.source.start(0, Math.max(0, offset));
   }
 
-  // The game counts a voice's time from when it asked for it, whether or not there is sound yet.
+  // The game counts a voice's time from when it asked for it, whether or not there is sound yet. The clock of the context stands
+  // still until the browser lets it sound.
+  const now = () => performance.now() / 1000;
   function advance(waiter) {
-    waiter.at += (ctx.currentTime - waiter.since) * rateOf(waiter.mix);
-    waiter.since = ctx.currentTime;
+    waiter.at += (now() - waiter.since) * rateOf(waiter.mix);
+    waiter.since = now();
   }
 
   // Before the player has done something on the page a browser starts no source, and says so in its console for each.
@@ -2370,9 +2372,19 @@ function createAudioOutput(decoded, statusChanged) {
   }
 
   let background = false;
+  let sounded = false; // when the page went out of sight
   const stopWatching = globalThis.document?.defaultView && watchWindowFocus(document, (type) => {
-    background = type === "background";
-    if (background && ctx && ctx.state !== "closed") ctx.suspend().catch(() => {});
+    if (background === (type === "background")) return;
+    background = !background;
+    if (background) {
+      waiting.forEach(advance);
+      sounded = ctx?.state === "running";
+      ctx?.suspend().catch(() => {});
+    } else {
+      // Without frames the game stood still meanwhile.
+      for (const waiter of waiting.values()) waiter.since = now();
+      if (sounded) ctx?.resume().catch(() => {});
+    }
   });
   const unlock = () => {
     if (!background && ctx && ctx.state === "suspended") {
@@ -2405,7 +2417,7 @@ function createAudioOutput(decoded, statusChanged) {
       stopVoice(voiceId);
       const sound = sounds.get(data);
       if (!sound || sound.buffer === null) return;
-      waiting.set(voiceId, { sound, mix: readVoiceMix(new DataView(mix), 0), at: offset, since: ctx.currentTime });
+      waiting.set(voiceId, { sound, mix: readVoiceMix(new DataView(mix), 0), at: offset, since: now() });
       startWaiting();
     },
     updateVoices(changes) {
@@ -2429,7 +2441,11 @@ function createAudioOutput(decoded, statusChanged) {
       // 512 samples late, as the mixer of the desktop has to be.
       const click = ctx.createBuffer(2, 512 + ears[0].length, 48000);
       ears.forEach((samples, ear) => click.copyToChannel(samples, ear, 512));
-      for (const node of rooms[room] ? [rooms[room].gain, rooms[room].sound] : []) node.disconnect();
+      if (rooms[room]) {
+        echoBus().disconnect(rooms[room].gain);
+        rooms[room].gain.disconnect();
+        rooms[room].sound.disconnect();
+      }
       const [gain, sound] = [gainOf(roomGains[room]), ctx.createConvolver()];
       sound.normalize = false;
       sound.buffer = click;

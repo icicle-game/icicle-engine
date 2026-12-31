@@ -287,6 +287,7 @@ public sealed partial class InspectorPanelTests
         ComponentDefinition.Define("game.Watch", ComponentSchema.Create(("target", FieldSchema.EntityRef), ("awake", FieldSchema.Bool))),
         ComponentDefinition.Define("game.ListComp", ComponentSchema.Create(("steps", FieldSchema.Array(FieldSchema.F32, 5)))),
         ComponentDefinition.Define("game.FlagComp", ComponentSchema.Create(("isOpen", FieldSchema.U32.Default(1u).Bounds(0, 1)), ("doors", FieldSchema.U32.Bounds(0, 2)))),
+        ComponentDefinition.Define("game.TrickComp", ComponentSchema.Create(("tricks", FieldSchema.FlagsOf(("loop", 1u), ("rollOver", 4u)).Default(5u)))),
     ]);
 
     private static JsonObject Light(double intensity) => new() { ["icicle.PointLight"] = new JsonObject { ["intensity"] = intensity } };
@@ -803,6 +804,123 @@ public sealed partial class InspectorPanelTests
         Assert.Equal(1u, await ClickAsync());
         await rig.App.DoAsync(() => rig.App.Undo.UndoAsync());
         Assert.Equal(0u, (await rig.App.ComponentAsync("e1", "game.FlagComp"))!["isOpen"]!.GetValue<uint>());
+    }
+
+    private const string Tricks = "game.TrickComp/tricks";
+
+    /// <summary>What a field of flags shows while it is closed.</summary>
+    private static string Shown(UiNode root, string row) => FindNodeByKey(FindNodeByKey(root, row)!, "value")!.Text!.PlainText;
+
+    private static async Task<uint> TricksAsync(Rig rig, string entity) =>
+        (await rig.App.ComponentAsync(entity, "game.TrickComp"))!["tricks"]!.GetValue<uint>();
+
+    private static UiCheckedState? CheckedOf(Rig rig, uint bit) => FindNode(rig, Tricks, $"{bit}").Node.States!.Checked;
+
+    private static Task ClickAsync(Rig rig, string key)
+    {
+        rig.App.Click(FindNode(rig, Tricks, key).Id);
+        return rig.App.SettleAsync();
+    }
+
+    [Fact]
+    public async Task FlagsAreNamedInTheFieldAndSwitchedOneByOneInItsList()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.TrickComp"] = new JsonObject() });
+        await rig.SelectAsync("e1");
+        string Now() => Shown(rig.In(MessageCatalog.EnUs), Tricks);
+
+        Assert.Equal("Loop, Roll Over", Now());
+        Assert.Equal("循环, Roll Over", Shown(rig.In(MessageCatalog.ZhCn), Tricks));
+        Assert.Null(rig.InRow(Tricks, "reset"));
+
+        await ClickAsync(rig, "select");
+        Assert.Equal((UiCheckedState.Checked, UiCheckedState.Checked), (CheckedOf(rig, 1), CheckedOf(rig, 4)));
+        await ClickAsync(rig, "1");
+        Assert.Equal((4u, "Roll Over"), (await TricksAsync(rig, "e1"), Now()));
+        // The list stays, for the next one.
+        Assert.Equal((UiCheckedState.Unchecked, UiCheckedState.Checked), (CheckedOf(rig, 1), CheckedOf(rig, 4)));
+        await ClickAsync(rig, "4");
+        Assert.Equal((0u, "None"), (await TricksAsync(rig, "e1"), Now()));
+
+        // Each switch is a step of its own.
+        await rig.App.DoAsync(() => rig.App.Undo.UndoAsync());
+        Assert.Equal(4u, await TricksAsync(rig, "e1"));
+        rig.App.Key("Escape");
+        await rig.App.SettleAsync();
+        Assert.Null(rig.InRow(Tricks, "4"));
+        await ClickAsync(rig, "reset");
+        Assert.Equal((5u, "Loop, Roll Over"), (await TricksAsync(rig, "e1"), Now()));
+        Assert.Null(rig.InRow(Tricks, "reset"));
+    }
+
+    [Fact]
+    public async Task ABitWithoutANameIsShownAndKept()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.TrickComp"] = new JsonObject { ["tricks"] = 1u | 64u | (1u << 31) } });
+        await rig.SelectAsync("e1");
+
+        Assert.Equal("Loop, 2147483712", Shown(rig.In(MessageCatalog.EnUs), Tricks));
+        await ClickAsync(rig, "select");
+        await ClickAsync(rig, "1");
+        await ClickAsync(rig, "4");
+        Assert.Equal(4u | 64u | (1u << 31), await TricksAsync(rig, "e1"));
+        await ClickAsync(rig, "2147483712");
+        Assert.Equal(4u, await TricksAsync(rig, "e1"));
+    }
+
+    [Fact]
+    public async Task AFlagOfSeveralEntitiesIsSwitchedAlikeInAllAndLeavesTheirOthers()
+    {
+        await using var rig = await Rig.StartAsync();
+        foreach (var (id, tricks) in new[] { ("e1", 1u), ("e2", 4u | 64u) })
+            await rig.App.SpawnAsync(id, new JsonObject { ["game.TrickComp"] = new JsonObject { ["tricks"] = tricks } });
+        await rig.SelectAsync("e1", "e2");
+        async Task<(uint, uint)> BothAsync() => (await TricksAsync(rig, "e1"), await TricksAsync(rig, "e2"));
+
+        Assert.Equal("—", Shown(rig.In(MessageCatalog.EnUs), Tricks));
+        await ClickAsync(rig, "select");
+        Assert.Equal((UiCheckedState.Mixed, UiCheckedState.Mixed, UiCheckedState.Mixed), (CheckedOf(rig, 1), CheckedOf(rig, 4), CheckedOf(rig, 64)));
+        await ClickAsync(rig, "1");
+        Assert.Equal((1u, 1u | 4u | 64u), await BothAsync());
+        Assert.Equal((UiCheckedState.Checked, UiCheckedState.Mixed), (CheckedOf(rig, 1), CheckedOf(rig, 4)));
+        await ClickAsync(rig, "1");
+        Assert.Equal((0u, 4u | 64u), await BothAsync());
+        await rig.App.DoAsync(() => rig.App.Undo.UndoAsync());
+        await rig.App.DoAsync(() => rig.App.Undo.UndoAsync());
+        Assert.Equal((1u, 4u | 64u), await BothAsync());
+    }
+
+    [Fact]
+    public async Task FlagsAreCopiedAsTheirSumAndPasted()
+    {
+        await using var rig = await Rig.StartAsync();
+        const uint high = 4u | (1u << 31);
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.TrickComp"] = new JsonObject { ["tricks"] = high } });
+        await rig.SelectAsync("e1");
+        JsonObject Field() => new() { ["field"] = Tricks };
+
+        var copied = await rig.App.RunAsync("inspector.copy-value", Field());
+        Assert.Equal("2147483652", copied!["text"]!.GetValue<string>());
+        await rig.App.RunAsync("inspector.reset-value", Field());
+        await rig.App.SettleAsync();
+        Assert.Equal(5u, await TricksAsync(rig, "e1"));
+        await rig.App.RunAsync("inspector.paste-value", Field());
+        await rig.App.SettleAsync();
+        Assert.Equal(high, await TricksAsync(rig, "e1"));
+
+        var refused = await rig.App.TryAsync("inspector.paste-value", new JsonObject { ["field"] = Tricks, ["text"] = "loop" });
+        Assert.Contains("1 for loop, 4 for rollOver", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AListOfFlagsHasARowForEach()
+    {
+        var turns = InspectorSchema.FieldsOf(ComponentSchema.Create(("turns", FieldSchema.Array(FieldSchema.FlagsOf(("spin", 1u)), 2))).ToJsonSchema("game.Turns")).Single();
+        var rows = Assert.IsType<GroupFieldShape>(turns.Shape).Fields;
+        Assert.Equal(2, rows.Length);
+        Assert.All(rows, static row => Assert.Equal(("spin", 1L), Assert.IsType<FlagsFieldShape>(row.Shape).Flags.Single()));
     }
 
     [Fact]

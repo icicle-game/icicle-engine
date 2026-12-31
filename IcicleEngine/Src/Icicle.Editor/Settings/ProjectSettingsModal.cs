@@ -480,6 +480,9 @@ public sealed class ProjectSettingsModal
             case EnumFieldShape choice when JsonNodeHelpers.TryGetString(usual, out var standard) && JsonNodeHelpers.TryGetString(value, out var from):
                 return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, [.. choice.Options.Select(static o => new DropdownOption(o, o))],
                     Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
+            case FlagsFieldShape flags when JsonNodeHelpers.TryGetInt64(usual, out var standard) && JsonNodeHelpers.TryGetInt64(value, out var from):
+                return _fields.Flags(ctx, new FlagsFieldSpec(option, label, [from], InspectorSchema.FlagOptions(row.Id, flags, ctx.Messages),
+                    Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
             default:
                 var asText = field.Shape is StringFieldShape;
                 return _fields.Text(ctx, new TextFieldSpec(option, label, Written(value),

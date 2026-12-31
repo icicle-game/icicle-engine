@@ -16,6 +16,8 @@ public sealed record VectorFieldShape(int Size, NumberSpec Spec) : FieldShape;
 public sealed record RotationFieldShape : FieldShape;
 public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape;
 public sealed record EnumFieldShape(ImmutableArray<string> Options) : FieldShape;
+/// <summary>A number of which each named bit is a switch.</summary>
+public sealed record FlagsFieldShape(ImmutableArray<(string Name, long Bit)> Flags) : FieldShape;
 /// <param name="Number">Whether it is kept as the number 0 or 1.</param>
 public sealed record BoolFieldShape(bool Number = false) : FieldShape;
 public sealed record StringFieldShape : FieldShape;
@@ -126,6 +128,17 @@ public static class InspectorSchema
         }
         localized = false;
         return field.Label;
+    }
+
+    /// <summary>The switches of a field of flags, each named as <see cref="FieldLabel"/> names a field called so.</summary>
+    public static FlagOption[] FlagOptions(string ownerId, FlagsFieldShape shape, MessageCatalog? messages)
+    {
+        ArgumentNullException.ThrowIfNull(shape);
+        return
+        [
+            .. shape.Flags.Select(flag => new FlagOption(
+                FieldLabel(ownerId, new SchemaField(flag.Name, Humanize(flag.Name), null, shape), messages, out var localized), flag.Bit, Verbatim: !localized)),
+        ];
     }
 
     /// <summary>Parses the top-level <c>properties</c> of a Component, Resource, or Material schema in declared order.</summary>
@@ -295,6 +308,8 @@ public static class InspectorSchema
             }
             return new EnumFieldShape(opts.ToImmutable());
         }
+        if (hints["flags"] is JsonObject bits)
+            return new FlagsFieldShape([.. bits.Select(static flag => (flag.Key, JsonNodeHelpers.TryGetInt64(flag.Value, out var bit) ? bit : 0L)).Where(static flag => flag.Item2 != 0L)]);
 
         var type = JsonNodeHelpers.TryGetString(json["type"], out var ts) ? ts : null;
         if (type is "number" or "integer")
@@ -321,7 +336,7 @@ public static class InspectorSchema
             if (JsonNodeHelpers.TryGetBool(hints["rotation"], out var isRot) && isRot && n == 4)
                 return new RotationFieldShape();
             var itemType = JsonNodeHelpers.TryGetString(items["type"], out var it) ? it : null;
-            if (itemType is "number" or "integer" && n is >= 2 and <= 4)
+            if (itemType is "number" or "integer" && n is >= 2 and <= 4 && Meta(items)["flags"] is null)
                 return new VectorFieldShape(n, ReadNumberSpec(items));
             var defArr = json["default"] as JsonArray;
             var elemFields = ImmutableArray.CreateBuilder<SchemaField>(n);

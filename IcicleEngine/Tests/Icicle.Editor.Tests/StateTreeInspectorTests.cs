@@ -213,6 +213,23 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task AConditionOnFlagsReadsTheirNames()
+    {
+        var tree = new StateTree([new("roll", When: [new("game.TrickComp", StateTreeOp.Is, "tricks", 4)])]);
+        await using var rig = await Rig.StartAsync(new() { [Guard] = TomlCodec.Emit(tree.ToJson()) }, StateTreePlugin.Instance);
+        rig.Asset = Guard;
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-roll") is not null);
+        await ShowAsync(rig, "roll");
+        Assert.Contains(rig.App.Tree.PaintList, static n => n.Node.Text?.PlainText == "Trick Comp · Tricks is Roll Over");
+
+        const string condition = $"{Guard}/states/0/when/0";
+        await PressAsync(rig, condition, "toggle");
+        await PressAsync(rig, $"{condition}/value", "select");
+        await PressAsync(rig, $"{condition}/value", "1");
+        Assert.Equal("game.TrickComp.tricks is 5", State(rig, "roll").When.Single().ToString());
+    }
+
+    [Fact]
     public async Task AnAssetIsCalledByItsNameWhateverRefersToItsId()
     {
         const string lamp = "h111111111", gone = "h222222222";

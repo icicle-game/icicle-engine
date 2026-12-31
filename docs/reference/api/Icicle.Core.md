@@ -597,6 +597,7 @@ Used in: DawnCloister.
 - `static FieldSchema LazyAssetRef(string kind, int maxBytes = 256)`: Lazy asset reference backed by `FieldKind.FixedString` (`FieldSchema.IsAsset` is `false`). Does not trigger eager scene preloading or strong `AssetReferrers` references, while still emitting Asset Picker hints in JSON Schema and canonicalizing via `AssetStore.CanonicalRef`.
 - `static FieldSchema Array(FieldSchema of, int length)`
 - `static FieldSchema EnumOf(params string[] names)`
+- `static FieldSchema FlagsOf(params <tuple>[] flags)`: A whole number of which every named bit is a switch, a `[Flags]` enum in C#. Files and the protocol hold the sum of the bits that are on, in which a bit without a name is kept.
 - `static string EnumName(string[] names, uint value)`: The name that files and the protocol have for a value of an enum; throws when it is none of `names`.
 - `static ArgumentOutOfRangeException Unnamed(string id, string field, string[] names, long value)`: What a Component, Resource or Message throws that is given an enum value without a name: a file could not hold it.
 - `static FieldSchema FixedString(int bytes)`
@@ -2034,7 +2035,7 @@ Used in: DawnCloister.
 - `float BlendRadius`: How far outside the shape the effect fades out; 0 ends it at the surface. Triggers, blockers and streaming take the shape alone.
 - `float Weight`: Strength of the effect inside, from 0 to 1, on settings, sound, fog and physics. Triggers, blockers and streaming do not look at it.
 - `uint Channel`: Bits that a `StreamingSource` picks a `SubScene` by, and that the Messages of a `TriggerVolume` carry.
-- `VolumeFlags Flags`: Sum of 1 to switch the Volume on and 2 to let it reach everywhere instead of filling its shape, which a `BlockingVolume` cannot.
+- `VolumeFlags Flags`: `VolumeFlags.Enabled` switches the Volume on; `VolumeFlags.Unbound` lets it reach everywhere instead of filling its shape, which a `BlockingVolume` cannot.
 - `readonly bool IsEnabled`
 - `readonly bool IsUnbound`
 

@@ -9,7 +9,7 @@ What the command line behind the ` key can change, in the Editor, in a Game star
 | `audio.headphones` | true or false |  | Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong. |
 | `audio.master` | number, at least 0 | `1` | Gain of all sound, multiplied into every other bus: 0 is silent, 1 changes nothing. |
 | `audio.music` | number, at least 0 | `1` | Gain of the sources on the Music bus, multiplied by Master. |
-| `audio.muted` | whole number, at least 0 |  | The buses that are silent whatever their gain; Master silences all of them. |
+| `audio.muted` | sum of flags: 1 `master`, 2 `music`, 4 `sfx`, 8 `voice`, 16 `ui` |  | The buses that are silent whatever their gain; Master silences all of them. |
 | `audio.sfx` | number, at least 0 | `1` | Gain of the sources on the Sfx bus, multiplied by Master. |
 | `audio.ui` | number, at least 0 | `1` | Gain of the sources on the Ui bus, multiplied by Master. |
 | `audio.voice` | number, at least 0 | `1` | Gain of the sources on the Voice bus, multiplied by Master. |

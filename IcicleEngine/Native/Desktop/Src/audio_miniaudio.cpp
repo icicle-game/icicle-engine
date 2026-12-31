@@ -247,10 +247,11 @@ int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, uint32_t clipId,
     return 0;
   }
   voice->soundInit = true;
+  // Before it is attached: the thread that mixes may come by at once, and would let the sound fade in from silence.
+  applyMix(*voice, *mix);
   ma_node_attach_output_bus(&voice->sound, 0, &voice->node, 0);
   ma_node_attach_output_bus(&voice->node, 0, ma_engine_get_endpoint(&inst->engine), 0);
   if (inst->rooms) ma_node_attach_output_bus(&voice->node, 1, inst->rooms.get(), 0);
-  applyMix(*voice, *mix);
   if (offsetSeconds > 0.0f) {
     auto frame = static_cast<ma_uint64>(offsetSeconds * static_cast<float>(voice->clip->sampleRate));
     if (frame < voice->clip->frameCount) {

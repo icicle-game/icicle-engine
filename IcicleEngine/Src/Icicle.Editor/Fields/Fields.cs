@@ -164,12 +164,13 @@ public sealed record EntityFieldSpec(
     UiTooltip? LabelTooltip = null,
     bool LabelVerbatim = false);
 
-public sealed record FlagOption(string Label, long Mask);
+public sealed record FlagOption(string Label, long Mask, bool Verbatim = false);
 
+/// <param name="Values">The number of each selected Entity.</param>
 public sealed record FlagsFieldSpec(
     string Key,
     string Label,
-    FieldValue<long> Value,
+    IReadOnlyList<long> Values,
     IReadOnlyList<FlagOption> Options,
     Action<FieldEdit<long>> OnEdit,
     long? DefaultValue = null,
@@ -628,19 +629,65 @@ public sealed class EditorFields
             : spec.Options.FirstOrDefault(o => string.Equals(o.Value, spec.Value.Value, StringComparison.Ordinal))?.Label ?? spec.Value.Value;
         var modified = !spec.Value.IsMixed && spec.DefaultValue is not null &&
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
-        var isOpen = string.Equals(_openDropdown?.Key, spec.Key, StringComparison.Ordinal);
+        var field = OpensList(ctx, spec.Key, spec.Label, new UiText(shown, EditorControls.TextStyleOf(t.Type.Body)), spec.Value.IsMixed, spec.Disabled, () =>
+        {
+            var optNodes = new UiNode[spec.Options.Count];
+            for (var i = 0; i < spec.Options.Count; i++)
+            {
+                var opt = spec.Options[i];
+                var selected = !spec.Value.IsMixed && string.Equals(opt.Value, spec.Value.Value, StringComparison.Ordinal);
+                optNodes[i] = ListLine(t, opt.Value, opt.Label, new UiStates { Selected = selected, Checked = selected ? UiCheckedState.Checked : null }, () =>
+                {
+                    _openDropdown = null;
+                    spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => opt.Value));
+                    _options.Rebuild();
+                }) with { Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Body)) };
+            }
+            return optNodes;
+        });
+        return FieldRow(ctx, spec.Key, spec.Label, field, modified && !disabled,
+            spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
+    }
 
+    /// <summary>A line of the list of a field.</summary>
+    private static UiNode ListLine(DesignTokens t, string key, string name, UiStates states, Action onClick) => new()
+    {
+        Key = key,
+        Role = UiRole.MenuItem,
+        Name = name,
+        States = states,
+        Style = new UiStyle
+        {
+            Height = t.Size.Row,
+            Padding = Edges.Symmetric(0, t.Space[2]),
+            AlignItems = AlignItems.Center,
+            FlexDirection = FlexDirection.Row,
+            Radius = t.Radius.Sm,
+            Background = states.Selected == true ? t.Color.State.Press : null,
+            Color = t.Color.Text.Primary,
+        },
+        Variants = EditorControls.RowHover(t),
+        OnClick = _ => onClick(),
+    };
+
+    /// <summary>What a field shows that opens a list below itself.</summary>
+    private UiNode OpensList(BuildContext ctx, string key, string label, UiText shown, bool faint, string? disabledReason, Func<IReadOnlyList<UiNode>> lines)
+    {
+        var t = ctx.Tokens;
+        var disabled = disabledReason is not null;
+        var isOpen = string.Equals(_openDropdown?.Key, key, StringComparison.Ordinal);
         var children = new List<UiNode>(3)
         {
             new()
             {
                 Key = "value",
-                Text = new UiText(shown, EditorControls.TextStyleOf(t.Type.Body)),
+                Text = shown,
                 Style = new UiStyle
                 {
                     FlexGrow = 1,
                     MinWidth = 0,
-                    Color = disabled ? t.Color.Text.Disabled : spec.Value.IsMixed ? t.Color.Text.Tertiary : t.Color.Text.Primary,
+                    Color = disabled ? t.Color.Text.Disabled : faint ? t.Color.Text.Tertiary : t.Color.Text.Primary,
                 },
             },
             EditorControls.IconNode("chevron", IconName.ChevronDown, t.Size.IconSm, new UiStyle { Color = t.Color.Text.Tertiary }),
@@ -648,37 +695,6 @@ public sealed class EditorFields
 
         if (isOpen && !disabled)
         {
-            var optNodes = new UiNode[spec.Options.Count];
-            for (var i = 0; i < spec.Options.Count; i++)
-            {
-                var opt = spec.Options[i];
-                var selected = !spec.Value.IsMixed && string.Equals(opt.Value, spec.Value.Value, StringComparison.Ordinal);
-                optNodes[i] = new UiNode
-                {
-                    Key = opt.Value,
-                    Role = UiRole.MenuItem,
-                    Name = opt.Label,
-                    States = new UiStates { Selected = selected, Checked = selected ? UiCheckedState.Checked : null },
-                    Style = new UiStyle
-                    {
-                        Height = t.Size.Row,
-                        Padding = Edges.Symmetric(0, t.Space[2]),
-                        AlignItems = AlignItems.Center,
-                        FlexDirection = FlexDirection.Row,
-                        Radius = t.Radius.Sm,
-                        Background = selected ? t.Color.State.Press : null,
-                        Color = t.Color.Text.Primary,
-                    },
-                    Variants = EditorControls.RowHover(t),
-                    Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Body)),
-                    OnClick = _ =>
-                    {
-                        _openDropdown = null;
-                        spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => opt.Value));
-                        _options.Rebuild();
-                    },
-                };
-            }
             children.Add(Overlays.Popover(t, new PopoverSpec(
                 Key: "menu",
                 Anchor: _openDropdown!.Value.Node,
@@ -687,15 +703,15 @@ public sealed class EditorFields
                     _openDropdown = null;
                     _options.Rebuild();
                 },
-                Children: optNodes)));
+                Children: lines())));
         }
 
-        var trigger = new UiNode
+        return new UiNode
         {
             Key = "select",
             Role = UiRole.Button,
-            Name = spec.Label,
-            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            Name = label,
+            Tooltip = disabled ? new UiTooltip(label, Reason: disabledReason) : null,
             States = new UiStates { Expanded = isOpen, Disabled = disabled ? true : null },
             Style = InputBoxStyle(t, disabled, error: false) with
             {
@@ -709,14 +725,11 @@ public sealed class EditorFields
             Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
             OnClick = disabled ? null : e =>
             {
-                _openDropdown = isOpen ? null : (spec.Key, e.NodeId);
+                _openDropdown = isOpen ? null : (key, e.NodeId);
                 _options.Rebuild();
             },
             Children = children,
         };
-        return FieldRow(ctx, spec.Key, spec.Label, trigger, modified && !disabled,
-            spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Slider(BuildContext ctx, SliderFieldSpec spec)
@@ -1156,56 +1169,63 @@ public sealed class EditorFields
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
+    /// <summary>The names of the bits that are on in one line, and a list with a check mark for each. Bits without a name stand there as their sum.</summary>
     public UiNode Flags(BuildContext ctx, FlagsFieldSpec spec)
     {
         ArgumentNullException.ThrowIfNull(ctx);
         ArgumentNullException.ThrowIfNull(spec);
         var t = ctx.Tokens;
-        var disabled = spec.Disabled is not null;
-        var current = spec.Value.IsMixed ? 0L : spec.Value.Value;
-        var modified = !spec.Value.IsMixed && spec.DefaultValue.HasValue && spec.Value.Value != spec.DefaultValue.Value;
+        var body = EditorControls.TextStyleOf(t.Type.Body);
+        var (inAll, inAny) = (spec.Values.Aggregate(static (a, b) => a & b), spec.Values.Aggregate(static (a, b) => a | b));
+        var isMixed = inAll != inAny;
+        var options = WithUnnamed(spec.Options, inAny);
+        var shown = isMixed ? new UiText(Dash, body) : new UiText(FlagNames(ctx.Messages, spec.Options, inAll), body, Verbatim: options.Any(o => o.Verbatim && (inAll & o.Mask) != 0L));
 
-        var chips = new UiNode[spec.Options.Count];
-        for (var i = 0; i < spec.Options.Count; i++)
-        {
-            var opt = spec.Options[i];
-            var on = !spec.Value.IsMixed && (current & opt.Mask) == opt.Mask;
-            chips[i] = new UiNode
+        var field = OpensList(ctx, spec.Key, spec.Label, shown, faint: isMixed || inAll == 0L, spec.Disabled, () =>
+        [
+            .. options.Select(option =>
             {
-                Key = opt.Label,
-                Role = UiRole.Checkbox,
-                Name = opt.Label,
-                States = new UiStates
+                var state = (inAll & option.Mask) == option.Mask ? UiCheckedState.Checked : (inAny & option.Mask) != 0L ? UiCheckedState.Mixed : UiCheckedState.Unchecked;
+                // The list stays open for the next one, and what several Entities differ in becomes the same in all.
+                var line = ListLine(t, option.Mask.ToString(CultureInfo.InvariantCulture), option.Label, new UiStates { Checked = state }, () => spec.OnEdit(new FieldEdit<long>(
+                    FieldPhase.Set, bits => state == UiCheckedState.Checked ? bits & ~option.Mask : bits | option.Mask)));
+                return line with
                 {
-                    Checked = spec.Value.IsMixed ? UiCheckedState.Mixed : on ? UiCheckedState.Checked : UiCheckedState.Unchecked,
-                    Disabled = disabled ? true : null,
-                },
-                Style = new UiStyle
-                {
-                    Height = t.Size.ControlSm,
-                    Padding = Edges.Symmetric(0, 6),
-                    AlignItems = AlignItems.Center,
-                    JustifyContent = JustifyContent.Center,
-                    Radius = t.Radius.Xs,
-                    Background = on ? t.Color.Accent.Muted : t.Color.Surface.Input,
-                    Border = new UiBorder(t.Stroke.Hairline, on ? t.Color.Accent.Base : t.Color.Border.Default),
-                    Color = disabled ? t.Color.Text.Disabled : on ? t.Color.Accent.Text : t.Color.Text.Secondary,
-                },
-                Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Caption)),
-                OnClick = disabled ? null : _ => spec.OnEdit(new FieldEdit<long>(FieldPhase.Set, v => (v & opt.Mask) == opt.Mask ? v & ~opt.Mask : v | opt.Mask)),
-            };
-        }
-
-        var wrap = new UiNode
-        {
-            Key = "flags",
-            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, FlexGrow = 1, MinWidth = 0, Gap = 4.0 },
-            Children = chips,
-        };
-        return FieldRow(ctx, spec.Key, spec.Label, wrap, modified && !disabled,
+                    Style = line.Style! with { Gap = t.Space[2] },
+                    Children =
+                    [
+                        new UiNode
+                        {
+                            Key = "check",
+                            Style = new UiStyle { Width = t.Size.IconSm, Height = t.Size.IconSm, FlexShrink = 0, AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center },
+                            Children = state switch
+                            {
+                                UiCheckedState.Checked => [EditorControls.IconNode("glyph", IconName.Check, t.Size.IconSm)],
+                                UiCheckedState.Mixed => [new UiNode { Key = "mixed", Style = new UiStyle { Width = 8, Height = 2, Background = t.Color.Text.Tertiary } }],
+                                _ => [],
+                            },
+                        },
+                        new UiNode { Key = "name", Text = new UiText(option.Label, body, Verbatim: option.Verbatim) },
+                    ],
+                };
+            }),
+        ]);
+        return FieldRow(ctx, spec.Key, spec.Label, field, spec.Disabled is null && !isMixed && spec.DefaultValue is { } usual && inAll != usual,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<long>(FieldPhase.Set, _ => d)) : null,
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
+
+    /// <summary>What a field of flags reads, such as <c>Loop, Spatial</c>.</summary>
+    public static string FlagNames(MessageCatalog messages, IReadOnlyList<FlagOption> options, long bits)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        ArgumentNullException.ThrowIfNull(options);
+        return bits == 0L ? messages.Get(I18nKeys.InspectorNone) : string.Join(", ", WithUnnamed(options, bits).Where(o => (bits & o.Mask) != 0L).Select(static o => o.Label));
+    }
+
+    private static IReadOnlyList<FlagOption> WithUnnamed(IReadOnlyList<FlagOption> options, long bits) =>
+        (bits & ~options.Aggregate(0L, static (named, o) => named | o.Mask)) is not 0L and var rest
+            ? [.. options, new FlagOption(rest.ToString(CultureInfo.InvariantCulture), rest, Verbatim: true)] : options;
 
     public UiNode Curve(BuildContext ctx, CurveFieldSpec spec)
     {

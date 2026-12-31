@@ -43,7 +43,7 @@ graph.Value = graph.Value.WithParam(lies.FaceUp ? OnBackParam : OnBellyParam, 1f
 - “躺稳了”由游戏判断，例如所有部位的 `icicle.Velocity` 都低于 0.1 米每秒，并保持一秒。
 - `Friction` 越大，关节越硬。轻的人物如果有肢体悬在空中，把它调小。
 - 射线会打到躺着的部位。找地面时，用 `Layers` 把部位和地面分到不同的组。
-- 用关节连在一起的刚体互不碰撞，任何 `icicle.PhysicsJoint` 都是这样。需要碰撞的，给 `flags` 加上 4。
+- 用关节连在一起的刚体互不碰撞，任何 `icicle.PhysicsJoint` 都是这样。需要碰撞的，在 `flags` 里勾上刚体互碰（`BodiesCollide`）。
 - 只有启用了布娃娃的游戏才会带上它。
 
 例子：`Examples/FeatureGallery` 的布娃娃展厅。按空格把人推下楼梯，它躺稳后自己爬起来，走回原处。

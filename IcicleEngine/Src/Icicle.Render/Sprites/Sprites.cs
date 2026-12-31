@@ -19,6 +19,17 @@ public enum SpriteSource
     Image,
 }
 
+/// <summary>How a <see cref="Sprite"/> shows its texture; both can be combined.</summary>
+[Flags]
+public enum SpriteFlags : uint
+{
+    None = 0,
+    /// <summary>Mirrors left and right.</summary>
+    FlipX = 1,
+    /// <summary>Mirrors top and bottom.</summary>
+    FlipY = 2,
+}
+
 /// <summary>A rectangle that shows a texture or a part of it. Only Cameras on the Render Path <c>icicle.2d</c> draw it.</summary>
 [IcicleComponent("icicle.Sprite", Track = true, Requires = [typeof(Transform), typeof(Sorting), typeof(InheritedVisibility)])]
 public partial struct Sprite
@@ -46,8 +57,8 @@ public partial struct Sprite
     public Vector2 Size;
     /// <summary>The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.</summary>
     public Vector2 Anchor = new(0.5f, 0.5f);
-    /// <summary>1 mirrors left and right, 2 mirrors top and bottom, 3 does both.</summary>
-    public uint Flags;
+    /// <summary><see cref="SpriteFlags.FlipX"/> mirrors left and right, <see cref="SpriteFlags.FlipY"/> top and bottom.</summary>
+    public SpriteFlags Flags;
 
     /// <summary>Material that draws the rectangle. Empty shows the texture unlit.</summary>
     [IcicleField(AssetKind = "icicle.material")]
@@ -239,7 +250,7 @@ public sealed class SpritePool : IDisposable, IResource<SpritePool>
     {
         var material = MaterialSlot(sprite.Material);
         WriteRaw(
-            entity, HandleOf(sprite), sprite.Rect, sprite.Color, SizeOf(sprite), sprite.Anchor, sprite.Flags,
+            entity, HandleOf(sprite), sprite.Rect, sprite.Color, SizeOf(sprite), sprite.Anchor, (uint)sprite.Flags,
             material, DrawBucket(material), transform, key);
     }
 

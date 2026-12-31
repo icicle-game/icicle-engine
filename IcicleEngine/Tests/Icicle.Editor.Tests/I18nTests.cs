@@ -1,8 +1,10 @@
 using System.Text.Json.Nodes;
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
+using Icicle.Physics;
 using Icicle.Render;
 using Icicle.Render.Materials;
 using Icicle.UI;
@@ -47,7 +49,7 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 72),
         ("components", 88),
-        ("inspectorFields", 423),
+        ("inspectorFields", 442),
     ];
 
     [Fact]
@@ -348,7 +350,17 @@ public sealed class I18nTests
         }
 
         // Verify all registered built-in visible components, state resources, and shading-model fields resolve as localized.
-        var app = App.Assemble([InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin]);
+        var app = App.Assemble(
+        [
+            InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, AudioPlugin.Instance,
+            new PluginDefinition("test.backend", provides: PhysicsContracts.BackendContractId), PhysicsPlugin.Instance,
+        ]);
+        void AllFlagsAreNamed(string owner, Inspector.SchemaField field)
+        {
+            if (field.Shape is not FlagsFieldShape flags) return;
+            foreach (var (name, translated) in flags.Flags.Zip(InspectorSchema.FlagOptions(owner, flags, zh)))
+                Assert.False(translated.Verbatim, $"Missing flag localization for {owner}.{field.Key}: {name.Name}");
+        }
         var hidden = new HashSet<string>(StringComparer.Ordinal) { "icicle.SceneId", "icicle.ChildOf", "icicle.Visibility" };
 
         foreach (var entry in app.Registry.GetEntries(ComponentDefinition.Kind))
@@ -367,6 +379,7 @@ public sealed class I18nTests
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing field localization for {def.Id}.{field.Key}");
+                AllFlagsAreNamed(def.Id, field);
             }
         }
 
@@ -380,6 +393,7 @@ public sealed class I18nTests
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing resource field localization for {def.Id}.{field.Key}");
+                AllFlagsAreNamed(def.Id, field);
             }
         }
 

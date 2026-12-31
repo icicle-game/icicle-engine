@@ -10,9 +10,13 @@ using Icicle.Render.Textures;
 
 namespace Icicle.Render;
 
-public static class BakedLightmapFlags
+/// <summary>What the baked light of an Entity holds.</summary>
+[Flags]
+public enum BakedLightmapFlags : uint
 {
-    public const uint IncludesDirect = 1u;
+    None = 0,
+    /// <summary>Direct light as well, so that lights leave the Entity out.</summary>
+    IncludesDirect = 1,
 }
 
 public sealed record LightmapBakeOverrides
@@ -196,8 +200,8 @@ public partial struct BakedLightmap
     [IcicleField(Min = 0, Max = 16)]
     public float Intensity = 1f;
 
-    /// <summary>1 when the atlas also holds direct light, so that lights leave this Entity out; else 0.</summary>
-    public uint Flags;
+    /// <summary><see cref="BakedLightmapFlags.IncludesDirect"/> when the atlas also holds direct light, so that lights leave this Entity out.</summary>
+    public BakedLightmapFlags Flags;
 }
 
 /// <summary>Gives meshes that touch its Volume other lightmap detail, and limits Light Probes to the box around all such Volumes.</summary>
@@ -471,7 +475,7 @@ public static class LightmapPlugin
                         ["lighting"] = file,
                         ["atlas"] = names[at.Atlas],
                         ["st"] = RenderJson.Floats([at.St.ScaleU, at.St.ScaleV, at.St.OffsetU, at.St.OffsetV]),
-                        ["flags"] = settings.BakeDirect ? BakedLightmapFlags.IncludesDirect : 0u,
+                        ["flags"] = settings.BakeDirect ? (uint)BakedLightmapFlags.IncludesDirect : 0u,
                     },
                 },
             });
@@ -608,7 +612,7 @@ public static class LightmapPlugin
                                 lmCol.Get(LmIntensity, r) * globalIntensity * last.MaxRange,
                                 hasProbe: false,
                                 hybrid: hybrid,
-                                bakedDirect: (lmCol.Get(LmFlags, r) & BakedLightmapFlags.IncludesDirect) != 0u);
+                                bakedDirect: (lmCol.Get(LmFlags, r) & (uint)BakedLightmapFlags.IncludesDirect) != 0u);
                             if (instances.WriteLightmap(sl.First, sl.Count, last.Handle, p, st.X, st.Y, st.Z, st.W))
                                 dirty = true;
                             wroteNonZero = true;

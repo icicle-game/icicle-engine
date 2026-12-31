@@ -181,6 +181,7 @@ internal sealed class EngineReference
         var meta = schema["x-icicle"] as JsonObject;
         if (IsEntity(schema)) return "Entity";
         if (schema["enum"] is JsonArray names) return string.Join(", ", names.Select(static name => $"`{JsonUtil.ToCompactJson(name).Trim('"')}`"));
+        if (meta?["flags"] is JsonObject bits) return $"sum of flags: {string.Join(", ", bits.Select(static flag => $"{flag.Value} `{flag.Key}`"))}";
         if (schema["const"] is { } only) return $"`{JsonUtil.ToCompactJson(only).Trim('"')}`";
         if ((schema["anyOf"] ?? schema["oneOf"]) is JsonArray any) return string.Join(" or ", any.Select(static one => TypeOf((JsonObject)one!)));
         var word = schema["type"] switch

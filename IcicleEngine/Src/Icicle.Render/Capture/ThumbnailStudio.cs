@@ -603,7 +603,7 @@ public static class ThumbnailStudio
                             Color = new Vector4(ReadFloats(sp["color"], [1f, 1f, 1f, 1f])),
                             Size = new Vector2(ReadFloats(sp["size"], [0f, 0f])),
                             Anchor = new Vector2(ReadFloats(sp["anchor"], [0.5f, 0.5f])),
-                            Flags = (uint)(RenderJson.OptInt(sp, "flags") ?? 0),
+                            Flags = (SpriteFlags)(RenderJson.OptInt(sp, "flags") ?? 0),
                             Material = mat,
                         };
                         var sort = comps["icicle.Sorting"] as JsonObject;

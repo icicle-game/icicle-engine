@@ -106,6 +106,23 @@ public sealed class SoundOcclusionTests : IAsyncDisposable
         Assert.Equal(0f, Blocked(), 3);
     }
 
+    // The ears are 1.7 m above a floor of 0.2 m.
+    [Theory]
+    [InlineData(0f, 0f, -4f, 0f)]
+    [InlineData(0f, -0.02f, -4f, 0f)] // two bodies that meet are a little inside each other
+    [InlineData(3f, -0.02f, -20f, 0f)]
+    [InlineData(0f, -0.25f, -4f, 1f)] // under the floor
+    public async Task ASoundFromWhereSomethingTouchesAColliderIsNotMuffledByIt(float x, float y, float z, float blocked)
+    {
+        await StartAsync();
+        var down = new Vector3(0f, -1.7f, 0f);
+        Wall(down + new Vector3(0f, -0.1f, 0f), new Vector3(50f, 0.1f, 50f));
+        Step();
+        _app.World.Send(new PlaySound(_clip, down + new Vector3(x, y, z)) { MaxDistance = 1000f });
+        Step();
+        Assert.Equal(blocked, Assert.Single(_app.World.Resource<AudioRuntime>().Status(_app.World, _app.Assets, new AudioMixer()).ActiveVoices).Heard!.Blocked, 3);
+    }
+
     [Fact]
     public async Task ItsOwnColliderThoseOfItsParentsAndSensorsDoNotMuffleASource()
     {

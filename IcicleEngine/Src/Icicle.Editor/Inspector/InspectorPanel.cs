@@ -1626,6 +1626,12 @@ public sealed partial class InspectorPanel : IEditorPanel
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_enum"),
                     def, disabled, labelTooltip, labelVerbatim));
             }
+            case FlagsFieldShape flags:
+                return _options.Fields.Flags(ctx, new FlagsFieldSpec(
+                    key, displayLabel, [.. shownValues.Select(BitsOf)], InspectorSchema.FlagOptions(owner.SchemaOwnerId, flags, ctx.Messages),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonValue.Create(e.Apply(BitsOf(cur))))), "inspector.edit_flags"),
+                    defShown is null ? null : BitsOf(defShown), disabled, labelTooltip, labelVerbatim));
             case BoolFieldShape:
             {
                 var val = merged.IsMixed || !JsonNodeHelpers.TryGetBool(merged.Uniform, out var b)
@@ -1703,6 +1709,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                     LabelVerbatim: labelVerbatim));
         }
     }
+
+    private static long BitsOf(JsonNode? value) => JsonNodeHelpers.TryGetInt64(value, out var bits) ? bits : 0L;
 
     private UiNode BuildGroupNode(
         BuildContext ctx,
@@ -2559,6 +2567,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             if (n is null) return string.Empty;
             if (JsonNodeHelpers.TryGetString(n, out var s)) return s;
             if (JsonNodeHelpers.TryGetBool(n, out var b)) return b ? "true" : "false";
+            if (JsonNodeHelpers.TryGetInt64(n, out var whole)) return whole.ToString(CultureInfo.InvariantCulture);
             if (JsonNodeHelpers.TryGetDouble(n, out var d)) return d.ToString("G7", CultureInfo.InvariantCulture);
             return JsonUtil.ToCompactJson(n);
         }
@@ -2611,6 +2620,9 @@ public sealed partial class InspectorPanel : IEditorPanel
             case EnumFieldShape en:
                 if (en.Options.Contains(t, StringComparer.Ordinal)) return JsonValue.Create(t);
                 throw Fail($"it takes one of {string.Join(", ", en.Options)}");
+            case FlagsFieldShape flags:
+                if (uint.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var sum)) return JsonValue.Create((long)sum);
+                throw Fail($"it takes the sum of what is on: {string.Join(", ", flags.Flags.Select(static flag => $"{flag.Bit} for {flag.Name}"))}");
             case StringFieldShape:
                 return JsonValue.Create(raw);
             case AssetFieldShape af:

@@ -302,7 +302,17 @@ public static class AudioInspectionMethods
             AudioEars? ears = p.FloatsOrNull("position", 3) is { } at && p.FloatsOrNull("rotation", 4) is { } turned
                 ? AudioEars.At(TransformMath.GlobalMatrix(new Transform(new Vector3(at), new Quaternion(turned[0], turned[1], turned[2], turned[3]))))
                 : null;
-            RequireRuntime(world).Listen(world, ctx.App.Assets, in mixer, ears);
+            var runtime = RequireRuntime(world);
+            try
+            {
+                runtime.Listen(world, ctx.App.Assets, in mixer, ears);
+            }
+            catch
+            {
+                // What began before the error would go on without anybody to end it.
+                runtime.Listen(world, ctx.App.Assets, in mixer, null);
+                throw;
+            }
             return new JsonObject();
         });
 

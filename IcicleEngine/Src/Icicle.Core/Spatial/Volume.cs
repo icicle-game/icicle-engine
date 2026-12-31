@@ -82,7 +82,7 @@ public partial struct Volume
 
     /// <summary>Bits that a <see cref="StreamingSource"/> picks a <see cref="SubScene"/> by, and that the Messages of a <see cref="TriggerVolume"/> carry.</summary>
     public uint Channel = 1u;
-    /// <summary>Sum of 1 to switch the Volume on and 2 to let it reach everywhere instead of filling its shape, which a <c>BlockingVolume</c> cannot.</summary>
+    /// <summary><see cref="VolumeFlags.Enabled"/> switches the Volume on; <see cref="VolumeFlags.Unbound"/> lets it reach everywhere instead of filling its shape, which a <c>BlockingVolume</c> cannot.</summary>
     public VolumeFlags Flags = VolumeFlags.Enabled;
 
     public readonly bool IsEnabled => (Flags & VolumeFlags.Enabled) != 0;
@@ -103,7 +103,7 @@ public partial struct TriggerVolume
 {
     /// <summary>Notices only an Entity whose <see cref="VolumeTarget.Mask"/> shares a bit with this.</summary>
     public uint FilterMask = 0xFFFF_FFFFu;
-    /// <summary>1 notices only the first entry of all, and no other after it.</summary>
+    /// <summary><see cref="TriggerVolumeFlags.Once"/> notices only the first entry of all, and no other after it.</summary>
     public TriggerVolumeFlags Flags;
 
     /// <summary>Time after an entry in which the same Entity does not count as entering again; if it is inside when the time is over, it enters then.</summary>

@@ -20,6 +20,13 @@ public sealed class AudioSpaceTests
     public void ASourceFadesFromItsRefDistanceToSilenceAtItsMaxDistance(float distance, float loudness) =>
         Assert.Equal(loudness, AudioSpace.Attenuation(distance, 1f, 50f, 1f), 5);
 
+    // The less it fades, the closer its curve is to the straight line from 1 at 1 m to 0 at 50 m: 46/49 at 4 m.
+    [Theory]
+    [InlineData(1e-4f)]
+    [InlineData(1e-9f)]
+    public void ASourceThatHardlyFadesIsHeard(float rolloff) =>
+        Assert.Equal(0.93878f, AudioSpace.Attenuation(4f, 1f, 50f, rolloff), 0.001f);
+
     [Fact]
     public void ARolloffOfZeroKeepsFullLoudnessUpToTheMaxDistance()
     {

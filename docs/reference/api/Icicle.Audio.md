@@ -137,7 +137,7 @@ Used in: TidalStation.
 - `float Time`: Position in the clip. The engine advances it while the source plays and sets it to 0 when it stops; write it while the source plays to move the sound there.
 - `float Gain`: Loudness factor, multiplied by the gain of the bus: 0 is silent, 1 leaves the clip as it is.
 - `float Pitch`: Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower.
-- `AudioSourceFlags Flags`: Options: Loop, Spatial, Autoplay and Muted.
+- `AudioSourceFlags Flags`: `AudioSourceFlags.Loop` starts over at the end, `AudioSourceFlags.Spatial` is heard from the position of the Entity, `AudioSourceFlags.Autoplay` starts by itself, and `AudioSourceFlags.Muted` goes on in silence.
 - `float RefDistance`: Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff.
 - `float MaxDistance`: From this distance on a Spatial source is silent.
 - `float Rolloff`: How fast a Spatial source fades beyond RefDistance: at 1 it is about half as loud at twice the distance, and 0 keeps full gain up to MaxDistance.

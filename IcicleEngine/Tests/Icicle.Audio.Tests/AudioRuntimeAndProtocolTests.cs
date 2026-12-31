@@ -586,6 +586,7 @@ public sealed class AudioRuntimeAndProtocolTests
     [InlineData("pitch", float.PositiveInfinity)]
     [InlineData("time", float.NaN)]
     [InlineData("maxDistance", float.PositiveInfinity)]
+    [InlineData("doppler", float.NaN)]
     [InlineData("position", float.NaN)]
     public async Task AnAudioSourceWithANumberThatIsNotFiniteStopsAndIsReportedOnce(string what, float value)
     {
@@ -611,6 +612,12 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal("playing", app.World.Get(sound, AudioComponents.AudioSource)!["state"]);
         app.Step(0.1);
         Assert.Single(fake.Played);
+
+        // The others are told what has changed also in a Step that reports one.
+        app.World.Set(sound, app.World.Get<AudioSource>(sound) with { Pitch = 0.5f });
+        app.World.Insert(broken, new ComponentInit(AudioComponents.AudioSource, new Dictionary<string, object?> { ["clip"] = clip, ["state"] = "playing", ["time"] = float.NaN }));
+        Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Equal(0.5f, Assert.Single(fake.Updated).Mix.Pitch);
     }
 
     [Theory]
@@ -1007,13 +1014,34 @@ public sealed class AudioRuntimeAndProtocolTests
         await app.StartAsync();
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
-        app.World.Spawn(new AudioListener());
+        app.World.Spawn(new AudioListener { Gain = 0.5f });
         app.World.Spawn(new AudioVolume { Sfx = 0.25f }, new Volume { HalfExtents = new System.Numerics.Vector3(5f) });
         app.Step(0.1);
 
         app.World.Send(new PlaySound(clip));
         app.Step(0.1);
-        Assert.Equal(0.25f, Assert.Single(fake.Played).Mix.Left, 4);
+        Assert.Equal(0.125f, Assert.Single(fake.Played).Mix.Left, 4);
+    }
+
+    [Fact]
+    public async Task ASoundIsHeardInItsStepAlsoWhileSomethingElseIsReported()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(new Transform(new Vector3(1000f, 0f, 0f)), new Volume(), AudioComponents.AudioVolume.Init(("echo", float.NaN)));
+
+        for (var step = 1; step <= 3; step++)
+        {
+            app.World.Send(new PlaySound(clip));
+            Assert.Contains("its echo, echoTime, echoBrightness or walls is not a finite number", Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString(), StringComparison.Ordinal);
+            Assert.Equal(step, fake.Played.Count);
+        }
     }
 
     [Theory]

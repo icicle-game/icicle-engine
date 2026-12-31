@@ -673,7 +673,7 @@ Used in: Benchmark, Platformer, Swarm.
 - `Vector4 Color`: Multiplies the colors and the opacity of the texture.
 - `Vector2 Size`: Width and height; 0, 0 takes the size of the shown part of the texture, or of the Image Target at 100 pixels a meter.
 - `Vector2 Anchor`: The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right.
-- `uint Flags`: 1 mirrors left and right, 2 mirrors top and bottom, 3 does both.
+- `SpriteFlags Flags`: `SpriteFlags.FlipX` mirrors left and right, `SpriteFlags.FlipY` top and bottom.
 - `AssetHandle Material`: Material that draws the rectangle. Empty shows the texture unlit.
 
 ## TerrainMeshes

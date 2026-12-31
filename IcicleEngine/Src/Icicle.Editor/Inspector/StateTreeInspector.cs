@@ -427,7 +427,7 @@ public sealed partial class InspectorPanel
     {
         null => [StateTreeOp.Present, StateTreeOp.Absent],
         NumberFieldShape => [StateTreeOp.Less, StateTreeOp.AtMost, StateTreeOp.Greater, StateTreeOp.AtLeast, StateTreeOp.Is, StateTreeOp.IsNot],
-        BoolFieldShape or EnumFieldShape or StringFieldShape => [StateTreeOp.Is, StateTreeOp.IsNot],
+        BoolFieldShape or EnumFieldShape or FlagsFieldShape or StringFieldShape => [StateTreeOp.Is, StateTreeOp.IsNot],
         _ => IsPlace(field) ? [StateTreeOp.Closer, StateTreeOp.Farther] : [],
     };
 
@@ -468,8 +468,12 @@ public sealed partial class InspectorPanel
 
     private string ConditionText(MessageCatalog m, StateTreeCondition condition)
     {
-        var subject = SubjectOf(condition.Component, condition.Field) is { } known ? SubjectText(m, known) : $"{condition.Component}.{condition.Field}";
-        var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m" : condition.Value is null ? string.Empty : $" {_options.Assets.Named(FormatDisplayText(condition.Value))}";
+        var known = SubjectOf(condition.Component, condition.Field);
+        var subject = known is not null ? SubjectText(m, known) : $"{condition.Component}.{condition.Field}";
+        var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m"
+            : condition.Value is null ? string.Empty
+            : known?.Field?.Shape is FlagsFieldShape flags ? $" {EditorFields.FlagNames(m, InspectorSchema.FlagOptions(condition.Component, flags, m), BitsOf(condition.Value))}"
+            : $" {_options.Assets.Named(FormatDisplayText(condition.Value))}";
         return $"{subject} {OpText(m, condition.Op)}{value}";
     }
 

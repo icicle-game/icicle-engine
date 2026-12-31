@@ -132,7 +132,7 @@ public partial struct AudioSource
     [IcicleField(Min = 0.01, Max = 16, Slider = [0.25, 4], Animatable = true)]
     public float Pitch = 1f;
 
-    /// <summary>Options: Loop, Spatial, Autoplay and Muted.</summary>
+    /// <summary><see cref="AudioSourceFlags.Loop"/> starts over at the end, <see cref="AudioSourceFlags.Spatial"/> is heard from the position of the Entity, <see cref="AudioSourceFlags.Autoplay"/> starts by itself, and <see cref="AudioSourceFlags.Muted"/> goes on in silence.</summary>
     public AudioSourceFlags Flags;
 
     /// <summary>Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff.</summary>

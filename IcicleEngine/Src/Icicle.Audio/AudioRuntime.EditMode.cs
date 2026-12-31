@@ -37,7 +37,6 @@ public sealed partial class AudioRuntime
             _listenedAt = null;
             foreach (var voice in _entityVoices.Values) Silence(voice);
             _entityVoices.Clear();
-            StepEnding(float.PositiveInfinity);
             // The next World that plays puts its own rooms there.
             Array.Clear(_rooms);
             _output = default;
@@ -48,7 +47,6 @@ public sealed partial class AudioRuntime
         var dt = SecondsSince(_listenedAt ?? Clock.GetTimestamp(), out var now);
         _listenedAt = now;
         var buses = HearFrom(new ListenerCandidate(Entity.None, 0, 1f, ears), AudioVolumes.Collect(world), in mixer, out _);
-        StepEnding(dt);
         _listenedTo.Clear();
         world.Query(Sources).ForEach((entity, row) =>
         {
@@ -114,8 +112,17 @@ public sealed partial class AudioRuntime
             var ended = clip is null && UnplayableClip(store, voice.Clip) is not null;
             if (clip is not null && !voice.OnBackend)
             {
-                UploadClip(voice.Clip, clip, GenerationOf(store, voice.Clip));
-                Sound(voice, voice.Time, Flat(voice.Gain, voice.Pitch, voice.Loop));
+                try
+                {
+                    UploadClip(voice.Clip, clip, GenerationOf(store, voice.Clip));
+                    Sound(voice, voice.Time, Flat(voice.Gain, voice.Pitch, voice.Loop));
+                }
+                catch
+                {
+                    // Whoever asked for it is told once; tried again, it would fail for ever and keep others from being played.
+                    _transientVoices.Remove(voice.Id);
+                    throw;
+                }
             }
             else if (clip is not null)
             {

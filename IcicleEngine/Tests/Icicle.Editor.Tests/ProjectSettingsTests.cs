@@ -79,7 +79,8 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         var physics = Options(
             ("maxBodies", JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240).WithDescription("How many bodies there can be at once. Bodies beyond it are not simulated.")),
             ("workerThreads", new() { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema()), ["default"] = 0 }),
-            ("interpolate", JsonSchemaValidator.BoolSchema().WithDefault(true)));
+            ("interpolate", JsonSchemaValidator.BoolSchema().WithDefault(true)),
+            ("draws", FieldSchema.FlagsOf(("bodies", 1u), ("joints", 2u)).Default(1u).JsonSchema));
         return new JsonObject
         {
             ["content"] = _content.DeepClone(),
@@ -323,6 +324,14 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         Assert.Equal(("", "Not set"), (Box("acme.weather", "drops").Value, Box("acme.weather", "drops").Placeholder));
         Assert.Equal("""{"drops":800}""", await TypeAsync("acme.weather", "drops", "800"));
         Assert.Equal("{}", await TypeAsync("acme.weather", "drops", ""));
+
+        // One of flags is the sum of those that are on.
+        await PressAsync(Find(Field("icicle.physics.jolt", "draws"), "select"));
+        Assert.Equal(["Bodies", "Bodies", "Joints"], Texts(Field("icicle.physics.jolt", "draws")).Skip(1));
+        await PressAsync(Find(Field("icicle.physics.jolt", "draws"), "2"));
+        Assert.Equal("""{"draws":3}""", _content["icicle.physics.jolt"]!.ToJsonString());
+        await PressAsync(Find(Field("icicle.physics.jolt", "draws"), "2"));
+        Assert.Equal("{}", _content["icicle.physics.jolt"]!.ToJsonString());
 
         // A Plugin that is always on has a table only while that gives it an option.
         async Task StepAsync(string key)

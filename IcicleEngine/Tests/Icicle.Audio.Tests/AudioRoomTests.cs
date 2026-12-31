@@ -219,6 +219,21 @@ public sealed class AudioRoomTests : IAsyncDisposable
         Assert.Equal(new AudioOutput(0.4f, 0f), _heard.Outputs[^1]);
     }
 
+    [Fact]
+    public async Task RoomsThatOthersCoverWhollyAreNotMade()
+    {
+        await StartAsync();
+        Room(0f, 50f, new AudioVolume { Echo = 0.4f, EchoTime = 2f });
+        Room(0f, 20f, new AudioVolume { Echo = 0.4f, EchoTime = 1f }, priority: 1);
+        var hut = Room(0f, 1f, new AudioVolume { Walls = 1f }, priority: 2);
+        for (var i = 0; i < 3; i++) _app.Step(0.01);
+        Assert.Empty(_heard.Rooms);
+
+        _app.World.Despawn(hut);
+        for (var i = 0; i < 3; i++) _app.Step(0.01);
+        Assert.Equal((0, Rate, Rate), Assert.Single(_heard.Rooms));
+    }
+
     private AudioVoiceMix Told => _heard.Updated.Count > 0 ? _heard.Updated[^1].Mix : _heard.Played[^1].Mix;
 
     /// <summary>What the source is told when the ears have come to <paramref name="x"/>: its loudness with what the way there takes from it given back, and its cutoff.</summary>

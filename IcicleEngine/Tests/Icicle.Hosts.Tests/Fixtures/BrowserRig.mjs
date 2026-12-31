@@ -189,6 +189,7 @@ function makePage() {
         },
       },
       AudioContext: audio.Context,
+      performance: { now: audio.now },
     },
     objects: {
       fire, window, document, canvas, pads, clipboard, localStorage, failures, audio, gpu: recording,
@@ -220,12 +221,14 @@ function makeAudio() {
   // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
   const live = new Set(), decodes = [];
   let first = "running";
-  let time = 0; // of every context: it stands still until a test passes some
+  // Time stands still until a test passes some, and that of a context also while it may not sound.
+  let time = 0;
+  const contexts = new Set();
   class Node {
     outs = [];
     constructor(kind, params = {}) { Object.assign(this, { kind, ...params }); }
     connect(node, output = 0, input = 0) { this.outs.push({ node, input }); return node; }
-    disconnect() { this.outs = []; }
+    disconnect(node) { this.outs = node ? this.outs.filter((out) => out.node !== node) : []; }
   }
   class Source extends Node {
     playbackRate = new Param();
@@ -266,19 +269,27 @@ function makeAudio() {
           heard.ears[1] += at.at(-1);
           break;
       }
+      if (node.outs.length === 0 && node.kind !== "destination") throw new Error(`A ${node.kind} still gets a sound that nobody hears.`);
       for (const out of node.outs) visit(out.node, out.input, at);
     };
     for (const out of source.outs) visit(out.node, out.input, channels);
     return heard;
   }
   return {
-    pass: (seconds) => { time += seconds; },
+    now: () => time * 1000,
+    pass: (seconds) => {
+      time += seconds;
+      for (const context of contexts) if (context.state === "running") context.currentTime += seconds;
+    },
     offsets: () => [...live].map((s) => s.offset),
     startsAs: (state) => { first = state; },
     Context: class {
-      get currentTime() { return time; }
+      currentTime = 0;
       state = first; destination = new Node("destination");
-      constructor({ sampleRate = 44100 } = {}) { this.sampleRate = sampleRate; }
+      constructor({ sampleRate = 44100 } = {}) {
+        this.sampleRate = sampleRate;
+        contexts.add(this);
+      }
       createGain() { return new Node("gain", { gain: new Param() }); }
       createBiquadFilter() { return new Node("lowpass", { frequency: new Param(), Q: new Param() }); }
       createChannelMerger() { return new Node("merger"); }

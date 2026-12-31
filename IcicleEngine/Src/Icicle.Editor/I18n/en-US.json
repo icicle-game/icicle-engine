@@ -2002,6 +2002,25 @@
     "icicle.physics.jolt.velocityIterations": "Velocity Iterations",
     "icicle.physics.jolt.substeps": "Substeps",
     "icicle.physics.jolt.interpolate": "Interpolate",
-    "icicle.particles.budget": "Memory Budget (Bytes)"
+    "icicle.particles.budget": "Memory Budget (Bytes)",
+    "spatial": "Spatial",
+    "autoplay": "Autoplay",
+    "unbound": "Unbound",
+    "once": "Once",
+    "canSleep": "Can Sleep",
+    "ccd": "CCD",
+    "sensor": "Sensor",
+    "events": "Events",
+    "motorPosition": "Motor Position",
+    "fixedToWorld": "Fixed to World",
+    "bodiesCollide": "Bodies Collide",
+    "jump": "Jump",
+    "teleport": "Teleport",
+    "overrideGravity": "Override Gravity",
+    "fluid": "Fluid",
+    "affectCharacters": "Affect Characters",
+    "flipX": "Flip X",
+    "flipY": "Flip Y",
+    "includesDirect": "Includes Direct Light"
   }
 }

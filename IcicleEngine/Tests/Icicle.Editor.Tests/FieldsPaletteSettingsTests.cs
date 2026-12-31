@@ -304,7 +304,7 @@ public sealed class FieldsPaletteSettingsTests
         entityBtn.Drop.OnDrop(entPayload, (0, 0), UiDropEffect.Link);
         Assert.Equal("hero", droppedEntity);
 
-        Assert.NotNull(fields.Flags(ctx, new FlagsFieldSpec("layers", "Layers", 0b01, [new("Default", 1), new("UI", 2)], _ => { })));
+        Assert.NotNull(fields.Flags(ctx, new FlagsFieldSpec("layers", "Layers", [0b01], [new("Default", 1), new("UI", 2)], _ => { })));
         var curveNode = fields.Curve(ctx, new CurveFieldSpec("size", "Size", new CurvePoint[] { new(0, 0), new(1, 1) }, _ => { }));
         var canvas = FindByKey(curveNode, "curve")!;
         Assert.Single(canvas.VectorPaths!);

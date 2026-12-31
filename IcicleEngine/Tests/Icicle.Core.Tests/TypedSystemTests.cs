@@ -17,6 +17,18 @@ public enum Tricks : uint
     None = 0,
     Jump = 1,
     Roll = 4,
+    Both = Jump | Roll,
+    /// <summary>Another name of a bit that has one.</summary>
+    Leap = Jump,
+    DoubleFlip = 1u << 31,
+}
+
+/// <summary>Nothing of it is a switch of its own.</summary>
+[Flags]
+public enum Unnamed : byte
+{
+    None = 0,
+    Two = 3,
 }
 
 [InlineArray(3)]
@@ -39,6 +51,8 @@ public partial struct Speed
     public Tricks Tricks = Tricks.Jump | Tricks.Roll;
     public Three<Vector3> Marks;
     public Three<AssetHandle> Meshes;
+    public Three<Tricks> Turns;
+    public Unnamed Unnamed;
     public FixedString64 Name = "bolt";
     public int Laps;
 
@@ -159,6 +173,26 @@ public sealed class TypedSystemTests
 
         Assert.Equal(4.5f, new Speed().Value);
         Assert.Equal((2f, Mood.VeryAngry), (new Speed(2f).Value, new Speed(2f).Mood));
+    }
+
+    [Fact]
+    public void AFieldOfFlagsNamesEachBitThatIsASwitchOfItsOwn()
+    {
+        var schema = (JsonObject)Speed.Definition.ToJsonSchema()["properties"]!;
+
+        const string bits = """{"jump":1,"roll":4,"doubleFlip":2147483648}""";
+        Assert.Equal(bits, schema["tricks"]!["x-icicle"]!["flags"]!.ToJsonString());
+        Assert.Equal(("integer", 5u), (schema["tricks"]!["type"]!.GetValue<string>(), schema["tricks"]!["default"]!.GetValue<uint>()));
+        Assert.Equal(bits, schema["turns"]!["items"]!["x-icicle"]!["flags"]!.ToJsonString());
+        Assert.Null(schema["unnamed"]!["x-icicle"]);
+    }
+
+    [Fact]
+    public void AFlagIsOneBitWithANameOfItsOwn()
+    {
+        Assert.Equal(6u, FieldSchema.FlagsOf(("a", 2u), ("b", 4u)).Default(6u).JsonSchema["default"]!.GetValue<uint>());
+        foreach (var bad in new (string, uint)[][] { [], [("none", 0u)], [("both", 3u)], [("a", 1u), ("a", 2u)], [("a", 1u), ("b", 1u)], [("", 1u)] })
+            Assert.ThrowsAny<ArgumentException>(() => FieldSchema.FlagsOf(bad));
     }
 
     [Fact]

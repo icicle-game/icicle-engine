@@ -78,7 +78,7 @@ What the Game wants a `CharacterController` to do in the next physics step.
 Used in: FeatureGallery, FirstPerson, ThirdPerson.
 
 - `Vector3 Velocity`: Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.
-- `CharacterMoveFlags Flags`: Sum of 1 to jump, also in the air, with the Y of `CharacterMove.Velocity`, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.
+- `CharacterMoveFlags Flags`: `CharacterMoveFlags.Jump` goes up with the Y of `CharacterMove.Velocity`, also in the air; `CharacterMoveFlags.Teleport` puts the character where its Transform is and stops its fall. The next physics step switches both off.
 
 ## CharacterMove2D
 
@@ -89,7 +89,7 @@ What the Game wants a `CharacterController2D` to do in the next physics step.
 Used in: Platformer.
 
 - `Vector2 Velocity`: Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.
-- `CharacterMoveFlags Flags`: Sum of 1 to jump, also in the air, with the Y of `CharacterMove2D.Velocity`, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.
+- `CharacterMoveFlags Flags`: `CharacterMoveFlags.Jump` goes up with the Y of `CharacterMove2D.Velocity`, also in the air; `CharacterMoveFlags.Teleport` puts the character where its Transform is and stops its fall. The next physics step switches both off.
 
 ## CharacterMoveFlags
 
@@ -146,7 +146,7 @@ Used in: Benchmark, NightWatch, PhysicsPile.
 - `float Density`: Kilograms per cubic meter, used when the `RigidBody.Mass` is 0. 0 counts as 1000, the density of water.
 - `uint Layers`: Bits of the groups this Collider belongs to, which the masks of other Colliders, of queries and of a `PhysicsVolume` are compared with.
 - `uint Mask`: Bits of the groups it collides with. Two Colliders meet only when the mask of each shares a bit with the `Collider.Layers` of the other.
-- `ColliderFlags Flags`: Sum of 1 to make a sensor, which stops nothing and sends `SensorEntered`, and 2 to send `CollisionStarted` when it touches something. Character controllers set off neither.
+- `ColliderFlags Flags`: `ColliderFlags.Sensor` makes it stop nothing and send `SensorEntered`; `ColliderFlags.Events` makes it send `CollisionStarted` when it touches something. Character controllers set off neither.
 
 ## ColliderFlags
 
@@ -497,7 +497,7 @@ Used in: Benchmark, PhysicsPile.
 - `float LinearDamping`: How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second.
 - `float AngularDamping`: How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second.
 - `float GravityScale`: How strongly `Gravity` pulls a dynamic body: 0 lets it float, a negative value makes it rise.
-- `RigidBodyFlags Flags`: Sum of 1 to let the body sleep once it rests, which saves time, and 2 to sweep a fast dynamic body along its way so that it does not pass through thin Colliders.
+- `RigidBodyFlags Flags`: `RigidBodyFlags.CanSleep` lets the body sleep once it rests, which saves time; `RigidBodyFlags.Ccd` sweeps a fast dynamic body along its way so that it does not pass through thin Colliders.
 
 ## RigidBodyFlags
 

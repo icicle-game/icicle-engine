@@ -154,6 +154,16 @@ public sealed class SpatialSoundTests : IAsyncDisposable
     [Fact]
     public async Task ASoundThatPlayedLowerIsHeardToItsEnd()
     {
+        await EndWhileTheEarsAreBehindAsync();
+        _app.Step(0.05);
+        Assert.Empty(_heard.Stopped);
+        _app.Step(0.2);
+        Assert.Single(_heard.Stopped);
+    }
+
+    /// <summary>A sound goes away and ends in the World, while the ears are about 0.09 s of its clip behind.</summary>
+    private async Task EndWhileTheEarsAreBehindAsync()
+    {
         await StartAsync(seconds: 1);
         var source = Source(new Vector3(0f, 0f, -20f), maxDistance: 1000f, doppler: 1f);
         for (var i = 0; i < 9; i++)
@@ -162,13 +172,58 @@ public sealed class SpatialSoundTests : IAsyncDisposable
             Move(source, new Vector3(0f, 0f, -20f - 3.43f * (i + 1)));
         }
         _app.Step(0.11);
-        // It ends in the World, while the ears are about 0.09 s of the clip behind.
         Assert.Equal(1, _finished);
         Assert.Empty(_heard.Stopped);
-        _app.Step(0.05);
-        Assert.Empty(_heard.Stopped);
-        _app.Step(0.2);
+    }
+
+    [Fact]
+    public async Task APausedGameIsSilentAlsoInTheRestOfASound()
+    {
+        await EndWhileTheEarsAreBehindAsync();
+        _app.Clock.Paused = true;
+        _app.Step(0.01);
         Assert.Single(_heard.Stopped);
+    }
+
+    [Fact]
+    public async Task WhatWasSilentInBetweenEndsOnTime()
+    {
+        await StartAsync(seconds: 1);
+        var source = Source(new Vector3(0f, 0f, -20f), maxDistance: 100f, doppler: 1f);
+        foreach (var z in new[] { -20f, -30f, -40f, -200f, -40f })
+        {
+            Move(source, new Vector3(0f, 0f, z));
+            _app.Step(0.1);
+        }
+        Assert.Equal((2, 1), (_heard.Played.Count, _heard.Stopped.Count));
+        _app.Step(0.6);
+        Assert.Equal((1, 2), (_finished, _heard.Stopped.Count));
+    }
+
+    /// <summary>Nothing is in the way, and it counts how often it is asked.</summary>
+    private sealed class Asked : ISoundObstacles
+    {
+        public int Times { get; set; }
+
+        public bool Blocks(Vector3 from, Vector3 to, Entity ears, Entity source)
+        {
+            Times++;
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task ASoundThatPlaysLooksForObstaclesOnOneWayInAStep()
+    {
+        await StartAsync();
+        var asked = new Asked();
+        _app.World.Resource<AudioRuntime>().Obstacles = asked;
+        Source(new Vector3(0f, 0f, -20f));
+        _app.Step(0.1);
+        asked.Times = 0;
+        for (var i = 0; i < 4; i++) _app.Step(0.1);
+        // To the source itself, and to three points around it that it has to reach as well.
+        Assert.Equal(7, asked.Times);
     }
 
     [Fact]

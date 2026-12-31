@@ -168,7 +168,7 @@ How loud each audio bus is, for the whole game.
 | `sfx` | number, at least 0 | `1` | Gain of the sources on the Sfx bus, multiplied by Master. |
 | `voice` | number, at least 0 | `1` | Gain of the sources on the Voice bus, multiplied by Master. |
 | `ui` | number, at least 0 | `1` | Gain of the sources on the Ui bus, multiplied by Master. |
-| `muted` | whole number, at least 0 |  | The buses that are silent whatever their gain; Master silences all of them. |
+| `muted` | sum of flags: 1 `master`, 2 `music`, 4 `sfx`, 8 `voice`, 16 `ui` |  | The buses that are silent whatever their gain; Master silences all of them. |
 | `headphones` | true or false |  | Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong. |
 
 #### icicle.AudioRuntime

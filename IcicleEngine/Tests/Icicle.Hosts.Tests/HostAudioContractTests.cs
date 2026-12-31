@@ -229,6 +229,36 @@ public abstract class BrowserAudioContractTests : HostAudioContractTests, IDispo
         Assert.Equal(offsets, Numbers("return audio.offsets()"));
     }
 
+    // The clock of a context stands still until the browser lets it sound, and the game goes on.
+    [Fact]
+    public void AVoiceAskedForBeforeThePlayerTouchedThePageStartsWhereTheGameHasGotTo()
+    {
+        _node.Page("audio.startsAs('suspended')");
+        Audio.LoadClip(1, Wav(48000), AudioFormat.Wav);
+        Settle();
+        Audio.PlayVoice(10, 1, 0.25f, Flat(loop: false));
+        Audio.PlayVoice(11, 1, 0.75f, Flat(loop: false));
+        _node.Page("""audio.pass(0.5); fire(window, "keydown"); await audio.settle();""");
+        Assert.Equal([0.75], Numbers("return audio.offsets()"));
+    }
+
+    // Out of sight a page gets no frames, so its game stands still.
+    [Fact]
+    public void AVoiceThatWaitsDoesNotGoOnWhileThePageIsOutOfSight()
+    {
+        Audio.LoadClip(1, Wav(48000), AudioFormat.Wav);
+        Audio.PlayVoice(10, 1, 0.25f, Flat(loop: false));
+        _node.Page("""
+            audio.pass(0.25);
+            document.hidden = true; fire(document, "visibilitychange");
+            audio.pass(10);
+            document.hidden = false; fire(document, "visibilitychange");
+            audio.pass(0.25);
+            """);
+        Settle();
+        Assert.Equal([0.75], Numbers("return audio.offsets()"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -360,6 +390,18 @@ public abstract class BrowserAudioContractTests : HostAudioContractTests, IDispo
     }
 
     [Fact]
+    public void ComingBackToAPageThatNobodyHasTouchedDoesNotAskForSound()
+    {
+        _node.Page("audio.startsAs('suspended')");
+        Audio.LoadClip(1, Wav(), AudioFormat.Wav);
+        _node.Page("""
+            document.hidden = true; fire(document, "visibilitychange"); await audio.settle();
+            document.hidden = false; fire(document, "visibilitychange"); await audio.settle();
+            """);
+        Assert.Equal(AudioBackendState.Suspended, Audio.State);
+    }
+
+    [Fact]
     public void TheStateFollowsThePageAndAKeyPressStartsTheSound()
     {
         Assert.Equal((AudioBackendState.Suspended, 48000), (Audio.State, Audio.SampleRate));
@@ -380,6 +422,9 @@ public abstract class BrowserAudioContractTests : HostAudioContractTests, IDispo
         Assert.Equal([1f, 2f], Playing().Select(static v => v.Rate).Order());
         _node.Page("""document.hidden = true; fire(document, "visibilitychange"); await audio.settle();""");
         Assert.Equal(AudioBackendState.Suspended, Audio.State);
+        // With a gamepad in hand nobody would press a key for it.
+        _node.Page("""document.hidden = false; fire(document, "visibilitychange"); await audio.settle();""");
+        Assert.Equal(AudioBackendState.Running, Audio.State);
     }
 }
 

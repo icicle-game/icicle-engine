@@ -27,6 +27,9 @@ public static class SoundOcclusionPlugin
 
     private sealed class Colliders(World world) : ISoundObstacles
     {
+        /// <summary>Meters that a sound may be inside a Collider and still count as on its surface: bodies that meet are a little inside each other.</summary>
+        private const float Skin = 0.05f;
+
         private readonly List<Entity> _exclude = [];
 
         public bool Blocks(Vector3 from, Vector3 to, Entity ears, Entity source)
@@ -38,7 +41,8 @@ public static class SoundOcclusionPlugin
             AddWithParents(ears);
             AddWithParents(source);
             var filter = new PhysicsQueryFilter(world.Resource<SoundOcclusion>().LayerMask, _exclude, IncludeSensors: false);
-            return world.Resource<PhysicsQueries>().Raycast(from, way / length, length, filter) is not null;
+            // Of a step on the floor, or a hit on a wall, the floor and the wall keep nothing away.
+            return world.Resource<PhysicsQueries>().Raycast(from, way / length, length, filter) is { } hit && Vector3.Dot(hit.Point - to, hit.Normal) > Skin;
         }
 
         private void AddWithParents(Entity entity)

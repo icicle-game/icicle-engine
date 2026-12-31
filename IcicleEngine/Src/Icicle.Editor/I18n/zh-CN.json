@@ -2002,6 +2002,25 @@
     "icicle.physics.jolt.velocityIterations": "速度迭代次数",
     "icicle.physics.jolt.substeps": "子步数",
     "icicle.physics.jolt.interpolate": "插值",
-    "icicle.particles.budget": "内存预算（字节）"
+    "icicle.particles.budget": "内存预算（字节）",
+    "spatial": "空间声",
+    "autoplay": "自动播放",
+    "unbound": "无边界",
+    "once": "仅一次",
+    "canSleep": "可休眠",
+    "ccd": "连续碰撞",
+    "sensor": "传感器",
+    "events": "事件",
+    "motorPosition": "马达定位",
+    "fixedToWorld": "固定于世界",
+    "bodiesCollide": "刚体互碰",
+    "jump": "跳跃",
+    "teleport": "传送",
+    "overrideGravity": "替换重力",
+    "fluid": "流体",
+    "affectCharacters": "影响角色",
+    "flipX": "水平翻转",
+    "flipY": "垂直翻转",
+    "includesDirect": "含直接光"
   }
 }

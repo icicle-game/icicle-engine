@@ -62,7 +62,7 @@ public partial struct RigidBody
 
     /// <summary>How strongly <see cref="Gravity"/> pulls a dynamic body: 0 lets it float, a negative value makes it rise.</summary>
     public float GravityScale = 1f;
-    /// <summary>Sum of 1 to let the body sleep once it rests, which saves time, and 2 to sweep a fast dynamic body along its way so that it does not pass through thin Colliders.</summary>
+    /// <summary><see cref="RigidBodyFlags.CanSleep"/> lets the body sleep once it rests, which saves time; <see cref="RigidBodyFlags.Ccd"/> sweeps a fast dynamic body along its way so that it does not pass through thin Colliders.</summary>
     public RigidBodyFlags Flags = RigidBodyFlags.CanSleep;
 }
 
@@ -101,7 +101,7 @@ public partial struct Collider
     public uint Layers = 1u;
     /// <summary>Bits of the groups it collides with. Two Colliders meet only when the mask of each shares a bit with the <see cref="Layers"/> of the other.</summary>
     public uint Mask = PhysicsConstants.AllLayers;
-    /// <summary>Sum of 1 to make a sensor, which stops nothing and sends <see cref="SensorEntered"/>, and 2 to send <see cref="CollisionStarted"/> when it touches something. Character controllers set off neither.</summary>
+    /// <summary><see cref="ColliderFlags.Sensor"/> makes it stop nothing and send <see cref="SensorEntered"/>; <see cref="ColliderFlags.Events"/> makes it send <see cref="CollisionStarted"/> when it touches something. Character controllers set off neither.</summary>
     public ColliderFlags Flags;
 }
 
@@ -158,7 +158,7 @@ public partial struct RigidBody2D
 
     /// <summary>How strongly <see cref="Gravity"/> pulls a dynamic body: 0 lets it float, a negative value makes it rise.</summary>
     public float GravityScale = 1f;
-    /// <summary>Sum of 1 to let the body sleep once it rests, which saves time, and 2 to sweep a fast dynamic body along its way so that it does not pass through thin Colliders.</summary>
+    /// <summary><see cref="RigidBodyFlags.CanSleep"/> lets the body sleep once it rests, which saves time; <see cref="RigidBodyFlags.Ccd"/> sweeps a fast dynamic body along its way so that it does not pass through thin Colliders.</summary>
     public RigidBodyFlags Flags = RigidBodyFlags.CanSleep;
 }
 
@@ -210,7 +210,7 @@ public partial struct Collider2D
     public uint Layers = 1u;
     /// <summary>Bits of the groups it collides with. Two Colliders meet only when the mask of each shares a bit with the <see cref="Layers"/> of the other.</summary>
     public uint Mask = PhysicsConstants.AllLayers;
-    /// <summary>Sum of 1 to make a sensor, which stops nothing and sends <see cref="SensorEntered"/>, and 2 to send <see cref="CollisionStarted"/> when it touches something. Character controllers set off neither.</summary>
+    /// <summary><see cref="ColliderFlags.Sensor"/> makes it stop nothing and send <see cref="SensorEntered"/>; <see cref="ColliderFlags.Events"/> makes it send <see cref="CollisionStarted"/> when it touches something. Character controllers set off neither.</summary>
     public ColliderFlags Flags;
 }
 
@@ -241,7 +241,7 @@ public partial struct CharacterMove
     /// <summary>Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
     [IcicleField(Unit = "m/s")]
     public Vector3 Velocity;
-    /// <summary>Sum of 1 to jump, also in the air, with the Y of <see cref="Velocity"/>, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.</summary>
+    /// <summary><see cref="CharacterMoveFlags.Jump"/> goes up with the Y of <see cref="Velocity"/>, also in the air; <see cref="CharacterMoveFlags.Teleport"/> puts the character where its Transform is and stops its fall. The next physics step switches both off.</summary>
     public CharacterMoveFlags Flags;
 }
 
@@ -308,7 +308,7 @@ public partial struct CharacterMove2D
     /// <summary>Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
     [IcicleField(Unit = "m/s")]
     public Vector2 Velocity;
-    /// <summary>Sum of 1 to jump, also in the air, with the Y of <see cref="Velocity"/>, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0.</summary>
+    /// <summary><see cref="CharacterMoveFlags.Jump"/> goes up with the Y of <see cref="Velocity"/>, also in the air; <see cref="CharacterMoveFlags.Teleport"/> puts the character where its Transform is and stops its fall. The next physics step switches both off.</summary>
     public CharacterMoveFlags Flags;
 }
 
@@ -405,7 +405,7 @@ public partial struct PhysicsJoint
     [IcicleField(Min = 0)]
     public float SpringDamping = 1f;
 
-    /// <summary>Sum of 1 to make <see cref="MotorTarget"/> a position instead of a speed, 2 to tie <see cref="BodyB"/> to the world instead of to <see cref="BodyA"/>, and 4 to let the two bodies collide with each other, which joined bodies otherwise do not.</summary>
+    /// <summary><see cref="PhysicsJointFlags.MotorPosition"/> makes <see cref="MotorTarget"/> a position instead of a speed, <see cref="PhysicsJointFlags.FixedToWorld"/> ties <see cref="BodyB"/> to the world instead of to <see cref="BodyA"/>, and <see cref="PhysicsJointFlags.BodiesCollide"/> lets the two bodies collide with each other, which joined bodies otherwise do not.</summary>
     public PhysicsJointFlags Flags;
 }
 
@@ -435,7 +435,7 @@ public partial struct PhysicsVolume
     [IcicleField(Min = 0)]
     public float Buoyancy;
 
-    /// <summary>Sum of 1 to replace gravity by <see cref="Gravity"/>, 2 to turn on <see cref="Buoyancy"/>, and 4 to act on characters as well.</summary>
+    /// <summary><see cref="PhysicsVolumeFlags.OverrideGravity"/> replaces gravity by <see cref="Gravity"/>, <see cref="PhysicsVolumeFlags.Fluid"/> turns on <see cref="Buoyancy"/>, and <see cref="PhysicsVolumeFlags.AffectCharacters"/> acts on characters as well.</summary>
     public PhysicsVolumeFlags Flags = PhysicsVolumeFlags.AffectCharacters;
     /// <summary>Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, not by their shape.</summary>
     public uint FilterMask = PhysicsConstants.AllLayers;

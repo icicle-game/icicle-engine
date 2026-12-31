@@ -693,6 +693,26 @@ public sealed class FieldSchema
             enumNames: copy);
     }
 
+    /// <summary>
+    /// A whole number of which every named bit is a switch, a <c>[Flags]</c> enum in C#. Files and the protocol hold the sum of
+    /// the bits that are on, in which a bit without a name is kept.
+    /// </summary>
+    public static FieldSchema FlagsOf(params (string Name, uint Bit)[] flags)
+    {
+        ArgumentNullException.ThrowIfNull(flags);
+        if (flags.Length == 0) throw new ArgumentException("Flags require at least one name.", nameof(flags));
+        var bits = new JsonObject();
+        var taken = 0u;
+        foreach (var (name, bit) in flags)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(name, nameof(flags));
+            if (uint.PopCount(bit) != 1 || (taken & bit) != 0u) throw new ArgumentException($"\"{name}\" takes one bit that no other flag has, not {bit}.", nameof(flags));
+            taken |= bit;
+            bits.Add(name, bit);
+        }
+        return U32.WithJson(WithMeta(U32._json, new JsonObject { ["flags"] = bits }));
+    }
+
     /// <summary>The name that files and the protocol have for a value of an enum; throws when it is none of <paramref name="names"/>.</summary>
     public static string EnumName(string[] names, uint value) =>
         value < (uint)names.Length ? names[value] : throw new InvalidOperationException($"{(int)value} is not one of {string.Join(", ", names)}.");

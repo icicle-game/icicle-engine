@@ -271,10 +271,10 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
             if (room.Data is { Echo: <= 0f, Walls: <= 0f }) continue;
             var weight = (float)room.WeightAt(_ears.Position);
             if (room.Data.Walls > 0f) _walls.Add((room, weight));
-            if (weight * room.Data.Echo > 0f)
+            var loudness = room.Data.Echo * weight * uncovered;
+            if (loudness > 0f)
             {
                 var sound = RoomSound.Of(room);
-                var loudness = room.Data.Echo * weight * uncovered;
                 var alike = _echoes.FindIndex(echo => echo.Sound == sound);
                 if (alike >= 0) _echoes[alike] = (sound, _echoes[alike].Loudness + loudness);
                 else _echoes.Add((sound, loudness));

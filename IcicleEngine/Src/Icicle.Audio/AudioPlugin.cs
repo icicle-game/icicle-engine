@@ -55,21 +55,28 @@ public static class AudioPlugin
             var dt = ctx.Resource<TimeData>("time").Dt;
             var mixer = AudioMixer.ReadRow(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")), 0);
 
-            runtime.SyncStep(
-                dt,
-                in mixer,
-                store,
-                ctx.MessagesReader("assetEvents"),
-                ctx.MessagesReader("addedSources"),
-                ctx.MessagesReader("removedSources"),
-                ctx.Query("listeners"),
-                ctx.Query("sources"),
-                ctx.Query("audioVolumes"),
-                ctx.Hierarchy,
-                ctx.MessagesWriter("finished"));
-            foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
+            try
             {
-                runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f, play.Spatial ? play.Position : null, play.RefDistance, play.MaxDistance));
+                runtime.SyncStep(
+                    dt,
+                    in mixer,
+                    store,
+                    ctx.MessagesReader("assetEvents"),
+                    ctx.MessagesReader("addedSources"),
+                    ctx.MessagesReader("removedSources"),
+                    ctx.Query("listeners"),
+                    ctx.Query("sources"),
+                    ctx.Query("audioVolumes"),
+                    ctx.Hierarchy,
+                    ctx.MessagesWriter("finished"));
+            }
+            finally
+            {
+                // Also when it reports something: that can go on for many Steps, and what is sent meanwhile would all be heard at its end.
+                foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
+                {
+                    runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f, play.Spatial ? play.Position : null, play.RefDistance, play.MaxDistance));
+                }
             }
         });
 

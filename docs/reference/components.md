@@ -25,7 +25,7 @@ Where the baked light of an Entity is. The lightmap bake writes it.
 | `atlas` | whole number, at least 0 |  | The name of the atlas in that file. When the file has none of this name, it is from another bake and the Entity shows no baked light. |
 | `st` | 4 × number | `[1, 1, 0, 0]` | The part of the atlas that belongs to the Entity: x and y scale its second texture coordinates, z and w move them. |
 | `intensity` | number, 0 to 16 | `1` | Multiplies the baked light of this Entity, on top of that of all baked light. A bake sets it back to 1. |
-| `flags` | whole number, at least 0 |  | 1 when the atlas also holds direct light, so that lights leave this Entity out; else 0. |
+| `flags` | sum of flags: 1 `includesDirect` |  | IncludesDirect when the atlas also holds direct light, so that lights leave this Entity out. |
 
 ### icicle.BakedReflection
 
@@ -390,7 +390,7 @@ A rectangle that shows a texture or a part of it. Only Cameras on the Render Pat
 | `color` | 4 × number, a color | `[1, 1, 1, 1]` | Multiplies the colors and the opacity of the texture. |
 | `size` | 2 × number, in m |  | Width and height; 0, 0 takes the size of the shown part of the texture, or of the Image Target at 100 pixels a meter. |
 | `anchor` | 2 × number | `[0.5, 0.5]` | The point of the rectangle that lies on the Entity: 0, 0 is the bottom left and 1, 1 the top right. |
-| `flags` | whole number, at least 0 |  | 1 mirrors left and right, 2 mirrors top and bottom, 3 does both. |
+| `flags` | sum of flags: 1 `flipX`, 2 `flipY` |  | FlipX mirrors left and right, FlipY top and bottom. |
 | `material` | `icicle.material` Asset |  | Material that draws the rectangle. Empty shows the texture unlit. |
 
 ### icicle.StreamingSource
@@ -445,7 +445,7 @@ Sends VolumeEntered, VolumeStayed and VolumeExited as each VolumeTarget comes, s
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `filterMask` | whole number, at least 0 | `4294967295` | Notices only an Entity whose Mask shares a bit with this. |
-| `flags` | whole number, at least 0 |  | 1 notices only the first entry of all, and no other after it. |
+| `flags` | sum of flags: 1 `once` |  | Once notices only the first entry of all, and no other after it. |
 | `cooldown` | number, at least 0, in s |  | Time after an entry in which the same Entity does not count as entering again; if it is inside when the time is over, it enters then. |
 | `fired` | true or false |  | Whether a trigger that notices only the first entry has noticed it. The engine writes it, and a Scene keeps it; off again, the trigger waits for its first entry anew. |
 
@@ -471,7 +471,7 @@ A region of space around the Entity, in which the other Components on it that ne
 | `blendRadius` | number, at least 0, in m |  | How far outside the shape the effect fades out; 0 ends it at the surface. Triggers, blockers and streaming take the shape alone. |
 | `weight` | number | `1` | Strength of the effect inside, from 0 to 1, on settings, sound, fog and physics. Triggers, blockers and streaming do not look at it. |
 | `channel` | whole number, at least 0 | `1` | Bits that a StreamingSource picks a SubScene by, and that the Messages of a TriggerVolume carry. |
-| `flags` | whole number, at least 0 | `1` | Sum of 1 to switch the Volume on and 2 to let it reach everywhere instead of filling its shape, which a BlockingVolume cannot. |
+| `flags` | sum of flags: 1 `enabled`, 2 `unbound` | `1` | Enabled switches the Volume on; Unbound lets it reach everywhere instead of filling its shape, which a BlockingVolume cannot. |
 
 ### icicle.VolumeTarget
 
@@ -633,7 +633,7 @@ Plays one audio clip, either the same everywhere or from the position of its Ent
 | `time` | number, at least 0, in s |  | Position in the clip. The engine advances it while the source plays and sets it to 0 when it stops; write it while the source plays to move the sound there. |
 | `gain` | number, at least 0 | `1` | Loudness factor, multiplied by the gain of the bus: 0 is silent, 1 leaves the clip as it is. |
 | `pitch` | number, 0.01 to 16 | `1` | Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower. |
-| `flags` | whole number, at least 0 |  | Options: Loop, Spatial, Autoplay and Muted. |
+| `flags` | sum of flags: 1 `loop`, 2 `spatial`, 4 `autoplay`, 8 `muted` |  | Loop starts over at the end, Spatial is heard from the position of the Entity, Autoplay starts by itself, and Muted goes on in silence. |
 | `refDistance` | number, at least 0.001, in m | `1` | Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff. |
 | `maxDistance` | number, at least 0.001, in m | `50` | From this distance on a Spatial source is silent. |
 | `rolloff` | number, at least 0 | `1` | How fast a Spatial source fades beyond RefDistance: at 1 it is about half as loud at twice the distance, and 0 keeps full gain up to MaxDistance. |
@@ -836,7 +836,7 @@ What the Game wants a CharacterController to do in the next physics step.
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `velocity` | 3 × number, in m/s |  | Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to jump, also in the air, with the Y of Velocity, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0. |
+| `flags` | sum of flags: 1 `jump`, 2 `teleport` |  | Jump goes up with the Y of Velocity, also in the air; Teleport puts the character where its Transform is and stops its fall. The next physics step switches both off. |
 
 ### icicle.CharacterMove2D
 
@@ -845,7 +845,7 @@ What the Game wants a CharacterController2D to do in the next physics step.
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `velocity` | 2 × number, in m/s |  | Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to jump, also in the air, with the Y of Velocity, and 2 to put the character where its Transform is and stop its fall. The next physics step sets it to 0. |
+| `flags` | sum of flags: 1 `jump`, 2 `teleport` |  | Jump goes up with the Y of Velocity, also in the air; Teleport puts the character where its Transform is and stops its fall. The next physics step switches both off. |
 
 ### icicle.CharacterState
 
@@ -884,7 +884,7 @@ Shape and surface of a RigidBody, without which it does nothing. Its size follow
 | `density` | number, at least 0 | `1000` | Kilograms per cubic meter, used when the Mass is 0. 0 counts as 1000, the density of water. |
 | `layers` | whole number, at least 0 | `1` | Bits of the groups this Collider belongs to, which the masks of other Colliders, of queries and of a PhysicsVolume are compared with. |
 | `mask` | whole number, at least 0 | `4294967295` | Bits of the groups it collides with. Two Colliders meet only when the mask of each shares a bit with the Layers of the other. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to make a sensor, which stops nothing and sends SensorEntered, and 2 to send CollisionStarted when it touches something. Character controllers set off neither. |
+| `flags` | sum of flags: 1 `sensor`, 2 `events` |  | Sensor makes it stop nothing and send SensorEntered; Events makes it send CollisionStarted when it touches something. Character controllers set off neither. |
 
 ### icicle.Collider2D
 
@@ -903,7 +903,7 @@ Shape and surface of a RigidBody2D, without which it does nothing. Its size foll
 | `density` | number, at least 0 | `1000` | Kilograms per cubic meter of a shape that counts as 1 m deep, used when the Mass is 0. 0 counts as 1000. |
 | `layers` | whole number, at least 0 | `1` | Bits of the groups this Collider belongs to, which the masks of other Colliders, of queries and of a PhysicsVolume are compared with. |
 | `mask` | whole number, at least 0 | `4294967295` | Bits of the groups it collides with. Two Colliders meet only when the mask of each shares a bit with the Layers of the other. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to make a sensor, which stops nothing and sends SensorEntered, and 2 to send CollisionStarted when it touches something. Character controllers set off neither. |
+| `flags` | sum of flags: 1 `sensor`, 2 `events` |  | Sensor makes it stop nothing and send SensorEntered; Events makes it send CollisionStarted when it touches something. Character controllers set off neither. |
 
 ### icicle.ConvexHull
 
@@ -970,7 +970,7 @@ Ties two bodies together, or one body to a place in the world. Bodies that are j
 | `motorMaxForce` | number, at least 0 |  | Largest torque in newton meters of the motor of a hinge, or largest force in newtons of that of a slider; 0 turns the motor off. |
 | `springFrequency` | number, at least 0 |  | Swings per second of the spring that softens the limits of a distance, hinge or slider joint; 0 makes them hard. It also drives a motor that aims for a position, for which 0 counts as 8. |
 | `springDamping` | number, at least 0 | `1` | How soon the spring of SpringFrequency and a motor that aims for a position come to rest: 0 swings on, 1 stops without swinging back. |
-| `flags` | whole number, at least 0 |  | Sum of 1 to make MotorTarget a position instead of a speed, 2 to tie BodyB to the world instead of to BodyA, and 4 to let the two bodies collide with each other, which joined bodies otherwise do not. |
+| `flags` | sum of flags: 1 `motorPosition`, 2 `fixedToWorld`, 4 `bodiesCollide` |  | MotorPosition makes MotorTarget a position instead of a speed, FixedToWorld ties BodyB to the world instead of to BodyA, and BodiesCollide lets the two bodies collide with each other, which joined bodies otherwise do not. |
 
 ### icicle.PhysicsVolume
 
@@ -984,7 +984,7 @@ Spatial region modifying gravity, drag, buoyancy, and acceleration without rebui
 | `angularDrag` | number, at least 0 |  | Added to the AngularDamping of dynamic bodies inside. |
 | `acceleration` | 3 × number, in m/s² |  | Wind or current along the axes of the world. It speeds up a light and a heavy body alike. |
 | `buoyancy` | number, at least 0 |  | Lift in multiples of the gravity of the World, when Flags has the bit 2: 1 lets a body float in place, more makes it rise, whatever its density. |
-| `flags` | whole number, at least 0 | `4` | Sum of 1 to replace gravity by Gravity, 2 to turn on Buoyancy, and 4 to act on characters as well. |
+| `flags` | sum of flags: 1 `overrideGravity`, 2 `fluid`, 4 `affectCharacters` | `4` | OverrideGravity replaces gravity by Gravity, Fluid turns on Buoyancy, and AffectCharacters acts on characters as well. |
 | `filterMask` | whole number, at least 0 | `4294967295` | Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, not by their shape. |
 
 ### icicle.RigidBody
@@ -998,7 +998,7 @@ Makes an Entity with a Collider take part in 3D physics. Only a root Entity gets
 | `linearDamping` | number, at least 0 | `0.05` | How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second. |
 | `angularDamping` | number, at least 0 | `0.05` | How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second. |
 | `gravityScale` | number | `1` | How strongly Gravity pulls a dynamic body: 0 lets it float, a negative value makes it rise. |
-| `flags` | whole number, at least 0 | `1` | Sum of 1 to let the body sleep once it rests, which saves time, and 2 to sweep a fast dynamic body along its way so that it does not pass through thin Colliders. |
+| `flags` | sum of flags: 1 `canSleep`, 2 `ccd` | `1` | CanSleep lets the body sleep once it rests, which saves time; Ccd sweeps a fast dynamic body along its way so that it does not pass through thin Colliders. |
 
 ### icicle.RigidBody2D
 
@@ -1011,7 +1011,7 @@ Makes an Entity with a Collider2D take part in 2D physics, in the XY plane and a
 | `linearDamping` | number, at least 0 | `0.05` | How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second. |
 | `angularDamping` | number, at least 0 | `0.05` | How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second. |
 | `gravityScale` | number | `1` | How strongly Gravity pulls a dynamic body: 0 lets it float, a negative value makes it rise. |
-| `flags` | whole number, at least 0 | `1` | Sum of 1 to let the body sleep once it rests, which saves time, and 2 to sweep a fast dynamic body along its way so that it does not pass through thin Colliders. |
+| `flags` | sum of flags: 1 `canSleep`, 2 `ccd` | `1` | CanSleep lets the body sleep once it rests, which saves time; Ccd sweeps a fast dynamic body along its way so that it does not pass through thin Colliders. |
 
 ### icicle.StepPoses
 

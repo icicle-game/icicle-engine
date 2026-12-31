@@ -97,6 +97,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
 
         /// <summary>Whether the schema holds the bool as the number 0 or 1.</summary>
         public bool AsNumber;
+
+        /// <summary>Of an enum: the name of each value. Of flags: each name with its bit, as C# writes it.</summary>
         public string[] Names = [];
         public string Schema = "";
     }
@@ -204,6 +206,14 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
                     Report(WrongEnum, declared, declared.Name, symbol.Name, type.ToDisplayString());
                     continue;
                 }
+            }
+            if (shape.Kind == Kind.Flags)
+            {
+                // A sum of others, or a second name, is no switch of its own.
+                names = [.. type.GetMembers().OfType<IFieldSymbol>().Where(static f => f.HasConstantValue)
+                    .Select(static f => (f.Name, Bit: unchecked((uint)Convert.ToInt64(f.ConstantValue, CultureInfo.InvariantCulture))))
+                    .Where(static f => f.Bit != 0 && (f.Bit & (f.Bit - 1)) == 0)
+                    .GroupBy(static f => f.Bit).Select(static f => $"({Literal(CamelCase(f.First().Name))}, {f.Key}u)")];
             }
             if (length > 0) shape = text ? new(Kind.Text, 4, length, 1, blittable: false) : new(shape.Kind, shape.Align, shape.Size, shape.StructAlign, blittable: false);
 
@@ -343,6 +353,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             Kind.Float => "F32",
             Kind.Double => "F64",
             Kind.Int => "I32",
+            Kind.Flags when field.Names.Length > 0 => $"FlagsOf({string.Join(", ", field.Names)})",
             Kind.UInt or Kind.Byte or Kind.Flags => "U32",
             Kind.Bool => field.AsNumber ? "U32" : "Bool",
             Kind.Enum => $"EnumOf(__icicleNames_{field.Index})",

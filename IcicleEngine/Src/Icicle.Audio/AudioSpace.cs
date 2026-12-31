@@ -85,10 +85,8 @@ internal static class AudioSpace
         refDistance = MathF.Max(refDistance, 0.001f);
         if (distance >= maxDistance) return 0f;
         if (distance <= refDistance || rolloff <= 0f) return 1f;
-        var end = Inverse(maxDistance);
-        return (Inverse(distance) - end) / (1f - end);
-
-        float Inverse(float d) => refDistance / (refDistance + rolloff * (d - refDistance));
+        // The curve less its value at the end, over what that leaves of 1. Written out like that it would be 0 / 0 for a very small rolloff.
+        return refDistance / (refDistance + rolloff * (distance - refDistance)) * (maxDistance - distance) / (maxDistance - refDistance);
     }
 
     /// <summary>The equal-power panning of the Web Audio standard: loudness in each ear, whose squares sum to 1.</summary>
