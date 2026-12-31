@@ -9,6 +9,7 @@ using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Inspector;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
@@ -740,13 +741,15 @@ public sealed class VfxGraphPanel : IEditorPanel
     private static string NodeSummary(VfxGraphNode node, JsonObject emitter, BuildContext ctx)
     {
         var fmt = ctx.Formatters;
+        string Named(params string[] path) =>
+            JsonNodeHelpers.TryGetString(VfxGraphModel.ValueAt(emitter, path), out var word) ? InspectorSchema.ValueLabel(VfxKind, word, ctx.Messages, out _) : string.Empty;
         switch (node.Kind)
         {
             case VfxNodeKind.Spawn:
                 var rate = JsonNodeHelpers.TryGetDouble(VfxGraphModel.ValueAt(emitter, "spawn", "rate"), out var r) ? r : 0.0;
                 return $"{fmt.Decimal(rate, 1)}/s";
             case VfxNodeKind.Shape:
-                return JsonNodeHelpers.TryGetString(VfxGraphModel.ValueAt(emitter, "shape", "kind"), out var sk) ? sk : string.Empty;
+                return Named("shape", "kind");
             case VfxNodeKind.Forces:
                 if (VfxGraphModel.ValueAt(emitter, "update", "gravity") is JsonArray ga)
                 {
@@ -757,12 +760,9 @@ public sealed class VfxGraphPanel : IEditorPanel
                 }
                 return string.Empty;
             case VfxNodeKind.Collision:
-                return JsonNodeHelpers.TryGetString(VfxGraphModel.ValueAt(emitter, "update", "collision", "mode"), out var cm) ? cm : string.Empty;
+                return Named("update", "collision", "mode");
             case VfxNodeKind.Output:
-                var list = new List<string>(2);
-                if (JsonNodeHelpers.TryGetString(VfxGraphModel.ValueAt(emitter, "render", "mode"), out var rm)) list.Add(rm);
-                if (JsonNodeHelpers.TryGetString(VfxGraphModel.ValueAt(emitter, "render", "blend"), out var bm)) list.Add(bm);
-                return string.Join(" · ", list);
+                return string.Join(" · ", new[] { Named("render", "mode"), Named("render", "blend") }.Where(static name => name.Length > 0));
             default:
                 return string.Empty;
         }
@@ -1557,12 +1557,11 @@ public sealed class VfxGraphPanel : IEditorPanel
 
             case ParamKind.Choice:
                 var cVal = JsonNodeHelpers.TryGetString(raw, out var cs) ? cs : string.Empty;
-                var opts = (param.Options ?? []).Select(static o => new DropdownOption(o, o)).ToArray();
                 return fields.Dropdown(ctx, new DropdownFieldSpec(
                     Key: key,
                     Label: label,
                     Value: cVal,
-                    Options: opts,
+                    Options: InspectorSchema.ValueOptions(VfxKind, param.Options ?? [], ctx.Messages),
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => JsonNodeHelpers.TryGetString(ReadSlot(slot), out var cur) ? cur : string.Empty,

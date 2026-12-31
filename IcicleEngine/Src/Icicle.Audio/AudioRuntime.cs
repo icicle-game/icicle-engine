@@ -152,9 +152,6 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
 
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
-    private static int GenerationOf(AssetStore store, uint handle) =>
-        store.TryGetGeneration(handle, out var gen) ? gen : 1;
-
     public AudioRuntime(IHostAudio? backend = null)
     {
         _backend = backend ?? new NullAudioBackend();
@@ -304,13 +301,21 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         _output = output;
     }
 
-    private void UploadClip(uint handle, AudioClip clip, int generation)
+    private void UploadClip(AssetStore store, uint handle, AudioClip clip)
     {
         if (!_backend.Heard) return;
+        var generation = store.TryGetGeneration(handle, out var gen) ? gen : 1;
         var reupload = _uploadedClips.TryGetValue(handle, out var existing);
         if (reupload && existing == generation)
             return;
-        _backend.LoadClip(unchecked((int)handle), clip.Bytes, clip.Format);
+        try
+        {
+            _backend.LoadClip(unchecked((int)handle), clip.Bytes, clip.Format);
+        }
+        catch (InvalidOperationException ex)
+        {
+            throw Undecodable(store, handle, ex.Message);
+        }
         _uploadedClips[handle] = generation;
         if (reupload) StopVoicesPlaying(handle);
     }
@@ -357,8 +362,12 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         var handle = unchecked((uint)failure.ClipId);
         StopVoicesPlaying(handle);
         UnloadClip(handle);
-        throw new IcicleError(IcicleErrorCodes.BadState, $"Audio clip '{store.GetInfo(handle)?.Ref}' could not be decoded: {failure.Error}");
+        throw Undecodable(store, handle, failure.Error);
     }
+
+    // The backend knows the clip only by a number.
+    private static IcicleError Undecodable(AssetStore store, uint handle, string why) =>
+        new(IcicleErrorCodes.BadState, $"Audio clip '{store.GetInfo(handle)?.Ref}' could not be decoded: {why}");
 
     // A clip with no data that is not still loading failed or was released, so a voice on it can never play.
     private static string? UnplayableClip(AssetStore store, uint handle, string? clipRef = null)
@@ -443,7 +452,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 else if (m.Event == AssetEventKind.Reloaded)
                 {
                     var clip = store.GetData<AudioClip>(asset);
-                    if (clip is not null) UploadClip(asset, clip, GenerationOf(store, asset));
+                    if (clip is not null) UploadClip(store, asset, clip);
                 }
             }
         }
@@ -599,7 +608,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     sCol.Set(SrcTime, row, (float)time);
 
                     if (clip is null || !_backend.Heard) continue;
-                    SoundSource(voice ?? EnsureEntityVoice(e), e, in source, position, clip, GenerationOf(store, clipHandle), dt, time, in buses);
+                    SoundSource(voice ?? EnsureEntityVoice(e), e, in source, position, store, clip, dt, time, in buses);
                 }
             });
         }
@@ -648,7 +657,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         !float.IsFinite(source.Doppler) ? "doppler" : null;
 
     /// <summary>Has the ears hear a source that was at its Time and has gone on to <paramref name="time"/> within <paramref name="dt"/> seconds.</summary>
-    private void SoundSource(SourceVoice voice, Entity entity, in AudioSource source, Vector3 position, AudioClip clip, int generation, float dt, double time, in Buses buses)
+    private void SoundSource(SourceVoice voice, Entity entity, in AudioSource source, Vector3 position, AssetStore store, AudioClip clip, float dt, double time, in Buses buses)
     {
         var (spatial, loop) = ((source.Flags & AudioSourceFlags.Spatial) != 0, (source.Flags & AudioSourceFlags.Loop) != 0);
         var pitch = MathF.Max(0.01f, source.Pitch);
@@ -660,7 +669,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
             return;
         }
 
-        UploadClip(source.Clip, clip, generation);
+        UploadClip(store, source.Clip, clip);
         if (voice.Clip != source.Clip || voice.Time != source.Time) Silence(voice);
         voice.Clip = source.Clip;
         voice.Time = (float)time;
@@ -702,7 +711,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
             }
 
             if (!_backend.Heard) continue;
-            SoundTransient(v, clip, GenerationOf(store, v.Clip), (float)(time - (double)dt * v.Pitch), v.Gain * buses.GainOf(v.Bus), dt);
+            SoundTransient(v, store, clip, (float)(time - (double)dt * v.Pitch), v.Gain * buses.GainOf(v.Bus), dt);
 
             if (clip.Duration > 0.0)
             {
@@ -719,14 +728,14 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         }
     }
 
-    private void SoundTransient(TransientVoice voice, AudioClip clip, int generation, float offset, float gain, float dt)
+    private void SoundTransient(TransientVoice voice, AssetStore store, AudioClip clip, float offset, float gain, float dt)
     {
         if ((voice.At is { } at ? SpatialMix(voice, Entity.None, in at, gain, voice.Pitch, voice.Loop, dt, out _) : Flat(gain, voice.Pitch, voice.Loop)) is not { } mix)
         {
             Silence(voice);
             return;
         }
-        UploadClip(voice.Clip, clip, generation);
+        UploadClip(store, voice.Clip, clip);
         Sound(voice, offset, in mix);
     }
 
@@ -747,7 +756,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         {
             // The next Step reports a bus whose gain is not finite.
             var gain = options.Gain * new Buses(options.Mixer, _volumesAroundEars, _earsGain).GainOf(options.Bus);
-            SoundTransient(voice, clip, GenerationOf(options.Store, options.ClipHandle), voice.Time, float.IsFinite(gain) ? gain : 0f, dt: 0f);
+            SoundTransient(voice, options.Store, clip, voice.Time, float.IsFinite(gain) ? gain : 0f, dt: 0f);
         }
         _transientVoices[voice.Id] = voice;
         return new TransientPlayResult(voice.Id, voice.ClipRef);

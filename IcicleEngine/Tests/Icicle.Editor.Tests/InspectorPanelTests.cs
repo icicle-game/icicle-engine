@@ -288,6 +288,7 @@ public sealed partial class InspectorPanelTests
         ComponentDefinition.Define("game.ListComp", ComponentSchema.Create(("steps", FieldSchema.Array(FieldSchema.F32, 5)))),
         ComponentDefinition.Define("game.FlagComp", ComponentSchema.Create(("isOpen", FieldSchema.U32.Default(1u).Bounds(0, 1)), ("doors", FieldSchema.U32.Bounds(0, 2)))),
         ComponentDefinition.Define("game.TrickComp", ComponentSchema.Create(("tricks", FieldSchema.FlagsOf(("loop", 1u), ("rollOver", 4u)).Default(5u)))),
+        ComponentDefinition.Define("game.Radio", ComponentSchema.Create(("band", FieldSchema.EnumOf("sfx", "farAway", "point")))),
     ]);
 
     private static JsonObject Light(double intensity) => new() { ["icicle.PointLight"] = new JsonObject { ["intensity"] = intensity } };
@@ -731,6 +732,25 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task EveryFieldEndsWhereTheHeadOfItsCardDoes()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.SpotLight"] = new JsonObject(), ["game.LongComp"] = new JsonObject() });
+        await rig.SelectAsync("e1");
+        var layout = await LaidOutAsync(rig);
+
+        // From the least width of the Panel on.
+        foreach (var width in new[] { PanelCatalog.Get(PanelIds.Inspector).MinWidth, 300.0, 420.0 })
+        {
+            var tree = layout(width);
+            var head = tree.PaintList.Single(static n => n.Id.EndsWith("/card-icicle.Transform/head", StringComparison.Ordinal));
+            var fields = tree.PaintList.Where(static n => n.Node.Key == "control").ToArray();
+            Assert.True(fields.Length > 6);
+            Assert.All(fields, field => Assert.Equal((field.Id, head.X + head.Width), (field.Id, Math.Round(field.X + field.Width, 3))));
+        }
+    }
+
+    [Fact]
     public async Task TheLineBetweenLabelsAndFieldsIsDraggedForAllCardsAndRemembered()
     {
         await using var rig = await Rig.StartAsync();
@@ -921,6 +941,30 @@ public sealed partial class InspectorPanelTests
         var rows = Assert.IsType<GroupFieldShape>(turns.Shape).Fields;
         Assert.Equal(2, rows.Length);
         Assert.All(rows, static row => Assert.Equal(("spin", 1L), Assert.IsType<FlagsFieldShape>(row.Shape).Flags.Single()));
+    }
+
+    [Fact]
+    public async Task AValueOfAnEnumIsShownByItsNameAndWrittenAsTheWordOfTheFile()
+    {
+        const string band = "game.Radio/band";
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["game.Radio"] = new JsonObject() });
+        await rig.SelectAsync("e1");
+        async Task<string> WrittenAsync() => (await rig.App.ComponentAsync("e1", "game.Radio"))!["band"]!.GetValue<string>();
+
+        Assert.Equal("SFX", Shown(rig.In(MessageCatalog.EnUs), band));
+        Assert.Equal("音效", Shown(rig.In(MessageCatalog.ZhCn), band));
+
+        rig.App.Click(FindNode(rig, band, "select").Id);
+        await rig.App.SettleAsync();
+        // What a game calls its own is not mixed up with a field of the engine, such as the "Target Point" of an eye.
+        Assert.Equal(["SFX", "Far Away", "Point"], new[] { "sfx", "farAway", "point" }.Select(word => FindNode(rig, band, word).Node.Text!.PlainText));
+        rig.App.Click(FindNode(rig, band, "farAway").Id);
+        await rig.App.SettleAsync();
+        Assert.Equal(("farAway", "Far Away"), (await WrittenAsync(), Shown(rig.In(MessageCatalog.ZhCn), band)));
+
+        var copied = await rig.App.RunAsync("inspector.copy-value", new JsonObject { ["field"] = band });
+        Assert.Equal("farAway", copied!["text"]!.GetValue<string>());
     }
 
     [Fact]
@@ -1209,6 +1253,8 @@ public sealed partial class InspectorPanelTests
         var app = rig.App;
         rig.Asset = path;
         await app.UntilAsync(() => app.Tree.FindKey("logic-step") is not null);
+        Assert.Equal("open · At Least", Shown(rig.In(MessageCatalog.EnUs), $"{path}/gate"));
+        Assert.Equal("open · 不小于", Shown(rig.In(MessageCatalog.ZhCn), $"{path}/gate"));
 
         foreach (var (key, score) in new[] { ("logic-step", "1"), ("logic-step", "1"), ("logic-step", "2"), ("logic-reset", "0") })
         {

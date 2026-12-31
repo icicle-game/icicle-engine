@@ -473,6 +473,7 @@ public sealed partial class InspectorPanel
         var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m"
             : condition.Value is null ? string.Empty
             : known?.Field?.Shape is FlagsFieldShape flags ? $" {EditorFields.FlagNames(m, InspectorSchema.FlagOptions(condition.Component, flags, m), BitsOf(condition.Value))}"
+            : known?.Field?.Shape is EnumFieldShape ? $" {InspectorSchema.ValueLabel(condition.Component, FormatDisplayText(condition.Value), m, out _)}"
             : $" {_options.Assets.Named(FormatDisplayText(condition.Value))}";
         return $"{subject} {OpText(m, condition.Op)}{value}";
     }

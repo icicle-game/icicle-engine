@@ -753,7 +753,7 @@ Excludes (or re-includes at higher priority) static triangles during NavMesh bak
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `mode` | `exclude`, `include` |  | exclude takes ground out of the NavMesh, include puts back what a Volume of lower priority took out. Each triangle counts as a whole, by its center, so a small Volume can miss a large floor. |
+| `mode` | `exclude`, `include` |  | Exclude takes ground out of the NavMesh, Include puts back what a Volume of lower priority took out. Each triangle counts as a whole, by its center, so a small Volume can miss a large floor. |
 
 ## With `[plugins."icicle.particles"]`
 
@@ -875,7 +875,7 @@ Shape and surface of a RigidBody, without which it does nothing. Its size follow
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `shape` | `box`, `sphere`, `capsule`, `cylinder`, `convexHull` |  | The shape around the Entity, with capsules and cylinders along Y. convexHull wraps the points of an icicle.ConvexHull Component. |
+| `shape` | `box`, `sphere`, `capsule`, `cylinder`, `convexHull` |  | The shape around the Entity, with capsules and cylinders along Y. ConvexHull wraps the points of an icicle.ConvexHull Component. |
 | `halfExtents` | 3 × number, at least 0, in m | `[0.5, 0.5, 0.5]` | Half the size of a box along each of its axes. |
 | `radius` | number, at least 0, in m | `0.5` | Radius of a sphere, capsule or cylinder. |
 | `halfHeight` | number, at least 0, in m | `0.5` | Half the height of a cylinder, or of the straight part of a capsule without its round ends. |
@@ -892,7 +892,7 @@ Shape and surface of a RigidBody2D, without which it does nothing. Its size foll
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `shape` | `circle`, `box`, `capsule`, `polygon` |  | The shape around the Entity, with a capsule along Y. polygon takes its corners from Vertices. |
+| `shape` | `circle`, `box`, `capsule`, `polygon` |  | The shape around the Entity, with a capsule along Y. Polygon takes its corners from Vertices. |
 | `halfExtents` | 2 × number, at least 0, in m | `[0.5, 0.5]` | Half the width and half the height of a box. |
 | `radius` | number, at least 0, in m | `0.5` | Radius of a circle or capsule. |
 | `halfHeight` | number, at least 0, in m | `0.5` | Half the height of the straight part of a capsule without its round ends. |
@@ -957,7 +957,7 @@ Ties two bodies together, or one body to a place in the world. Bodies that are j
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `fixed`, `point`, `distance`, `hinge`, `slider` |  | What the bodies may still do: fixed nothing, point turn freely, distance all but change the distance of the anchors, hinge turn around the axis, slider move along the axis. |
+| `kind` | `fixed`, `point`, `distance`, `hinge`, `slider` |  | What the bodies may still do: Fixed nothing, Point turn freely, Distance all but change the distance of the anchors, Hinge turn around the axis, Slider move along the axis. |
 | `bodyA` | Entity |  | The first body, which must be given unless Flags ties the joint to the world. |
 | `bodyB` | Entity |  | The second body, which must always be given. |
 | `anchorA` | 3 × number |  | Where the joint holds BodyA, in the space of that Entity, or a place in the world in meters when Flags ties the joint to it. |
@@ -993,7 +993,7 @@ Makes an Entity with a Collider take part in 3D physics. Only a root Entity gets
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `static`, `dynamic`, `kinematic` |  | What moves the body: static nothing, dynamic physics, kinematic the Game by writing its Transform, which pushes dynamic bodies aside. |
+| `kind` | `static`, `dynamic`, `kinematic` |  | What moves the body: Static nothing, Dynamic physics, Kinematic the Game by writing its Transform, which pushes dynamic bodies aside. |
 | `mass` | number, at least 0 |  | Kilograms of a dynamic body. 0 takes them from the size and the Density of its Collider. |
 | `linearDamping` | number, at least 0 | `0.05` | How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second. |
 | `angularDamping` | number, at least 0 | `0.05` | How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second. |
@@ -1006,7 +1006,7 @@ Makes an Entity with a Collider2D take part in 2D physics, in the XY plane and a
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `kind` | `static`, `dynamic`, `kinematic` |  | What moves the body: static nothing, dynamic physics, kinematic the Game by writing its Transform, which pushes dynamic bodies aside. |
+| `kind` | `static`, `dynamic`, `kinematic` |  | What moves the body: Static nothing, Dynamic physics, Kinematic the Game by writing its Transform, which pushes dynamic bodies aside. |
 | `mass` | number, at least 0 |  | Kilograms of a dynamic body. 0 takes them from the size and the Density of its Collider2D. |
 | `linearDamping` | number, at least 0 | `0.05` | How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second. |
 | `angularDamping` | number, at least 0 | `0.05` | How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second. |
@@ -1111,7 +1111,7 @@ How strongly a VRM character shows each of its Expressions.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `weights` | 128 × number, 0 to 1 |  | Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then the custom ones of the VRM. An Expression the VRM declares binary is on above 0.5 and off below. |
+| `weights` | 128 × number, 0 to 1 |  | Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then those the VRM adds. One it declares binary is on above 0.5 and off below. |
 
 ### icicle.vrm.LookAt
 

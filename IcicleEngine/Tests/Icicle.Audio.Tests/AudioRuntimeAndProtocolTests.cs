@@ -534,7 +534,8 @@ public sealed class AudioRuntimeAndProtocolTests
         app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
         var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
 
-        Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        // An author knows the file, not the number that the host has for it.
+        Assert.Contains("'icicle.audio:a.wav' could not be decoded", Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString(), StringComparison.Ordinal);
         Assert.Equal(0, (await client.CallAsync("audio.status"))!["loadedClips"]!.GetValue<int>());
 
         fake.FailLoad = false;

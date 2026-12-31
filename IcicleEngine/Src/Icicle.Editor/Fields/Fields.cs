@@ -94,7 +94,8 @@ public sealed record TextFieldSpec(
     UiTooltip? LabelTooltip = null,
     bool LabelVerbatim = false);
 
-public sealed record DropdownOption(string Value, string Label);
+/// <param name="Verbatim">Whether <paramref name="Label"/> is a word of the Project, which has no translation.</param>
+public sealed record DropdownOption(string Value, string Label, bool Verbatim = false);
 
 public sealed record DropdownFieldSpec(
     string Key,
@@ -624,12 +625,11 @@ public sealed class EditorFields
         ArgumentNullException.ThrowIfNull(spec);
         var t = ctx.Tokens;
         var disabled = spec.Disabled is not null;
-        var shown = spec.Value.IsMixed
-            ? Dash
-            : spec.Options.FirstOrDefault(o => string.Equals(o.Value, spec.Value.Value, StringComparison.Ordinal))?.Label ?? spec.Value.Value;
+        var chosen = spec.Value.IsMixed ? null : spec.Options.FirstOrDefault(o => string.Equals(o.Value, spec.Value.Value, StringComparison.Ordinal));
+        var shown = spec.Value.IsMixed ? Dash : chosen?.Label ?? spec.Value.Value;
         var modified = !spec.Value.IsMixed && spec.DefaultValue is not null &&
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
-        var field = OpensList(ctx, spec.Key, spec.Label, new UiText(shown, EditorControls.TextStyleOf(t.Type.Body)), spec.Value.IsMixed, spec.Disabled, () =>
+        var field = OpensList(ctx, spec.Key, spec.Label, new UiText(shown, EditorControls.TextStyleOf(t.Type.Body), Verbatim: chosen?.Verbatim == true), spec.Value.IsMixed, spec.Disabled, () =>
         {
             var optNodes = new UiNode[spec.Options.Count];
             for (var i = 0; i < spec.Options.Count; i++)
@@ -641,7 +641,7 @@ public sealed class EditorFields
                     _openDropdown = null;
                     spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => opt.Value));
                     _options.Rebuild();
-                }) with { Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Body)) };
+                }) with { Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Body), Verbatim: opt.Verbatim) };
             }
             return optNodes;
         });

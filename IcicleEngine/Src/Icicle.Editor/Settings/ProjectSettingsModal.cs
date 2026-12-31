@@ -478,7 +478,7 @@ public sealed class ProjectSettingsModal
             case BoolFieldShape { Number: false } when JsonNodeHelpers.TryGetBool(usual, out var standard) && JsonNodeHelpers.TryGetBool(value, out var from):
                 return _fields.Toggle(ctx, new FieldSpec<bool>(option, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
             case EnumFieldShape choice when JsonNodeHelpers.TryGetString(usual, out var standard) && JsonNodeHelpers.TryGetString(value, out var from):
-                return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, [.. choice.Options.Select(static o => new DropdownOption(o, o))],
+                return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, InspectorSchema.ValueOptions(row.Id, choice.Options, ctx.Messages),
                     Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
             case FlagsFieldShape flags when JsonNodeHelpers.TryGetInt64(usual, out var standard) && JsonNodeHelpers.TryGetInt64(value, out var from):
                 return _fields.Flags(ctx, new FlagsFieldSpec(option, label, [from], InspectorSchema.FlagOptions(row.Id, flags, ctx.Messages),

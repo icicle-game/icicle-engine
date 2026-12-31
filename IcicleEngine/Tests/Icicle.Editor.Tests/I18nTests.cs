@@ -4,6 +4,8 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
+using Icicle.Animation;
+using Icicle.Particles;
 using Icicle.Physics;
 using Icicle.Render;
 using Icicle.Render.Materials;
@@ -47,9 +49,10 @@ public sealed class I18nTests
         ("vfxNodes", 5),
         ("vfxPins", 5),
         ("vfxParams", 54),
-        ("animGraph", 72),
-        ("components", 89),
-        ("inspectorFields", 448),
+        ("animGraph", 70),
+        ("components", 91),
+        ("inspectorFields", 435),
+        ("inspectorValues", 154),
     ];
 
     [Fact]
@@ -88,8 +91,8 @@ public sealed class I18nTests
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(35, en.Sections.Count);
-        Assert.Equal(35, zh.Sections.Count);
+        Assert.Equal(36, en.Sections.Count);
+        Assert.Equal(36, zh.Sections.Count);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), en.TotalCount);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
@@ -333,13 +336,58 @@ public sealed class I18nTests
     }
 
     [Fact]
+    public void TheEnglishNameOfAValueIsItsWordExceptForAFew()
+    {
+        var special = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["sfx"] = "SFX", ["ui"] = "UI", ["ccd"] = "CCD", ["hdri"] = "HDRI", ["globalSdf"] = "Global SDF",
+            ["pbrNeutral"] = "PBR Neutral", ["aces"] = "ACES", ["agx"] = "AgX", ["exp2"] = "Exponential Squared",
+            ["pixelsPerUnit"] = "Pixels per Unit", ["fixedToWorld"] = "Fixed to World", ["includesDirect"] = "Includes Direct Light",
+        };
+        var en = MessageCatalog.EnUs;
+        Assert.All(en.KeyOrder("inspectorValues"), key =>
+            Assert.Equal(special.GetValueOrDefault(key) ?? InspectorSchema.Humanize(key[(key.LastIndexOf('.') + 1)..]), en.Get("inspectorValues", key)));
+    }
+
+    [Fact]
+    public void EveryChoiceOfAGraphHasAChineseName()
+    {
+        IEnumerable<string> words =
+        [
+            .. VfxAsset.ShapeKinds, .. VfxAsset.LocalForceKinds, .. VfxAsset.CollisionModes, .. VfxAsset.RenderModes, .. VfxAsset.BlendModes, .. VfxAsset.SortModes,
+            .. VfxAsset.RibbonUvModes, .. Enum.GetValues<AnimationParameterType>().Select(static type => type.ToWireName()), .. Enum.GetNames<LogicOp>(), .. Enum.GetNames<LogicType>(),
+        ];
+        Assert.All(words, static word =>
+        {
+            _ = InspectorSchema.ValueLabel("icicle.none", word, MessageCatalog.ZhCn, out var named);
+            Assert.True(named, word);
+        });
+    }
+
+    /// <summary>What the engine declares, all of it.</summary>
+    internal static AssembledApp AssembleEngine() => App.Assemble(
+    [
+        InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, AudioPlugin.Instance,
+        new PluginDefinition("test.backend", provides: PhysicsContracts.BackendContractId), PhysicsPlugin.Instance,
+    ]);
+
+    /// <summary>The words that a field can have, also each element of a list.</summary>
+    private static IEnumerable<string> ValuesOf(FieldShape shape) => shape switch
+    {
+        EnumFieldShape choice => choice.Options,
+        FlagsFieldShape flags => flags.Flags.Select(static flag => flag.Name),
+        GroupFieldShape group => group.Fields.SelectMany(static field => ValuesOf(field.Shape)),
+        _ => [],
+    };
+
+    [Fact]
     public void BuiltInInspectorComponentsAndFieldsLocalizeWithoutBannedTermsAndFallBackForCustom()
     {
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
         var xa = MessageCatalog.EnXa;
 
-        foreach (var sec in new[] { "start", "projectSettings", "plugins", "pluginHints", "optionHints", "components", "inspectorFields", "animGraph" })
+        foreach (var sec in new[] { "start", "projectSettings", "plugins", "pluginHints", "optionHints", "components", "inspectorFields", "inspectorValues", "animGraph" })
         {
             foreach (var key in en.KeyOrder(sec))
             {
@@ -350,23 +398,24 @@ public sealed class I18nTests
         }
 
         // Verify all registered built-in visible components, state resources, and shading-model fields resolve as localized.
-        var app = App.Assemble(
-        [
-            InspectionPlugin.Instance, .. RealAppRig.EngineModules, UiPlugin.Plugin, AudioPlugin.Instance,
-            new PluginDefinition("test.backend", provides: PhysicsContracts.BackendContractId), PhysicsPlugin.Instance,
-        ]);
-        void AllFlagsAreNamed(string owner, Inspector.SchemaField field)
+        var app = AssembleEngine();
+        void AllValuesAreNamed(string owner, Inspector.SchemaField field)
         {
-            if (field.Shape is not FlagsFieldShape flags) return;
-            foreach (var (name, translated) in flags.Flags.Zip(InspectorSchema.FlagOptions(owner, flags, zh)))
-                Assert.False(translated.Verbatim, $"Missing flag localization for {owner}.{field.Key}: {name.Name}");
+            foreach (var value in ValuesOf(field.Shape))
+            {
+                _ = InspectorSchema.ValueLabel(owner, value, zh, out var valueLoc);
+                Assert.True(valueLoc, $"Missing value localization for {owner}.{field.Key}: {value}");
+            }
         }
         var hidden = new HashSet<string>(StringComparer.Ordinal) { "icicle.SceneId", "icicle.ChildOf", "icicle.Visibility" };
 
         foreach (var entry in app.Registry.GetEntries(ComponentDefinition.Kind))
         {
             var def = entry.Value;
-            if (def.IsDerived || def.IsObject || hidden.Contains(def.Id)) continue;
+            if (def.IsObject) continue;
+            // A condition of a State Tree also asks for what the engine writes and the Inspector leaves out.
+            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema())) AllValuesAreNamed(def.Id, field);
+            if (def.IsDerived || hidden.Contains(def.Id)) continue;
             var enTitle = InspectorSchema.ComponentTitle(def.Id, en, out var enLoc);
             var zhTitle = InspectorSchema.ComponentTitle(def.Id, zh, out var zhLoc);
             var xaTitle = InspectorSchema.ComponentTitle(def.Id, xa, out var xaLoc);
@@ -379,7 +428,6 @@ public sealed class I18nTests
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing field localization for {def.Id}.{field.Key}");
-                AllFlagsAreNamed(def.Id, field);
             }
         }
 
@@ -393,7 +441,7 @@ public sealed class I18nTests
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing resource field localization for {def.Id}.{field.Key}");
-                AllFlagsAreNamed(def.Id, field);
+                AllValuesAreNamed(def.Id, field);
             }
         }
 
@@ -407,6 +455,7 @@ public sealed class I18nTests
                 {
                     _ = InspectorSchema.FieldLabel(model.Id, field, zh, out var fLoc);
                     Assert.True(fLoc, $"Missing material param localization for {model.Id}.{field.Key}");
+                    AllValuesAreNamed(model.Id, field);
                 }
             }
             if (props["renderState"] is JsonObject rsSchema)
@@ -415,6 +464,7 @@ public sealed class I18nTests
                 {
                     _ = InspectorSchema.FieldLabel(model.Id, field, zh, out var fLoc);
                     Assert.True(fLoc, $"Missing renderState localization for {model.Id}.{field.Key}");
+                    AllValuesAreNamed(model.Id, field);
                 }
             }
         }

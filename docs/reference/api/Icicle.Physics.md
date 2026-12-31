@@ -137,7 +137,7 @@ Shape and surface of a `RigidBody`, without which it does nothing. Its size foll
 
 Used in: Benchmark, NightWatch, PhysicsPile.
 
-- `ColliderShapeKind Shape`: The shape around the Entity, with capsules and cylinders along Y. `convexHull` wraps the points of an `icicle.ConvexHull` Component.
+- `ColliderShapeKind Shape`: The shape around the Entity, with capsules and cylinders along Y. `ColliderShapeKind.ConvexHull` wraps the points of an `icicle.ConvexHull` Component.
 - `Vector3 HalfExtents`: Half the size of a box along each of its axes.
 - `float Radius`: Radius of a sphere, capsule or cylinder.
 - `float HalfHeight`: Half the height of a cylinder, or of the straight part of a capsule without its round ends.
@@ -492,7 +492,7 @@ Makes an Entity with a `Collider` take part in 3D physics. Only a root Entity ge
 
 Used in: Benchmark, PhysicsPile.
 
-- `RigidBodyKind Kind`: What moves the body: `static` nothing, `dynamic` physics, `kinematic` the Game by writing its Transform, which pushes dynamic bodies aside.
+- `RigidBodyKind Kind`: What moves the body: `RigidBodyKind.Static` nothing, `RigidBodyKind.Dynamic` physics, `RigidBodyKind.Kinematic` the Game by writing its Transform, which pushes dynamic bodies aside.
 - `float Mass`: Kilograms of a dynamic body. 0 takes them from the size and the `Collider.Density` of its Collider.
 - `float LinearDamping`: How quickly a dynamic body slows down by itself, per second: 0 not at all, 1 to about a third of its speed in a second.
 - `float AngularDamping`: How quickly a dynamic body stops turning by itself, per second: 0 not at all, 1 to about a third of its spin in a second.

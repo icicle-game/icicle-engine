@@ -230,6 +230,24 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task AConditionOnAnEnumReadsTheNameOfTheValue()
+    {
+        var tree = new StateTree([new("tune", When: [new("game.Radio", StateTreeOp.Is, "band", "farAway")])]);
+        await using var rig = await Rig.StartAsync(new() { [Guard] = TomlCodec.Emit(tree.ToJson()) }, StateTreePlugin.Instance);
+        rig.Asset = Guard;
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-tune") is not null);
+        await ShowAsync(rig, "tune");
+        Assert.Contains(rig.App.Tree.PaintList, static n => n.Node.Text?.PlainText == "Radio · Band is Far Away");
+
+        const string condition = $"{Guard}/states/0/when/0";
+        await PressAsync(rig, condition, "toggle");
+        await PressAsync(rig, $"{condition}/value", "select");
+        await PressAsync(rig, $"{condition}/value", "sfx");
+        Assert.Equal("game.Radio.band is sfx", State(rig, "tune").When.Single().ToString());
+        Assert.Contains(rig.App.Tree.PaintList, static n => n.Node.Text?.PlainText == "Radio · Band is SFX");
+    }
+
+    [Fact]
     public async Task AnAssetIsCalledByItsNameWhateverRefersToItsId()
     {
         const string lamp = "h111111111", gone = "h222222222";

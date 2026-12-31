@@ -4,7 +4,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`234` 条命令、`1,964` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`234` 条命令、`2,105` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.webp)
 
@@ -179,7 +179,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
-| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`234` 条命令、`1,964` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
+| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`234` 条命令、`2,105` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
 | `Icicle.Host.Native` | 根目录隔离的 `RootFs`、原子文件写入、偏好存储、模板复制器、无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |

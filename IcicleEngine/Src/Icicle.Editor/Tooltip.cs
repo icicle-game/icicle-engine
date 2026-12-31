@@ -127,7 +127,7 @@ public static class Tooltip
         new()
         {
             Key = key,
-            Text = new UiText(content, EditorControls.TextStyleOf(tokens.Type.Body), Wrap: TextWrap.Word, MaxLines: 2),
+            Text = new UiText(content, EditorControls.TextStyleOf(tokens.Type.Body), Wrap: TextWrap.Word, MaxLines: 6),
             Style = new UiStyle
             {
                 Color = tokens.Color.Text.Secondary,

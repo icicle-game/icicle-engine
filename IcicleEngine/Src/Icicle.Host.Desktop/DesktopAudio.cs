@@ -70,7 +70,7 @@ public sealed class DesktopAudio : IHostAudio
     public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
     {
         if (!TryLoadClip(clipId, bytes, format) && Volatile.Read(ref _handle) != 0UL)
-            throw new InvalidOperationException($"miniaudio could not decode audio clip {clipId} ({format}, {bytes.Length} bytes).");
+            throw new InvalidOperationException($"miniaudio cannot read these {bytes.Length} bytes of {format}.");
     }
 
     /// <summary>Loads an audio clip and returns whether miniaudio decoded it successfully.</summary>

@@ -665,6 +665,23 @@ public sealed class AnimGraphTests
     }
 
     [Fact]
+    public async Task AStateAndAParameterSayTheirChoicesByName()
+    {
+        await using var rig = await Rig.OpenAsync(new AnimationGraphData(
+            DefaultState: "idle",
+            Parameters: [new("speed", AnimationParameterType.Float, 0f)],
+            States: [new("idle", AnimationStateKind.Clip, Clip: Idle, Mode: AnimationWrap.Once)],
+            Transitions: []));
+        var card = rig.Find("node:idle")!;
+        rig.Apps.Pointer(PointerPhase.Down, card.X + 20.0, card.Y + 12.0);
+        rig.Apps.Pointer(PointerPhase.Up, card.X + 20.0, card.Y + 12.0);
+        await rig.FramesAsync();
+
+        string Shown(string field) => rig.Apps.Tree.PaintList.Single(n => n.Id.Contains($"/{field}/", StringComparison.Ordinal) && n.Node.Key == "value").Node.Text!.PlainText;
+        Assert.Equal(("Once", "Float"), (Shown("ag/state/0/idle/mode"), Shown("ag/param/speed/type")));
+    }
+
+    [Fact]
     public async Task AnimGraphPanelBumpsVersionWhenCanvasVanishesAndReframesAfterInitialLayout()
     {
         await using var rig = await Rig.StartAsync(

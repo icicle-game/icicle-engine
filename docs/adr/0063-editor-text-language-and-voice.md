@@ -6,9 +6,9 @@
 
 ## 范围：什么走目录，什么不走
 
-**走目录**（Editor 自己写给人看的每一段文字）：Panel 标题、标签页、菜单名与菜单项、Editor Command 的标题与描述、按钮、字段标签、占位文字、Tooltip（标题行、描述行、不可用原因行）、无障碍名称、空状态、状态栏文字与操作回执、Toast、确认框、Settings 页、Start Screen、Quick Pick 条目、内置 Theme 名与 Layout 预设名、主题诊断与对比度报告的说明文字、Editor 产生的面向用户的错误。
+**走目录**（Editor 自己写给人看的每一段文字）：Panel 标题、标签页、菜单名与菜单项、Editor Command 的标题与描述、按钮、字段标签、占位文字、Tooltip（标题行、描述行、不可用原因行）、无障碍名称、空状态、状态栏文字与操作回执、Toast、确认框、Settings 页、Start Screen、Quick Pick 条目、内置 Theme 名与 Layout 预设名、主题诊断与对比度报告的说明文字、Editor 产生的面向用户的错误，以及引擎自己的 Component、字段与枚举值的名字（文件、协议、复制的文字和控制台仍用原来的词）。
 
-**不走目录，作为数据原样显示**：Entity 名、Component 类型名与字段名（由 schema 按固定规则人性化，各语言相同）、枚举值、Asset Path 与文件名、用户 Theme 与 Named Layout 的名字、Theme Token 名（`surface.panel`）、日志行、引擎与协议返回的错误 `message`、GPU 名称、快捷键键名（`Ctrl`、`Shift`、`F5`、`Space` 按键盘印字，任何语言都不译）、语言自称（`English (US)`、`简体中文`）。
+**不走目录，作为数据原样显示**：Entity 名、游戏自己的 Component 类型名、字段名与枚举值（由 schema 按固定规则人性化，各语言相同）、Asset Path 与文件名、用户 Theme 与 Named Layout 的名字、Theme Token 名（`surface.panel`）、日志行、引擎与协议返回的错误 `message`、GPU 名称、快捷键键名（`Ctrl`、`Shift`、`F5`、`Space` 按键盘印字，任何语言都不译）、语言自称（`English (US)`、`简体中文`）。
 
 **永远是英文、不本地化**（面向 agent 与开发者，见下文"与协议的关系"）：Inspection Protocol 与 Host Method 的一切输出、`editor.*` 方法的结果、日志、`throw` 的程序错误、`icicle` CLI 与 MCP 的输出。
 

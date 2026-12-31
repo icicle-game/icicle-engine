@@ -10,6 +10,7 @@ using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Inspector;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
@@ -1368,7 +1369,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         {
             AnimationStateKind.Blend1D => "1D",
             AnimationStateKind.Blend2D => "2D",
-            _ => "Clip",
+            _ => ctx.Messages.Get(I18nKeys.AnimGraphKindClip),
         };
         var summary = state.Kind switch
         {
@@ -1404,7 +1405,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Background = t.Color.Surface.Panel,
                 Color = t.Color.Text.Secondary,
             },
-            Text = ScaledText(t, true, badgeText, v.Zoom, verbatim: true),
+            Text = ScaledText(t, true, badgeText, v.Zoom, verbatim: state.Kind != AnimationStateKind.Clip),
         });
 
         var cardChildren = new List<UiNode>(4)
@@ -1590,11 +1591,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Key: $"ag/state/{layer}/{stateName}/mode",
                 Label: msg.Get(I18nKeys.AnimGraphMode),
                 Value: state.Mode.ToWireName(),
-                Options:
-                [
-                    new("loop", "loop"),
-                    new("once", "once"),
-                ],
+                Options: InspectorSchema.ValueOptions(GraphKind, ["loop", "once"], msg),
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/state/{layer}/{stateName}/mode",
                     () => (TryGetState(layer, stateName)?.Mode ?? state.Mode).ToWireName(),
@@ -1987,7 +1984,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             new("gte", ">="),
             new("lt", "<"),
             new("lte", "<="),
-            new("set", "Set"),
+            new("set", InspectorSchema.ValueLabel(GraphKind, "set", msg, out _)),
         };
 
         for (var i = 0; i < trans.Conditions.Count; i++)
@@ -2005,11 +2002,10 @@ public sealed class AnimGraphPanel : IEditorPanel
                     OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "param", cond.Param, static c => c.Param, static (c, v) => c with { Param = v }, m => m.Get(I18nKeys.AnimGraphParam), e, "animgraph.edit_cond_param"))),
                 fields.Dropdown(ctx, new DropdownFieldSpec(
                     Key: $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/op",
-                    Label: "Op",
-                    LabelVerbatim: true,
+                    Label: msg.Get(I18nKeys.InspectorStateTreeTest),
                     Value: cond.Op.ToWireName(),
                     Options: opOpts,
-                    OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "op", cond.Op.ToWireName(), static c => c.Op.ToWireName(), static (c, v) => c with { Op = AnimationGraphWireNames.ParseConditionOp(v, "<editor>") }, static _ => "Op", e, "animgraph.edit_cond_op"))),
+                    OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "op", cond.Op.ToWireName(), static c => c.Op.ToWireName(), static (c, v) => c with { Op = AnimationGraphWireNames.ParseConditionOp(v, "<editor>") }, static m => m.Get(I18nKeys.InspectorStateTreeTest), e, "animgraph.edit_cond_op"))),
             };
 
             if (cond.Op != AnimationConditionOp.Set && pType != AnimationParameterType.Trigger)
@@ -2197,11 +2193,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Key: $"ag/layer/{layer}/blendMode",
                 Label: msg.Get(I18nKeys.AnimGraphBlendMode),
                 Value: layerData.BlendMode.ToWireName(),
-                Options:
-                [
-                    new("override", msg.Get(I18nKeys.AnimGraphBlendOverride)),
-                    new("additive", msg.Get(I18nKeys.AnimGraphBlendAdditive)),
-                ],
+                Options: InspectorSchema.ValueOptions(GraphKind, ["override", "additive"], msg),
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/layer/{layer}/blendMode",
                     () => (TryGetLayer(layer)?.BlendMode ?? layerData.BlendMode).ToWireName(),
@@ -2355,12 +2347,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             SectionLabel(t, "params-hdr", msg.Get(I18nKeys.AnimGraphParameters)),
         };
 
-        var typeOpts = new DropdownOption[]
-        {
-            new("float", "float"),
-            new("bool", "bool"),
-            new("trigger", "trigger"),
-        };
+        var typeOpts = InspectorSchema.ValueOptions(GraphKind, ["float", "bool", "trigger"], msg);
 
         for (var i = 0; i < graph.Parameters.Count; i++)
         {

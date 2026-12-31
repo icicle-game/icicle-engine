@@ -45,7 +45,7 @@ public partial struct Velocity
 [IcicleComponent("icicle.RigidBody", Requires = [typeof(Velocity), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
 public partial struct RigidBody
 {
-    /// <summary>What moves the body: <c>static</c> nothing, <c>dynamic</c> physics, <c>kinematic</c> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
+    /// <summary>What moves the body: <see cref="RigidBodyKind.Static"/> nothing, <see cref="RigidBodyKind.Dynamic"/> physics, <see cref="RigidBodyKind.Kinematic"/> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
     public RigidBodyKind Kind;
 
     /// <summary>Kilograms of a dynamic body. 0 takes them from the size and the <see cref="Collider.Density"/> of its Collider.</summary>
@@ -70,7 +70,7 @@ public partial struct RigidBody
 [IcicleComponent("icicle.Collider", Track = true)]
 public partial struct Collider
 {
-    /// <summary>The shape around the Entity, with capsules and cylinders along Y. <c>convexHull</c> wraps the points of an <c>icicle.ConvexHull</c> Component.</summary>
+    /// <summary>The shape around the Entity, with capsules and cylinders along Y. <see cref="ColliderShapeKind.ConvexHull"/> wraps the points of an <c>icicle.ConvexHull</c> Component.</summary>
     public ColliderShapeKind Shape;
 
     /// <summary>Half the size of a box along each of its axes.</summary>
@@ -141,7 +141,7 @@ public partial struct Velocity2D
 [IcicleComponent("icicle.RigidBody2D", Requires = [typeof(Velocity2D), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
 public partial struct RigidBody2D
 {
-    /// <summary>What moves the body: <c>static</c> nothing, <c>dynamic</c> physics, <c>kinematic</c> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
+    /// <summary>What moves the body: <see cref="RigidBodyKind.Static"/> nothing, <see cref="RigidBodyKind.Dynamic"/> physics, <see cref="RigidBodyKind.Kinematic"/> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
     public RigidBodyKind Kind;
 
     /// <summary>Kilograms of a dynamic body. 0 takes them from the size and the <see cref="Collider2D.Density"/> of its Collider2D.</summary>
@@ -173,7 +173,7 @@ public struct PolygonVertices
 [IcicleComponent("icicle.Collider2D", Track = true)]
 public partial struct Collider2D
 {
-    /// <summary>The shape around the Entity, with a capsule along Y. <c>polygon</c> takes its corners from <see cref="Vertices"/>.</summary>
+    /// <summary>The shape around the Entity, with a capsule along Y. <see cref="ColliderShape2DKind.Polygon"/> takes its corners from <see cref="Vertices"/>.</summary>
     public ColliderShape2DKind Shape;
 
     /// <summary>Half the width and half the height of a box.</summary>
@@ -372,7 +372,7 @@ public partial struct CharacterController2D
 [IcicleComponent("icicle.PhysicsJoint", Track = true)]
 public partial struct PhysicsJoint
 {
-    /// <summary>What the bodies may still do: <c>fixed</c> nothing, <c>point</c> turn freely, <c>distance</c> all but change the distance of the anchors, <c>hinge</c> turn around the axis, <c>slider</c> move along the axis.</summary>
+    /// <summary>What the bodies may still do: <see cref="PhysicsJointKind.Fixed"/> nothing, <see cref="PhysicsJointKind.Point"/> turn freely, <see cref="PhysicsJointKind.Distance"/> all but change the distance of the anchors, <see cref="PhysicsJointKind.Hinge"/> turn around the axis, <see cref="PhysicsJointKind.Slider"/> move along the axis.</summary>
     public PhysicsJointKind Kind;
     /// <summary>The first body, which must be given unless <see cref="Flags"/> ties the joint to the world.</summary>
     public Entity BodyA;
@@ -461,7 +461,7 @@ public enum NavModifierMode
 [IcicleComponent("icicle.NavModifierVolume", Requires = [typeof(Volume)])]
 public partial struct NavModifierVolume
 {
-    /// <summary><c>exclude</c> takes ground out of the NavMesh, <c>include</c> puts back what a Volume of lower priority took out. Each triangle counts as a whole, by its center, so a small Volume can miss a large floor.</summary>
+    /// <summary><see cref="NavModifierMode.Exclude"/> takes ground out of the NavMesh, <see cref="NavModifierMode.Include"/> puts back what a Volume of lower priority took out. Each triangle counts as a whole, by its center, so a small Volume can miss a large floor.</summary>
     public NavModifierMode Mode;
 }
 

@@ -61,7 +61,8 @@ public static class PanelCatalog
         new(PanelIds.Hierarchy, "hierarchy", IconName.Hierarchy, PanelHome.Left, Closable: true, MinWidth: 200, MinHeight: 160, FollowsPlay: true),
         new(PanelIds.Viewport, "viewport", IconName.Viewport, PanelHome.Center, Closable: false, MinWidth: 320, MinHeight: 200, Bare: true),
         new(PanelIds.Game, "game", IconName.Game, PanelHome.Center, Closable: true, MinWidth: 320, MinHeight: 200, Bare: true),
-        new(PanelIds.Inspector, "inspector", IconName.Inspector, PanelHome.Right, Closable: true, MinWidth: 260, MinHeight: 160, FollowsPlay: true),
+        // Room for three numbers beside the least label, and a gap at both edges.
+        new(PanelIds.Inspector, "inspector", IconName.Inspector, PanelHome.Right, Closable: true, MinWidth: 268, MinHeight: 160, FollowsPlay: true),
         new(PanelIds.Assets, "assets", IconName.Folder, PanelHome.Bottom, Closable: true, MinWidth: 320, MinHeight: 120),
         new(PanelIds.Console, "console", IconName.Console, PanelHome.Bottom, Closable: true, MinWidth: 280, MinHeight: 100),
         new(PanelIds.Timeline, "timeline", IconName.Animation, PanelHome.Bottom, Closable: true, MinWidth: 480, MinHeight: 140),

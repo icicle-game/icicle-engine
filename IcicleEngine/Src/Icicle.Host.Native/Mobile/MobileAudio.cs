@@ -44,7 +44,7 @@ public sealed partial class MobileAudio : IHostAudio
         if (_engine == 0) return;
         fixed (byte* data = bytes)
             if (Load(_engine, (uint)clipId, data, (nuint)bytes.Length) == 0)
-                throw new InvalidOperationException($"Cannot decode {format} clip {clipId}.");
+                throw new InvalidOperationException($"miniaudio cannot read these {bytes.Length} bytes of {format}.");
     }
 
     public void UnloadClip(int clipId) => Unload(_engine, (uint)clipId);

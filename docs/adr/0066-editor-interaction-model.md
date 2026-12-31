@@ -355,7 +355,7 @@ ADR-0062 定了出现与消失的机制，ADR-0063 定了三行文案。行为�
 - **延迟**：悬停 500 ms（`delay.tooltip`）出现；上一个 Tooltip 消失后 1 s 内移到另一个带 Tooltip 的元素上只等 150 ms（`delay.tooltipWarm`），并且直接换内容、不做入场动画。键盘焦点可见地停在元素上 500 ms 也出现。
 - **消失**：指针离开、指针按下（之后在同一元素上不再出现，直到指针离开）、按任意键、滚动、开始拖动、窗口失去焦点。悬停期间不自动消失（不设 10 s 超时）。Tooltip 不可悬停、不可交互，指针移到它上面即消失。
 - **位置**：锚在元素上，不跟指针；缺省 `bottom`、偏移 8；状态栏里的元素用 `top`；翻转与平移同浮层。
-- **外观**：`surface.overlay`、`radius.sm`、`elevation.low`、1 px `border.default`，内边距 4×8（单行高 24），最宽 280；标题行 `type.body` `text.primary`，Shortcut 右对齐 `type.caption` `text.tertiary`；描述行与原因行 `type.body` `text.secondary`，与标题间隔 4，合计最多 3 行。入场 `motion.enter` 淡入，退场 `motion.exit`。
+- **外观**：`surface.overlay`、`radius.sm`、`elevation.low`、1 px `border.default`，内边距 4×8（单行高 24），最宽 280；标题行 `type.body` `text.primary`，Shortcut 右对齐 `type.caption` `text.tertiary`；描述行与原因行 `type.body` `text.secondary`，与标题间隔 4，各最多 6 行。入场 `motion.enter` 淡入，退场 `motion.exit`。
 - **何时有**：
   - 每个纯图标按钮：命令标题 + Shortcut（ADR-0058 原则 5）。
   - 有可见标签的按钮：只在有 Shortcut 或描述时才有，内容不能只是重复标签。

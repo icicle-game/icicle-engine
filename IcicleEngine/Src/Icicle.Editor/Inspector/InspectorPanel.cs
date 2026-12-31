@@ -1621,7 +1621,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 var def = JsonNodeHelpers.TryGetString(defShown, out var ds) ? ds : null;
                 return _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
                     key, displayLabel, val,
-                    en.Options.Select(static o => new DropdownOption(o, o)).ToArray(),
+                    InspectorSchema.ValueOptions(owner.SchemaOwnerId, en.Options, ctx.Messages),
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_enum"),
                     def, disabled, labelTooltip, labelVerbatim));

@@ -399,6 +399,11 @@ public sealed class TimelineAndVfxPanelTests
         await rig.UntilAsync(() => rig.Tree.FindKey("node:0:spawn") is not null);
         Assert.Equal(Sparks, panel.State().Path);
         Assert.Equal(4, panel.State().Nodes.Length);
+        // A card says its choices by name.
+        await rig.RunAsync("vfx.frame-all");
+        await rig.SettleAsync();
+        foreach (var said in new[] { "Cone", "Ribbon · Additive" })
+            Assert.Contains(rig.Tree.PaintList, n => n.Node.Text?.PlainText == said);
 
         await rig.RunAsync("vfx.add-node", new JsonObject { ["node"] = "collision", ["emitter"] = 0 });
         Assert.Contains("0:collision", panel.State().Nodes);

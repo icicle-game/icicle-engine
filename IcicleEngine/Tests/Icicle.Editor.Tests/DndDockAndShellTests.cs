@@ -485,7 +485,7 @@ public sealed class DndDockAndShellTests
         Frame();
 
         Assert.Equal(
-            splitter == 0 ? (104.0, 480.0, 300.0) : (240.0, 384.0, 260.0),
+            splitter == 0 ? (104.0, 480.0, 300.0) : (240.0, 376.0, 268.0),
             (WidthOf(PanelIds.Hierarchy), WidthOf(PanelIds.Viewport), WidthOf(PanelIds.Inspector)));
     }
 

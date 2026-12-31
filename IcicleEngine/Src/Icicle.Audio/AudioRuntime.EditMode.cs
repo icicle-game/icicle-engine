@@ -79,7 +79,7 @@ public sealed partial class AudioRuntime
                     return;
                 }
             }
-            SoundSource(voice, entity, source with { Time = voice.Time }, position, clip, GenerationOf(store, source.Clip), passed, time, in buses);
+            SoundSource(voice, entity, source with { Time = voice.Time }, position, store, clip, passed, time, in buses);
             voice.Time = (float)time;
         });
         foreach (var (entity, voice) in _entityVoices)
@@ -114,7 +114,7 @@ public sealed partial class AudioRuntime
             {
                 try
                 {
-                    UploadClip(voice.Clip, clip, GenerationOf(store, voice.Clip));
+                    UploadClip(store, voice.Clip, clip);
                     Sound(voice, voice.Time, Flat(voice.Gain, voice.Pitch, voice.Loop));
                 }
                 catch

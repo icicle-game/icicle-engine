@@ -80,6 +80,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             ("maxBodies", JsonSchemaValidator.IntegerSchema(1, 100000).WithDefault(10240).WithDescription("How many bodies there can be at once. Bodies beyond it are not simulated.")),
             ("workerThreads", new() { ["anyOf"] = new JsonArray(new JsonObject { ["const"] = "auto" }, JsonSchemaValidator.IntegerSchema()), ["default"] = 0 }),
             ("interpolate", JsonSchemaValidator.BoolSchema().WithDefault(true)),
+            ("broadPhase", FieldSchema.EnumOf("sweepAndPrune", "linear").Default("linear").JsonSchema),
             ("draws", FieldSchema.FlagsOf(("bodies", 1u), ("joints", 2u)).Default(1u).JsonSchema));
         return new JsonObject
         {
@@ -324,6 +325,14 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         Assert.Equal(("", "Not set"), (Box("acme.weather", "drops").Value, Box("acme.weather", "drops").Placeholder));
         Assert.Equal("""{"drops":800}""", await TypeAsync("acme.weather", "drops", "800"));
         Assert.Equal("{}", await TypeAsync("acme.weather", "drops", ""));
+
+        // A choice is shown by its name and written as its word.
+        await PressAsync(Find(Field("icicle.physics.jolt", "broadPhase"), "select"));
+        Assert.Equal(["Linear", "Sweep And Prune", "Linear"], Texts(Field("icicle.physics.jolt", "broadPhase")).Skip(1));
+        await PressAsync(Find(Field("icicle.physics.jolt", "broadPhase"), "sweepAndPrune"));
+        Assert.Equal("""{"broadPhase":"sweepAndPrune"}""", _content["icicle.physics.jolt"]!.ToJsonString());
+        await PressAsync(Find(Field("icicle.physics.jolt", "broadPhase"), "reset"));
+        Assert.Equal("{}", _content["icicle.physics.jolt"]!.ToJsonString());
 
         // One of flags is the sum of those that are on.
         await PressAsync(Find(Field("icicle.physics.jolt", "draws"), "select"));

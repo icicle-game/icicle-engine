@@ -176,7 +176,8 @@ public sealed class EditModeSoundTests : IAsyncDisposable
     {
         await StartAsync();
         _heard.FailLoad = true;
-        await Assert.ThrowsAsync<IcicleError>(() => _client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" }));
+        var refused = await Assert.ThrowsAsync<IcicleError>(() => _client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav" }));
+        Assert.Contains("'icicle.audio:a.wav' could not be decoded", refused.Message, StringComparison.Ordinal);
         _app.Step(0);
         Assert.Empty((await _client.CallAsync("audio.status", new JsonObject()))!["activeVoices"]!.AsArray());
 

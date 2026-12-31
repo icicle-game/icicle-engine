@@ -87,7 +87,7 @@ Play 状态在三处同时可见：
 | `hierarchy` | Hierarchy | `list-tree` | 开 | 左列 | 是 | 200×160 | 有：Filter 搜索框 + 类型过滤 |
 | `viewport` | Viewport | `box` | 开 | 中上组，首个标签 | **否** | 320×200 | 无：浮动工具组 |
 | `game` | Game | `gamepad-2` | 开 | 与 `viewport` 同组 | 是 | 320×200 | 无：浮动工具组 |
-| `inspector` | Inspector | `sliders-horizontal` | 开 | 右列 | 是 | 260×160 | 无（头部动作：锁定目标） |
+| `inspector` | Inspector | `sliders-horizontal` | 开 | 右列 | 是 | 268×160 | 无（头部动作：锁定目标） |
 | `assets` | Assets | `folder` | 开 | 中下组，首个标签 | 是 | 320×120 | 有：路径面包屑 + Filter |
 | `console` | Console | `terminal` | 开 | 与 `assets` 同组 | 是 | 280×100 | 有：Filter + 级别开关 |
 | `timeline` | Timeline | `film` | 按需 | 中下组 | 是 | 480×140 | 有：播放控制与 Clip 选择 |

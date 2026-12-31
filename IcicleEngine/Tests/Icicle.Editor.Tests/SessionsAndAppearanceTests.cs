@@ -1073,4 +1073,33 @@ public sealed class SessionsAndAppearanceTests
         var view = Tooltip.TooltipView(ctx.Tokens, tip);
         Assert.Equal(UiRole.Tooltip, view.Role);
     }
+
+    [Fact]
+    public async Task ATooltipShowsWhatIsSaidOfAFieldInFull()
+    {
+        var engine = await Text.TextEngine.LoadAsync();
+        var said = I18nTests.AssembleEngine().Registry.GetEntries(ComponentDefinition.Kind).Where(static c => !c.Value.IsObject)
+            .SelectMany(static c => Inspector.InspectorSchema.FieldsOf(c.Value.ToJsonSchema()).Select(static f => f.Description)).OfType<string>().ToArray();
+        Assert.True(said.Length > 300);
+
+        double Height(string text, out bool cut)
+        {
+            var tree = new UiTree(_ => Tooltip.TooltipView(MakeBuildContext().Tokens, new UiTooltip("Field", Description: text)), width: 600, height: 400);
+            tree.Build();
+            tree.Layout(engine);
+            var description = tree.FindKey("description")!;
+            cut = tree.CutText(description) is not null;
+            return description.Height;
+        }
+
+        Assert.All(said, text =>
+        {
+            Height(text, out var cut);
+            Assert.False(cut, text);
+        });
+        // Only a text without end is cut.
+        var line = Height("One line.", out _);
+        Assert.Equal(6.0 * line, Height(string.Concat(Enumerable.Repeat("On and on. ", 100)), out var long_));
+        Assert.True(long_);
+    }
 }

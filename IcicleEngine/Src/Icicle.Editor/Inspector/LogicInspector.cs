@@ -33,7 +33,8 @@ public sealed partial class InspectorPanel
         var nodes = new List<UiNode>();
         void Save(LogicGraph next) => EditorAsync.Track(_options.Main.Undo.GroupAsync(
             msg => msg.Get(I18nKeys.InspectorLogicEdit), g => doc.CommitAsync(next, g)), "inspector.logic");
-        static DropdownOption Option(LogicNode n) => new(n.Id, $"{n.Id} · {n.Op}");
+        string Named(string word) => InspectorSchema.ValueLabel(LogicGraph.Kind.Id, word, m, out _);
+        DropdownOption Option(LogicNode n) => new(n.Id, $"{n.Id} · {Named(n.Op.ToString())}");
         void Choose(string key, string label, string value, IEnumerable<DropdownOption> options, Action<string> apply)
         {
             nodes.Add(fields.Dropdown(ctx, new DropdownFieldSpec(path + "/" + key, label, value, options.ToArray(), e =>
@@ -82,7 +83,7 @@ public sealed partial class InspectorPanel
             int pin = i;
             var type = node.Inputs[i];
             string value = (i == 0 ? node.A : i == 1 ? node.B : node.C)!;
-            Choose($"pin/{node.Id}/{i}", $"{(char)('A' + i)} · {type}", value,
+            Choose($"pin/{node.Id}/{i}", $"{(char)('A' + i)} · {Named(type.ToString())}", value,
                 graph.Nodes.Where(n => n.Type == type && !blocked.Contains(n.Id)).Select(Option),
                 source => Save(LogicEditor.Connect(graph, node.Id, pin, source)));
         }
@@ -92,7 +93,7 @@ public sealed partial class InspectorPanel
         if (graph.Nodes.Count < LogicGraph.MaxNodes)
         {
             Choose("op", m.Get(I18nKeys.InspectorLogicOperation), _addOp.ToString(),
-                Enum.GetNames<LogicOp>().Select(name => new DropdownOption(name, name)),
+                InspectorSchema.ValueOptions(LogicGraph.Kind.Id, Enum.GetNames<LogicOp>(), m),
                 value => { _addOp = Enum.Parse<LogicOp>(value); Invalidate(); });
             nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-add", m.Get(I18nKeys.InspectorLogicAdd), _ =>
             {

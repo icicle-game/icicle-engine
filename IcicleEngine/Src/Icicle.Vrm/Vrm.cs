@@ -100,7 +100,7 @@ public struct VrmExpressionWeights
 [IcicleComponent("icicle.vrm.Expressions")]
 public partial struct VrmExpressions
 {
-    /// <summary>Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then the custom ones of the VRM. An Expression the VRM declares binary is on above 0.5 and off below.</summary>
+    /// <summary>Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then those the VRM adds. One it declares binary is on above 0.5 and off below.</summary>
     [IcicleField(Min = 0, Max = 1, Slider = [0, 1], Animatable = true)]
     public VrmExpressionWeights Weights;
 }

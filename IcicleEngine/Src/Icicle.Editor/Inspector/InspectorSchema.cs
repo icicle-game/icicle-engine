@@ -130,15 +130,26 @@ public static class InspectorSchema
         return field.Label;
     }
 
-    /// <summary>The switches of a field of flags, each named as <see cref="FieldLabel"/> names a field called so.</summary>
-    public static FlagOption[] FlagOptions(string ownerId, FlagsFieldShape shape, MessageCatalog? messages)
+    /// <summary>
+    /// What an author reads for a value of an enum or one of flags: the name it has for <paramref name="ownerId"/>, then the one
+    /// it has everywhere, then its own word as <see cref="Humanize"/> writes it. Files keep the word.
+    /// </summary>
+    public static string ValueLabel(string ownerId, string value, MessageCatalog messages, out bool localized)
+    {
+        ArgumentNullException.ThrowIfNull(messages);
+        localized = messages.TryGet("inspectorValues", $"{ownerId}.{value}", out var name) || messages.TryGet("inspectorValues", value, out name);
+        return localized ? name : Humanize(value);
+    }
+
+    /// <summary>The choices of a field, by name.</summary>
+    public static DropdownOption[] ValueOptions(string ownerId, IEnumerable<string> values, MessageCatalog messages) =>
+        [.. values.Select(value => new DropdownOption(value, ValueLabel(ownerId, value, messages, out var localized), Verbatim: !localized))];
+
+    /// <summary>The switches of a field of flags, by name.</summary>
+    public static FlagOption[] FlagOptions(string ownerId, FlagsFieldShape shape, MessageCatalog messages)
     {
         ArgumentNullException.ThrowIfNull(shape);
-        return
-        [
-            .. shape.Flags.Select(flag => new FlagOption(
-                FieldLabel(ownerId, new SchemaField(flag.Name, Humanize(flag.Name), null, shape), messages, out var localized), flag.Bit, Verbatim: !localized)),
-        ];
+        return [.. shape.Flags.Select(flag => new FlagOption(ValueLabel(ownerId, flag.Name, messages, out var localized), flag.Bit, Verbatim: !localized))];
     }
 
     /// <summary>Parses the top-level <c>properties</c> of a Component, Resource, or Material schema in declared order.</summary>
