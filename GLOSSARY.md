@@ -46,7 +46,7 @@ _Avoid_: Save, Config, Launch arguments
 _Avoid_: Snapshot, World Image（那只是其中的 World）
 
 **Sync Test**:
-每走一步就倒退几步，用同样的输入再走一遍，比较两次的 World，从而找出留在 World 外面的状态（`icicle run --sync-test`）。
+每走一步就倒退几步，用同样的输入再走一遍，比较两次的 World，从而找出留在 World 外面的状态（`icicle run --sync-test`）。从外面来的改变、界面用掉的输入和新到的 Asset 不会再来一遍，之后的比较从头开始。
 _Avoid_: Replay, Determinism test
 
 **Redraw**:
@@ -307,6 +307,10 @@ _Avoid_: Connection, Lobby, Client
 启用 `icicle.net` 的游戏的一个 Step，正好六十分之一秒，在所有玩家的机器上编号相同、输入相同。
 _Avoid_: Frame, Network update
 
+**Sealed**（封好）:
+一个 Tick 里所有人的 Player Input 已由 Relay 定下，不会再变。只有封好的 Tick 用来比较、录制和保存。
+_Avoid_: Confirmed, Final, Committed
+
 **Player Input**:
 一名玩家在一个 Tick 里做什么，由游戏用一个带 `[IcicleInput]` 的结构说明。网络上只传它。写的是“按着”，不是“刚按下”。
 _Avoid_: Command, Event, RPC
@@ -316,7 +320,7 @@ _Avoid_: Command, Event, RPC
 _Avoid_: Owner, Me, Authority
 
 **Relay**（中继）:
-把每个 Tick 里所有人的 Player Input 封好、按顺序发给大家的程序。它不懂游戏，也不运行游戏。
+把每个 Tick 里所有人的 Player Input 封好（Sealed）、按顺序发给大家的程序。它不懂游戏，也不运行游戏。
 _Avoid_: Server, Host（那是运行环境）, Master
 
 **Room**（房间）:
@@ -324,15 +328,15 @@ _Avoid_: Server, Host（那是运行环境）, Master
 _Avoid_: Lobby, Match, Channel
 
 **Input Delay**:
-玩家的操作过几个 Tick 才生效，好让它在那之前到达所有人。随线路自动变化。
+玩家的操作过几个 Tick 才生效，好让它按时到达 Relay。随线路自动变化；Ahead 够用时是 0。
 _Avoid_: Lag, Ping, Latency（那是线路的）
 
 **Ahead**（领先）:
-这台机器走在封好的 Tick 前面多少拍。这些拍里别人做什么是猜的：还和刚才一样。
+这台机器走在 Sealed 的 Tick 前面多少拍。这些拍里别人做什么是猜的：还和刚才一样。
 _Avoid_: Prediction window, Lookahead
 
 **Correction**（改正）:
-封好的 Tick 和猜的不同，于是回到它之前的 Step Image，带着真正的输入重新走到现在。
+Sealed 的 Tick 和猜的不同，于是回到它之前的 Step Image，带着真正的输入重新走到现在。画面上的位置随后滑过去。
 _Avoid_: Rollback（只指回到过去的那一半）, Resimulation, Desync（那是 World 真的不同）
 
 **Build Id**:

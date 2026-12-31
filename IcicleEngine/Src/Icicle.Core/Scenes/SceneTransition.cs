@@ -8,9 +8,10 @@ public enum SceneTransitionState { Empty, Loading, Active, Failed }
 
 /// <summary>
 /// Changes from one level to the next, and keeps the old one until the new one is loaded: call <see cref="Request"/> once, then
-/// <see cref="Update"/> in every Step.
+/// <see cref="Update"/> in every Step. In a game that goes back, keep it in an Object Resource that <see cref="IGoesBack"/> and
+/// gives this along.
 /// </summary>
-public sealed class SceneTransition(World world) : IDisposable
+public sealed class SceneTransition(World world) : IGoesBack, IDisposable
 {
     private readonly AssetStore _assets = AssetStore.Of(world) ?? throw new ArgumentException("Missing asset store.", nameof(world));
     private uint _active;
@@ -127,6 +128,11 @@ public sealed class SceneTransition(World world) : IDisposable
         if (!references.ContainsKey(handle))
             AssetReferrers.CascadeReleaseHandles(world, _assets, [handle], references);
     }
+
+    object IGoesBack.Capture() => (_active, _pending, State, Error, Entities, ReadyCount, TotalCount);
+
+    void IGoesBack.GoBack(object image) =>
+        (_active, _pending, State, Error, Entities, ReadyCount, TotalCount) = ((uint, uint, SceneTransitionState, string?, IReadOnlyList<Entity>, int, int))image;
 
     /// <summary>Removes the level and lets go of its Assets.</summary>
     public void Dispose()

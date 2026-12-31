@@ -38,12 +38,15 @@ public sealed class TogetherTests
         await AssertTheSameAsync(players);
     }
 
-    [Fact]
-    public async Task WhatOnePlayerDoesHappensAtBoth()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhatOnePlayerDoesHappensAtBoth(int ahead)
     {
-        await using var table = new Table(delay: 20);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
         var (one, two) = table.SitTogether(2) is [var a, var b] ? (a, b) : default;
         Assert.Equal((1u, 2u), (one.World.Resource<LocalPlayer>().Number, two.World.Resource<LocalPlayer>().Number));
+        table.Frames(120);
         two.Press("KeyD");
         table.Frames(20);
         two.Release("KeyD");
@@ -98,6 +101,31 @@ public sealed class TogetherTests
         table.Frames(60 * 15);
         Assert.Equal(jumps + 60 * 15, two.Runners[1].Jumps);
         Assert.InRange(two.Session.Delay, 0, longer - 1);
+    }
+
+    /// <summary>It gets shorter by several ticks at once, and what is pressed in the next of them is not left out either.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ATapRightAfterTheDelayGotShorterCounts(int after)
+    {
+        await using var table = new Table(delay: 20);
+        var players = table.SitTogether(2);
+        var two = players[1];
+        table.Frames(60);
+        two.Hangs = true;
+        table.Frames(15);
+        two.Hangs = false;
+        table.Frames(60);
+        var longer = two.Session.Delay;
+        table.Until(() => two.Session.Delay < longer);
+        Assert.InRange(two.Session.Delay, 2, longer - 4);
+        table.Frames(after);
+        two.Press("Space");
+        two.Release("Space");
+        table.Frames(60);
+        Assert.Equal((1u, 1u), (players[0].Runners[1].Jumps, two.Runners[1].Jumps));
     }
 
     /// <summary>It is there for all in the same tick, whoever has read it first.</summary>
@@ -172,10 +200,12 @@ public sealed class TogetherTests
         Assert.All(players, static player => Assert.Matches("^The Worlds of the players [12] and [12] are not the same after tick \\d+, so the game cannot go on with both.$", player.Session.ProblemText));
     }
 
-    [Fact]
-    public async Task AClockThatOnePlayerStopsIsRefused()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task AClockThatOnePlayerStopsIsRefused(int ahead)
     {
-        await using var table = new Table(delay: 20);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
         var players = table.SitTogether(2);
         players[1].World.Resource<GameClock>().Paused = true;
         table.Frames(2);

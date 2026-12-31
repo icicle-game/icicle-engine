@@ -730,7 +730,7 @@ public sealed class HdriAndReflectionProbeGpuTests
     }
 
     [Fact]
-    public async Task ABakeRefusesAProbeWithAnAssignedMapAndForgetsTheProbesDestroyedDuringOrAfterIt()
+    public async Task ABakeRefusesAProbeWithAnAssignedMapAndForgetsTheProbesDestroyedDuringOrBeforeIt()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
@@ -787,11 +787,16 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.NotNull(store.GetBaked(sceneProbe.Raw));
             Assert.Equal([(long)sceneProbe.Raw], res!["entities"]!.AsArray().Select(static e => e!.GetValue<long>()));
 
-            // 3. Despawning the baked probe must prune its entry from ReflectionProbeRuntimeStore on next Extract/step.
+            // 3. The next bake forgets a probe that is gone by then.
             Assert.Equal(1, store.BakedCount);
             app.World.Despawn(sceneProbe);
+            var next = app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
             app.Step(1.0 / 60.0);
-            Assert.Equal(0, store.BakedCount);
+            await CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["faceSize"] = 32 });
+            Assert.NotNull(store.GetBaked(next.Raw));
+            Assert.Equal(1, store.BakedCount);
         }
         finally
         {

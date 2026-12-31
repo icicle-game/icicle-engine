@@ -14,7 +14,7 @@ public sealed class SyncTest
     private readonly int _steps;
     private readonly List<Played> _past = [];
     private StepImage? _before;
-    private (int Revision, long Messages, long Assets) _seen;
+    private (int Revision, long Messages, int Console, long Assets) _seen;
 
     /// <param name="steps">How many Steps it goes back.</param>
     public SyncTest(App app, int steps)
@@ -28,8 +28,8 @@ public sealed class SyncTest
     public int Compared { get; private set; }
 
     /// <summary>
-    /// How often it could not go back over a Step, because an Asset had come in it or something other than a Step had changed the
-    /// World or sent a Message: playing the Steps again would do neither.
+    /// How often it could not go back over a Step, because an Asset had come in it, the UI had used a key or a click, or something
+    /// other than a Step had changed the World or sent a Message: playing the Steps again would do none of it.
     /// </summary>
     public int Restarts { get; private set; }
 
@@ -39,7 +39,7 @@ public sealed class SyncTest
     /// <summary>Call it before each Step, once nothing else happens before that.</summary>
     public void BeforeStep()
     {
-        if (_past.Count > 0 && Now() != _seen) Restart();
+        if (_past.LastOrDefault() is { } last && (Now() != _seen || !IsAsAfter(last))) Restart();
         _before = _app.Capture(_past.LastOrDefault()?.Before);
         _seen = Now();
     }
@@ -49,7 +49,10 @@ public sealed class SyncTest
     {
         var before = _before ?? throw new InvalidOperationException("BeforeStep was not called.");
         _before = null;
-        if (_app.Assets.Changes.End != _seen.Assets)
+        var world = _app.World;
+        var input = world.FindObjectResource<InputFrameStore>(CoreResources.InputFrame);
+        // What the UI does with an event goes by what has the focus and lies under the mouse, which is no part of the World.
+        if (_app.Assets.Changes.End != _seen.Assets || input is { IsUsed: true })
         {
             before.Dispose();
             Restart();
@@ -61,8 +64,6 @@ public sealed class SyncTest
             _past.RemoveAt(0);
         }
 
-        var world = _app.World;
-        var input = world.FindObjectResource<InputFrameStore>(CoreResources.InputFrame);
         _past.Add(new(before, _app.Clock.UnscaledDelta, input?.Events ?? [], world.Capture(before.World), Hash()));
 
         _app.GoBack(_past[0].Before);
@@ -71,9 +72,14 @@ public sealed class SyncTest
             input?.Queue(step.Events);
             // An Asset that has come meanwhile was not there yet, and waits for the next Step.
             _app.Assets.ReplayCommits = [];
+            input?.IsForGameAlone = true;
             try { _app.Step(step.Delta, draw: false); }
-            finally { _app.Assets.ReplayCommits = null; }
-            if (world.Capture(step.After).HoldsTheSameAs(step.After) && Hash() == step.Hash) continue;
+            finally
+            {
+                input?.IsForGameAlone = false;
+                _app.Assets.ReplayCommits = null;
+            }
+            if (IsAsAfter(step)) continue;
             DiffersAt = (int)world.GetResource(CoreResources.Time).Frame;
             var again = Detail();
             world.GoBack(step.After);
@@ -84,8 +90,14 @@ public sealed class SyncTest
         return null;
     }
 
-    /// <summary>Goes up with each change and with each Message, whoever makes it.</summary>
-    private (int, long, long) Now() => (_app.World.Revision, _app.World.Messages.Sent, _app.Assets.Changes.End);
+    /// <summary>
+    /// Goes up with each change made through the World, each Message and each variable of the Dev Console, whoever it comes from.
+    /// What is written into a Component in place is not counted.
+    /// </summary>
+    private (int, long, int, long) Now() =>
+        (_app.World.Revision, _app.World.Messages.Sent, _app.World.GetObjectResource(ConsoleValues.Resource)!.Revision, _app.Assets.Changes.End);
+
+    private bool IsAsAfter(Played step) => _app.World.Capture(step.After).HoldsTheSameAs(step.After) && Hash() == step.Hash;
 
     private void Restart()
     {

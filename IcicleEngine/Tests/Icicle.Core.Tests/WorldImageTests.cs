@@ -144,6 +144,22 @@ public sealed class WorldImageTests
     }
 
     [Fact]
+    public void AnImageOfAWorldThatWentBackKnowsOnlyTheSceneIdsOfThen()
+    {
+        using var world = Make();
+        var before = world.Capture();
+        world.Spawn(CoreComponents.SceneId.Init("late"));
+        var after = world.Capture(before);
+        world.GoBack(before);
+        var again = world.Capture(after);
+
+        world.GoBack(after);
+        Assert.NotNull(world.FindBySceneId("late"));
+        world.GoBack(again);
+        Assert.Null(world.FindBySceneId("late"));
+    }
+
+    [Fact]
     public void LookingBackTellsNoLifecycleMessageButThatAllWasReplaced()
     {
         using var world = Make();

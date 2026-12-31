@@ -72,7 +72,7 @@ public static class Game
     public static IPlugin CreatePlugin() => new PluginDefinition("tide",
         register:
         [
-            Visit.Definition, Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
+            Visit.Definition, Hearing.Definition, Choices.Definition, Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
             new RenderFeatureEntry("tide.render", ctx => new StationView(ctx.World, ctx.Session.Device)),
             new RenderPathEntry(new RenderPath("tide.station", ["tide.render"],
                 new System.Collections.Generic.Dictionary<string, object?>
@@ -105,6 +105,7 @@ public static class Game
             var visit = new Visit();
             ((Span<float>)visit.Speeds).Fill(1);
             ctx.World.SetResource(visit);
+            ctx.World.SetResource(new Hearing());
             await visitor.Graphics.LoadAsync();
         },
         dispose: (ctx, _) => ctx.World.Resource<Visitor>().DisposeAsync());
@@ -136,12 +137,13 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
     public JsonObject Status()
     {
         var now = world.Resource<Visit>();
+        var heard = world.Resource<Hearing>();
         return new()
         {
             ["gi"] = Indirect,
             ["menu"] = Graphics.Open,
             ["ecsPreference"] = Graphics.ThreadPreference,
-            ["aa"] = Graphics.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
+            ["aa"] = Graphics.Now.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
             ["ao"] = Graphics.Enabled(Effect.Occlusion),
             ["reflections"] = Graphics.Enabled(Effect.Reflections),
             ["waterReflections"] = Graphics.Enabled(Effect.Water),
@@ -150,8 +152,8 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
             ["coasting"] = _coasting,
             ["tourClear"] = Tour.Clear(),
             ["fpsVisible"] = ShowFps,
-            ["footfalls"] = _sounds.Footfalls,
-            ["surface"] = _sounds.Surface,
+            ["footfalls"] = heard.Footfalls,
+            ["surface"] = heard.Footfalls == 0 ? "" : heard.OnSteel ? "steel" : "concrete",
             ["ambience"] = _sounds.Layers,
             ["running"] = BitOperations.PopCount(now.Running),
             ["zone"] = Layout.Zone(now.Eye), ["tour"] = now.Touring, ["atStart"] = Vector3.Distance(now.Eye, Entrance) < .001f,

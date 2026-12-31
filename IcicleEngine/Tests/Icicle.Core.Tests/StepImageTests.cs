@@ -240,6 +240,66 @@ public sealed class StepImageTests
         Assert.Equal((20, 2), (test.Compared, test.Restarts));
     }
 
+    /// <summary>As a line of the Dev Console does it: a command that writes into a Component, and a variable that a System reads.</summary>
+    [Fact]
+    public async Task WhatIsTypedBetweenTwoStepsBeginsThePastAnew()
+    {
+        var gain = new ConsoleVariable("typed.gain", FieldSchema.F32.Default(1f));
+        var visit = new ConsoleCommand("typed.visit", "Gives every hat a height.", static call =>
+        {
+            foreach (Mut<Hat> hat in Query<Mut<Hat>>.In(call.World)) hat.Value = new Hat { Height = 5000 };
+        });
+        await using var app = App.Create(new AppOptions([DevConsolePlugin.Instance, new PluginDefinition("typed", register:
+        [
+            Hat.Definition, gain, visit,
+            SystemDefinition.Define("typed.grow", on: CoreSchedules.Update, run: (Query<Mut<Hat>> hats, ConsoleValues console) =>
+            {
+                foreach (Mut<Hat> hat in hats) hat.Value = new Hat { Height = hat.Value.Height + console.Get<float>(gain) };
+            }),
+        ])], ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        var hat = app.World.Spawn(new Hat());
+        var test = new SyncTest(app, 5);
+        for (var step = 0; step < 20; step++)
+        {
+            if (step == 10) app.World.GetObjectResource(DevConsole.Resource)!.Run("typed.visit");
+            if (step == 15) app.World.GetObjectResource(DevConsole.Resource)!.Run("typed.gain 3");
+            test.BeforeStep();
+            app.Step(1.0 / 60);
+            Assert.Null(test.AfterStep());
+        }
+        Assert.Equal((20, 2), (test.Compared, test.Restarts));
+        Assert.Equal(5000 + 5 + 5 * 3, app.World.Get<Hat>(hat).Height);
+    }
+
+    /// <summary>Which field of a menu has the keys is no part of the World, so the same key goes to the game when it is played again.</summary>
+    [Fact]
+    public async Task AKeyThatTheInterfaceTookOnceIsNotPlayedAgainAndOneThatItLeftIsLeftAgain()
+    {
+        var isOpen = false;
+        await using var app = await StartAsync(more: SystemDefinition.Define("typed.field", on: CoreSchedules.First,
+            @in: [HostInputPlugin.ConsumeSetId], after: [HostInputPlugin.DrainSystemId], run: (InputFrameStore input, TimeData time) =>
+            {
+                for (var i = 0; i < input.Events.Count; i++)
+                {
+                    if (!isOpen || input.IsTaken(i)) continue;
+                    input.Consume(i);
+                    if (input.Events[i] is KeyInputEvent { Code: "Escape" }) isOpen = false;
+                }
+                if (time.Frame is 6 or 23) isOpen = true;
+            }));
+        var test = new SyncTest(app, 5);
+        for (var step = 0; step < 40; step++)
+        {
+            HostInputEvent[] keys = step is 10 or 20 or 21 or 26 ? [Down, Up] : step == 12 ? [Down with { Code = "Escape", Key = "Escape" }] : [];
+            app.World.Resource<InputFrameStore>().Queue(keys);
+            test.BeforeStep();
+            app.Step(1.0 / 60);
+            Assert.Null(test.AfterStep());
+        }
+        Assert.Equal((37, 3), (test.Compared, test.Restarts));
+    }
+
     /// <summary>It does not come again when its Step is played again, and what the game made of it would look like a difference.</summary>
     [Fact]
     public async Task AnAssetThatComesBeginsThePastAnew()

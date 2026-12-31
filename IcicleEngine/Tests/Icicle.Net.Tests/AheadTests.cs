@@ -115,6 +115,41 @@ public sealed class AheadTests
         await TogetherTests.AssertTheSameAsync(players);
     }
 
+    /// <summary>Once it is faster it is further ahead again, and its player waits less: that may leave out nothing that was pressed.</summary>
+    [Fact]
+    public async Task EveryTapCountsWhileAComputerThatWasSlowGetsFurtherAheadAgain()
+    {
+        await using var table = new Table(delay: 40) { Ahead = 8 };
+        var players = table.SitTogether(2);
+        table.Frames(300);
+        var slow = players[1];
+        void Play(int frames, bool taps)
+        {
+            for (var i = 0; i < frames; i++)
+            {
+                if (i % 2 == 0) players[0].Press("KeyD");
+                else players[0].Release("KeyD");
+                if (taps && i % 4 == 0)
+                {
+                    slow.Press("Space");
+                    slow.Release("Space");
+                }
+                table.Frames(1);
+            }
+        }
+
+        slow.StepSeconds = 0.004;
+        Play(600, taps: false);
+        Assert.InRange(slow.Session.Ahead, 1, 2);
+        slow.StepSeconds = 0;
+        Play(20, taps: false);
+        var (jumps, delay) = (slow.Runners[1].Jumps, slow.Session.Delay);
+        Play(1200, taps: true);
+        Play(60, taps: false);
+        Assert.InRange(slow.Session.Delay, 0, delay - 4);
+        Assert.Equal((jumps + 300, jumps + 300), (slow.Runners[1].Jumps, players[0].Runners[1].Jumps));
+    }
+
     [Fact]
     public async Task AComputerThatCannotKeepUpForAWhileCatchesUpAgain()
     {
@@ -165,6 +200,40 @@ public sealed class AheadTests
         if (delay > 0) Assert.All(players, static player => Assert.InRange(player.Session.Corrections, 100, 4000));
         await TogetherTests.AssertTheSameAsync(players);
         Assert.All(players, static player => Assert.InRange(player.History.Count, 3500, 3900));
+    }
+
+    /// <summary>In the Editor a paused game is drawn again when its panel changes, and a game whose connection is gone says so in each picture.</summary>
+    [Fact]
+    public async Task WhatIsDrawnAgainWhileNothingCanBeGuessedIsSeen()
+    {
+        var drawn = 0;
+        PluginDefinition painter = new("painter", requires: [RunnerGame.Plugin], register:
+        [
+            SystemDefinition.Define("painter.paint", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, TimeData time) =>
+            {
+                if (players[1].Held.HasFlag(PadKeys.Jump)) assets.Create($"painter.wall:#{time.Frame}", "a wall");
+            }),
+            SystemDefinition.Define("painter.show", on: CoreSchedules.Extract, edit: EditPolicy.Skip, run: (LocalPlayer me) => drawn += me.Number == 1 ? 1 : 0),
+        ]);
+        await using var table = new Table(delay: 40) { Ahead = 8 };
+        var one = table.SitTogether(2, game: painter)[0];
+        table.Frames(300);
+        one.Press("Space");
+        table.Frames(2);
+        var driver = (AppDriver)one.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!;
+        driver.Pause();
+        drawn = 0;
+        driver.Request();
+        table.Frames(2);
+        Assert.Equal(1, drawn);
+        driver.Resume();
+
+        table.Relay.IsDown = true;
+        one.Lines[^1].Cut();
+        table.Frames(20);
+        drawn = 0;
+        table.Frames(10);
+        Assert.Equal((NetState.Returning, 10), (one.Session.State, drawn));
     }
 
     private static readonly PluginDefinition Builder = new("builder", requires: [RunnerGame.Plugin], register:
@@ -225,6 +294,84 @@ public sealed class AheadTests
         await TogetherTests.AssertTheSameAsync(players);
     }
 
+    /// <summary>The levels of a game, one after the other.</summary>
+    private sealed class Levels(World world) : IResource<Levels>, IGoesBack
+    {
+        public static ResourceDefinition<Levels> Definition { get; } = ResourceDefinition.DefineObject<Levels>("builder.Levels", state: false);
+        public SceneTransition Change { get; } = new(world);
+        public object Capture() => ((IGoesBack)Change).Capture();
+        public void GoBack(object image) => ((IGoesBack)Change).GoBack(image);
+    }
+
+    [Fact]
+    public async Task TheNextLevelBeginsInTheSameTickForAll()
+    {
+        static string Level(int height) => $"""
+            id = "level{height}2345"
+            format = "icicle.scene@1"
+            [components]
+            "builder.Tower" = 1
+            [[entities]]
+            id = "top"
+            [entities.components."builder.Tower"]
+            height = {height}
+            """;
+        PluginDefinition climb = new("builder", requires: [RunnerGame.Plugin], startSync: static (ctx, _) => ctx.World.SetResource(new Levels(ctx.World)), register:
+        [
+            MemoryAssetSource.FromText("builder.files", new Dictionary<string, string> { ["assets/1.scene"] = Level(1), ["assets/2.scene"] = Level(2) }),
+            Tower.Definition, Levels.Definition,
+            // The Commands say that it changes the World for all.
+            SystemDefinition.Define("builder.go", on: CoreSchedules.Update, run: static (Players<Pad> players, Levels levels, Query<Tower> towers, Commands _) =>
+            {
+                foreach (var player in players.Here)
+                {
+                    var pressed = players[player].Held & ~players.Before(player).Held;
+                    var height = 0u;
+                    foreach (Tower tower in towers) height = tower.Height;
+                    if (pressed.HasFlag(PadKeys.Jump)) levels.Change.Request($"icicle.scene:assets/{height % 2 + 1}.scene");
+                    // The same one from its start, which has been read already and so begins in a guess.
+                    if (pressed.HasFlag(PadKeys.Left)) levels.Change.Request($"icicle.scene:assets/{height}.scene");
+                }
+                levels.Change.Update();
+            }),
+        ]);
+        await using var table = new Table(delay: 40) { Ahead = 8 };
+        var players = table.SitTogether(2, game: climb);
+        void Play(int frames)
+        {
+            // Both do something else all the time, so that each goes back in every picture.
+            for (var frame = 0; frame < frames; frame++)
+            {
+                foreach (var player in players)
+                {
+                    if (frame % 2 == 0) player.Press("KeyD");
+                    else player.Release("KeyD");
+                }
+                table.Frames(1);
+            }
+        }
+
+        Play(300);
+        for (var i = 0; i < 6; i++)
+        {
+            foreach (var key in new[] { "Space", "KeyA" })
+            {
+                players[i % 2].Press(key);
+                Play(7);
+                players[i % 2].Release(key);
+                Play(50);
+            }
+            Assert.All(players, player =>
+            {
+                Assert.Equal((SceneTransitionState.Active, null), (player.World.Resource<Levels>().Change.State, player.World.Resource<Levels>().Change.Error));
+                List<uint> heights = [];
+                foreach (Tower tower in Query<Tower>.In(player.World)) heights.Add(tower.Height);
+                Assert.Equal([(uint)i % 2 + 1], heights);
+            });
+        }
+        await TogetherTests.AssertTheSameAsync(players);
+    }
+
     [Fact]
     public async Task AnAssetThatTheGameMakesIsThereInTheSameTickForAll()
     {
@@ -259,6 +406,70 @@ public sealed class AheadTests
         Assert.All(players, static player => Assert.InRange(player.Tick, 901u, 1100u));
         // Each has guessed it, and has made it when it was certain.
         Assert.Equal(4, tries);
+    }
+
+    [Fact]
+    public async Task AGameInWhichNoTickCanBeGuessedIsDrawnAllTheSame()
+    {
+        var drawn = 0;
+        PluginDefinition painter = new("painter", requires: [RunnerGame.Plugin], register:
+        [
+            SystemDefinition.Define("painter.paint", on: CoreSchedules.Update, run: static (AssetStore assets, TimeData time) => assets.Create($"painter.wall:#{time.Frame % 2}", "a wall")),
+            SystemDefinition.Define("painter.show", on: CoreSchedules.Render, run: (LocalPlayer me) => drawn += me.Number == 1 ? 1 : 0),
+        ]);
+        await using var table = new Table(delay: 40) { Ahead = 8 };
+        var one = table.SitTogether(2, game: painter)[0];
+        table.Frames(300);
+        var (before, tick) = (drawn, one.Tick);
+        table.Frames(300);
+        Assert.InRange(one.Tick - tick, 295u, 305u);
+        Assert.InRange(drawn - before, 295, 305);
+    }
+
+    /// <summary>Something of a game that takes memory for each time it could go back to.</summary>
+    private sealed class Sand : IResource<Sand>, IGoesBack
+    {
+        public static ResourceDefinition<Sand> Definition { get; } = ResourceDefinition.DefineObject<Sand>("builder.Sand", state: false);
+        public int Kept;
+        public object Capture()
+        {
+            Kept++;
+            return new Grains(this);
+        }
+
+        public void GoBack(object image) => Assert.False(((Grains)image).IsGone);
+
+        private sealed class Grains(Sand sand) : IDisposable
+        {
+            public bool IsGone { get; private set; }
+            public void Dispose()
+            {
+                Assert.False(IsGone);
+                IsGone = true;
+                sand.Kept--;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task WhatNoneGoesBackToAnyMoreIsGivenBack()
+    {
+        PluginDefinition beach = new("builder", requires: [RunnerGame.Plugin], register: [Sand.Definition], startSync: static (ctx, _) => ctx.World.SetResource(new Sand()));
+        await using var table = new Table(delay: 40, jitter: 15, loss: 1) { Ahead = 8 };
+        var players = table.SitTogether(2, game: beach);
+        var random = new Random(4);
+        for (var i = 0; i < 1800; i++)
+        {
+            foreach (var player in players) player.Play(random);
+            table.Frames(1);
+            // One for each tick that is not sealed, and one whose memory the next takes over.
+            Assert.All(players, static player => Assert.InRange(player.World.Resource<Sand>().Kept, 0, 9));
+        }
+        Assert.All(players, static player => Assert.InRange(player.Session.Corrections, 50, 1800));
+        table.Relay.IsDown = true;
+        players[0].Lines[^1].Cut();
+        table.Until(() => players[0].Session.State == NetState.Alone);
+        Assert.Equal(0, players[0].World.Resource<Sand>().Kept);
     }
 
     [Fact]

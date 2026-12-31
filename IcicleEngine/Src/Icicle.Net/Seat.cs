@@ -204,9 +204,15 @@ internal sealed class Seat : IDisposable, ICarriesSeat
         _line.Send(new Writer(ToRelay.Ready).Message);
     }
 
-    public void SendInput(uint tick, ReadOnlySpan<byte> input) => _line.Send(new Writer(ToRelay.Input).UInt(tick).Bytes(input).Message);
+    public void SendInput(uint tick, ReadOnlySpan<byte> input) => Tell(new Writer(ToRelay.Input).UInt(tick).Bytes(input));
 
-    public void SendHash(uint tick, ulong hash) => _line.Send(new Writer(ToRelay.Hash).UInt(tick).ULong(hash).Message);
+    public void SendHash(uint tick, ulong hash) => Tell(new Writer(ToRelay.Hash).UInt(tick).ULong(hash));
+
+    // A game that is ahead plays on for some ticks when the connection is gone, and a new one begins with who one is.
+    private void Tell(Writer message)
+    {
+        if (_isWelcome) _line.Send(message.Message);
+    }
 
     /// <summary>Ends the game for this machine; the relay hears nothing of it but that the connection is gone.</summary>
     public void End(NetProblem problem, string text) => Over ??= (problem, text);

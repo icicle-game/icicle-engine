@@ -58,7 +58,13 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         _taken.Add(index);
     }
 
-    public bool IsTaken(int index) => _taken.Contains(index);
+    public bool IsTaken(int index) => IsForGameAlone || _taken.Contains(index);
+
+    /// <summary>Whether anything has used an event of this Step.</summary>
+    internal bool IsUsed => _consumed.Count > 0;
+
+    /// <summary>Set while Steps are played again whose events the UI had left alone: it does not see them then.</summary>
+    internal bool IsForGameAlone { get; set; }
 
     /// <summary>
     /// Says that the key at this index was typed as text, so that no recording holds it. The UI does so for its text fields; a
@@ -392,7 +398,6 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     private readonly Changes _fixed = new();
     private bool _inFixedUpdate;
     private Changes Current => _inFixedUpdate ? _fixed : _frame;
-    private readonly List<HostInputEvent> _queued = [];
     private readonly HashSet<string> _keysDown = new(StringComparer.Ordinal);
     private readonly HashSet<int> _mouseDown = [];
     private double _mouseX;
@@ -430,8 +435,6 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
         _frame.Append(other._frame);
         _fixed.Clear();
         _fixed.Append(other._fixed);
-        _queued.Clear();
-        _queued.AddRange(other._queued);
         _keysDown.Clear();
         _keysDown.UnionWith(other._keysDown);
         _mouseDown.Clear();
@@ -462,8 +465,6 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
         _inFixedUpdate = false;
         _fixed.Clear();
     }
-
-    public void PushEvents(IEnumerable<HostInputEvent> events) => _queued.AddRange(events);
 
     public static double ApplyDeadzone(double raw, double deadzone)
     {
@@ -521,9 +522,6 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
 
         for (var i = 0; i < events.Count; i++)
             ApplyEvent(events[i], frame?.IsConsumed(i) ?? false, actions);
-        foreach (var ev in _queued)
-            ApplyEvent(ev, false, actions);
-        _queued.Clear();
     }
 
     private void ApplyEvent(HostInputEvent ev, bool consumed, InputActionsStore actions)

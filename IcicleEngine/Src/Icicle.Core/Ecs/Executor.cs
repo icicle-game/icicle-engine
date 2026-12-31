@@ -218,18 +218,17 @@ public sealed class ScheduleRuns
     }
 
     /// <summary>Tells the Systems of this machine alone which Entity has got or lost a Component since they ran.</summary>
-    internal void Tell(ComponentDefinition component, bool isAdded, Entity entity)
+    /// <param name="all">Whether also those that did not come to their turn in the last Step.</param>
+    internal void Tell(ComponentDefinition component, bool isAdded, Entity entity, bool all)
     {
-        foreach (var run in Systems) if (run.IsLocal) run.Tell(component, isAdded, entity);
+        foreach (var run in Systems) if (run.IsLocal && (all || !run.HasMissed)) run.Tell(component, isAdded, entity);
     }
 
     /// <summary>Has the Systems of this machine alone look at what differed in the comparison with this number when they run next.</summary>
-    internal void Look(int comparison)
+    /// <param name="all"><inheritdoc cref="Tell" path="/param[@name='all']"/></param>
+    internal void Look(int comparison, bool all)
     {
-        foreach (var run in Systems)
-        {
-            if (run.IsLocal) run.Look(comparison);
-        }
+        foreach (var run in Systems) if (run.IsLocal && (all || !run.HasMissed)) run.Look(comparison);
     }
 
     /// <summary>The System that wrote what has <paramref name="tick"/> for its change tick, when it did so in the last Step; null for what Commands wrote.</summary>
@@ -995,6 +994,8 @@ public sealed class ScheduleRuns
         {
             // What only this machine has runs once. The others say what they said before the game went back.
             var retakes = run.IsLocal ? null : Retakes;
+            // What is said in a guess that came to nothing may be about that, and is said when it is certain.
+            if (retakes is { HasFailed: true }) return;
             foreach (var entry in list)
             {
                 switch (entry.Kind)

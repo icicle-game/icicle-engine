@@ -127,10 +127,12 @@ public sealed class RandomGameTests
     [InlineData(6)]
     [InlineData(7)]
     [InlineData(8)]
-    public async Task EveryMachineHasTheWorldThatTheInputAloneGivesAndHearsEachThingOnce(int seed)
+    [InlineData(9, 30)]
+    [InlineData(10, 20)]
+    public async Task EveryMachineHasTheWorldThatTheInputAloneGivesAndHearsEachThingOnce(int seed, int ahead = 0)
     {
         var random = new Random(seed);
-        await using var table = new Table(random.Next(10, 90), random.Next(0, 40), random.Next(0, 4)) { Ahead = random.Next(3, 12) };
+        await using var table = new Table(ahead > 0 ? 150 : random.Next(10, 90), random.Next(0, 40), random.Next(0, 4)) { Ahead = ahead > 0 ? ahead : random.Next(3, 12) };
         var players = table.SitTogether(2 + seed % 3, game: Game);
         for (var i = 0; i < 1500; i++)
         {
@@ -155,8 +157,8 @@ public sealed class RandomGameTests
             var missing = happened.Where(burst => burst.Item1 < last).ToList();
             foreach (var one in all) missing.Remove(one);
             Assert.Empty(missing);
-            // What was heard and did not happen after all is not taken back, and there is little of it.
-            Assert.InRange(all.Length - happened.Count(burst => burst.Item1 < last), 0, happened.Length / 2);
+            // What was heard and did not happen after all is not taken back. There is little of it, and more the further ahead a game is.
+            Assert.InRange(all.Length - happened.Count(burst => burst.Item1 < last), 0, happened.Length * (ahead > 8 ? 3 : 2) / 4);
         }
     }
 

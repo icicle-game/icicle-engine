@@ -49,7 +49,7 @@ public sealed class RetakesTests
 
     private const double Dt = 1.0 / 60;
 
-    // Key 1 throws a Ball for player 1, key 2 one for player 2, key 4 takes all away, key 8 asks for an Asset, key 16 fails.
+    // Key 1 throws a Ball for player 1, key 2 one for player 2, key 4 takes all away, key 8 asks for an Asset, key 16 fails, key 256 fails in its Commands.
     private static readonly SystemDefinition Play = SystemDefinition.Define("take.play", on: CoreSchedules.Update,
         run: static (TakeInput input, Commands commands, MessageWriter<Thrown> thrown, Query<Ball> balls, SystemLogger log, ScreenPrinter print, AssetStore assets, TimeData time) =>
         {
@@ -65,6 +65,7 @@ public sealed class RetakesTests
             if ((input.Keys & 4) != 0) foreach (var (entity, _) in balls) commands.Despawn(entity);
             if ((input.Keys & 8) != 0) assets.Load("icicle.script:never.cs");
             if ((input.Keys & 16) != 0) throw new InvalidOperationException("The game failed.");
+            if ((input.Keys & 256) != 0) commands.Spawn(new Hat());
         });
 
     // Every fourth Step, so that in most of them nothing of a Ball is written.
@@ -131,7 +132,7 @@ public sealed class RetakesTests
             Host: executor == ExecutorMode.Parallel ? new MultithreadedHost(coreBudget: 6) : null, ExecutorMode: executor));
         await app.StartAsync();
         app.World.InsertObjectResource(Screen.Definition, new Screen());
-        return new() { App = app, Retakes = app.GoOver(8, static id => id == "take.look", static resource => resource.Id == "take.Looks") };
+        return new() { App = app, Retakes = app.GoOver(8, static id => id is "take.look" or "take.listen", static resource => resource.Id == "take.Looks") };
     }
 
     [Theory]
@@ -213,14 +214,42 @@ public sealed class RetakesTests
         Assert.Equal(changes, game.Screen.Changes);
     }
 
+    /// <summary>A game that waits for its connection, or is paused, draws the World as it is after it went back, though no new Step has come.</summary>
+    [Fact]
+    public async Task WhatIsDrawnAgainAfterGoingBackIsTheWorldThatThereIs()
+    {
+        Dictionary<Entity, float> drawn = [];
+        await using var game = await StartAsync(more: SystemDefinition.Define("take.draw", on: CoreSchedules.Extract, run: (Added<Ball> added, Removed<Ball> removed, Query<Ball, Changed<Ball>> changed) =>
+        {
+            foreach (var entity in removed) drawn.Remove(entity);
+            foreach (var entity in added) drawn[entity] = 0;
+            foreach (var (entity, ball, _) in changed) drawn[entity] = ball.Height;
+        }));
+        for (var i = 0; i < 7; i++) game.Step(i == 0 ? 1u : 0);
+        var before = game.Retakes.Capture(null);
+        for (var i = 0; i < 2; i++) game.Step(2, Take.Guess);
+        Assert.Equal([1f, 4f, 5f], drawn.Values.Order());
+        var last = game.Retakes.Capture(null);
+        Assert.False(game.Step(16, Take.Guess));
+        game.Retakes.GoBack(last, isLate: false);
+        game.Retakes.GoBack(before);
+        for (var i = 0; i < 2; i++) game.Step(0, Take.Again);
+        game.App.DrawAgain(Dt);
+        Assert.Equal([3f], drawn.Values);
+    }
+
     [Theory]
     [InlineData(8, ExecutorMode.Single)]
     [InlineData(16, ExecutorMode.Single)]
+    [InlineData(256, ExecutorMode.Single)]
     [InlineData(8, ExecutorMode.Parallel)]
     [InlineData(16, ExecutorMode.Parallel)]
+    [InlineData(256, ExecutorMode.Parallel)]
     public async Task AGuessThatAsksForAnAssetOrFailsComesToNothing(uint keys, ExecutorMode executor)
     {
-        await using var game = await StartAsync(executor);
+        // This one is of this machine as well. Some guesses fail before its turn, and some after it.
+        var listened = 0;
+        await using var game = await StartAsync(executor, more: SystemDefinition.Define("take.listen", on: CoreSchedules.Update, after: ["take.play"], run: (Screen _) => listened++));
         game.Step(1);
         var (hash, assets) = (game.Hash, game.App.Assets.GetEntries().Count);
         var before = game.Retakes.Capture(null);
@@ -228,9 +257,9 @@ public sealed class RetakesTests
         game.Retakes.GoBack(before, isLate: false);
         Assert.Equal((hash, assets, 1), (game.Hash, game.App.Assets.GetEntries().Count, game.Screen.Runs));
 
-        // It was wrong, so nothing of it stays. The local System had not come to its turn.
+        // It was wrong, so nothing of it stays. Each local System has run once.
         Assert.True(game.Step(2, Take.Again));
-        Assert.Equal((assets, 2), (game.App.Assets.GetEntries().Count, game.Screen.Runs));
+        Assert.Equal((assets, 2, 2), (game.App.Assets.GetEntries().Count, game.Screen.Runs, listened));
         Assert.Equal([1u, 2u], game.Screen.Thrown);
         game.AssertTheScreenIsRight();
 
@@ -239,7 +268,63 @@ public sealed class RetakesTests
             Assert.True(game.Step(keys));
             Assert.Equal(assets + 1, game.App.Assets.GetEntries().Count);
         }
-        else Assert.Equal("The game failed.", Assert.Throws<InvalidOperationException>(() => game.Step(keys)).Message);
+        else Assert.Contains(keys == 16 ? "The game failed." : "not registered", Assert.ThrowsAny<Exception>(() => game.Step(keys)).Message);
+    }
+
+    /// <summary>What such a System saw before the guess failed never was, and nothing in the World says so afterwards.</summary>
+    [Theory]
+    [InlineData(ExecutorMode.Single)]
+    [InlineData(ExecutorMode.Parallel)]
+    public async Task WhoLooksAtAGuessThatComesToNothingKnowsTheWorldAfterIt(ExecutorMode executor)
+    {
+        Dictionary<Entity, float> heights = [];
+        HashSet<Entity> balls = [];
+        await using var game = await StartAsync(executor,
+            SystemDefinition.Define("take.push", on: CoreSchedules.First, run: static (TakeInput input, Query<Mut<Ball>> balls, Commands commands) =>
+            {
+                if ((input.Keys & 256) == 0) return;
+                foreach (Mut<Ball> ball in balls) ball.Value = ball.Value with { Height = 99 };
+                commands.Spawn(new Ball { Owner = 7 });
+            }),
+            SystemDefinition.Define("take.listen", on: CoreSchedules.Update, before: ["take.play"], run: (Added<Ball> added, Removed<Ball> removed, Query<Ball, Changed<Ball>> changed) =>
+            {
+                foreach (var entity in added) Assert.True(balls.Add(entity));
+                foreach (var entity in removed) Assert.True(balls.Remove(entity));
+                foreach (var (entity, ball, _) in changed) heights[entity] = ball.Height;
+            }));
+        game.Step(1);
+        game.Step(0);
+        var ball = Assert.Single(balls);
+        var before = game.Retakes.Capture(null);
+        Assert.False(game.Step(256, Take.Guess));
+        Assert.Equal((2, 99f), (balls.Count, heights[ball]));
+        game.Retakes.GoBack(before, isLate: false);
+        Assert.True(game.Step(0, Take.Again));
+        Assert.True(game.Step(0));
+        Assert.Equal(ball, Assert.Single(balls));
+        Assert.Equal(1f, heights[ball]);
+        game.AssertTheScreenIsRight();
+    }
+
+    /// <summary>A System may take a refusal for a fault of the file and say so.</summary>
+    [Theory]
+    [InlineData(ExecutorMode.Single)]
+    [InlineData(ExecutorMode.Parallel)]
+    public async Task WhatIsSaidInAGuessThatComesToNothingIsNotHeard(ExecutorMode executor)
+    {
+        await using var game = await StartAsync(executor, more: SystemDefinition.Define("take.stream", on: CoreSchedules.Update, before: ["take.play"], run: static (TakeInput input, AssetStore assets, SystemLogger log) =>
+        {
+            if ((input.Keys & 128) == 0) return;
+            try { assets.Load("icicle.script:never.cs"); }
+            catch (Exception wrong) { log.Error($"It cannot be loaded: {wrong.Message}"); }
+            log.Info("It is asked for.");
+        }));
+        var before = game.Retakes.Capture(null);
+        Assert.False(game.Step(128, Take.Guess));
+        game.Retakes.GoBack(before, isLate: false);
+        Assert.Empty(game.Log);
+        Assert.True(game.Step(128, Take.Again));
+        Assert.Equal(["It is asked for."], game.Log);
     }
 
     [Fact]

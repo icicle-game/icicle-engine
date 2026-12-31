@@ -7,9 +7,19 @@ using Icicle.Text;
 using Icicle.UI;
 
 [Flags]
-internal enum Effect
+public enum Effect
 {
     Indirect = 1, Occlusion = 2, Reflections = 4, Water = 8, Shafts = 16, Bloom = 32, Fps = 64,
+}
+
+/// <summary>What the visitor has chosen in the menu, and the row that the arrow keys are at.</summary>
+[IcicleResource("tide.Choices")]
+public partial struct Choices
+{
+    /// <summary>0 without, 1 within a picture and 2 over several.</summary>
+    public int Antialiasing = 2;
+    public Effect Effects;
+    public int Row;
 }
 
 internal sealed class GraphicsMenu : IAsyncDisposable
@@ -45,13 +55,17 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     public string ThreadPreference => _threads.Workers?.ToString() ?? _threads.Mode.ToString().ToLowerInvariant();
     private Task _write = Task.CompletedTask;
     private bool _closing, _dirty, _saveFailed;
-    private int _row;
+    // What the menu shows.
+    private Choices _shown;
 
     public bool Open { get; private set; }
     public TouchControls Touch { get; }
-    public int Antialiasing { get; private set; } = 2;
-    public Effect Effects { get; private set; }
-    public bool Enabled(Effect flag) => (Effects & flag) != 0;
+    public Choices Now
+    {
+        get => _world.Resource<Choices>();
+        private set => _world.SetResource(value);
+    }
+    public bool Enabled(Effect flag) => (Now.Effects & flag) != 0;
 
     public GraphicsMenu(World world)
     {
@@ -62,7 +76,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         var baked = world.Resource<AssetStore>().FindSource("Assets/Station.scene")?.Source.IsBaked == true;
         _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
-        Effects = _defaults;
+        Now = new Choices { Effects = _defaults };
         _hasThreads = world.Resource<LaunchPolicy>().EcsPreference;
         _storage = world.GetObjectResource(CoreResources.Storage) ?? new MemoryStorage();
         var player = new PlayerStorage(_storage);
@@ -78,7 +92,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             int aa = data["aa"]!.GetValue<int>();
             int flags = data["effects"]!.GetValue<int>();
             if (aa is >= 0 and <= 2 && flags is >= 0 and <= 127)
-                (Antialiasing, Effects) = (aa, (Effect)flags);
+                Now = new Choices { Antialiasing = aa, Effects = (Effect)flags };
         }
         catch (Exception) { _saveFailed = true; }
     }
@@ -98,7 +112,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         if (!_dirty) return;
         _dirty = false;
-        _write = WriteAsync(_write, new JsonObject { ["aa"] = Antialiasing, ["effects"] = (int)Effects });
+        _write = WriteAsync(_write, new JsonObject { ["aa"] = Now.Antialiasing, ["effects"] = (int)Now.Effects });
     }
 
     public async ValueTask DisposeAsync()
@@ -109,31 +123,28 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 
     private void SelectMode(int mode)
     {
-        _row = 0;
-        Antialiasing = mode;
+        Now = Now with { Antialiasing = mode, Row = 0 };
         _dirty = true;
-        _tree.Invalidate();
     }
 
     private void Change(int row, int step = 0)
     {
         if (row == ThreadRow)
         {
-            _row = row;
+            Now = Now with { Row = row };
             int index = Array.IndexOf(ThreadOptions, _threads);
             SetThreads(ThreadOptions[(index + (step < 0 ? -1 : 1) + ThreadOptions.Length) % ThreadOptions.Length]);
             return;
         }
         if (row == 0)
         {
-            SelectMode((Antialiasing + (step == 0 ? 1 : step) + Modes.Length) % Modes.Length);
+            SelectMode((Now.Antialiasing + (step == 0 ? 1 : step) + Modes.Length) % Modes.Length);
             return;
         }
-        _row = row;
         var flag = Rows[row-1].Flag;
-        Effects = step switch { -1 => Effects & ~flag, 1 => Effects | flag, _ => Effects ^ flag };
+        var effects = Now.Effects;
+        Now = Now with { Row = row, Effects = step switch { -1 => effects & ~flag, 1 => effects | flag, _ => effects ^ flag } };
         _dirty = true;
-        _tree.Invalidate();
     }
 
     private void SetThreads(EcsSettings settings)
@@ -152,11 +163,9 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 
     private void Reset()
     {
-        Antialiasing = 2;
-        Effects = _defaults;
+        Now = new Choices { Effects = _defaults, Row = Now.Row };
         if (_hasThreads) SetThreads(new());
         _dirty = true;
-        _tree.Invalidate();
     }
 
     /// <summary>Whether the menu took the input. <paramref name="open"/> is what the World says of it, and changes with it.</summary>
@@ -169,6 +178,11 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         }
         bool taken = TakeInput(input, frame, dt);
         open = Open;
+        if (!Now.Equals(_shown))
+        {
+            _shown = Now;
+            _tree.Invalidate();
+        }
         return taken;
     }
 
@@ -182,7 +196,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             _closing = false;
             Open = !Open;
             Touch.Cancel();
-            _row = 0;
+            Now = Now with { Row = 0 };
             _tree.Invalidate();
             if (!Open) Save();
         }
@@ -207,18 +221,18 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         if (Press("ArrowDown") || Press("ArrowUp"))
         {
             int count = Rows.Length + (_hasThreads ? 2 : 1);
-            _row = (_row + (Press("ArrowUp") ? -1 : 1) + count) % count;
-            _tree.Invalidate();
+            Now = Now with { Row = (Now.Row + (Press("ArrowUp") ? -1 : 1) + count) % count };
         }
-        if (Press("ArrowLeft")) Change(_row, -1);
-        if (Press("ArrowRight")) Change(_row, 1);
-        if (Press("Enter") || Press("Space")) Change(_row);
+        if (Press("ArrowLeft")) Change(Now.Row, -1);
+        if (Press("ArrowRight")) Change(Now.Row, 1);
+        if (Press("Enter") || Press("Space")) Change(Now.Row);
         return true;
     }
 
     private UiNode Build(IUiBuildContext context)
     {
         if (!Open) return Touch.Build();
+        var now = Now;
         var nodes = new List<UiNode>();
         double w = _tree.Width, h = _tree.Height;
         bool mobile = Touch.Active, compact = (mobile || h < 460) && w > h;
@@ -288,7 +302,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         {
             int index = i;
             double x = compact ? (i / 4)*col : 0, yy = y + (compact ? i%4 : i)*dy;
-            bool focused = i == _row;
+            bool focused = i == now.Row;
             string title = i == 0 ? "抗锯齿" : Rows[i-1].Name;
             Box("row"+i, x+12, yy, col-24, dy-3, focused ? active : null, radius: 6, click: () => Change(index), name: title);
             if (focused) Box("mark", x+12, yy+9, 3, dy-21, accent, radius: 1);
@@ -299,7 +313,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
                 for (int j = 0; j < Modes.Length; j++)
                 {
                     int mode = j;
-                    bool selected = Antialiasing == j;
+                    bool selected = now.Antialiasing == j;
                     Box("aa"+j, col-20-cell*(3-j), yy+(dy-33)/2, cell-3, 30, selected ? accent : track,
                         (compact || mobile) && mode == 2 ? "时域" : Modes[j], mobile ? 13 : 14, selected ? ink : white, mobile ? 9 : 4, () => SelectMode(mode));
                 }
@@ -313,7 +327,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
 
         if (_hasThreads)
         {
-            bool focused = _row == ThreadRow;
+            bool focused = now.Row == ThreadRow;
             double yThread = y + (compact ? 4 : 8)*dy;
             string label = _threads.Mode switch
             {
@@ -329,10 +343,10 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         }
         if (!compact)
         {
-            string hint = _row == ThreadRow ? "发布版下次启动时应用，启动参数和配置文件优先。" :
-                _row == 0 ? ModeHints[Antialiasing] : Rows[_row-1].Hint;
-            if (!mobile && _row > 0 && _row < ThreadRow)
-                hint += Rows[_row-1].Flag switch { Effect.Indirect => "   G", Effect.Fps => "   F3", _ => "" };
+            string hint = now.Row == ThreadRow ? "发布版下次启动时应用，启动参数和配置文件优先。" :
+                now.Row == 0 ? ModeHints[now.Antialiasing] : Rows[now.Row-1].Hint;
+            if (!mobile && now.Row > 0 && now.Row < ThreadRow)
+                hint += Rows[now.Row-1].Flag switch { Effect.Indirect => "   G", Effect.Fps => "   F3", _ => "" };
             Box("hint", 24, height-116, width-48, 36, text: _saveFailed ? "设置暂时无法保存" : hint,
                 size: mobile ? 12 : 14, color: muted, align: TextAlign.Start);
             Box("rule", 24, height-76, width-48, 1, track);

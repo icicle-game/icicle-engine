@@ -1,8 +1,10 @@
 # 几个人一起玩
 
-最多八个人玩同一局游戏。每台机器上都跑着完整的 World，网络上只传每名玩家按了什么：同样的输入走出同样的结果，所以大家看到的是同一局。桌面版和网页版可以在同一个房间里。
+最多八个人玩同一局游戏。每台机器上都跑着完整的 World，网络上只传每名玩家做了什么：同样的输入走出同样的结果，所以大家看到的是同一局。桌面版和网页版可以在同一个房间里。
 
-[湖上灯火](../../IcicleEngine/Examples/LakeLights)是用它做的双人游戏，下面的代码都来自那里：
+一个游戏要做的有三件：说清[一名玩家能做什么](#每名玩家做什么)，让[每台机器算得一样](#让每台机器都一样)，给玩家一个[进房间的菜单](#进同一个房间)。延迟由引擎藏起来，不用写代码。
+
+[湖上灯火](../../IcicleEngine/Examples/LakeLights)是一个双人游戏，下面的代码大多来自那里：
 
 ```bash
 icicle new Lake --example lake-lights
@@ -15,7 +17,7 @@ icicle editor Lake
 2. 选 2，再按运行。游戏视图分成两块，每名玩家一块，各有自己的 World 和画面。
 3. 点哪一块，键盘和鼠标就给哪名玩家，下面的名字会变色。`Shift+F1` 收回。
 
-项目设置的**多人游戏**一页可以给两人之间加上不好的网络：延迟、抖动和丢包。这几项只在编辑器里有用。每块画面下方写着那名玩家的游戏领先几拍、每秒改正几次，意思见[操作马上生效](#操作马上生效)。
+项目设置的**多人游戏**一页可以给两人之间加上不好的网络：延迟、抖动和丢包。这几项只在编辑器里有用。每块画面下方写着那名玩家的游戏领先几拍、每秒改正几次，意思见[操作马上生效](#操作马上生效)。一拍是一步，六十分之一秒。
 
 ![编辑器里的两名玩家，各有自己的画面](../images/several-players.webp)
 
@@ -30,7 +32,7 @@ The System "lake.sparks" wrote it last.
 
 ## 每名玩家做什么
 
-**先说清一名玩家在一拍里能做什么。**一拍是六十分之一秒。这个结构就是网络上传的全部：
+**先说清一名玩家在一拍里能做什么。**这个结构就是网络上传的全部：
 
 <!-- code: Examples/LakeLights/Src/Game.cs#input -->
 ```csharp
@@ -126,11 +128,81 @@ private static readonly SystemDefinition CameraSystem = SystemDefinition.Define(
     });
 ```
 
-只给这台机器看的东西，例如“你是红色”，从 `LocalPlayer` 得知自己是几号。
+只给这台机器看的东西，例如“你是红色”，从 `LocalPlayer` 得知这里坐的是几号。
+
+## 让每台机器都一样
+
+三条规矩：
+
+**一、写进 World 的计算用 `SimMath`。**`MathF.Sin`、`MathF.Pow`、`Vector3.Lerp`、`Quaternion.Slerp` 这类函数在不同机器上末位可能不同，启用多人游戏后编译器会给出警告 `ICICLE010`，并写明换成什么。`string.GetHashCode()` 和 `HashCode` 每次运行都给出不同的数，也会得到这个警告。加减乘除、`MathF.Sqrt`、取整、点积、叉积、归一化和四元数乘法到处都一样，照常使用。
+
+**二、状态放进 World。**放在 Component 或 Resource 里，不放在类的字段、静态变量或闭包里：游戏[退回去改正](#操作马上生效)时，World 外的东西不会跟着退回去，World 就会和别人的不同。随机数用 `Rng`。
+
+放不进去的，例如自己写的原生库或一个很大的数组，做成 Object Resource，并实现 `IGoesBack`，引擎退回去时就会带上它：
+
+```csharp
+public sealed class Tides : IResource<Tides>, IGoesBack
+{
+    public static ResourceDefinition<Tides> Definition { get; } = ResourceDefinition.DefineObject<Tides>("game.Tides", state: false);
+
+    private readonly List<float> _levels = [];
+
+    // A copy that nothing changes any more.
+    public object Capture() => _levels.ToArray();
+
+    // The same copy may be needed again. If it is IDisposable, it is disposed when it is not.
+    public void GoBack(object image)
+    {
+        _levels.Clear();
+        _levels.AddRange((float[])image);
+    }
+}
+```
+
+换关用的 `SceneTransition` 自己就是 `IGoesBack`。把它放在这样一个 Resource 里，在 `Capture` 和 `GoBack` 里转交给它。
+
+**三、只有这台机器知道的事，不写进 World。**按键、窗口大小、界面、存档和真实的时钟都是。要影响游戏，就经过输入。一个 System 既读这些又写 World，游戏不会启动，并说明是哪一个：
+
+```text
+The System "lake.aim" takes icicle.InputState, which is another on the machine of each player, and writes
+lake.Skater: the Worlds of the players would come apart.
+```
+
+引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
+
+`GameClock` 不能只在一台机器上停下或变速。要暂停，把它写进输入，让一个 System 使大家一起停。
+
+## 操作马上生效
+
+游戏不等别人的消息。玩家自己的操作当拍就生效，别人这时在做什么是猜的：还和刚才一样。消息到了，发现猜错，游戏就退回那一拍，带着真正的输入重新走到现在，这叫一次改正。重走的几步不画出来，改正过的角色在画面上很快滑到该在的地方。
+
+线路的往返时间决定自己的操作晚几拍生效：
+
+| 往返 | 领先 8 拍 | 等所有人（领先 0） |
+| --- | --- | --- |
+| 40 毫秒 | 0 拍 | 5 拍 |
+| 80 毫秒 | 0 拍 | 7 拍 |
+| 150 毫秒 | 3 拍 | 11 拍 |
+
+丢包会让操作更晚：往返 80 毫秒、丢包百分之一时，分别是 9 拍和 15 拍。
+
+项目设置的**多人游戏**一页里有三项：
+
+- **最多领先**是 8 拍。线路需要更多时，多出来的变成延迟。设为 0，游戏不猜，等所有人的消息到了才走。
+- **最小延迟**是 0 拍，不领先的游戏至少 1 拍。调大后操作晚一点生效，要猜的就少一点，别人的角色也滑得更少。
+- **最大延迟**是 15 拍。
+
+动作、平台、竞速和合作闯关保持 8。回合制、策略和解谜设为 0 就够。有几百个物体同时在动的物理游戏也设为 0，因为一次改正要在一帧里重走领先的几拍。哪台电脑重走得太慢，引擎就让它少领先几拍，操作随之晚一点，画面仍然流畅。
+
+有几件事不能退回去：
+
+- **声音、日志和屏幕上的字**不会因为重走而重复，但猜错而响了的一声就是响了。
+- **保存和重新开始**等到那一拍确定才做，游戏照常往下走。
+- **资产**在开局前加载好。一局中间新要一个，游戏会停到那一拍确定为止。
 
 ## 进同一个房间
 
-房间的名字是玩家互相说好的一个词，不分大小写，最多十个汉字或三十二个字母。一个人创建，其他人加入：
+房间的名字是玩家互相说好的一个词，不分大小写，最多十个汉字或三十二个字母。一个人创建，其他人加入。`NetSession` 是一个 Resource，System 和菜单都能拿到，下面的 `session` 就是它：
 
 <!-- code: Examples/LakeLights/Src/Menu.cs#start screen -->
 ```csharp
@@ -147,39 +219,11 @@ if (session.ProblemText is { } problem) rows.Add(Text("problem", problem, 14, Ro
 - `Create` 和 `Join` 之后，游戏从起始场景重新开始，所有人的种子相同。要让大家带着同一个关卡或存档开始，把它写进 `Create` 的 `data`，在 World 里从 `StartData` 读。
 - `NetSession.State` 说明现在是独自玩、正在连接、一起玩，还是断线重连。没成功时，`Problem` 和 `ProblemText` 说明原因。
 - 晚来的人会飞快地补上前面的部分，补完才进场。局越长，补得越久。
-- 断线后会自动重连三十秒，`State` 这时是 `Returning`。游戏停在原地，按键不起作用，只有 `Extract` 和 `Render` 里的 System 还在运行，所以“正在重连”这样的文字要放在 `Extract` 里显示。
+- 断线后会自动重连三十秒，`State` 这时是 `Returning`。游戏停在原地，按键不起作用，只有 `Extract` 和 `Render` 里的 System 还在运行，所以“正在重连”这样的文字要由 `Extract` 里的 System 显示。
 - 十秒没有消息，在其他人那里就算离开了；回来时还是原来的号码，除非位子已经给了别人。
 - `Leave` 离开房间，独自重新开始。
 
 所有人要用同一个版本。版本不同时，中继会拒绝加入。桌面版和网页版从同样的源码和资源发布，就是同一个版本。
-
-## 操作马上生效
-
-游戏不等别人的消息。玩家自己的操作当拍就生效，别人这时在做什么是猜的：还和刚才一样。消息到了，发现猜错，游戏就退回那一拍，带着真正的输入重新走到现在。重走的几步不画出来，改正过的角色在画面上很快滑到该在的地方。
-
-线路的往返时间决定自己的操作晚几拍生效：
-
-| 往返 | 领先 8 拍 | 等所有人（领先 0） |
-| --- | --- | --- |
-| 40 毫秒 | 0 拍 | 5 拍 |
-| 80 毫秒 | 0 拍 | 7 拍 |
-| 150 毫秒 | 3 拍 | 11 拍 |
-
-一拍是六十分之一秒。丢包会让操作更晚：往返 80 毫秒、丢包百分之一时，分别是 9 拍和 15 拍。
-
-项目设置的**多人游戏**一页里有三项：
-
-- **最多领先**是 8 拍。线路需要更多时，多出来的变成延迟。设为 0，游戏不猜，等所有人的消息到了才走。
-- **最小延迟**是 0 拍，不领先的游戏至少 1 拍。调大后操作晚一点生效，要猜的就少一点，别人的角色也滑得更少。
-- **最大延迟**是 15 拍。
-
-动作、平台、竞速和合作闯关保持 8。回合制、策略和解谜设为 0 就够，有几百个物体同时在动的物理游戏也设为 0：一次改正要在一帧里重走领先的几步。哪台电脑重走得太慢，引擎就让它少领先几拍，操作随之晚一点，画面仍然流畅。
-
-写游戏时要记住三件事：
-
-- **World 外的状态会出错**，即使它在每台机器上都一样，因为它不会退回去。见[下面的第二条规矩](#让每台机器都一样)。
-- **发生过的不收回。**声音、日志和屏幕上的字不会重复，但猜错而响了的一声就是响了。保存等到确定才写。
-- **资产在开局前加载好。**一局中间新要一个资产，游戏会停到这一拍确定为止。
 
 ## 中继
 
@@ -206,56 +250,16 @@ play.example.com {
 
 中继有这些上限，写死在程序里：一百个房间，每个房间八个人，一局一小时，人多而且动作一直在变时会短一些。发来读不懂的东西、或者发得比玩家多得多的连接会被断开。它没有账号，知道房间名字的人都能进，所以词要起得难猜一点。它也不管连接来自哪里，一个人就能占满所有房间：对所有人开放时，在前面的网页服务器里限制每个地址的连接数。
 
-## 让每台机器都一样
-
-三条规矩：
-
-**一、写进 World 的计算用 `SimMath`。**`MathF.Sin`、`MathF.Pow`、`Vector3.Lerp`、`Quaternion.Slerp` 这类函数在不同机器上末位可能不同，启用多人游戏后编译器会给出警告 `ICICLE010`，并写明换成什么。`string.GetHashCode()` 和 `HashCode` 每次运行都给出不同的数，也会得到这个警告。加减乘除、`MathF.Sqrt`、取整、点积、叉积、归一化和四元数乘法到处都一样，照常使用。
-
-**二、状态放进 World。**放在 Component 或 Resource 里，不放在类的字段、静态变量或闭包里。随机数用 `Rng`。
-
-放不进去的，例如自己写的原生库或一个很大的数组，做成 Object Resource，并实现 `IGoesBack`，引擎退回去时就会带上它：
-
-```csharp
-public sealed class Tides : IResource<Tides>, IGoesBack
-{
-    public static ResourceDefinition<Tides> Definition { get; } = ResourceDefinition.DefineObject<Tides>("game.Tides", state: false);
-
-    private readonly List<float> _levels = [];
-
-    // A copy that nothing changes any more.
-    public object Capture() => _levels.ToArray();
-
-    // The same copy may be needed again. If it is IDisposable, it is disposed when it is not.
-    public void GoBack(object image)
-    {
-        _levels.Clear();
-        _levels.AddRange((float[])image);
-    }
-}
-```
-
-**三、只有这台机器知道的事，不写进 World。**按键、窗口大小、存档、时钟都是。要影响游戏，就经过输入。一个 System 既读这些又写 World，游戏不会启动，并说明是哪一个：
-
-```text
-The System "lake.aim" takes icicle.InputState, which is another on the machine of each player, and writes
-lake.Skater: the Worlds of the players would come apart.
-```
-
-引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
-
-`GameClock` 不能只在一台机器上停下。要暂停，把它写进输入，让一个 System 使大家一起停。
-
 ## 找出不同
 
-发布之后，每秒也会比较一次。一有不同，这一局就散了，每台机器接着独自玩：`Problem` 是 `WorldsDiffer`，`ProblemText` 写着哪两名玩家、在哪一拍。那时说不出是哪个字段，所以先在自己这里找：
+发布的游戏每秒比较一次。一有不同，这一局就散了，每台机器接着独自玩：`Problem` 是 `WorldsDiffer`，`ProblemText` 写着哪两名玩家、在哪一拍。那时说不出是哪个字段，所以先在自己这里找：
 
 ```bash
 icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.run
 icicle run Lake --frames 600 --sync-test 8
 ```
 
-第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。没有脚本也能用，例如 `icicle run Lake --players 3 --frames 600`。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出漏在 World 外面的状态。
+第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。没有脚本也能用，例如 `icicle run Lake --players 2 --frames 600`。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出[漏在 World 外面的状态](record-and-check.md#找出留在-world-外面的状态)。
 
 ## 自己重新开始一局
 

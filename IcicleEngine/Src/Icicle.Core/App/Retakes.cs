@@ -34,6 +34,8 @@ internal sealed class Retakes
 
     private readonly App _app;
     private readonly ScheduleRuns _runs;
+    // Over how many Steps the game may go back.
+    private readonly int _most;
     private readonly HashSet<ResourceDefinition> _localResources;
     private readonly WorldImage.Arrays _spare;
     private readonly Dictionary<MessageDefinition, bool[]> _fractions = new(ReferenceEqualityComparer.Instance);
@@ -60,7 +62,7 @@ internal sealed class Retakes
     /// <param name="isLocalResource">Which Resources only such Systems write.</param>
     public Retakes(App app, ScheduleRuns runs, int images, Func<string, bool> isLocal, Func<ResourceDefinition, bool> isLocalResource)
     {
-        (_app, _runs, _spare, _glide) = (app, runs, new(images + 2), new(app.World));
+        (_app, _runs, _most, _spare, _glide) = (app, runs, images, new(images + 2), new(app.World));
         _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(resource => !resource.IsObject && isLocalResource(resource))];
         runs.Join(this, isLocal);
     }
@@ -144,10 +146,11 @@ internal sealed class Retakes
     }
 
     /// <summary>Goes back. The Steps from there to where the game was are to be made again.</summary>
-    /// <param name="isLate">False right after a guess that failed, of which nobody saw anything.</param>
+    /// <param name="isLate">False right after a guess that failed: there is no picture of it, and only who ran before it failed has seen it.</param>
     public void GoBack(StepImage image, bool isLate = true)
     {
         var world = _app.World;
+        var half = !isLate && _seen is null ? world.Capture(null, _spare) : null;
         if (isLate && _seen is null)
         {
             _seen = world.Capture(null, _spare);
@@ -155,7 +158,9 @@ internal sealed class Retakes
         }
         var kept = _localResources.Select(resource => (resource, world.GetResourceWords(resource).ToArray())).ToArray();
         _app.GoBack(image, soon: true);
+        _hasFailed = false;
         foreach (var (resource, words) in kept) words.CopyTo(world.GetResourceWords(resource));
+        if (half is not null) Tell(half, isOfAll: false);
         var step = world.GetResource(CoreResources.Time).Frame;
         _later.RemoveAll(act => act.Step >= step);
         for (var i = _said.Count - 1; i >= 0; i--)
@@ -171,18 +176,10 @@ internal sealed class Retakes
     {
         (_take, _hasFailed) = (take, false);
         _step = _app.World.GetResource(CoreResources.Time).Frame;
-        Forget(_said);
-        Forget(_open);
+        Forget(_said, Math.Max(Near, _most));
+        Forget(_open, Near);
         if (!IsGuess) Settled?.Invoke(input);
-        if (_seen is { } seen && (!IsAgain || IsRest))
-        {
-            _seen = null;
-            var now = _app.World.NoteDifferences(seen, _spare, _runs.Tell);
-            _runs.Look(_app.World.Comparisons);
-            _spare.Add(seen, now);
-            _spare.Add(now, null);
-            _glide.Compare();
-        }
+        if (!IsAgain || IsRest) Look();
         // An Asset that has come waits for a Step that is certain, since it does not go back.
         _app.Assets.Admits = (!IsGuess, !IsAgain || IsRest);
         try
@@ -203,18 +200,38 @@ internal sealed class Retakes
         }
     }
 
+    /// <summary>Has what draws and hears look at all that differs from what it saw before the game went back.</summary>
+    private void Look()
+    {
+        if (_seen is not { } seen) return;
+        _seen = null;
+        Tell(seen, isOfAll: true);
+        _glide.Compare();
+    }
+
+    /// <param name="isOfAll">Whether all that is of this machine alone has seen it, and not only what ran in the last Step.</param>
+    private void Tell(WorldImage seen, bool isOfAll)
+    {
+        var now = _app.World.NoteDifferences(seen, _spare, (component, isAdded, entity) => _runs.Tell(component, isAdded, entity, isOfAll));
+        _runs.Look(_app.World.Comparisons, isOfAll);
+        _spare.Add(seen, now);
+        _spare.Add(now, null);
+    }
+
     /// <summary>To be called before the World is drawn: what the others move is not where the last picture would have it, and glides there.</summary>
     public void BeginPicture(double dt)
     {
-        if (!IsAgain || IsRest) _glide.Lay((float)dt);
+        if (IsAgain && !IsRest) return;
+        Look();
+        _glide.Lay((float)dt);
     }
 
     /// <summary>To be called when the World is drawn.</summary>
     public void EndPicture() => _glide.TakeOff();
 
-    private void Forget(List<(uint Step, Said What)> said)
+    private void Forget(List<(uint Step, Said What)> said, int after)
     {
-        for (var i = said.Count - 1; i >= 0; i--) if (said[i].Step + Near < _step) said.RemoveAt(i);
+        for (var i = said.Count - 1; i >= 0; i--) if (said[i].Step + after < _step) said.RemoveAt(i);
     }
 
     /// <summary>Runs a System that only this machine has.</summary>

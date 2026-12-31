@@ -97,7 +97,10 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         }
     }
 
-    /// <summary>Prunes baked probe entries for despawned entities and releases their freed GPU page slots.</summary>
+    /// <summary>
+    /// Prunes baked probe entries for despawned entities and releases their freed GPU page slots. Done when others are baked, and not
+    /// as soon as an Entity is gone: a game that goes back has it again.
+    /// </summary>
     public int PruneDead(World world)
     {
         lock (_gate)
@@ -523,6 +526,7 @@ public static class ReflectionProbeBaker
             var file = written is null ? null : assets.GetInfo(SceneLightingFile.Written(assets, path!, written))!.Ref;
             var ops = new JsonArray();
             var entities = new JsonArray();
+            store.PruneDead(world);
             foreach (var (id, map) in maps)
             {
                 var entity = new Entity(id);
@@ -662,6 +666,7 @@ public static class ReflectionProbeBaker
         public ulong? Keep(World world, ReflectionProbeRuntimeStore store, BakedEnvMap map, long ifVersion)
         {
             var entity = Next();
+            store.PruneDead(world);
             return world.Alive(new Entity(entity)) && store.SetBaked(entity, map, ifVersion) ? entity : null;
         }
     }

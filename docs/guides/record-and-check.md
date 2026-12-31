@@ -88,6 +88,8 @@ icicle run Trail --script Trail/checks.run --sync-test 8
 
 它在每一步之后倒退 8 步，用同样的输入再走一遍。结果不同就停下，并说出是哪个 Entity 的哪个 Component、两次各是什么值。原因多半是一个值放在类的字段、静态变量或闭包里，把它移进 Component 或 Resource。
 
+不是游戏自己做的事不会再来一遍：脚本从外面改的值和输入的控制台命令、界面用掉的按键、刚读完的资产。之后的比较从那里重新开始，结果里的 `restarts` 是这样的次数。
+
 ## 找出两次运行从哪里开始不同
 
 ```bash

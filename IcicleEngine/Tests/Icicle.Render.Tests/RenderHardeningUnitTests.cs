@@ -212,6 +212,23 @@ public sealed class RenderHardeningUnitTests
         Assert.Equal(0, count4);
     }
 
+    [Fact]
+    public async Task WhatAProbeReflectsIsThereAgainWhenTheGameGoesBackToBeforeTheProbeWent()
+    {
+        await using var app = App.Create(new AppOptions([VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, LightingPlugin.Plugin]));
+        await app.StartAsync();
+        var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+        var probe = app.World.Spawn();
+        var map = BuildSolidEnv(new Vector3(1f, 0f, 0f));
+        store.SetBaked(probe.Raw, map);
+        var before = app.World.Capture();
+        app.World.Despawn(probe);
+        LightingComponents.ExtractReflectionProbes(app.World);
+        app.World.GoBack(before);
+        LightingComponents.ExtractReflectionProbes(app.World);
+        Assert.Same(map, store.GetBaked(probe.Raw));
+    }
+
     private static BakedMesh BuildManyClusterMesh(int clusterCount)
     {
         var quad = Primitives.CreateQuad(0.2f, 0.2f);

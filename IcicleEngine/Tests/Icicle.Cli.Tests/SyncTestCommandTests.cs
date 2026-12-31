@@ -56,26 +56,46 @@ public sealed class SyncTestCommandTests
         Assert.EndsWith("game.Walker.stride", (string?)Assert.Single(result["syncTest"]!["differences"]!.AsArray())!["path"]);
     }
 
-    [Fact]
-    public async Task NoTemplateOrExampleKeepsAnythingOutsideTheWorld()
+    /// <summary>Goes back a few Steps after every Step and plays them again, and gives what went wrong.</summary>
+    private static async Task<string> PlayAgainAsync(IEnumerable<string[]> runs, bool checks)
     {
         var frames = Directory.CreateTempSubdirectory("icicle-sync-test-");
         var problems = new ConcurrentDictionary<string, string>();
         try
         {
-            await Parallel.ForEachAsync(SameWorldOnEveryMachineTests.Runs(30), new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (run, _) =>
+            await Parallel.ForEachAsync(runs, new ParallelOptions { MaxDegreeOfParallelism = 6 }, async (run, _) =>
             {
                 using var said = new StringWriter();
-                // These have tens of thousands of Entities to compare.
-                if (SameWorldOnEveryMachineTests.NameOf(run) is "Orrery" or "Swarm") run[Array.IndexOf(run, "30")] = "8";
-                string[] args = ["run", .. run, "--sync-test", "3", "--draw-every", "1000", "--adapter", "software", "--config", """icicle.render={"width":160,"height":90}""", "--out", frames.FullName];
-                await CliApp.RunAsync(args, new CliIo(said, TextWriter.Null));
+                await CliApp.RunAsync(["run", .. run, "--sync-test", "3", "--adapter", "software", "--out", frames.FullName], new CliIo(said, TextWriter.Null));
                 var result = JsonNode.Parse(said.ToString())!;
                 if (result["syncTest"]?["differsAt"] is not null) problems[SameWorldOnEveryMachineTests.NameOf(run)] = (string)result["errors"]![0]!["message"]!;
-                else if (result["syncTest"] is null || (int)result["syncTest"]!["compared"]! < 5) problems[SameWorldOnEveryMachineTests.NameOf(run)] = said.ToString();
+                else if (result["syncTest"] is null || (int)result["syncTest"]!["compared"]! < 5 || (checks && !(bool)result["ok"]!)) problems[SameWorldOnEveryMachineTests.NameOf(run)] = said.ToString();
             });
         }
         finally { frames.Delete(recursive: true); }
-        Assert.True(problems.IsEmpty, string.Join('\n', problems.Select(static p => $"{p.Key}: {p.Value}")));
+        return string.Join('\n', problems.Select(static p => $"{p.Key}: {p.Value}"));
     }
+
+    [Fact]
+    public async Task NoTemplateOrExampleKeepsAnythingOutsideTheWorld() =>
+        Assert.Equal("", await PlayAgainAsync(SameWorldOnEveryMachineTests.Runs(30).Select(static run =>
+        {
+            // These have tens of thousands of Entities to compare.
+            if (SameWorldOnEveryMachineTests.NameOf(run) is "Orrery" or "Swarm") run[Array.IndexOf(run, "30")] = "8";
+            return (string[])[.. run, "--draw-every", "1000", "--config", """icicle.render={"width":160,"height":90}"""];
+        }), checks: false));
+
+    /// <summary>What a player gets to do in it, and not only what there is at its beginning. Its checks have to hold as well.</summary>
+    [Fact]
+    public async Task NoExampleKeepsAnythingOutsideTheWorldWhenItIsPlayed() =>
+        Assert.Equal("", await PlayAgainAsync(ExamplesAndTemplatesTests.AllProjects.Select(static project => (string)project[0])
+            .Where(static project => project.StartsWith("Examples/", StringComparison.Ordinal))
+            .Select(static project =>
+            {
+                var folder = Path.Combine(Publish.FindRepoRoot(AppContext.BaseDirectory)!, project);
+                // It is for two, and has another script for one, in which the keys go to a menu that has to be drawn first.
+                return project.EndsWith("LakeLights", StringComparison.Ordinal)
+                    ? new[] { folder, "--script", Path.Combine(folder, "Checks", "Alone.run"), "--draw-every", "10" }
+                    : [folder, "--script", Path.Combine(folder, "checks.run"), "--draw-every", "1000"];
+            }), checks: true));
 }

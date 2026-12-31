@@ -511,7 +511,6 @@ public sealed class LightingExtractTests
             SceneLightingResources.SceneLighting,
             VisibilityComponents.RenderHidden,
             CoreResources.Assets,
-            ReflectionProbeRuntimeStore.Resource,
             RenderViews.Resource,
         ];
         foreach (var resource in read)

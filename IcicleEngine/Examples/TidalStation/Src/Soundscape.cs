@@ -2,9 +2,36 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Icicle.Audio;
 using Icicle.Core;
 using static Icicle.Core.SimMath;
+
+/// <summary>The feet of the visitor and what else is heard of the station now and then: which sound comes next, and when.</summary>
+[IcicleResource("tide.Hearing")]
+public partial struct Hearing
+{
+    /// <summary>How many footsteps have been heard, and whether the last one was on steel.</summary>
+    public int Footfalls;
+    public bool OnSteel;
+
+    /// <summary>How much of a stride is done, from 0 to 1.</summary>
+    public float Walk;
+
+    /// <summary>Where the eyes were a Step ago, and whether the feet were off the ground.</summary>
+    [IcicleField(Unit = "m")] public Vector3 Before;
+    public bool Airborne;
+
+    /// <summary>The recording that was heard last of the left and of the right foot.</summary>
+    public InlineArray2<int> Takes;
+
+    /// <summary>One bit for each machine that was heard to be switched on.</summary>
+    public uint Running = 63;
+
+    /// <summary>Since a bird was heard.</summary>
+    [IcicleField(Unit = "s")] public float Quiet;
+    public uint Seed = 307;
+}
 
 /// <summary>Everything that sounds in the station has a place. The rooms of the Scene, under Rooms, give it their echo and keep it in.</summary>
 internal sealed class Soundscape(World world) : IDisposable
@@ -30,15 +57,7 @@ internal sealed class Soundscape(World world) : IDisposable
     private readonly AudioRuntime _audio = world.Resource<AudioRuntime>();
     private readonly uint[] _clips = new uint[6];
     private Footsteps _steps;
-    private readonly int[] _last = [-1, -1];
-    private bool _airborne;
-    public int Footfalls { get; private set; }
-    public string Surface { get; private set; } = "";
     private readonly Entity[] _loops = [.. Places.Select(static _ => Entity.None)];
-    private readonly Random _random = new(307);
-    private float _walk, _timer;
-    private Vector3 _previous;
-    private uint _running = 63;
 
     public int Layers
     {
@@ -149,44 +168,48 @@ internal sealed class Soundscape(World world) : IDisposable
             var gain = Places[i].Gain * speeds[i];
             if (source.Gain != gain) world.Set(_loops[i], source with { Gain = gain, Pitch = .5f + .5f * speeds[i] });
         }
-        if (running != _running)
+        var now = world.Resource<Hearing>();
+        float Chance() => (float)Mulberry32.NextDouble(ref now.Seed);
+        if (running != now.Running)
         {
-            Cue(_clips[Switch],p,2,.48f,running>_running ? 1 : .77f);
-            _running=running;
+            Cue(_clips[Switch],p,2,.48f,running>now.Running ? 1 : .77f);
+            now.Running=running;
         }
-        float moved = new Vector2(p.X-_previous.X,p.Z-_previous.Z).Length();
-        if (reset || dt == 0 || moved > 1.5f || airborne || (moved <= .001f && !_airborne)) _walk = .5f;
+        float moved = new Vector2(p.X-now.Before.X,p.Z-now.Before.Z).Length();
+        if (reset || dt == 0 || moved > 1.5f || airborne || (moved <= .001f && !now.Airborne)) now.Walk = .5f;
         else
         {
             float pace = moved / dt;
             float stride = Math.Clamp(.55f + .225f * pace, .68f, 2.04f);
-            _walk += moved / stride;
-            if (_airborne || _walk >= 1)
+            now.Walk += moved / stride;
+            if (now.Airborne || now.Walk >= 1)
             {
-                _walk = _airborne ? 0 : _walk - 1;
+                now.Walk = now.Airborne ? 0 : now.Walk - 1;
                 bool steel = p.Z is < -54 and > -68 || p.X < -14;
-                int foot = Footfalls % 2;
-                int take = (_last[foot] + 1 + _random.Next(3)) % 4;
-                _last[foot] = take;
+                int foot = now.Footfalls % 2;
+                // One of the three others.
+                int take = (now.Takes[foot] + 1 + (int)(3 * Chance())) % 4;
+                now.Takes[foot] = take;
                 var clip = (steel ? _steps.Steel : _steps.Concrete)[take * 2 + foot];
-                float gain = _airborne ? 1 : Math.Clamp(.15f * pace + .11f, .25f, .9f);
+                float gain = now.Airborne ? 1 : Math.Clamp(.15f * pace + .11f, .25f, .9f);
                 if (!clip.IsNone && _assets.GetState(clip) == AssetState.Ready)
                 {
-                    Cue(clip, p with { Y = p.Y - 1.6f }, 2, gain, .965f + .07f * _random.NextSingle());
-                    Footfalls++;
-                    Surface = steel ? "steel" : "concrete";
+                    Cue(clip, p with { Y = p.Y - 1.6f }, 2, gain, .965f + .07f * Chance());
+                    now.Footfalls++;
+                    now.OnSteel = steel;
                 }
             }
         }
-        _airborne = airborne;
-        _previous = p;
-        _timer += dt;
-        if (_timer > 9)
+        now.Airborne = airborne;
+        now.Before = p;
+        now.Quiet += dt;
+        if (now.Quiet > 9)
         {
-            var tree = new Vector3(_random.Next(2) == 0 ? -20 : 20, 7, _random.Next(-50, 35));
-            Cue(_clips[Chirp],tree,15,.25f,.82f+.32f*_random.NextSingle());
-            _timer = 0;
+            var tree = new Vector3(Chance() < .5f ? -20 : 20, 7, -50 + 85 * Chance());
+            Cue(_clips[Chirp],tree,15,.25f,.82f+.32f*Chance());
+            now.Quiet = 0;
         }
+        world.SetResource(now);
     }
 
     public void Dispose()

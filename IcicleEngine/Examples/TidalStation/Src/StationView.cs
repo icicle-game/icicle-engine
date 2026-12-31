@@ -303,8 +303,9 @@ internal sealed partial class StationRenderer : IDisposable
         _step.CopyTo(frame[28..]);
         var history = graph.History("station.history", new GraphTextureDescriptor() { Format = Rgba16Float });
         var graphics = visitor.Graphics;
-        var effects = graphics.Effects & ~Effect.Fps;
-        bool reset = graphics.Antialiasing != 2 || _previousAa != graphics.Antialiasing || effects != _previousEffects
+        var choices = graphics.Now;
+        var effects = choices.Effects & ~Effect.Fps;
+        bool reset = choices.Antialiasing != 2 || _previousAa != choices.Antialiasing || effects != _previousEffects
             || !_ready || !history.HasState || !frame[16..20].SequenceEqual(_previous.AsSpan(16,4))
             || frame[22] != _previous[22]
             || Vector3.DistanceSquared(new(frame[12..]), new(_previous.AsSpan(12))) > 1
@@ -316,14 +317,14 @@ internal sealed partial class StationRenderer : IDisposable
         frame[31] = reset ? 0 : _phase;
         _previous.AsSpan(0,16).CopyTo(frame[32..]);
         jitter.CopyTo(frame[48..]);
-        frame[50] = graphics.Antialiasing;
+        frame[50] = choices.Antialiasing;
         frame[51] = (int)effects;
         // Picking and screenshots redraw the view without committing a new history texture.
         if (graph.Advances)
         {
             _phase = reset ? 0 : (_phase + 1) % samples.Length;
             _previousEffects = effects;
-            _previousAa = graphics.Antialiasing;
+            _previousAa = choices.Antialiasing;
             frame[..24].CopyTo(_previous);
         }
         _device.Queue.WriteBuffer(_frame, 0, MemoryMarshal.AsBytes(frame));

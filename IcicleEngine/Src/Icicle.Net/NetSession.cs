@@ -313,7 +313,8 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
         _due = Math.Clamp(_due - count, -1, 1);
         count += again;
         var began = seat.Now;
-        for (var i = 1; i <= count && Play(seat, step, draw: i == count, mayGuess: _isHere, sends: true); i++)
+        // The last one made again may be one that could not be guessed: there is no picture of it, and there may be none of the next.
+        for (var i = 1; i <= count && Play(seat, step, draw: i == count || i == again, mayGuess: _isHere, sends: true); i++)
         {
             if (i == again) (_again, _againSeconds) = (_again + again, _againSeconds + seat.Now - began);
         }
@@ -375,8 +376,11 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     {
         if (!_isHere && !_askedIn) return;
         var row = _local.Row.AsSpan();
-        Follow(seat, tick, row.SequenceEqual(_sent));
-        for (var to = Math.Max(_sentUpTo + 1, first); to <= tick + Delay; to++)
+        var isSame = row.SequenceEqual(_sent);
+        Follow(seat, tick, isSame);
+        // What a shorter delay leaves out is only what is as before. Anything else comes after what was sent.
+        var last = isSame ? tick + (uint)Delay : Math.Max(tick + (uint)Delay, _sentUpTo + 1);
+        for (var to = Math.Max(_sentUpTo + 1, first); to <= last; to++)
         {
             seat.SendInput(to, MemoryMarshal.AsBytes(row)[.._input!.Schema.Size]);
             _foresight?.Sent(to, row);
@@ -401,7 +405,8 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             seat.EarlyFrom = (uint)(tick + _lead - lead + Delay);
         }
         _leastEarly = Math.Min(_leastEarly, early.Value);
-        if (early < 2) (_steadySince, _leastEarly) = (seat.Now, int.MaxValue);
+        // What was sent for a longer delay is still under way, and tells nothing of this one.
+        if (early < 2 || _sentUpTo >= tick + Delay) (_steadySince, _leastEarly) = (seat.Now, int.MaxValue);
         else if ((unchanged || Delay == _options.LeastDelay) && seat.Now - _steadySince > SteadyFor)
         {
             // The player does not see the delay go. Where the game is ahead itself, the picture halts for a tick each time.

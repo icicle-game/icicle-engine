@@ -876,7 +876,6 @@ public static class LightingComponents
     {
         hidden ??= world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         var assets = world.FindObjectResource<AssetStore>(CoreResources.Assets);
-        world.FindObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.PruneDead(world);
 
         var probes = new List<ExtractedReflectionProbe>();
         world.Query(ReflectionProbeQuerySpec).ForEachChunk((chunk, from, to) =>

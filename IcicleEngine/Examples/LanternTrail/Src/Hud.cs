@@ -24,7 +24,7 @@ internal sealed partial class Trail
             {
                 Key = key, Image = art, Name = text ?? action,
                 Role = action != null ? UiRole.Button : null,
-                OnClick = action != null ? _ => Act(action) : null,
+                OnClick = action != null ? _ => Change(() => Act(action)) : null,
                 Style = new UiStyle
                 {
                     Position = PositionMode.Absolute, Left = DimensionValue.Px(x), Top = DimensionValue.Px(y),
@@ -40,8 +40,9 @@ internal sealed partial class Trail
             });
         }
 
-        var playing = _mode == Mode.Playing;
-        var night = _mode == Mode.Complete || (_mode != Mode.Menu && _level == 2);
+        var mode = _now.Mode;
+        var playing = mode == TrailMode.Playing;
+        var night = mode == TrailMode.Complete || (mode != TrailMode.Menu && _now.Level == 2);
         Add("sky", 0, 0, w, h, art: night ? Art.Peaks : Art.Coast);
         if (playing)
         {
@@ -49,6 +50,7 @@ internal sealed partial class Trail
             double left = (w - tile * 9) / 2;
             double top = (h - tile * 5 + 36) / 2;
             double width = Math.Max(288, tile * 9);
+            ulong walls = Mask(Board.Walls), dark = Mask(Board.Lights) & ~Saved.Taken;
             double hudX = (w - width) / 2;
             double bar = top - 52;
             Add("header", hudX, bar, width, 38, Ink);
@@ -63,37 +65,37 @@ internal sealed partial class Trail
                 var key = "tile-" + col + "-" + row;
                 double x = left + col * tile, y = top + row * tile;
                 ulong bit = Bit(col, row);
-                bool wall = (_walls & bit) != 0;
+                bool wall = (walls & bit) != 0;
                 bool checker = (col + row) % 2 == 1;
                 var ground = night ? (checker ? new UiColor(.5, .68, .74, 1) : new UiColor(.56, .75, .79, 1))
                     : (checker ? new UiColor(.52, .75, .48, 1) : new UiColor(.59, .8, .49, 1));
                 Add(key, x, y, tile, tile, wall ? new UiColor(.21, .42, .39, 1) : ground);
                 if (wall) Add("pine-" + key, x + tile * .1, y - tile * .05, tile * .8, tile, art: Art.Pine);
-                else if ((_lights & ~_checkpoint.Taken & bit) != 0)
+                else if ((dark & bit) != 0)
                     Add("light-" + key, x + tile * .1, y + tile * .14 - bob, tile * .8, tile * .72, art: Art.Lamp);
                 if (col == 8 && row == 2)
                     Add("beacon", x + tile * .06, y - tile * .1, tile * .88, tile * 1.06, art: Art.Beacon);
-                if (col == _x && row == _y)
+                if (col == _now.X && row == _now.Y)
                     Add("keeper", x + tile * .09, y - tile * .05 + bob, tile * .82, tile, art: Art.Keeper);
-                if (!wall && Math.Abs(col - _x) + Math.Abs(row - _y) == 1)
-                    Add("step-" + key, x, y, tile, tile, action: col > _x ? "right" : col < _x ? "left" : row > _y ? "down" : "up");
+                if (!wall && Math.Abs(col - _now.X) + Math.Abs(row - _now.Y) == 1)
+                    Add("step-" + key, x, y, tile, tile, action: col > _now.X ? "right" : col < _now.X ? "left" : row > _now.Y ? "down" : "up");
             }
         }
         else
         {
-            var title = _mode switch
+            var title = mode switch
             {
-                Mode.Paused => T("paused"), Mode.Settings => T("controls"), Mode.Loading => T("loading"),
-                Mode.Complete => T("complete"), Mode.Failed => T("failed"), _ => T("title"),
+                TrailMode.Paused => T("paused"), TrailMode.Settings => T("controls"), TrailMode.Loading => T("loading"),
+                TrailMode.Complete => T("complete"), TrailMode.Failed => T("failed"), _ => T("title"),
             };
-            (string Text, string Action)[] options = _mode switch
+            (string Text, string Action)[] options = mode switch
             {
-                Mode.Paused => [(T("resume"), "accept"), (T("restart"), "retry"), (T("controls"), "options"), (T("menu"), "menu")],
-                Mode.Settings => [(_alternate ? "I J K L" : "W A S D", "accept"), (T("language"), "language"), (T("back"), "pause")],
-                Mode.Loading => [(T("cancel"), "pause")],
-                Mode.Failed => [(T("retry"), "retry"), (T("goBack"), "pause"), (T("menu"), "menu")],
-                Mode.Complete => [(T("menu"), "accept")],
-                _ when _checkpoint.Level != 1 || _checkpoint.Taken != 0 =>
+                TrailMode.Paused => [(T("resume"), "accept"), (T("restart"), "retry"), (T("controls"), "options"), (T("menu"), "menu")],
+                TrailMode.Settings => [(_now.Alternate ? "I J K L" : "W A S D", "accept"), (T("language"), "language"), (T("back"), "pause")],
+                TrailMode.Loading => [(T("cancel"), "pause")],
+                TrailMode.Failed => [(T("retry"), "retry"), (T("goBack"), "pause"), (T("menu"), "menu")],
+                TrailMode.Complete => [(T("menu"), "accept")],
+                _ when Saved.Level != 1 || Saved.Taken != 0 =>
                     [(T("continue"), "accept"), (T("newGame"), "new"), (T("controls"), "options")],
                 _ => [(T("play"), "accept"), (T("controls"), "options")],
             };

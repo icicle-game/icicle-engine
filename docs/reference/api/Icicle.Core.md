@@ -41,6 +41,7 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [HostStorage](#hoststorage): Host-provided key-value persistence for save data and player settings.
 - [IAssetSource](#iassetsource): Source of asset source files or baked bytes mounted under a prefix.
 - [IDefinedEntry](#idefinedentry): A Registry entry carrying its own `IRegistryKind` and self-registration hook.
+- [IGoesBack](#igoesback): An Object Resource that is no state of the game, but that the next Step goes by, such as the keys held: a `StepImage` has a copy of it.
 - [IHost](#ihost): Host capability surface queried by engine code instead of probing globals.
 - [IHostInput](#ihostinput): Pull-based Host input and IME bridge drained once per Step.
 - [IPlugin](#iplugin): A modular unit registering entries into an App and participating in its lifecycle.
@@ -858,6 +859,17 @@ Used in: Benchmark, FeatureGallery.
 
 - `IRegistryKind Kind`
 
+## IGoesBack
+
+`interface IGoesBack`
+
+An Object Resource that is no state of the game, but that the next Step goes by, such as the keys held: a `StepImage` has a copy of it.
+
+Used in: LanternTrail.
+
+- `object Capture()`: A copy of what it holds between two Steps, which nothing changes any more. When it is an `IDisposable`, it is disposed with its `StepImage`, so that its memory can serve the next one.
+- `void GoBack(object image)`: Makes it as it was when it gave `image`, which can be used again.
+
 ## IHost
 
 `interface IHost`
@@ -959,7 +971,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights
 
 What the Inspector and the schema know of a field beside its type and initial value.
 
-Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
@@ -1089,7 +1101,6 @@ Used in: Benchmark, CliffGate, DawnCloister, FeatureGallery, FirstPerson, LakeLi
 - `static double DefaultDeadzone = 0.15`
 - `static double MaxDeadzone = 0.95`
 - `InputDevice LastDevice`
-- `void PushEvents(IEnumerable<HostInputEvent> events)`
 - `static double ApplyDeadzone(double raw, double deadzone)`
 - `void Step(InputFrameStore? frame, InputActionsStore actions)` and 1 more
 - `bool IsKeyDown(string code)`: Whether the key is held; `code` is its place on a US keyboard, as `KeyW` or `Escape`.
@@ -1320,7 +1331,7 @@ Used in: FirstPerson, LakeLights, NightWatch, PhysicsPile, StarCatch, ThirdPerso
 
 Small random number sequences of your own, apart from `CoreResources.Rng`.
 
-Used in: Crowd, Orrery.
+Used in: Crowd, Orrery, TidalStation.
 
 - `double NextDouble(ref uint state)`: The next random number from 0 up to but not including 1; `state` starts as any seed and moves on, and the same seed gives the same numbers.
 
@@ -1715,13 +1726,13 @@ Used in: Benchmark, FeatureGallery.
 
 ## SceneTransition
 
-`class SceneTransition : IDisposable`
+`class SceneTransition : IGoesBack, IDisposable`
 
-Changes from one level to the next, and keeps the old one until the new one is loaded: call `SceneTransition.Request` once, then `SceneTransition.Update` in every Step.
+Changes from one level to the next, and keeps the old one until the new one is loaded: call `SceneTransition.Request` once, then `SceneTransition.Update` in every Step. In a game that goes back, keep it in an Object Resource that `IGoesBack` and gives this along.
 
 Used in: LanternTrail.
 
-- `SceneTransition(World world)`: Changes from one level to the next, and keeps the old one until the new one is loaded: call `SceneTransition.Request` once, then `SceneTransition.Update` in every Step.
+- `SceneTransition(World world)`: Changes from one level to the next, and keeps the old one until the new one is loaded: call `SceneTransition.Request` once, then `SceneTransition.Update` in every Step. In a game that goes back, keep it in an Object Resource that `IGoesBack` and gives this along.
 - `SceneTransitionState State`: Whether a level plays, the next one is loading, or that failed.
 - `string? Error`
 - `IReadOnlyList<Entity> Entities`: The Entities of the level that plays; empty before the first one.

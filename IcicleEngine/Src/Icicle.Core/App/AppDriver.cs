@@ -173,7 +173,7 @@ public sealed class AppDriver : IRedrawRequest
             return;
         }
         source.Advance(dt, _step);
-        if (source.StandsStill) _app.DrawAgain();
+        if (source.StandsStill) _app.DrawAgain(dt);
     }
 
     /// <summary>
@@ -306,7 +306,7 @@ public sealed class AppDriver : IRedrawRequest
             _redrawRunId = null;
             try
             {
-                if (Source is { IsShared: true }) _app.DrawAgain();
+                if (Source is { IsShared: true }) _app.DrawAgain(0);
                 else _app.Redraw();
             }
             catch (Exception ex)

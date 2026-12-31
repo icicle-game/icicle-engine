@@ -742,9 +742,10 @@ public sealed class App : IAsyncDisposable
     public bool Redraw() => Redraw(onlyDraws: false);
 
     /// <summary>Runs all of the <c>Extract</c> and <c>Render</c> Schedules without a Step, which leaves the World as it is.</summary>
-    internal void DrawAgain() => Redraw(onlyDraws: true);
+    /// <param name="dt">The seconds since the last picture in which something may move.</param>
+    internal void DrawAgain(double dt) => Redraw(onlyDraws: true, dt);
 
-    private bool Redraw(bool onlyDraws)
+    private bool Redraw(bool onlyDraws, double dt = 0)
     {
         if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot redraw their own App.");
@@ -756,6 +757,7 @@ public sealed class App : IAsyncDisposable
         _systemMs.Clear();
         try
         {
+            if (onlyDraws) Retakes?.BeginPicture(dt);
             // A past Step is as its own Systems left it: loads, streaming and previews wait for the present.
             var past = World.Shown is not null;
             foreach (var sched in _schedules)
@@ -770,6 +772,7 @@ public sealed class App : IAsyncDisposable
         }
         finally
         {
+            if (onlyDraws) Retakes?.EndPicture();
             _systemMs = savedSystemMs;
             _turns.SystemsRun = false;
             for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();

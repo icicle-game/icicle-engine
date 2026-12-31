@@ -69,10 +69,10 @@ public sealed partial class GlideTests
 
         public required Entity Moves { get; init; }
 
-        public void Step(Walker walker, Take take = Take.Final)
+        public void Step(Walker walker, Take take = Take.Final, float dt = Dt)
         {
             App.World.Set(Moves, walker);
-            Assert.True(Retakes.Step(Dt, draw: true, take));
+            Assert.True(Retakes.Step(dt, draw: true, take));
         }
 
         public ValueTask DisposeAsync() => App.DisposeAsync();
@@ -113,6 +113,35 @@ public sealed partial class GlideTests
             drawn = game.Drawn.Translation.X;
         }
         Assert.Equal(game.There, game.Drawn);
+    }
+
+    /// <summary>However many pictures the screen shows in a second.</summary>
+    [Theory]
+    [InlineData(3, 1f / 60)]
+    [InlineData(6, 1f / 120)]
+    public async Task HalfOfTheWayIsLeftAfterATwentiethOfASecond(int pictures, float dt)
+    {
+        await using var game = await OneAsync();
+        Correct(game, new Walker { Speed = new(0.1f, 0, 0) });
+        for (var i = 0; i < pictures; i++) game.Step(default, dt: dt);
+        Assert.Equal(2.5f, game.There.Translation.X, 3);
+        Assert.Equal(2.25f, game.Drawn.Translation.X, 3);
+    }
+
+    [Fact]
+    public async Task ASecondCorrectionGoesOnFromWhereThePictureIs()
+    {
+        await using var game = await OneAsync();
+        var walks = new Walker { Speed = new(0.1f, 0, 0) };
+        Correct(game, walks);
+        var before = game.Retakes.Capture(null);
+        game.Step(default, Take.Guess);
+        var drawn = game.Drawn.Translation.X;
+        Assert.InRange(drawn, 2.05f, 2.2f);
+        game.Retakes.GoBack(before);
+        game.Step(walks, Take.Again);
+        game.Step(walks);
+        Assert.InRange(game.Drawn.Translation.X - drawn, 0.0999f, 0.25f);
     }
 
     [Fact]

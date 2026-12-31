@@ -90,6 +90,7 @@ public sealed class ComeAndGoTests
     [InlineData(100, 0)]
     [InlineData(100, 8)]
     [InlineData(2500, 0)]
+    [InlineData(2500, 8)]
     public async Task AConnectionThatBreaksIsMadeAgainWithoutBeginningAnew(int after, int ahead)
     {
         await using var table = new Table(delay: 30) { Ahead = ahead };
@@ -107,12 +108,14 @@ public sealed class ComeAndGoTests
         await TogetherTests.AssertTheSameAsync(players);
     }
 
-    [Fact]
-    public async Task AMachineThatCannotKeepUpIsLetGoAndTheOtherPlaysOn()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task AMachineThatCannotKeepUpIsLetGoAndTheOtherPlaysOn(int ahead)
     {
         var slow = new PluginDefinition("slow", requires: [RunnerGame.Plugin], register:
             [SystemDefinition.Define("slow.work", on: CoreSchedules.Update, run: static (TimeData _) => Thread.Sleep(10))]);
-        await using var table = new Table();
+        await using var table = new Table { Ahead = ahead };
         var (one, two) = (table.Sit(), table.Sit(slow));
         one.Session.Create("ws://relay", "sea", 2);
         table.Until(() => one.Session.State == NetState.Playing);
@@ -125,8 +128,10 @@ public sealed class ComeAndGoTests
     }
 
     /// <summary>In the Editor the mouse over one of the pictures has that one drawn again, and the others not.</summary>
-    [Fact]
-    public async Task AGamePausedForAllIsDrawnAgainWithoutAChangeOfItsWorld()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task AGamePausedForAllIsDrawnAgainWithoutAChangeOfItsWorld(int ahead)
     {
         var follows = new PluginDefinition("follow", requires: [RunnerGame.Plugin], register:
         [
@@ -135,7 +140,7 @@ public sealed class ComeAndGoTests
                 foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + 1 };
             }),
         ]);
-        await using var table = new Table();
+        await using var table = new Table { Ahead = ahead };
         var one = table.Sit(follows);
         one.Session.Create("ws://relay", "sea", 2);
         table.Until(() => one.Session.State == NetState.Playing && one.Runners.Length == 1);
@@ -151,19 +156,22 @@ public sealed class ComeAndGoTests
         Assert.Equal((5, hash), (drawn, one.Hash));
     }
 
-    [Fact]
-    public async Task WhileTheGameStandsStillItCanSayWhy()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhileTheGameStandsStillItCanSayWhy(int ahead)
     {
         List<NetState> shown = [];
         var game = new PluginDefinition("menu", requires: [RunnerGame.Plugin], register:
             [SystemDefinition.Define("menu.show", on: CoreSchedules.Extract, edit: EditPolicy.Skip, run: (NetSession session) => shown.Add(session.State))]);
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var one = table.Sit(game);
         one.Session.Create("ws://relay", "sea", 2);
         table.Until(() => one.Session.State == NetState.Playing);
         table.Relay.IsDown = true;
         one.Lines[^1].Cut();
-        table.Frames(2);
+        // It plays on as far as it may.
+        table.Frames(2 + ahead);
         var (tick, hash) = (one.Tick, one.Hash);
         shown.Clear();
         table.Frames(60);
@@ -171,10 +179,12 @@ public sealed class ComeAndGoTests
         Assert.Equal((tick, hash), (one.Tick, one.Hash));
     }
 
-    [Fact]
-    public async Task OneWhosePlaceIsGivenAwayMeanwhileIsToldSo()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneWhosePlaceIsGivenAwayMeanwhileIsToldSo(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         players[1].IsCutOff = true;
         table.Frames(60 * 15);
@@ -190,10 +200,12 @@ public sealed class ComeAndGoTests
     }
 
     /// <summary>A cable that is pulled or a Wi-Fi that is left ends no connection: the system would find out after a quarter of an hour.</summary>
-    [Fact]
-    public async Task AConnectionOnWhichNothingComesAnyMoreIsMadeAgain()
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task AConnectionOnWhichNothingComesAnyMoreIsMadeAgain(int ahead)
     {
-        await using var table = new Table(delay: 30);
+        await using var table = new Table(delay: 30) { Ahead = ahead };
         var players = table.SitTogether(2);
         Play(table, 100, players);
         players[1].IsCutOff = true;
