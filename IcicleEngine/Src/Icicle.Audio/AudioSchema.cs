@@ -164,6 +164,8 @@ public partial struct AudioListener
     public AudioListenerActive Active = AudioListenerActive.Active;
     /// <summary>The Active listener with the highest Priority is used; on a tie, the one with the lowest Entity id.</summary>
     public int Priority;
+    /// <summary>In a game for several, the number of the player who hears with it, from 1; 0 is for all.</summary>
+    public uint Player;
 }
 
 /// <summary>Gives the <see cref="Volume"/> of its Entity a sound of its own while the ears are in it: an echo, walls that keep other sounds out, and other gains of the buses. Where Volumes overlap, the one with the higher Priority goes over the others.</summary>

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Icicle.Net.Tests" />
+    <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+  </ItemGroup>
+</Project>

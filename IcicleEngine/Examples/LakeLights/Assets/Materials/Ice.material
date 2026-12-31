@@ -1,0 +1,7 @@
+id = "kf4a0b2c0d"
+shadingModel = "icicle.pbr@2"
+
+[params]
+metallicFactor = 0.0
+baseColorTexture = "icicle.texture:kf5t0b2c3d"
+metallicRoughnessTexture = "icicle.texture:kf5t1b2c3d"

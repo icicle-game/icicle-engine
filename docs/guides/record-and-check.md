@@ -34,7 +34,7 @@ macOS    ~/Library/Application Support/icicle/project-<存储 ID>/crash/3.run.gz
 
 它会在同一步以同一种异常结束。如果中途走了样，它会说明最晚从哪一步开始不同。版本或补丁不一样时，它会拒绝播放，并列出两边的版本。所以每次发布的成品都要留一份。
 
-想在项目里调试，用 `icicle run Trail --script 3.run.gz`。游戏自己的系统只用 `SimMath` 时，项目和发布版的结果逐位相同；用了 `MathF.Sin` 或 `Vector3.Lerp` 就可能走样，这时看结果里的 `notes`。
+想在项目里调试，用 `icicle run Trail --script 3.run.gz`。游戏自己的系统[只用 `SimMath`](several-players.md#让每台机器都一样) 时，项目和发布版的结果逐位相同；用了 `MathF.Sin` 或 `Vector3.Lerp` 就可能走样，这时看结果里的 `notes`。
 
 - 录制里有：按键的位置、鼠标和手柄、每一步的时长、窗口大小、随机种子、系统、处理器和显卡型号、异常的类型和经过的方法名。
 - 游戏用 `IHost.StartAgainAsync` 重新开始时，录制也从那里重新开始，并记下交给它的 `StartData`。
@@ -79,6 +79,14 @@ icicle run Trail --script Trail/checks.run --shot 34:walked --out Shots   # 第 
 ```
 
 截图可以和存好的基准图比较，用 `--golden <目录>`。
+
+## 找出留在 World 外面的状态
+
+```bash
+icicle run Trail --script Trail/checks.run --sync-test 8
+```
+
+它在每一步之后倒退 8 步，用同样的输入再走一遍。结果不同就停下，并说出是哪个 Entity 的哪个 Component、两次各是什么值。原因多半是一个值放在类的字段、静态变量或闭包里，把它移进 Component 或 Resource。带物理的游戏目前会报不同，因为物理还不能倒退。
 
 ## 找出两次运行从哪里开始不同
 

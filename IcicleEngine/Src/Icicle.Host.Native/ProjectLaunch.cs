@@ -350,6 +350,7 @@ public sealed class OpenedLaunch : IDisposable
                 GpuDevice = start.GpuDevice,
                 GpuBackend = lent?.GpuBackend ?? "vulkan",
                 PresentationTargets = lent?.PresentationTargets,
+                Launch = game ? this : null,
                 StartAgain = start.StartAgain,
             });
 
@@ -394,6 +395,10 @@ public sealed class OpenedLaunch : IDisposable
             throw;
         }
     }
+
+    /// <summary>What <see cref="IHost.Build"/> says. Without packs it reads all files of the Game.</summary>
+    internal string? GameBuild() =>
+        _packSet?.Index.GameBuild ?? (string.IsNullOrEmpty(_request.GamePath) ? null : GameplayRecordingFile.BuildOf(_request));
 
     // A rooted path names the packed Scene by its place under the base root; with no base root it stays, and is no Asset Path.
     private static string PackedScenePath(string? baseRoot, string scenePath) =>

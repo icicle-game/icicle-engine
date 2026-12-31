@@ -133,7 +133,8 @@ public static class HostMethods
         if (h.CreateApp is not null)
         {
             var createHandler = h.CreateApp;
-            list.Add(new("host.create_app", "Builds and starts an App, optionally loading scene or cloning sceneFrom (mutually exclusive). With history, one in Play Mode keeps its last Steps for play.show_step.",
+            static JsonObject UpTo(double most, string description) => new() { ["type"] = "number", ["minimum"] = 0, ["maximum"] = most, ["default"] = 0, ["description"] = description };
+            list.Add(new("host.create_app", "Builds and starts an App, optionally loading scene or cloning sceneFrom (mutually exclusive). With history, one in Play Mode keeps its last Steps for play.show_step. With together, as many Apps more are built and all play one game, each as a player of its own.",
                 InspectionEffect.Control,
                 JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
                 {
@@ -144,6 +145,13 @@ public static class HostMethods
                     ["paused"] = JsonSchemaValidator.BoolSchema(),
                     ["history"] = JsonSchemaValidator.BoolSchema().WithDefault(false),
                     ["executor"] = executor,
+                    ["together"] = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                    {
+                        ["appIds"] = JsonSchemaValidator.ArraySchema(str),
+                        ["delay"] = UpTo(1000, "Milliseconds of the way in one direction."),
+                        ["jitter"] = UpTo(1000, "Up to how many milliseconds longer it takes."),
+                        ["loss"] = UpTo(50, "How many of a hundred packets are lost and sent again."),
+                    }, ["appIds"]),
                 }, ["appId", "mode"]),
                 open,
                 p =>

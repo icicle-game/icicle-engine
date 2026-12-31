@@ -192,6 +192,9 @@ public sealed class ScheduleRuns
         }
     }
 
+    /// <summary>The System that wrote what has <paramref name="tick"/> for its change tick, when it did so in the last Step; null for what Commands wrote.</summary>
+    internal string? WriterAt(uint tick) => _schedules.Values.SelectMany(static state => state.All).FirstOrDefault(run => run.Tick == tick)?.Id;
+
     public IScheduleRun Begin(string schedule)
     {
         if (_active is null)

@@ -19,6 +19,13 @@ public sealed record EnginePlugins(IReadOnlyList<PluginRef> AlwaysOn, IReadOnlyL
     /// <summary>The Optional Plugins a Project of <paramref name="game"/> can turn on: the engine's, then those the Game offers.</summary>
     public IReadOnlyList<IPlugin> OfferedBy(IPlugin game) => [.. Optional.Concat(game.Optional).Distinct()];
 
+    /// <inheritdoc cref="IPlaysTogether.Together"/>
+    public IReadOnlyList<StartData> Together(PlayTogether game) => (Optional.OfType<IPlaysTogether>().FirstOrDefault() ?? throw ForOnePlayer()).Together(game);
+
+    /// <summary>What an App says that was to play with others and has no such Plugin.</summary>
+    public static IcicleError ForOnePlayer() => new(IcicleErrorCodes.BadState, "The game is for one player.",
+        hint: "Turn \"icicle.net\" on in Project Settings, and read what the players do from Players<T>.");
+
     /// <summary>
     /// The Plugins of an App of <paramref name="game"/> in order: what the <paramref name="host"/> brings, the engine's, and the Game
     /// last, so that it starts when everything it uses is there and has the last word. An Optional Plugin is among them exactly when

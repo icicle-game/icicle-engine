@@ -15,7 +15,7 @@ public delegate void MakeStep(double dt, bool draw = true);
 public interface IStepSource
 {
     /// <summary>
-    /// Called for each frame with the seconds since the one before. It has <paramref name="step"/> make every Step that is due:
+    /// Called for each frame with the seconds since the one before, and for a Step that is asked for by hand. It has <paramref name="step"/> make every Step that is due:
     /// none, one or several, of which only the last needs to be drawn.
     /// </summary>
     void Advance(double elapsed, MakeStep step);
@@ -151,7 +151,13 @@ public sealed class AppDriver : IRedrawRequest
         }
         using var turn = _app.BeginTurn();
         RefuseWhileHeld();
-        for (var i = 0; i < frames; i++) _app.Step(dt);
+        for (var i = 0; i < frames; i++) Step(dt);
+    }
+
+    private void Step(double dt)
+    {
+        if (_app.Mode == AppMode.Play && _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is { } source) source.Advance(dt, _step);
+        else _app.Step(dt);
     }
 
     /// <summary>
@@ -227,17 +233,15 @@ public sealed class AppDriver : IRedrawRequest
                     ? Math.Min(MaxStep, Math.Max(0.0, (nowMs - _lastTimestampMs.Value) / 1000.0))
                     : 0.0;
                 var stepDt = _app.Mode == AppMode.Edit ? 0.0 : (_fixedDt ?? realDt);
-                if (_app.Mode == AppMode.Play && _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is { } source) source.Advance(stepDt, _step);
-                else _app.Step(stepDt);
+                Step(stepDt);
             }
             catch (Exception ex)
             {
                 // Disposed under this Frame: its World is gone, and nothing is left to pause or report to.
                 if (_app.IsDisposed) return;
                 FailureCode = $"ICICLE-STEP-{_app.World.GetResource(CoreResources.Time).Frame}";
-                var reason = $"The Driver paused: a Step failed: {ex.Message}";
-                _app.Log.Write(LogLevel.Error, "host", reason);
-                SetPaused(true, reason);
+                _app.Log.Write(LogLevel.Error, "host", $"The Driver paused: a Step failed: {ex.Message}");
+                SetPaused(true, ex.Message);
                 return;
             }
             if (!_onDemand)

@@ -41,7 +41,9 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [UpscalingSettings](#upscalingsettings): How the 3D picture is drawn smaller and scaled up to the window.
 - [ViewMode](#viewmode): All 18 debug/render visualization modes in exact shader constant order (`0..17`).
 - [ViewTargets](#viewtargets): The pictures that Cameras draw into.
+- [Visibility](#visibility): Hides an Entity and everything below it in the Hierarchy.
 - [VisibilityComponents](#visibilitycomponents): `icicle.Visibility`, `icicle.InheritedVisibility`, hierarchy propagation, and `render.set_hidden`.
+- [VisibilityMode](#visibilitymode): Whether an Entity shows.
 
 ## BakedMesh
 
@@ -90,7 +92,7 @@ Used in: TidalStation.
 
 Draws the World as its Entity sees it, looking along -Z with +Y up.
 
-Used in: Benchmark, FirstPerson, Platformer, TidalStation.
+Used in: Benchmark, FirstPerson, LakeLights, Platformer, TidalStation.
 
 - `int Order`: Cameras with the same target draw from the lowest to the highest, each over those before it.
 - `CameraTarget Target`: Where the picture goes.
@@ -101,6 +103,7 @@ Used in: Benchmark, FirstPerson, Platformer, TidalStation.
 - `CameraClear Clear`: What is behind everything the Camera draws.
 - `Vector4 ClearColor`: The color behind everything, with the Clear `CameraClear.Color`. Where its alpha is below 1, earlier Cameras show through.
 - `FixedString64 Path`: The Render Path that draws the picture: `icicle.forwardPlus` or `icicle.visibilityBuffer` for 3D, `icicle.2d` for Sprites. An unknown one is an error.
+- `uint Player`: In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine.
 
 ## CameraView
 
@@ -362,7 +365,7 @@ Used in: TidalStation.
 
 Draws a mesh where its Entity is.
 
-Used in: Benchmark, CliffGate, FeatureGallery, Orrery, PhysicsPile, TidalStation.
+Used in: Benchmark, CliffGate, FeatureGallery, LakeLights, Orrery, PhysicsPile, TidalStation.
 
 - `AssetHandle Mesh`: The mesh to draw; empty draws nothing.
 - `AssetHandle Material`: Material of the whole mesh; empty takes those that the sections of the mesh name. The mesh does not show while a section has none that is loaded.
@@ -387,7 +390,7 @@ Used in: TidalStation.
 
 Light that shines from the Entity in all directions.
 
-Used in: Benchmark.
+Used in: Benchmark, LakeLights.
 
 - `Vector3 Color`: Color of the light, multiplied by `PointLight.Intensity`.
 - `float Intensity`: Brightness one meter away; it falls with the square of the distance. 0 turns the light off.
@@ -750,6 +753,16 @@ Used in: Benchmark.
 - `IReadOnlyList<RenderPath> Paths`: The Render Paths that Cameras may ask for.
 - `IReadOnlyDictionary<int, IGpuTexture>? Images`: The pictures of Cameras that draw into an image, by the number of the image; null without any.
 
+## Visibility
+
+`struct Visibility`
+
+Hides an Entity and everything below it in the Hierarchy. Simulation, physics and animation go on.
+
+Used in: LakeLights.
+
+- `VisibilityMode Mode`: Whether this Entity hides itself.
+
 ## VisibilityComponents
 
 `static class VisibilityComponents`
@@ -763,3 +776,14 @@ Used in: TidalStation.
 - `ResourceDefinition<RenderHiddenState> RenderHidden`: What the Editor keeps from being drawn while someone works on the Scene; it is not part of the game.
 - `bool Drawn(VisibilityState inherited, RenderHiddenState? hidden, Entity entity)`: Whether the Entity is drawn: neither it nor an Entity above it is hidden, and the Editor does not hide it either.
 - `bool Drawn(in ColumnView inherited, int row, RenderHiddenState? hidden, Entity entity)`: The same for a row of the `VisibilityComponents.InheritedVisibility` column.
+
+## VisibilityMode
+
+`enum VisibilityMode`
+
+Whether an Entity shows.
+
+Used in: LakeLights.
+
+- `Inherited`: Shows unless a parent is hidden.
+- `Hidden`: Does not show, nor does anything below it in the Hierarchy.

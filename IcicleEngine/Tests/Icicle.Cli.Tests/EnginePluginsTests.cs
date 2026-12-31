@@ -196,7 +196,7 @@ public sealed class EnginePluginsTests : IDisposable
         Assert.Contains("icicle.InputFrame", await ResourcesAsync());
 
         // It comes with what requires it, and goes with the last of them.
-        Assert.Null(await RunAsync("icicle.ui", "icicle.devConsole", "icicle.input"));
+        Assert.Null(await RunAsync("icicle.ui", "icicle.devConsole", "icicle.net", "icicle.input"));
         Assert.DoesNotContain("icicle.InputFrame", await ResourcesAsync());
 
         Assert.Contains("\"icicle.hostInput\" was removed, but \"icicle.ui\" requires it.", await RunAsync("icicle.hostInput"), StringComparison.Ordinal);

@@ -9,7 +9,7 @@ public sealed class UnequalMathTests
     /// <summary>The projects of Src that write the World. Files of the others are named one by one.</summary>
     private static readonly string[] WriteTheWorld =
     [
-        "Icicle.Animation", "Icicle.Audio", "Icicle.Core", "Icicle.Cutscenes", "Icicle.Nature", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Vrm",
+        "Icicle.Animation", "Icicle.Audio", "Icicle.Core", "Icicle.Cutscenes", "Icicle.Nature", "Icicle.Net", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Vrm",
     ];
 
     /// <summary>The projects whose results nobody keeps in the World, or only as a derived Component.</summary>
@@ -30,6 +30,7 @@ public sealed class UnequalMathTests
         "Src/Icicle.Audio/AudioRoom.cs", // the echo of a room
         "Src/Icicle.Audio/AudioSpace.cs", // how loud each ear hears a sound
         "Src/Icicle.Core/Data/Upscale.cs", // which size of a texture is drawn
+        "Src/Icicle.Nature/PlantDrawing.cs", // which plants the graphics card draws, and where
         "Examples/LanternTrail/Src/Art.cs", // paints pictures
         "Examples/TidalStation/Src/Geometry.cs", // meshes for its own shader
         "Examples/TidalStation/Src/Weathering.cs", // paints textures

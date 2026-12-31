@@ -399,6 +399,96 @@ public sealed class PatchCommandTests : IDisposable
         return (code, stdout.ToString(), stderr.ToString());
     }
 
+    /// <summary>Two who play together have to have the same game, one on the desktop and one in a browser, each published on its own.</summary>
+    [Fact]
+    public async Task AGameForSeveralPlayersIsTheSameBuildWhereverItIsPublishedUntilItIsChanged()
+    {
+        var projDir = CreateProject("together");
+        var manifest = Path.Combine(projDir, "project.icicle");
+        var alone = await File.ReadAllTextAsync(manifest);
+        var together = alone + "\n[plugins.\"icicle.net\"]\n";
+        await File.WriteAllTextAsync(manifest, together);
+        var script = Path.Combine(projDir, "Src", "SampleGame.cs");
+        var source = (await File.ReadAllTextAsync(script)).ReplaceLineEndings("\n");
+        var native = CreateFakeNativeDir();
+        var time = 1_796_507_438_000L;
+        PublishProcessRunner runner = async (_, args, _, ct) =>
+        {
+            var outDir = args[args.ToList().IndexOf("-o") + 1];
+            Directory.CreateDirectory(outDir);
+            await File.WriteAllBytesAsync(Path.Combine(outDir, "Demo.Game.dll"), ReadSampleDll(typeof(PluginDefinition).Assembly), ct);
+            await File.WriteAllBytesAsync(Path.Combine(outDir, OperatingSystem.IsWindows() ? "Demo.exe" : "Demo"), [0x7f, 0x45, 0x4c, 0x46], ct);
+            return new PublishProcessResult(0, "ok", string.Empty);
+        };
+        static string? BuildIn(string bundle)
+        {
+            using var packs = ContentPackSet.OpenDirectory(Path.Combine(bundle, AssetManifest.ContentDirName));
+            return packs.Index.GameBuild;
+        }
+        async Task<string> PublishAsync(PublishTarget target, PublishProfile profile) => (await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = target,
+            Profile = profile,
+            OutDir = Path.Combine(_tempRoot, $"out-{++time}"),
+            Name = "Demo",
+            BuildTimestamp = time,
+            NativeBuildDir = native,
+            RunProcess = runner,
+        })).OutputDir;
+
+        var desktop = BuildIn(await PublishAsync(PublishTarget.Desktop, PublishProfile.Aot));
+        Assert.Matches("^[0-9a-f]{16}$", desktop);
+        // Checked out on Windows a line has another end.
+        await File.WriteAllTextAsync(script, source.ReplaceLineEndings("\r\n"));
+        var web = await PublishAsync(PublishTarget.Web, PublishProfile.Aot);
+        Assert.Equal(desktop, BuildIn(web));
+        Assert.True(File.Exists(Path.Combine(web, "icicle-net.js")));
+        var split = await PublishAsync(PublishTarget.Desktop, PublishProfile.Split);
+        Assert.Equal(desktop, BuildIn(split));
+
+        await File.WriteAllTextAsync(script, source + "// A line more.\n");
+        var changed = BuildIn(await PublishAsync(PublishTarget.Web, PublishProfile.Aot));
+        Assert.NotEqual(desktop, changed);
+        // A patch brings a release to where a new one is.
+        var patch = Path.Combine(split, AssetManifest.ContentDirName, $"patch-{++time}.icpak");
+        var (code, stdout, _) = await RunCliAsync(["patch", projDir, "--base", split, "--out", patch, "--timestamp", $"{time}"], new CliAppOptions { ProcessRunner = runner });
+        Assert.True(code == 0, stdout);
+        Assert.Equal(changed, BuildIn(split));
+
+        await File.WriteAllTextAsync(script, source);
+        await File.WriteAllTextAsync(Path.Combine(projDir, "Assets", "msg.txt"), "hello-v2");
+        Assert.NotEqual(desktop, BuildIn(await PublishAsync(PublishTarget.Web, PublishProfile.Aot)));
+
+        await File.WriteAllTextAsync(manifest, alone);
+        web = await PublishAsync(PublishTarget.Web, PublishProfile.Aot);
+        Assert.Null(BuildIn(web));
+        Assert.False(File.Exists(Path.Combine(web, "icicle-net.js")));
+    }
+
+    [Fact]
+    public async Task AGameForSeveralPlayersIsWarnedOfMathematicsThatDiffersBetweenTheirMachines()
+    {
+        var projDir = CreateProject("sine");
+        await File.WriteAllTextAsync(Path.Combine(projDir, "Src", "SampleGame.cs"), """
+            using Icicle.Core;
+            public static class SampleGame
+            {
+                public static float Swing(float time) => MathF.Sin(time);
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.sample");
+            }
+            """);
+        async Task<string> LogAsync()
+        {
+            var log = new StringWriter();
+            await CliApp.RunAsync(["run", projDir, "--frames", "1"], new CliIo(TextWriter.Null, log));
+            return log.ToString();
+        }
+        Assert.DoesNotContain("MathF.Sin", await LogAsync());
+        await File.AppendAllTextAsync(Path.Combine(projDir, "project.icicle"), "\n[plugins.\"icicle.net\"]\n");
+        Assert.Contains("MathF.Sin gives other last bits on another machine, so the Worlds of two players differ; use SimMath.Sin", await LogAsync());
+    }
+
     private static byte[] ReadSampleDll(System.Reflection.Assembly asm)
     {
 #pragma warning disable IL3000

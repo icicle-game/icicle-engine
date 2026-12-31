@@ -25,10 +25,13 @@ public enum ProbeVerdict
     Broken,
 }
 
+/// <summary>Where a line that is too long goes on in the next one.</summary>
 public enum TextWrap
 {
     None,
+    /// <summary>Between two words.</summary>
     Word,
+    /// <summary>At any letter.</summary>
     Anywhere,
 }
 

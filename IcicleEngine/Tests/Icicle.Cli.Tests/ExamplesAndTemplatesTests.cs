@@ -20,6 +20,7 @@ public sealed class ExamplesAndTemplatesTests
         { "Examples/DawnCloister", "dc7m2k9p4a" },
         { "Examples/NightWatch", "nw7m2k9p4a" },
         { "Examples/LanternTrail", "kt7f3m8v2c" },
+        { "Examples/LakeLights", "kf7m2k9p4a" },
         { "Examples/CliffGate", "cg7m2k9p4a" },
         { "Examples/Crowd", "p6tp7nj4rd" },
         { "Examples/PhysicsPile", "rx3ejv012v" },
@@ -291,6 +292,28 @@ public sealed class ExamplesAndTemplatesTests
             }
             Assert.Equal(checks, expects.GetArrayLength());
             Assert.All(expects.EnumerateArray(), step => Assert.True(step.GetProperty("ok").GetBoolean()));
+        }
+        finally { temp.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LakeLightsIsPlayedByTwoAndGoesOnWhenOneLeaves()
+    {
+        var temp = Directory.CreateTempSubdirectory("icicle-play-");
+        try
+        {
+            var project = Path.Combine(temp.FullName, "Game");
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var io = new CliIo(stdout, stderr);
+            Assert.True(await CliApp.RunAsync(["new", project, "--example", "lake-lights"], io) == 0, stdout + stderr.ToString());
+            stdout.GetStringBuilder().Clear();
+            var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--players", "2",
+                "--script", Path.Combine(project, "checks.run"), "--script", Path.Combine(project, "Checks", "Blue.run"),
+                "--draw-every", "300", "--config", "icicle.render={\"width\":512,\"height\":320}"], io);
+            Assert.True(result == 0, stdout + stderr.ToString());
+            using var output = JsonDocument.Parse(stdout.ToString());
+            Assert.Equal([8, 5], output.RootElement.GetProperty("players").EnumerateArray().Select(static player => player.GetProperty("expects").GetArrayLength()));
         }
         finally { temp.Delete(recursive: true); }
     }

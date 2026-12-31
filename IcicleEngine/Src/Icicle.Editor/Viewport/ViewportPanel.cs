@@ -626,7 +626,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         if (SyncTopLeftReveal()) changed = true;
         if (UpdateFold()) changed = true;
-        if (_hasTimeline != (IsPlaying && !_options.Play.GameViewSeen))
+        if (_hasTimeline != (IsPlaying && !_options.Play.GameViewSeen && _options.Play.Games.Count == 1))
         {
             _hasTimeline = !_hasTimeline;
             changed = true;

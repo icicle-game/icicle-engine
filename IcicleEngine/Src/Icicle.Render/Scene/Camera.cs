@@ -209,6 +209,9 @@ public partial struct Camera
 
     /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.visibilityBuffer</c> for 3D, <c>icicle.2d</c> for Sprites. An unknown one is an error.</summary>
     public FixedString64 Path = "icicle.forwardPlus";
+
+    /// <summary>In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine.</summary>
+    public uint Player;
 }
 
 /// <summary><c>icicle.Camera</c>, <c>icicle.Projection</c>, reversed-Z projection math, and view extraction.</summary>
@@ -347,11 +350,14 @@ public static class CameraComponents
         (bool Flat, int Order, ulong Entity, RenderPath Path)? source = null;
         var windowOrder = targets.Windows.Keys.ToList();
         var items = new List<(string Key, CameraView View)>();
+        var player = world.FindObjectResource<LocalPlayer>(LocalPlayer.Definition);
         var q = world.Query(CameraQuerySpec);
         q.ForEach((e, row) =>
         {
             var cam = row.Read(Camera)!;
             var proj = ProjectionData.FromRecord(row.Read(Projection)!);
+
+            if (player?.Sees((uint)cam["player"]!) == false) return;
 
             var pathId = (string)cam["path"]!;
             RenderPath? path = null;

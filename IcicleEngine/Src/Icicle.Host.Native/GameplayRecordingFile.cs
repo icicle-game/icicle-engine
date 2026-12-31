@@ -135,6 +135,13 @@ public sealed class GameplayRecordingFile
         };
     }
 
+    /// <summary>Names the code and the content of the Game that <paramref name="launch"/> runs from its files, for those who play it together on their desktops.</summary>
+    internal static string BuildOf(AppLaunchInputs launch)
+    {
+        var (_, _, build, content) = Identify(launch);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(build + content)).AsSpan(0, 8));
+    }
+
     private static (string Root, string Scene, string Build, string Content) Identify(AppLaunchInputs launch)
     {
         var path = Path.GetFullPath(launch.GamePath ?? ".");

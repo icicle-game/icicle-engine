@@ -55,7 +55,7 @@ public static class PublishedWebGame
             return App.Create(new AppOptions(
                 chosen.Plugins,
                 Configure: chosen.Options,
-                Host: new BrowserRenderHostAdapter(browserHost),
+                Host: new BrowserRenderHostAdapter(browserHost, content.Index),
                 Mode: AppMode.Play,
                 // A Web Game reads no saved settings: it starts with the browser's fixed ones.
                 ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,

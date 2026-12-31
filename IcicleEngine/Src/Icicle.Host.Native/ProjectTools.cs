@@ -429,6 +429,7 @@ public static class ProjectBaker
         ProjectIds.WithProjectAppAsync(dir, gamePlugin, engine, static (app, own) => AssetAuthoring.FindUnregisteredAsync(app, own), cancellationToken, openedProject);
 
     /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
+    /// <param name="codeHash">The <see cref="GameSource.Hash"/> of a Game for several players.</param>
     public static async Task<BakeResult> BakeAsync(
         string dir,
         string? outDir = null,
@@ -438,7 +439,8 @@ public static class ProjectBaker
         long? buildTimestamp = null,
         Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
         bool writePackIndex = false,
-        OpenedProject? openedProject = null)
+        OpenedProject? openedProject = null,
+        string? codeHash = null)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
@@ -476,6 +478,7 @@ public static class ProjectBaker
                 Assemblies = code.Assemblies,
                 GameEntry = code.GameEntry,
                 Plugins = project.Manifest.Plugins ?? new JsonObject(),
+                Code = codeHash,
             },
             cancellationToken).ConfigureAwait(false);
 

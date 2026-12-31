@@ -43,7 +43,7 @@ internal static partial class WrittenPages
 
     private static List<string> Errors(string code)
     {
-        const string Usings = "using System; using System.Linq; using System.Numerics; using Icicle.Animation; using Icicle.Audio; using Icicle.Core; using Icicle.Core.Protocol; using Icicle.Cutscenes; using Icicle.Nature; using Icicle.Particles; using Icicle.Physics; using Icicle.Physics.Jolt; using Icicle.Physics.Nav; using Icicle.Render; using Icicle.Text; using Icicle.UI;\n";
+        const string Usings = "using System; using System.Linq; using System.Numerics; using Icicle.Animation; using Icicle.Audio; using Icicle.Core; using Icicle.Core.Protocol; using Icicle.Cutscenes; using Icicle.Nature; using Icicle.Net; using Icicle.Particles; using Icicle.Physics; using Icicle.Physics.Jolt; using Icicle.Physics.Nav; using Icicle.Render; using Icicle.Text; using Icicle.UI;\n";
         var folder = Directory.CreateTempSubdirectory("icicle-fragment-").FullName;
         try
         {

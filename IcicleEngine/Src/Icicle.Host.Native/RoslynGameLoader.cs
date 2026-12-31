@@ -166,8 +166,9 @@ public static class RoslynGameLoader
     private static readonly StringComparer PathComparer =
         PathCase.Comparer;
 
-    private static ImmutableArray<ISourceGenerator> CreateGenerators() =>
+    private static ImmutableArray<ISourceGenerator> CreateGenerators(bool sameOnEveryMachine) =>
         [new IcicleComponentGenerator().AsSourceGenerator(),
+         new UnequalMathGenerator(sameOnEveryMachine).AsSourceGenerator(),
          new System.Text.Json.SourceGeneration.JsonSourceGenerator().AsSourceGenerator()];
 
     private readonly record struct CachedReference(long Length, long LastWriteTicks, PortableExecutableReference Reference);
@@ -361,7 +362,7 @@ public static class RoslynGameLoader
                     optimizationLevel: OptimizationLevel.Debug,
                     allowUnsafe: allowUnsafe,
                     nullableContextOptions: NullableContextOptions.Enable));
-            var driver = CreateGeneratorDriver().RunGeneratorsAndUpdateCompilation(parsed, out var compilation, out var diagnostics);
+            var driver = CreateGeneratorDriver(source.IsPlayedTogether).RunGeneratorsAndUpdateCompilation(parsed, out var compilation, out var diagnostics);
             if (diagnostics.Any(static d => d.Severity == DiagnosticSeverity.Error)
                 || driver.GetRunResult().Results.Any(static result => result.Exception is not null))
             {
@@ -372,11 +373,11 @@ public static class RoslynGameLoader
         }
     }
 
-    private static GeneratorDriver CreateGeneratorDriver()
+    private static GeneratorDriver CreateGeneratorDriver(bool sameOnEveryMachine)
     {
         try
         {
-            return CSharpGeneratorDriver.Create(CreateGenerators(), parseOptions: ParseOptions);
+            return CSharpGeneratorDriver.Create(CreateGenerators(sameOnEveryMachine), parseOptions: ParseOptions);
         }
         catch (Exception ex) when (ex is FileNotFoundException or FileLoadException or BadImageFormatException or TypeLoadException)
         {

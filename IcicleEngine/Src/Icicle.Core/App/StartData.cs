@@ -24,4 +24,7 @@ public sealed class StartData : IResource<StartData>
 
     /// <summary>What the game gave for its start; empty when it was opened and not started again.</summary>
     public ReadOnlyMemory<byte> Data { get; }
+
+    /// <summary>What a Plugin of the App before hands to the same one of the next. It is part of no recording.</summary>
+    internal object? Carried { get; init; }
 }

@@ -383,6 +383,34 @@ public sealed class NativeAppHost : IAsyncDisposable
     public Task<HostAppInfo> CreateAsync(CreateAppRequest request, CancellationToken cancellationToken = default) =>
         TrackBuildAsync(ct => CreateCoreAsync(request, ct), cancellationToken);
 
+    /// <summary>
+    /// As <see cref="CreateAsync"/>, one App for each of <paramref name="appIds"/>, which play one game over a network that is only
+    /// made out: <paramref name="game"/> says how good it is. When one of them does not start, none stays.
+    /// </summary>
+    public async Task<IReadOnlyList<HostAppInfo>> CreateTogetherAsync(IReadOnlyList<string> appIds, CreateAppRequest request, PlayTogether game, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(appIds);
+        ArgumentNullException.ThrowIfNull(request);
+        var starts = _keptBase.Engine.Together(game);
+        // One Scene for all, whatever is done to that App meanwhile.
+        if (request.SceneFrom is { } from) request = request with { SceneFrom = null, SceneDocument = SceneCodec.SaveScene(GameApp(from).Entry.App).Scene.ToJson() };
+        var created = new List<HostAppInfo>();
+        try
+        {
+            for (var i = 0; i < appIds.Count; i++)
+            {
+                created.Add(await CreateAsync(request with { AppId = appIds[i], Start = starts[i] }, cancellationToken).ConfigureAwait(false));
+                if (TryGetApp(appIds[i])!.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is null) throw EnginePlugins.ForOnePlayer();
+            }
+            return created;
+        }
+        catch
+        {
+            foreach (var app in created) await DisposeAppAsync(app.AppId, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
     /// <summary>Rebuilds an existing Game App from current source files while preserving Scene, extra windows, and paused state.</summary>
     public Task<HostAppInfo> RebuildAsync(
         string appId,
@@ -1367,7 +1395,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                         throw IcicleError.UnknownName("Scene", scene, [], "scene");
                 }
 
-                var created = await CreateAsync(new CreateAppRequest
+                var request = new CreateAppRequest
                 {
                     AppId = p.String("appId"),
                     Mode = ModeOf(p),
@@ -1376,8 +1404,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                     Paused = p.BoolOrNull("paused"),
                     History = p.Bool("history"),
                     ExecutorMode = ExecutorOf(p),
-                }).ConfigureAwait(false);
-                return created.ToJson();
+                };
+                if (p.ObjectOrNull("together") is not { } together) return (await CreateAsync(request).ConfigureAwait(false)).ToJson();
+                string[] all = [request.AppId, .. together.Strings("appIds")];
+                var game = new PlayTogether(all.Length, _keptBase.Start ?? new StartData(_keptBase.Seed ?? 0), together.Number("delay"), together.Number("jitter"), together.Number("loss"));
+                return (await CreateTogetherAsync(all, request, game).ConfigureAwait(false))[0].ToJson();
             },
             DisposeApp = async p =>
             {

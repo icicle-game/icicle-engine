@@ -1,0 +1,95 @@
+format = "icicle.run@1"
+
+# What the one in blue does, player 2, while checks.run plays the one in red.
+
+# Two in the room are enough: nobody has to press anything.
+[[steps]]
+frame = 10
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "ready", caught = 0 }
+
+[[steps]]
+frame = 200
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "playing" }
+
+[[steps]]
+frame = 200
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyS", key = "s", phase = "down" }]
+
+[[steps]]
+frame = 240
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyS", key = "s", phase = "up" }]
+
+[[steps]]
+frame = 246
+call = "world.get_components"
+[steps.params]
+entity = "skater_1"
+components = ["icicle.Transform"]
+[steps.expect]
+components."icicle.Transform" = { translation = [{ "$approx" = [-3.0, 1.0] }, 0.0, { "$lte" = -0.5 }] }
+
+[[steps]]
+frame = 250
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", key = "d", phase = "down" }]
+
+[[steps]]
+frame = 360
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", key = "d", phase = "up" }, { kind = "key", code = "KeyA", key = "a", phase = "down" }]
+
+[[steps]]
+frame = 560
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyA", key = "a", phase = "up" }, { kind = "key", code = "KeyD", key = "d", phase = "down" }]
+
+[[steps]]
+frame = 760
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", key = "d", phase = "up" }, { kind = "key", code = "KeyA", key = "a", phase = "down" }]
+
+[[steps]]
+frame = 960
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyA", key = "a", phase = "up" }]
+
+[[steps]]
+frame = 990
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "playing", caught = { "$gte" = 5 } }
+
+# Leaves. The run has no second game to begin at the start screen, so this one goes on alone, and the lantern holds the other end here too.
+[[steps]]
+frame = 1000
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Escape", key = "Escape", phase = "down" }, { kind = "key", code = "Escape", key = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 1010
+call = "world.get_components"
+[steps.params]
+entity = "skater_1"
+components = ["icicle.Visibility"]
+[steps.expect]
+components."icicle.Visibility" = { mode = "hidden" }

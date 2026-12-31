@@ -29,9 +29,9 @@ public sealed record GameViewOptions(
     StatGroups? Stats = null);
 
 /// <summary>
-/// The Game panel: renders the Play App's <c>main</c> Window Texture at the chosen resolution/aspect and pixel scale,
-/// routes native window input on pointer press until released (including <c>Shift+F1</c> and <c>host.window</c> polling),
-/// and toggles the frame-stats overlay.
+/// The Game panel: renders the <c>main</c> Window Texture of the Play App at the chosen resolution/aspect and pixel scale, or
+/// those of several players beside each other, routes native window input to the one that was pressed until it is released
+/// (including <c>Shift+F1</c> and <c>host.window</c> polling), and toggles the frame-stats overlay.
 /// </summary>
 public sealed class GameViewPanel : IEditorPanel
 {
@@ -44,6 +44,9 @@ public sealed class GameViewPanel : IEditorPanel
 
     private const double FocusPollMs = 250.0;
     private const double ShortStatsHeight = 400.0;
+    private const double TileGap = 4.0;
+    private const double NameHeight = 24.0;
+    private const string PictureKey = "game-picture";
 
     private readonly GameViewOptions _options;
     private readonly StatGroups _statGroups;
@@ -53,7 +56,8 @@ public sealed class GameViewPanel : IEditorPanel
     private string _size = "free";
     private double _scale = 1.0;
     private bool _showStats;
-    private bool _inputToGame;
+    // The App of the player whom the keys and the pointer go to.
+    private string? _inputTo;
     private double _boxWidth;
     private double _boxHeight;
     private readonly AppPoll _focusPoll;
@@ -63,8 +67,8 @@ public sealed class GameViewPanel : IEditorPanel
 
     public int Version => _version;
 
-    /// <summary>Whether the Play App currently holds native window input focus.</summary>
-    public bool InputToGame => _inputToGame;
+    /// <summary>Whether a Play App currently holds native window input focus.</summary>
+    public bool InputToGame => _inputTo is not null;
 
     public GameViewPanel(GameViewOptions options)
     {
@@ -76,9 +80,18 @@ public sealed class GameViewPanel : IEditorPanel
         options.Play.OnEntered(Bump);
         options.Play.OnLeft(() =>
         {
-            _inputToGame = false;
+            _inputTo = null;
             Bump();
         });
+    }
+
+    /// <summary>How many pictures are beside and below each other, so that each is as large as can be.</summary>
+    private (int Columns, int Rows) Tiles()
+    {
+        var count = Math.Max(1, _options.Play.Games.Count);
+        if (count < 2) return (1, 1);
+        if (count > 2) return (2, 2);
+        return _boxWidth >= _boxHeight ? (2, 1) : (1, 2);
     }
 
     /// <summary>
@@ -137,34 +150,7 @@ public sealed class GameViewPanel : IEditorPanel
             },
             Children =
             [
-                new UiNode
-                {
-                    Key = "game-picture",
-                    Role = UiRole.Image,
-                    Name = m.Get(I18nKeys.PanelsGame),
-                    Focusable = true,
-                    DefaultFocus = true,
-                    Image = new UiImage(UiImageSource.FromWindowTexture(_options.Play.Game.Id, "main"), UiImageFit.Cover),
-                    Style = new UiStyle
-                    {
-                        Position = PositionMode.Relative,
-                        Width = fitted.PictureWidth,
-                        Height = fitted.PictureHeight,
-                        FlexShrink = 0.0,
-                        Radius = t.Size.Island.Radius,
-                        Overflow = OverflowMode.Clip,
-                        Outline = ViewportPanel.PlayEdge(t, _options.Play.ShownState),
-                    },
-                    OnPointerDown = _ => HandInput(),
-                    OnKeyDown = e =>
-                    {
-                        if (_inputToGame && e.Code == "F1" && e.Modifiers.HasFlag(InputModifier.Shift))
-                        {
-                            e.Stop();
-                            ReleaseInput();
-                        }
-                    },
-                },
+                Pictures(ctx, fitted),
                 new UiNode
                 {
                     Key = "top-left",
@@ -229,7 +215,104 @@ public sealed class GameViewPanel : IEditorPanel
         {
             Key = "game-and-timeline",
             Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0, MinHeight = 0.0 },
-            Children = [game, _timeline.Build(ctx)],
+            // The Steps of one player are none without those of the others.
+            Children = _options.Play.Games.Count > 1 ? [game] : [game, _timeline.Build(ctx)],
+        };
+    }
+
+    /// <summary>The picture of the one player, or a tile for each of several.</summary>
+    private UiNode Pictures(BuildContext ctx, GameFitResult fitted)
+    {
+        var games = _options.Play.Games;
+        if (games.Count < 2) return Picture(ctx, 0, fitted);
+        var (t, m, (columns, _)) = (ctx.Tokens, ctx.Messages, Tiles());
+        UiNode Tile(int player) => new()
+        {
+            Key = $"player-{player + 1}",
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, FlexGrow = 1.0, FlexBasis = 0.0, MinWidth = 0.0, MinHeight = 0.0 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "view",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Relative, FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0,
+                        AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center, Overflow = OverflowMode.Clip,
+                    },
+                    Children = [Picture(ctx, player, fitted)],
+                },
+                // Below the picture, for the game writes into its corners itself.
+                new UiNode
+                {
+                    Key = "name",
+                    Style = new UiStyle { FlexDirection = FlexDirection.Row, Height = NameHeight, AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center },
+                    Children =
+                    [
+                        new UiNode
+                        {
+                            Key = "text",
+                            Text = new UiText(m.Format(I18nKeys.ViewportGamePlayer, ("number", m.Formatters.Integer(player + 1))), EditorControls.TextStyleOf(t.Type.Caption), MaxLines: 1),
+                            Style = new UiStyle
+                            {
+                                Padding = Edges.Symmetric(1.0, t.Space[2]), Radius = t.Radius.Sm,
+                                Background = _inputTo == games[player].Id ? t.Color.Accent.Solid : null,
+                                Color = _inputTo == games[player].Id ? t.Color.Text.OnAccent : t.Color.Text.Secondary,
+                            },
+                        },
+                    ],
+                },
+            ],
+        };
+        return new UiNode
+        {
+            Key = "players",
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = TileGap, Width = DimensionValue.Percent(100.0), Height = DimensionValue.Percent(100.0) },
+            Children =
+            [
+                .. Enumerable.Range(0, games.Count).Chunk(columns).Select((row, i) => new UiNode
+                {
+                    Key = $"row-{i}",
+                    Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = TileGap, FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 },
+                    Children = [.. row.Select(Tile)],
+                }),
+            ],
+        };
+    }
+
+    private UiNode Picture(BuildContext ctx, int player, GameFitResult fitted)
+    {
+        var t = ctx.Tokens;
+        // Before the listeners hear of the Play App there is only that of player 1.
+        var app = _options.Play.Games.ElementAtOrDefault(player) ?? _options.Play.Game;
+        var key = player == 0 ? PictureKey : $"{PictureKey}-{player + 1}";
+        return new UiNode
+        {
+            Key = key,
+            Role = UiRole.Image,
+            Name = ctx.Messages.Get(I18nKeys.PanelsGame),
+            Focusable = true,
+            DefaultFocus = player == 0,
+            Image = new UiImage(UiImageSource.FromWindowTexture(app.Id, "main"), UiImageFit.Cover),
+            Style = new UiStyle
+            {
+                Position = PositionMode.Relative,
+                Width = fitted.PictureWidth,
+                Height = fitted.PictureHeight,
+                FlexShrink = 0.0,
+                Radius = t.Size.Island.Radius,
+                Overflow = OverflowMode.Clip,
+                Outline = ViewportPanel.PlayEdge(t, _options.Play.ShownState),
+            },
+            OnPointerDown = _ => HandInput(app.Id, key),
+            OnKeyDown = e =>
+            {
+                if (_inputTo is not null && e.Code == "F1" && e.Modifiers.HasFlag(InputModifier.Shift))
+                {
+                    e.Stop();
+                    ReleaseInput();
+                }
+            },
         };
     }
 
@@ -237,7 +320,7 @@ public sealed class GameViewPanel : IEditorPanel
     public IReadOnlyList<UiNode>? Actions(BuildContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        if (!_inputToGame) return [];
+        if (_inputTo is null) return [];
         return
         [
             new UiNode
@@ -256,9 +339,9 @@ public sealed class GameViewPanel : IEditorPanel
     /// <summary>Clears held input focus when a new Project opens.</summary>
     public Task OpenedAsync()
     {
-        if (_inputToGame)
+        if (_inputTo is not null)
         {
-            _inputToGame = false;
+            _inputTo = null;
             Bump();
         }
         return Task.CompletedTask;
@@ -267,8 +350,8 @@ public sealed class GameViewPanel : IEditorPanel
     /// <summary>Releases native input focus back to the Editor host.</summary>
     public void ReleaseInput()
     {
-        if (!_inputToGame) return;
-        _inputToGame = false;
+        if (_inputTo is null) return;
+        _inputTo = null;
         Bump();
         EditorAsync.Track(ReleaseFocusAsync(), "game_view.release_focus");
     }
@@ -282,9 +365,9 @@ public sealed class GameViewPanel : IEditorPanel
         if (!_options.Play.Playing)
         {
             _stats.Hide();
-            if (_inputToGame)
+            if (_inputTo is not null)
             {
-                _inputToGame = false;
+                _inputTo = null;
                 Bump();
             }
             return;
@@ -298,29 +381,29 @@ public sealed class GameViewPanel : IEditorPanel
             Bump();
         }
 
-        var window = _options.Play.Game.LeaseWindow(PanelIds.Game, "main");
-        window.Enable(frame.Visible);
-
         var fitted = CurrentFit();
-        if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
-            window.Size(fitted.WindowWidth, fitted.WindowHeight);
-
-        if (_built is { } b)
+        foreach (var game in _options.Play.Games)
         {
+            var window = game.LeaseWindow(PanelIds.Game, "main");
+            window.Enable(frame.Visible);
+            if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
+                window.Size(fitted.WindowWidth, fitted.WindowHeight);
+            if (_built is not { } b) continue;
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
             var (top, right, bottom, left) = ScreenInsets(b.Tokens.Size.Toolbar, fitted);
             window.Screen(ratio, top, right, bottom, left);
-            _stats.Frame(now, _showStats && frame.Visible);
         }
+        if (_built is not null) _stats.Frame(now, _showStats && frame.Visible);
 
-        if (_inputToGame) _focusPoll.Tick(now);
+        if (_inputTo is not null) _focusPoll.Tick(now);
     }
 
     private (double Top, double Right, double Bottom, double Left) ScreenInsets(double toolbar, GameFitResult fitted)
     {
         var hasBox = _boxWidth > 0.0 && _boxHeight > 0.0;
-        var cropX = hasBox ? (fitted.PictureWidth - _boxWidth) * 0.5 : 0.0;
-        var cropY = hasBox ? (fitted.PictureHeight - _boxHeight) * 0.5 : 0.0;
+        var (width, height) = TileSize();
+        var cropX = hasBox ? (fitted.PictureWidth - width) * 0.5 : 0.0;
+        var cropY = hasBox ? (fitted.PictureHeight - height) * 0.5 : 0.0;
         var side = Math.Max(FrameStatsOverlay.ChromeInset, cropX + FrameStatsOverlay.ChromeInset);
         var top = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset + toolbar + FrameStatsOverlay.ChromeInset);
         var bottom = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset);
@@ -439,8 +522,18 @@ public sealed class GameViewPanel : IEditorPanel
         });
     }
 
-    private GameFitResult CurrentFit() =>
-        Fit(_size, _scale, _boxWidth, _boxHeight, _options.Surface()?.Tree.Scale ?? 1.0);
+    private (double Width, double Height) TileSize()
+    {
+        var (columns, rows) = Tiles();
+        var names = _options.Play.Games.Count > 1 ? NameHeight : 0.0;
+        return (Math.Max(0.0, (_boxWidth - (columns - 1) * TileGap) / columns), Math.Max(0.0, (_boxHeight - (rows - 1) * TileGap) / rows - names));
+    }
+
+    private GameFitResult CurrentFit()
+    {
+        var (width, height) = TileSize();
+        return Fit(_size, _scale, width, height, _options.Surface()?.Tree.Scale ?? 1.0);
+    }
 
     private UiNode BuildEmpty(BuildContext ctx)
     {
@@ -478,11 +571,11 @@ public sealed class GameViewPanel : IEditorPanel
         return EditorControls.EmptyState(ctx, "game", m.Get(I18nKeys.ViewportGameNotPlaying), actions: [playBtn]);
     }
 
-    private void HandInput()
+    private void HandInput(string app, string key)
     {
         var s = _options.Surface();
-        var picture = s?.Tree.FindKey("game-picture");
-        if (s is null || picture is null || _inputToGame || !_options.Play.Playing) return;
+        var picture = s?.Tree.FindKey(key);
+        if (s is null || picture is null || _inputTo == app || !_options.Play.Playing) return;
         var k = s.Tree.Scale;
         var r = picture.Rect;
         var rect = new JsonObject
@@ -492,20 +585,20 @@ public sealed class GameViewPanel : IEditorPanel
             ["width"] = r.Width * k,
             ["height"] = r.Height * k,
         };
-        EditorAsync.Track(RequestFocusAsync(rect), "game_view.request_focus");
+        EditorAsync.Track(RequestFocusAsync(app, rect), "game_view.request_focus");
     }
 
-    private async Task RequestFocusAsync(JsonObject rect)
+    private async Task RequestFocusAsync(string app, JsonObject rect)
     {
         try
         {
             await _options.Play.Main.CallAsync("host.set_input_focus", new JsonObject
             {
-                ["appId"] = _options.Play.Game.Id,
+                ["appId"] = app,
                 ["window"] = "main",
                 ["rect"] = rect,
             });
-            _inputToGame = true;
+            _inputTo = app;
             _focusPoll.Forget();
             Bump();
         }
@@ -536,8 +629,8 @@ public sealed class GameViewPanel : IEditorPanel
 
     private void ApplyInputFocus(string? appId)
     {
-        if (!_inputToGame || string.Equals(appId, _options.Play.Game.Id, StringComparison.Ordinal)) return;
-        _inputToGame = false;
+        if (_inputTo is null || string.Equals(appId, _inputTo, StringComparison.Ordinal)) return;
+        _inputTo = null;
         Bump();
     }
 

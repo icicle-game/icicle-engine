@@ -63,7 +63,7 @@ internal sealed class ShotCameras
     }
 
     private static Entity CameraOf(World world, in Cutscene cutscene) =>
-        !cutscene.Camera.IsNone ? world.Has<Camera>(cutscene.Camera) ? cutscene.Camera : Entity.None : WindowCamera.TryFind(world, out var main, out _) ? main : Entity.None;
+        !cutscene.Camera.IsNone ? world.Has<Camera>(cutscene.Camera) ? cutscene.Camera : Entity.None : WindowCamera.TryFind(world, world.Resource<LocalPlayer>(), out var main, out _) ? main : Entity.None;
 
     /// <summary>Shows the picture of <paramref name="cutscene"/> at its second, unless its Camera shows another one already. <paramref name="find"/> gives the Entity of a name of its file.</summary>
     public void Show(World world, Entity entity, in Cutscene cutscene, CutscenePlan plan, Func<int, Entity> find, ShownValues values)

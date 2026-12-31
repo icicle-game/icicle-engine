@@ -4,8 +4,10 @@
     <DefineConstants Condition="'$(IcicleUseRoslyn)' == 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="icicle" />
     <InternalsVisibleTo Include="Icicle.Cli.Tests" />
     <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
+    <InternalsVisibleTo Include="Icicle.Net.Tests" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />

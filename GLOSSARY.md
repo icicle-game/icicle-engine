@@ -33,6 +33,22 @@ _Avoid_: Frame number（那是 Time 的 frame）, Tick
 决定何时调用 Step、每次给多大 `dt` 的外部推进者，例如跟随浏览器刷新的实时 Driver、无头运行用的固定步长 Driver。实时 Driver 受 Frame Pacing 约束，一次 Step 的 `dt` 最多 0.1 秒。Edit Mode 的 App 和 Editor App 由实时 Driver 按需推进：只在有东西经 `IRedrawRequest` 请求一帧时 Step，空闲一段后的第一个 Step 的 `dt` 为 0；Play Mode 的 App 每帧都 Step。
 _Avoid_: Game loop, Ticker, Runner, Scheduler
 
+**Step Source**:
+替代时钟决定 Play App 这一帧走哪几个 Step 的对象（`IStepSource`）。Driver 每帧问它，它可以一个也不走，也可以走好几个而只画最后一个。
+_Avoid_: Clock, Second Driver
+
+**Start Data**:
+一局游戏开始时带着的种子和最多 64 KB 自己的数据（`StartData`）。同样的 Start Data 加同样的输入，走出同样的 World。
+_Avoid_: Save, Config, Launch arguments
+
+**Step Image**:
+两个 Step 之间取下的、下一个 Step 所依据的全部状态：World Image、Message、每个 System 看到哪里、输入和时钟。App 可以回到它。
+_Avoid_: Snapshot, World Image（那只是其中的 World）
+
+**Sync Test**:
+每走一步就倒退几步，用同样的输入再走一遍，比较两次的 World，从而找出留在 World 外面的状态（`icicle run --sync-test`）。
+_Avoid_: Replay, Determinism test
+
 **Redraw**:
 暂停的 App 不 Step、只按 Edit Mode 的规则运行派生、Extract 与渲染的一次运行，把渲染侧状态和 World 的当前样子画上屏；不推进时间和帧号，不轮转 Message。由 Driver 在每个非读取的 Inspection 调用之后的下一帧做。
 _Avoid_: Re-render, Refresh, Repaint
@@ -227,6 +243,10 @@ _Avoid_: Trace（Trace 指空间查询）, Timeline（那是动画 Panel）, Fla
 对 World 中属于状态的部分所做的规范化 hash；只取决于内容（包括层级顺序），与 Entity 的编号和分配历史无关，也不包含派生数据。
 _Avoid_: Checksum, State hash, Snapshot hash
 
+**SimMath**:
+引擎自己的数学函数，在每台机器上结果逐位相同。写 World 的代码用它，只用来画或听的计算不必。
+_Avoid_: Fixed-point math, MathF
+
 ### 游戏内容
 
 **Game**:
@@ -277,8 +297,39 @@ _Avoid_: Bindings, Actors, Tracks
 **Game Catalog**
 游戏用的多语言词条表，存放于 `.locale`。由 GameLocale 选择语言、回退词条、替换变量并通知界面刷新，与编辑器语言独立。
 
-**Rollback Session**
-记录有限窗口内的输入与模拟快照，根据权威输入修正预测，并按先后顺序交付一次已确认的表现事件。快照状态与重演逻辑由游戏提供。
+### 几个人一起玩
+
+**Net Session**:
+这台机器与其他玩家的关系（`NetSession`）：独自玩、正在连接、一起玩或断线重连。它是启用 `icicle.net` 的 App 的 Step Source。
+_Avoid_: Connection, Lobby, Client
+
+**Tick**（拍）:
+启用 `icicle.net` 的游戏的一个 Step，正好六十分之一秒，在所有玩家的机器上编号相同、输入相同。
+_Avoid_: Frame, Network update
+
+**Player Input**:
+一名玩家在一个 Tick 里做什么，由游戏用一个带 `[IcicleInput]` 的结构说明。网络上只传它。写的是“按着”，不是“刚按下”。
+_Avoid_: Command, Event, RPC
+
+**Local Player**:
+坐在这台机器前的是几号玩家。它不属于 World，只有画面、声音和界面可以按它不同。
+_Avoid_: Owner, Me, Authority
+
+**Relay**（中继）:
+把每个 Tick 里所有人的 Player Input 封好、按顺序发给大家的程序。它不懂游戏，也不运行游戏。
+_Avoid_: Server, Host（那是运行环境）, Master
+
+**Room**（房间）:
+中继上的一局游戏，由玩家互相说好的一个词找到，最多八个人。
+_Avoid_: Lobby, Match, Channel
+
+**Input Delay**:
+玩家的操作过几个 Tick 才生效，好让它在那之前到达所有人。随线路自动变化。
+_Avoid_: Lag, Ping, Latency（那是线路的）
+
+**Build Id**:
+由游戏的 C# 源码、引擎版本和资源算出的编号，桌面版和网页版相同。编号不同的玩家不能进同一个房间。
+_Avoid_: Version, Build timestamp
 
 ### Agent 与工具接口
 
@@ -480,7 +531,7 @@ Editor 里一个持有者（某个 Panel 或拖放）对某个 App 的一份渲�
 _Avoid_: Sync, Sync key, Render state cache
 
 **Game View**:
-Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。
+Editor 中显示 Play App 主画面的 Panel，按所选的尺寸（自由、宽高比或固定分辨率）和缩放呈现；它不点选，焦点在它上面时按键留给游戏。几名玩家一起运行时，它分成几块，每名玩家的 Play App 一块。
 _Avoid_: Game window, Game panel, Play view
 
 **Past Step**:
@@ -493,7 +544,7 @@ _Avoid_: Snapshot list, Undo history
 
 **World Image**:
 World 在一步之后的状态。没有变化的部分与上一步的共用，World 可以换上它显示，再逐位换回来。
-_Avoid_: Snapshot（回滚用的快照由游戏提供）, Save, Copy
+_Avoid_: Snapshot, Save, Copy
 
 **Continuing**:
 从头重新运行游戏直到一个 Past Step，再由新的 App 从那里往下走。途中核对 World Hash，不同就停下并保留原来的 App。

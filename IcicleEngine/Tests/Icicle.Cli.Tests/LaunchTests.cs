@@ -38,7 +38,7 @@ public sealed class LaunchTests : IDisposable
             "--baked",
         ];
 
-        var run = Launch.ParseRun(appArgs).Options.Launch;
+        var run = Launch.ParseRun(appArgs).Players[0].Launch;
         var serve = Launch.ParseServe(appArgs).App;
         var desktop = Launch.ParseDesktop(appArgs).App;
         var editor = (await Launch.ParseEditorAsync(appArgs, _tempRoot)).App;
@@ -77,7 +77,7 @@ public sealed class LaunchTests : IDisposable
     [Fact]
     public void ConfigReachesThePluginAndThreadsPicksParallel()
     {
-        var parsed = Launch.ParseRun(["Game.cs", "--config", """game={"k":9}""", "--threads", "4"]).Options.Launch;
+        var parsed = Launch.ParseRun(["Game.cs", "--config", """game={"k":9}""", "--threads", "4"]).Players[0].Launch;
         Assert.Equal(9, parsed.Configure!["game"]["k"]!.GetValue<int>());
         Assert.Equal(ExecutorMode.Parallel, parsed.ExecutorMode);
         Assert.Equal(4, parsed.Threads);
@@ -105,7 +105,7 @@ public sealed class LaunchTests : IDisposable
             "--report", "report.json",
         ]);
 
-        var o = parsed.Options;
+        var o = Assert.Single(parsed.Players);
         Assert.Equal(12, o.Frames);
         Assert.Equal(0.25, o.Dt);
         Assert.Equal(2, o.Shots!.Count);
@@ -231,6 +231,9 @@ public sealed class LaunchTests : IDisposable
     [InlineData(new[] { "g", "--tolerance", "1" }, "--tolerance")]
     [InlineData(new[] { "g", "--hash-every", "0" }, "--hash-every")]
     [InlineData(new[] { "g", "--sync-test", "0" }, "--sync-test")]
+    [InlineData(new[] { "g", "--players", "9" }, "--players must be from 1 to 8")]
+    [InlineData(new[] { "g", "--script", "a.run", "--script", "b.run" }, "Give one --script, or --players with one for each")]
+    [InlineData(new[] { "g", "--players", "2", "--save", "a.scene" }, "--save is for a game of one player")]
     [InlineData(new[] { "g", "--threads", "0" }, "--threads")]
     [InlineData(new[] { "g", "--threads", "257" }, "--threads must be from 1 to 256")]
     [InlineData(new[] { "g", "--executor", "./mod.dll#Run" }, "--executor must be one of auto, single, parallel")]

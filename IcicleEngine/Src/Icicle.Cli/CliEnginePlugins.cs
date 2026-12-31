@@ -6,6 +6,7 @@ using Icicle.Cutscenes;
 using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Nature;
+using Icicle.Net;
 using Icicle.Particles;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
@@ -54,6 +55,7 @@ public static class CliEnginePlugins
         new(typeof(RootMotionPlugin), RootMotionPlugin.Plugin),
         new(typeof(RagdollPlugin), RagdollPlugin.Plugin),
         new(typeof(SoundOcclusionPlugin), SoundOcclusionPlugin.Plugin),
+        new(typeof(NetPlugin), NetPlugin.Instance),
         new(typeof(UiPlugin), UiPlugin.Plugin),
     ];
 

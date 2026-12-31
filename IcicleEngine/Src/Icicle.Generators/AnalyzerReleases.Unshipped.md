@@ -14,3 +14,4 @@ ICICLE007 | Icicle.Generators | Error | IcicleComponentGenerator
 ICICLE008 | Icicle.Generators | Error | IcicleComponentGenerator
 ICICLE009 | Icicle.Generators | Error | IcicleComponentGenerator
 ICICLE010 | Icicle.Generators | Warning | UnequalMathGenerator
+ICICLE011 | Icicle.Generators | Error | IcicleComponentGenerator

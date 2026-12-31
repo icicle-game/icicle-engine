@@ -170,7 +170,8 @@ public sealed record ContentPackToc(
     IReadOnlyDictionary<string, string>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
     IReadOnlyList<string>? Deleted = null,
-    JsonObject? Plugins = null)
+    JsonObject? Plugins = null,
+    string? Code = null)
 {
     public const string CurrentFormat = "icicle.contentPack@2";
 
@@ -253,6 +254,10 @@ public sealed record ContentPackToc(
             plugins = (JsonObject)tables.DeepClone();
         }
 
+        string? code = null;
+        if (root["code"] is { } codeNode && (!JsonSchemaValidator.TryGetString(codeNode, out code) || !AssetManifest.IsValidSha256Hex(code)))
+            throw new FormatException("Invalid \"code\" field in content pack TOC (expected a SHA-256).");
+
         return new ContentPackToc(
             format,
             buildTimestamp,
@@ -264,7 +269,8 @@ public sealed record ContentPackToc(
             assemblies,
             gameEntry,
             deleted,
-            plugins);
+            plugins,
+            code);
     }
 
     public JsonObject ToJson()
@@ -324,6 +330,8 @@ public sealed record ContentPackToc(
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
         if (Plugins is not null)
             obj["plugins"] = Plugins.DeepClone();
+        if (Code is not null)
+            obj["code"] = Code;
 
         return obj;
     }
@@ -427,6 +435,9 @@ public sealed record ContentPackWriteRequest
 
     /// <summary>The <c>[plugins]</c> of the Project Manifest that the published Game of this pack was built with; <see langword="null"/> for a patch.</summary>
     public JsonObject? Plugins { get; init; }
+
+    /// <summary>The SHA-256 of what the code of a Game for several players is built from, when it comes with this pack; <see langword="null"/> for any other Game.</summary>
+    public string? Code { get; init; }
 }
 
 /// <summary>Binary reader/writer and CRC-32 verifier for immutable <c>.icpak</c> content packs with front-loaded asset lists.</summary>
@@ -566,7 +577,8 @@ public static partial class ContentPack
             assemblies,
             request.GameEntry,
             deleted,
-            request.Plugins);
+            request.Plugins,
+            request.Code);
 
         var tocBytes = Utf8NoBom.GetBytes(toc.ToJsonString());
         if (tocBytes.Length == 0 || tocBytes.Length > MaxTocBytes)
@@ -866,6 +878,7 @@ public sealed class ContentPackIndex
     private AssetManifest? _mergedManifest;
 
     private readonly JsonObject? _plugins;
+    private readonly string? _code;
 
     private ContentPackIndex(
         long[] buildTimestamps,
@@ -875,7 +888,8 @@ public sealed class ContentPackIndex
         Dictionary<string, string> ids,
         string? game,
         ContentGameEntry? gameEntry,
-        JsonObject? plugins)
+        JsonObject? plugins,
+        string? code)
     {
         BuildTimestamps = buildTimestamps;
         HighestBuildTimestamp = buildTimestamps[^1];
@@ -886,6 +900,7 @@ public sealed class ContentPackIndex
         Game = game;
         GameEntry = gameEntry;
         _plugins = plugins;
+        _code = code;
     }
 
     public IReadOnlyList<long> BuildTimestamps { get; }
@@ -897,6 +912,22 @@ public sealed class ContentPackIndex
     public string? Game { get; }
     public ContentGameEntry? GameEntry { get; }
     public AssetManifest MergedManifest => _mergedManifest ??= BuildMergedManifest();
+
+    /// <summary>
+    /// Names the code and the content of a Game for several players: the same for its desktop and its Web bundle, and another after
+    /// any change. <see langword="null"/> for any other Game.
+    /// </summary>
+    public string? GameBuild
+    {
+        get
+        {
+            if (_code is null) return null;
+            var all = new StringBuilder(_code);
+            foreach (var (path, entry) in _assets.Concat(_chunks).OrderBy(static file => file.Key, StringComparer.Ordinal))
+                all.Append('\n').Append(path).Append('\0').Append(entry.Sha256);
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())).AsSpan(0, 8));
+        }
+    }
 
     private AssetManifest BuildMergedManifest()
     {
@@ -954,6 +985,7 @@ public sealed class ContentPackIndex
         string? game = null;
         ContentGameEntry? gameEntry = null;
         JsonObject? plugins = null;
+        string? code = null;
 
         foreach (var layer in ordered)
         {
@@ -987,9 +1019,10 @@ public sealed class ContentPackIndex
             if (toc.GameEntry is not null)
                 gameEntry = toc.GameEntry;
             plugins = toc.Plugins ?? plugins;
+            code = toc.Code ?? code;
         }
 
-        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, plugins);
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, plugins, code);
     }
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);
@@ -1183,6 +1216,7 @@ public sealed record ContentPackDeltaInput
     public Func<string, bool>? AssetFilter { get; init; }
     public bool SelectiveAssemblies { get; init; }
     public IReadOnlySet<string>? ExplicitDeletes { get; init; }
+    public string? Code { get; init; }
 }
 
 /// <summary>Result of <see cref="ContentPackPatch.ComputeDelta"/> paired with change summary counts.</summary>
@@ -1501,6 +1535,7 @@ public static class ContentPackPatch
             Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
             GameEntry = patchGameEntry,
             Deleted = deleted.Count > 0 ? [.. deleted] : null,
+            Code = input.Code,
         };
         return new ContentPackDeltaResult(
             request,

@@ -227,6 +227,7 @@ public static class Patch
             AssetFilter = assetFilter,
             SelectiveAssemblies = selectedAssemblies.Count > 0,
             ExplicitDeletes = explicitDeletes.Count > 0 ? explicitDeletes : null,
+            Code = prepared?.CodeHash,
         });
 
         _ = await ContentPackStore.WritePackAtomicAsync(

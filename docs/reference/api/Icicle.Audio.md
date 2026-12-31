@@ -163,7 +163,7 @@ Used in: TidalStation.
 
 Send it to play a sound once: a click, a coin, a hit. With a Position it is heard from there, and without one it is as loud everywhere. Nothing is left to stop. An Entity with an `AudioSource` plays a sound that moves with it, in a loop, or until it is told to stop.
 
-Used in: FirstPerson, PhysicsPile, StarCatch, ThirdPerson.
+Used in: FirstPerson, LakeLights, PhysicsPile, StarCatch, ThirdPerson.
 
 - `AssetHandle Clip`: The sound.
 - `AudioBus Bus`: The bus of the mixer it goes through.

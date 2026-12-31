@@ -1,0 +1,18 @@
+format = "icicle.project@2"
+game = "icicle.script:kf7m2k9p4a"
+assets = "Assets"
+code = "Src"
+startScene = "icicle.scene:kf6s1t2v3w"
+
+[settings]
+storageId = "7c1e4b0a96d84f35a2b9e8d3064f71ca"
+
+[plugins."icicle.audio"]
+
+[plugins."icicle.net"]
+
+[plugins."icicle.ui"]
+
+[plugins."icicle.render"]
+width = 960
+height = 540

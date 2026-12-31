@@ -170,6 +170,37 @@ public sealed class ViewMethodTests
     }
 
     [Fact]
+    public async Task ACameraOfOnePlayerDrawsOnlyWhereThatPlayerIs()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal)
+            {
+                ["main"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
+            },
+            [new RenderPath("icicle.forwardPlus", [])]);
+        var forAll = ValueCodec.ResolveEntity(app.World, "eye", "camera");
+        var (one, two) = (app.World.Spawn(new Transform(), new Projection(), new Camera { Player = 1 }), app.World.Spawn(new Transform(), new Projection(), new Camera { Player = 2 }));
+        async Task<ulong[]> DrawnAsync(uint player)
+        {
+            app.World.Resource<LocalPlayer>().Number = player;
+            app.Step(0);
+            return [.. (await client.CallAsync("render.view_info"))!["views"]!.AsArray().Select(static view => ValueCodec.TryDecodeEntityId(view!["camera"], out var entity) ? entity.Raw : 0).Order()];
+        }
+
+        Assert.Equal([forAll.Raw, one.Raw], await DrawnAsync(1));
+        Assert.Equal([forAll.Raw, two.Raw], await DrawnAsync(2));
+        app.World.Despawn(forAll);
+        Assert.True(WindowCamera.TryFind(app.World, app.World.Resource<LocalPlayer>(), out var mine, out var _));
+        Assert.Equal(two, mine);
+        // What all machines work out in the same way does not go by who sits here.
+        Assert.True(WindowCamera.TryFind(app.World, null, out var same, out var _));
+        Assert.Equal(one, same);
+    }
+
+    [Fact]
     public async Task AGameThatAsksForAnUpscalerTheGpuLacksOrForACameraOfAnotherWindowIsTold()
     {
         var (app, client) = await StartAsync();

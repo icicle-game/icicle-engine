@@ -450,6 +450,9 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
 
     internal void BeginFixedUpdate() => _inFixedUpdate = true;
 
+    /// <summary>Whether what was pressed and let go within this Step still counts as held, for a reader that takes down only what is held.</summary>
+    internal bool TapsAreHeld { get; set; }
+
     internal void EndFixedUpdate()
     {
         _inFixedUpdate = false;
@@ -709,7 +712,7 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     }
 
     /// <summary>Whether the key is held; <paramref name="code"/> is its place on a US keyboard, as <c>KeyW</c> or <c>Escape</c>.</summary>
-    public bool IsKeyDown(string code) => _keysDown.Contains(code);
+    public bool IsKeyDown(string code) => _keysDown.Contains(code) || (TapsAreHeld && Current.KeysPressed.Contains(code));
     /// <summary>
     /// Whether the key went down in this Step, or in FixedUpdate since the previous fixed update; <paramref name="code"/> as in
     /// <see cref="IsKeyDown"/>.
@@ -717,7 +720,7 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     public bool IsKeyJustPressed(string code) => Current.KeysPressed.Contains(code);
     public bool IsKeyJustReleased(string code) => Current.KeysReleased.Contains(code);
     /// <summary>Whether the mouse button is held: 0 left, 1 middle, 2 right.</summary>
-    public bool IsMouseDown(int button) => _mouseDown.Contains(button);
+    public bool IsMouseDown(int button) => _mouseDown.Contains(button) || (TapsAreHeld && Current.MousePressed.Contains(button));
     /// <summary>
     /// Whether the mouse button went down in this Step, or in FixedUpdate since the previous fixed update: 0 left, 1 middle, 2
     /// right.
@@ -739,7 +742,7 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     /// <summary>How far the action is pressed, from -1 to 1: the sum of its controls, and 0 for an action that nothing is bound to.</summary>
     public double ActionValue(string action) => _actionValues.GetValueOrDefault(action, 0.0);
     /// <summary>Whether the action is held: its value is beyond 0.5 in either direction.</summary>
-    public bool IsPressed(string action) => Math.Abs(ActionValue(action)) > 0.5;
+    public bool IsPressed(string action) => Math.Abs(ActionValue(action)) > 0.5 || (TapsAreHeld && JustPressed(action));
     /// <summary>
     /// Whether the action was pressed in this Step, or in FixedUpdate since the previous fixed update, so that no press is missed
     /// there.

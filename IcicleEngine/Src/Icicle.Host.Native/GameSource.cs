@@ -1,4 +1,7 @@
 using System.IO.Enumeration;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using Icicle.Core;
 
 namespace Icicle.Host.Native;
@@ -17,8 +20,11 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
         return new GameSource(
             Path.GetFullPath(project.Manifest.CodeDir, project.Root),
             Path.GetFullPath(gamePath, project.Root),
-            project.Root);
+            project.Root) { IsPlayedTogether = project.Manifest.Plugins?.ContainsKey("icicle.net") == true };
     }
+
+    /// <summary>Whether the World has to be the same on the machines of several players, so that the compiler warns of what makes it differ.</summary>
+    public bool IsPlayedTogether { get; private init; }
 
     public static GameSource OfFile(string file)
     {
@@ -35,6 +41,20 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
     /// <summary>The libraries to compile before the Game, each after the ones it references itself.</summary>
     public IReadOnlyList<LibraryProject> CollectLibraries() =>
         ProjectDir is null ? [] : LibraryProject.ReferencedBy(ProjectDir);
+
+    /// <summary>
+    /// The SHA-256 of all that the code of a Project is built from: the version of the engine, the C# files of the Game and of its
+    /// libraries, and the Project Manifest. It is the same on every machine, wherever the files lie and however their lines end.
+    /// </summary>
+    public string Hash()
+    {
+        var all = new StringBuilder(typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+        var files = CollectFiles().Concat(CollectLibraries().SelectMany(static library => FilesUnder(library.Directory).Append(library.ProjectFile)))
+            .Append(Path.Combine(ProjectDir!, ProjectManifestCodec.FileName));
+        foreach (var (name, file) in files.Select(file => (Name: Path.GetRelativePath(ProjectDir!, file).Replace('\\', '/'), file)).OrderBy(static entry => entry.Name, StringComparer.Ordinal))
+            all.Append('\0').Append(name).Append('\0').Append(File.ReadAllText(file).ReplaceLineEndings("\n"));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())));
+    }
 
     /// <summary>The sorted <c>.cs</c> files under <paramref name="dir"/>, skipping hidden, <c>bin</c>, and <c>obj</c> directories.</summary>
     public static IReadOnlyList<string> FilesUnder(string dir)

@@ -1,5 +1,6 @@
 using Icicle.Core;
 using Icicle.Host.Native;
+using Icicle.Net;
 
 namespace Icicle.Cli;
 
@@ -39,7 +40,8 @@ public sealed class PublishStageContext(
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
         Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
-        bool writePackIndex = false)
+        bool writePackIndex = false,
+        string? codeHash = null)
     {
         var result = await ProjectBaker.BakeAsync(
             ProjectDir,
@@ -50,7 +52,8 @@ public sealed class PublishStageContext(
             buildTimestamp,
             buildCode,
             writePackIndex,
-            Opened).ConfigureAwait(false);
+            Opened,
+            codeHash).ConfigureAwait(false);
         Refuse(result.Problems);
         return result;
     }
@@ -202,7 +205,8 @@ public sealed class PreparedProjectBuild
         IReadOnlyList<string> sources,
         IReadOnlyList<string> userProjectRefs,
         PublishFeatures features,
-        GameEntry entry)
+        GameEntry entry,
+        string? codeHash)
     {
         ProjectDir = projectDir;
         RepoRoot = repoRoot;
@@ -211,6 +215,7 @@ public sealed class PreparedProjectBuild
         UserProjectRefs = userProjectRefs;
         Features = features;
         Entry = entry;
+        CodeHash = codeHash;
     }
 
     public string ProjectDir { get; }
@@ -220,6 +225,9 @@ public sealed class PreparedProjectBuild
     public IReadOnlyList<string> UserProjectRefs { get; }
     public PublishFeatures Features { get; }
     public GameEntry Entry { get; }
+
+    /// <summary>What the players of a Game for several compare, to be sure that they have the same; <see langword="null"/> for any other Game.</summary>
+    public string? CodeHash { get; }
 
     public static async Task<PreparedProjectBuild> PrepareAsync(
         string projectDir,
@@ -248,7 +256,8 @@ public sealed class PreparedProjectBuild
             devConsole);
         var entry = RoslynGameLoader.FindEntry(game);
         CliEnginePlugins.CheckCode(entry, features);
-        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, [.. libraries.Select(static library => library.ProjectFile)], features, entry);
+        return new PreparedProjectBuild(projectDir, repoRoot, game, sources, [.. libraries.Select(static library => library.ProjectFile)], features, entry,
+            features.Has(NetPlugin.Instance.Name) ? game.Hash() : null);
     }
 
     public Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(

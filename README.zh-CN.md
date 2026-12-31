@@ -4,7 +4,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`247` 条命令、`2,209` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`258` 条命令、`2,307` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.webp)
 
@@ -71,6 +71,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Trail --script attempt.r
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Pass --example cliff-gate
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run Pass --script Pass/checks.run --shot 11:Open --shot 15:Raised --shot 19:Undo
 
+# Lake Lights（湖上灯火）：两个人牵着一串灯在湖上滑冰，可以联机
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Lake --example lake-lights
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- relay                    # 两名玩家都连 ws://127.0.0.1:7777
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Lake --adapter hardware
+
 # Night Watch（守夜人）：守卫的巡逻、追赶与搜索由状态树决定
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- new Watch --example night-watch
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop Watch
@@ -83,6 +88,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **[Tidal Station](IcicleEngine/Examples/TidalStation/README.md)**：以第一人称游览引道、透平大厅、溢洪道与控制室（`WASD` 移动，`T` 触发 96 秒自动导览，`Esc`/`F1` 打开实时画质设置）。
 - **接星星**（`star-catch`）：[入门教程](docs/tutorial/star-catch.zh-CN.md)做的就是它。用篮子接住落下的星星。
 - **灯塔小径（Lantern Trail）**：使用方向键或手柄点亮灯塔沿途的灯并抵达终点。
+- **湖上灯火（`lake-lights`）**：用灯串扫过湖面的火花，在时间用完前点亮整棵树（`WASD` 移动，空格收短灯串）。两个人凭一个词进同一个房间；一个人玩时，灯笼牵着另一头。
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键让一座小山隆起）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 - **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
@@ -92,7 +98,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 
 ### 选择项目的插件
 
-`project.icicle` 列出项目启用的可选插件：动画、音频、过场动画、脚部 IK、逻辑图、导航、粒子、物理、植物、布娃娃、根运动、声音遮挡、状态树、地形、UI、VRM 材质和水。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
+`project.icicle` 列出项目启用的可选插件：动画、音频、过场动画、脚部 IK、逻辑图、导航、粒子、物理、植物、布娃娃、根运动、多人游戏、声音遮挡、状态树、地形、UI、VRM 材质和水。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
 
 ```toml
 [plugins."icicle.animation"]
@@ -162,7 +168,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 
 | 工程 | 职责 |
 | --- | --- |
-| `Icicle.Core` | 16B 对齐 SoA ECS（`World`/`Archetype`/`Chunk`）、调度器、SIMD `Transform`、TOML 1.0、PNG 编解码、资产、场景、骨骼、Volume、玩法模块（`SceneTransition`、`SaveStore`、`LogicGraph`、`StateTree`、`TileMap`、`Terrain`、`RollbackSession`、`GameLocale`）、WL `WorldHash`、JSON-RPC 2.0 检视协议 |
+| `Icicle.Core` | 16B 对齐 SoA ECS（`World`/`Archetype`/`Chunk`）、调度器、SIMD `Transform`、TOML 1.0、PNG 编解码、资产、场景、骨骼、Volume、玩法模块（`SceneTransition`、`SaveStore`、`LogicGraph`、`StateTree`、`TileMap`、`Terrain`、`GameLocale`）、WL `WorldHash`、JSON-RPC 2.0 检视协议 |
 | `Icicle.Generators` | 兼容 AOT 的 Roslyn 增量源生成器（`[IcicleComponent]`、强类型编辑器 i18n） |
 | `Icicle.Gpu` | 平台无关 WebGPU 抽象、`PipelineCache`、`RenderGraph` |
 | `Icicle.WebGpu.Native` | 基于 `[LibraryImport]` 的零开销直连 `libwgpu_native`（`wgpu-native`）后端 |
@@ -175,15 +181,16 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Particles` | GPU 粒子、`.vfx` 资产、`particles.*` RPC |
+| `Icicle.Net` | 几个人一起玩：每个 World 收到同样的输入，房间、中继、晚加入和断线重连 |
 | `Icicle.Nature` | 有山有谷的地形，风里的草和树，还有物体会浮起来、角色能游泳的水 |
 | `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
-| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`247` 条命令、`2,209` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
+| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`258` 条命令、`2,307` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
 | `Icicle.Host.Native` | 根目录隔离的 `RootFs`、原子文件写入、偏好存储、模板复制器、无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |
-| `Icicle.Cli` | 单一 `WinExe` 桌面可执行程序 `icicle`（无参数启动直接打开编辑器；子命令：`run`、`serve`、`rpc`、`schema`、`diff`、`bake`、`ids`、`new`、`desktop`、`editor`、`editor-shot`、`theme`、`bench`、`publish`、`patch`、`preview`，以及零依赖的 Model Context Protocol stdio 服务 `mcp`） |
+| `Icicle.Cli` | 单一 `WinExe` 桌面可执行程序 `icicle`（无参数启动直接打开编辑器；子命令：`run`、`serve`、`rpc`、`schema`、`diff`、`bake`、`ids`、`new`、`desktop`、`editor`、`editor-shot`、`theme`、`bench`、`publish`、`patch`、`preview`、`relay`，以及零依赖的 Model Context Protocol stdio 服务 `mcp`） |
 | `Icicle.WebRunner` | 独立的 `Microsoft.NET.Sdk.WebAssembly` 浏览器冒烟与运行应用（默认 Mono 运行时） |
 
 ---

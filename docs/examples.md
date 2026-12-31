@@ -13,6 +13,7 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | --- | --- |
 | `star-catch` | 接星星，2D。[入门教程](tutorial/star-catch.zh-CN.md)做的就是它 |
 | `lantern-trail` | [灯塔小径](#灯塔小径)：菜单、改键、存档、切关、录制与回放 |
+| `lake-lights` | [湖上灯火](#湖上灯火)：两个人联机，也可以一个人玩 |
 | `cliff-gate` | [山门](#山门)：用笔刷画出来的山谷，和一扇由逻辑图控制的门 |
 | `night-watch` | [守夜人](#守夜人)：由状态树控制的角色，加一段过场动画 |
 | `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
@@ -42,6 +43,33 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 `trail.status` 可读取模式、关卡、坐标和灯数。示例的 [checks.run](../IcicleEngine/Examples/LanternTrail/checks.run) 通过 `input.send` 发送真实格式的按键并检查九处状态。将新建项目中的第二关改成无法到达终点的布局，第一关仍能留在内存中。修复资源后可以重试。具体破坏与恢复步骤由 [示例测试](../IcicleEngine/Tests/Icicle.Cli.Tests/ExamplesAndTemplatesTests.cs) 在临时项目中执行。
 
 在编辑器使用 Game 面板查看菜单与游玩画面。灯塔小径使用屏幕 UI，没有供独立三维视口显示的场景几何。Game 面板调整尺寸后，静态菜单在下一次绘制时也会按新尺寸重新布局。
+
+## 湖上灯火
+
+[湖上灯火](../IcicleEngine/Examples/LakeLights)里，两个人牵着一串灯在结冰的湖上滑行。灯碰到火花，树上就亮起一盏。碰到霜花，灯串会熄灭两秒半。六十盏都亮就赢了。
+
+| 意图 | 键盘 | 手柄 |
+| --- | --- | --- |
+| 滑行 | WASD、方向键 | 左摇杆 |
+| 收短灯串 | 空格 | A |
+| 再来一局 | Enter | Start |
+| 离开 | Esc | Back |
+
+两个人一起玩，先开一个中继，再各自打开游戏，输入同一个词。一个人按 Create it，另一个人按 Join it：
+
+```bash
+icicle new Lake --example lake-lights
+icicle relay
+icicle desktop Lake --adapter hardware       # 在两个终端里各运行一次
+```
+
+有人离开时，灯笼接过灯串的另一头，这一局继续。它的检查同时玩两边：`checks.run` 是红色的玩家，`Checks/Blue.run` 是蓝色的，最后蓝色离开。
+
+```bash
+icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.run
+```
+
+代码怎样写，见[几个人一起玩](guides/several-players.md)。
 
 ## 山门
 

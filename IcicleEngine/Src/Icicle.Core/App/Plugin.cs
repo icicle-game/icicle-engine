@@ -110,9 +110,10 @@ public sealed class PluginContext
 {
     private readonly Action<Action> _onStep;
 
-    internal PluginContext(IRegistry registry, World world, IHost host, EngineLog log, Action<Action> onStep, Action<Action> onSystemsRun)
+    internal PluginContext(IRegistry registry, World world, IHost host, EngineLog log, Action<Action> onStep, Action<Action> onSystemsRun, Func<uint, string?> writerAt)
     {
         OnSystemsRun = onSystemsRun;
+        WriterAt = writerAt;
         Log = log;
         Registry = registry;
         World = world;
@@ -124,6 +125,8 @@ public sealed class PluginContext
 
     /// <summary>As <see cref="App.OnSystemsRun"/>.</summary>
     internal Action<Action> OnSystemsRun { get; }
+    /// <inheritdoc cref="ScheduleRuns.WriterAt"/>
+    internal Func<uint, string?> WriterAt { get; }
     public IRegistry Registry { get; }
     /// <summary>The World of the game: the place to insert Resources and to spawn the first Entities.</summary>
     public World World { get; }

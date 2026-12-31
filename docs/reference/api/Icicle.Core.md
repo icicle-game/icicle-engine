@@ -44,6 +44,7 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [IHost](#ihost): Host capability surface queried by engine code instead of probing globals.
 - [IHostInput](#ihostinput): Pull-based Host input and IME bridge drained once per Step.
 - [IPlugin](#iplugin): A modular unit registering entries into an App and participating in its lifecycle.
+- [IRegistrable](#iregistrable): Anything accepted by a Plugin's declarative register list or `IAppBuilder.Register`.
 - [IResource\<TSelf>](#iresourcetself): A Resource as a type: a class with its Definition, or what `IcicleResourceAttribute` makes of a partial struct.
 - [IcicleComponentAttribute](#iciclecomponentattribute): Makes a `partial struct` a Component.
 - [IcicleFieldAttribute](#iciclefieldattribute): What the Inspector and the schema know of a field beside its type and initial value.
@@ -63,6 +64,7 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [KeyInputEvent](#keyinputevent): A key went down or up.
 - [KeyPhase](#keyphase): Whether a key went down or up.
 - [LaunchPolicy](#launchpolicy): How this game was started, as a Resource that the game reads.
+- [LocalPlayer](#localplayer): Which player of the game sits at this machine.
 - [LogicGraph](#logicgraph): Typed, acyclic game rules.
 - [LogicRules](#logicrules): Evaluates a Logic Graph for this Entity in every Step: the Game says whether something is inside, and reads the score and whether the gate is open.
 - [MemoryStorage](#memorystorage): Deterministic in-memory `HostStorage` implementation.
@@ -184,7 +186,7 @@ Used in: CliffGate, LanternTrail, TidalStation.
 
 Runtime handle for an Asset within one App (0 represents no asset).
 
-Used in: Benchmark, Crowd, FirstPerson, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, FirstPerson, LakeLights, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `AssetHandle(uint Value)`: Runtime handle for an Asset within one App (0 represents no asset).
 - `uint Value`: The number of the Asset while the game runs, another one in the next run; 0 for none.
@@ -297,7 +299,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 
 Two actions that together are a direction, as for walking.
 
-Used in: FeatureGallery, FirstPerson, NightWatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, LakeLights, NightWatch, ThirdPerson.
 
 - `Axis2dBinding(string X, string Y, bool Normalize = true)`: Two actions that together are a direction, as for walking.
 - `string X`: The action for left (-1) and right (1).
@@ -460,7 +462,7 @@ Used in: LanternTrail, TidalStation.
 
 Built-in Schedule identifiers forming the Step's main sequence.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `string Startup = "icicle.startup"`: Once, in the first Step of the game, before First: sets things up.
 - `string First = "icicle.first"`: At the start of every Step, also while the game is paused: takes in input, loaded Assets and Scenes.
@@ -494,7 +496,7 @@ Used in: TidalStation.
 
 Whether a System also runs while the game does not play: in Edit Mode, and in `CoreSchedules.PostUpdate` and `CoreSchedules.Last` while the game is paused.
 
-Used in: Benchmark, Crowd, FeatureGallery, LanternTrail, Orrery, PhysicsPile, Swarm.
+Used in: Benchmark, Crowd, FeatureGallery, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm.
 
 - `Run`: It runs then too, as something that only shows the World has to.
 - `Skip`: It runs only while the game plays.
@@ -505,7 +507,7 @@ Used in: Benchmark, Crowd, FeatureGallery, LanternTrail, Orrery, PhysicsPile, Sw
 
 Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`, whose bits 32 to 62 tell which Commands.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, ThirdPerson, TidalStation.
 
 - `Entity(ulong Raw)`: Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation (up to `Entity.MaxGeneration`; once exhausted the index retires permanently). Bit 63 marks temporary entities allocated by deferred `Commands`, whose bits 32 to 62 tell which Commands.
 - `ulong Raw`: The whole handle as one number, which no other Entity of this World ever has: useful to vary something from Entity to Entity.
@@ -693,7 +695,7 @@ Used in: LanternTrail.
 
 The sticks and triggers of a gamepad: a stick goes from -1 to 1 with right and down positive, a trigger from 0 to 1.
 
-Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, LakeLights, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `LeftX`
 - `LeftY`
@@ -708,7 +710,7 @@ Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPe
 
 A stick or trigger of a gamepad drives the action.
 
-Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: FeatureGallery, FirstPerson, LakeLights, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `GamepadAxisBinding(GamepadAxis Axis, int? GamepadId = null, double Deadzone = 0.15, double Scale = 1, bool Invert = false)`: A stick or trigger of a gamepad drives the action.
 - `GamepadAxis Axis`: The stick direction or the trigger.
@@ -722,7 +724,7 @@ Used in: FeatureGallery, FirstPerson, NightWatch, Platformer, StarCatch, ThirdPe
 
 The buttons of a gamepad, named as on an Xbox controller; a value holds every button that is down at once.
 
-Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `None`
 - `A`
@@ -747,7 +749,7 @@ Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Pl
 
 A button of a gamepad drives the action.
 
-Used in: DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `GamepadButtonBinding(GamepadButton Button, int? GamepadId = null, double Scale = 1)`: A button of a gamepad drives the action.
 - `GamepadButton Button`: The button; with several of them, any one is enough.
@@ -876,6 +878,8 @@ Used in: Benchmark, Crowd, Orrery, PhysicsPile, Swarm.
 - `IHostInput? Input`
 - `IHostAudio? Audio`
 - `HostStorage? Storage`
+- `string? Build`: Names the code and the content of the game: the same for the desktop and the browser, and another after any change; null when the Host does not know.
+- `IHostConnection Connect(Uri address)`: Begins to connect to a server at a `ws` or `wss` address. It does not wait, and what goes wrong is said by the connection.
 - `Task StartAgainAsync(StartData start)`: Builds this App afresh, with the start Scene and `start`, and puts it in the place of this one, which is then disposed. This one goes on until the other is ready, and for good when that fails; only in a browser, which has room for one, it ends first.
 
 ## IHostInput
@@ -899,7 +903,7 @@ Used in: FirstPerson, ThirdPerson, TidalStation.
 
 A modular unit registering entries into an App and participating in its lifecycle.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `string Name`
 - `JsonObject? Defaults`
@@ -913,13 +917,23 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, First
 - `ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default(CancellationToken))`
 - `ValueTask DisposeAsync(PluginContext ctx, JsonObject config)`
 
+## IRegistrable
+
+`interface IRegistrable`
+
+Anything accepted by a Plugin's declarative register list or `IAppBuilder.Register`.
+
+Used in: LakeLights.
+
+- `void Apply(IAppBuilder app)`
+
 ## IResource\<TSelf>
 
 `interface IResource<TSelf> : ISystemParam<TSelf>`
 
 A Resource as a type: a class with its Definition, or what `IcicleResourceAttribute` makes of a partial struct. A System reads it by naming the type as a parameter.
 
-Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
 
 - `static ResourceDefinition<TSelf> Definition`
 
@@ -929,7 +943,7 @@ Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, 
 
 Makes a `partial struct` a Component. Its fields are the fields of the schema, and a plain initial value is the default: `public float Speed = 4.5f;`. The struct gains a `Definition` to register, and is itself what Systems, `World` and `Commands` take.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `IcicleComponentAttribute(string id)`: Makes a `partial struct` a Component. Its fields are the fields of the schema, and a plain initial value is the default: `public float Speed = 4.5f;`. The struct gains a `Definition` to register, and is itself what Systems, `World` and `Commands` take.
 - `string Id`
@@ -945,7 +959,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTra
 
 What the Inspector and the schema know of a field beside its type and initial value.
 
-Used in: Benchmark, Crowd, DawnCloister, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
@@ -979,7 +993,7 @@ Used in: Benchmark, PhysicsPile.
 
 Makes a `partial struct` a Resource: one value for the whole World, with the same fields a Component may have.
 
-Used in: Benchmark, CliffGate, LanternTrail, PhysicsPile, StarCatch, Swarm, TidalStation.
+Used in: Benchmark, CliffGate, LakeLights, LanternTrail, PhysicsPile, StarCatch, Swarm, TidalStation.
 
 - `IcicleResourceAttribute(string id)`: Makes a `partial struct` a Resource: one value for the whole World, with the same fields a Component may have.
 - `string Id`
@@ -1004,7 +1018,7 @@ Used in: CliffGate, LanternTrail.
 
 The actions of the game by name, and the controls that drive each of them.
 
-Used in: CliffGate, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: CliffGate, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `InputActionsStore(ActionMapConfig? config = null)`
 - `void Bind(string action, IReadOnlyList<InputBinding> bindings)`: Sets the controls of an action in place of those it had; their values add up, within -1 to 1.
@@ -1070,7 +1084,7 @@ Used in: Benchmark, CliffGate, LanternTrail.
 
 Held controls reflect the latest input. Edges and deltas cover this Step, or inside FixedUpdate all input since the preceding fixed update, shared by every reader.
 
-Used in: Benchmark, CliffGate, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson, TidalStation.
 
 - `static double DefaultDeadzone = 0.15`
 - `static double MaxDeadzone = 0.95`
@@ -1180,7 +1194,7 @@ Used in: CliffGate, LanternTrail, TidalStation.
 
 A key drives the action.
 
-Used in: CliffGate, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
+Used in: CliffGate, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Platformer, StarCatch, ThirdPerson.
 
 - `KeyBinding(string Code, double Scale = 1)`: A key drives the action.
 - `string Code`: The place of the key, named after a US keyboard and the same on every layout: `KeyA`, `ArrowUp`, `Space`.
@@ -1225,6 +1239,18 @@ Used in: TidalStation.
 - `int Workers`: How many worker threads there are now.
 - `bool Baked`: Whether all Assets come from the packs of a published game.
 - `static ResourceDefinition<LaunchPolicy> Resource`
+
+## LocalPlayer
+
+`class LocalPlayer : IResource<LocalPlayer>, IGoesBack`
+
+Which player of the game sits at this machine. It is no part of the World, which is the same for all players: only what is drawn, heard or shown here goes by it.
+
+Used in: LakeLights.
+
+- `static ResourceDefinition<LocalPlayer> Definition`
+- `uint Number`: The number of the player, 1 when the game is played alone.
+- `bool Sees(uint player)`: Whether what is for `player` is seen and heard at this machine; 0 is for all.
 
 ## LogicGraph
 
@@ -1284,7 +1310,7 @@ Used in: Benchmark, FeatureGallery, NightWatch, PhysicsPile.
 
 Sends Messages of type `T`.
 
-Used in: FirstPerson, NightWatch, PhysicsPile, StarCatch, ThirdPerson.
+Used in: FirstPerson, LakeLights, NightWatch, PhysicsPile, StarCatch, ThirdPerson.
 
 - `void Write(in T message)`: Sends the Message: Systems that run later read it in this Step, the others in the next. One with a value out of its bounds, or without an Asset it needs, throws.
 
@@ -1304,7 +1330,7 @@ Used in: Crowd, Orrery.
 
 A Component that a Query writes. Each set of `Mut.Value` writes the whole Component. It is a place in the World and not a value, so it cannot be kept beyond the loop: keep the Entity, or a copy of `Mut.Value`.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `T Value`: A copy of the Component: take it, change it and set it to write it back.
 
@@ -1314,7 +1340,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 
 A Component that a row of a Query may lack.
 
-Used in: NightWatch, TidalStation.
+Used in: LakeLights, NightWatch, TidalStation.
 
 - `bool HasValue`: Whether the Entity has the Component.
 - `bool TryGet(out T value)`: The Component; false when the Entity has none, and then the value is zeros and not to be used.
@@ -1339,7 +1365,7 @@ Used in: LanternTrail, TidalStation.
 
 Runtime context delivered to `IPlugin.StartAsync` and `IPlugin.DisposeAsync`.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `IRegistry Registry`
 - `World World`: The World of the game: the place to insert Resources and to spawn the first Entities.
@@ -1352,7 +1378,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 
 Concrete `IPlugin` combining declarative `Register` items and lifecycle delegates.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `PluginDefinition(string name, JsonObject? defaults = null, IReadOnlyList<PluginRef>? requires = null, Func<IReadOnlyList<PluginRef>>? requiresFactory = null, string? provides = null, IReadOnlyList<IRegistrable?>? register = null, Func<JsonObject, IEnumerable<IRegistrable?>>? registerFactory = null, Action<IAppBuilder, JsonObject>? build = null, Action<IAppBuilder, JsonObject>? finish = null, Func<PluginContext, JsonObject, CancellationToken, ValueTask>? start = null, Action<PluginContext, JsonObject>? startSync = null, Func<PluginContext, JsonObject, ValueTask>? dispose = null, Action<PluginContext, JsonObject>? disposeSync = null, JsonObject? config = null, IReadOnlyList<IPlugin>? optional = null, string? summary = null)`
 - `string Name`
@@ -1448,7 +1474,7 @@ Used in: NightWatch.
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: NightWatch, Platformer, TidalStation.
+Used in: LakeLights, NightWatch, Platformer, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1, T2, T3, T4> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1465,7 +1491,7 @@ Used in: NightWatch, Platformer, TidalStation.
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: Benchmark, Crowd, FeatureGallery, FirstPerson, NightWatch, Orrery, Platformer, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, Platformer, Swarm, ThirdPerson, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1, T2, T3> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1482,7 +1508,7 @@ Used in: Benchmark, Crowd, FeatureGallery, FirstPerson, NightWatch, Orrery, Plat
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1, T2> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1499,7 +1525,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, Swarm, ThirdPerson, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1516,7 +1542,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 
 A Resource that a System writes.
 
-Used in: Benchmark, FeatureGallery, PhysicsPile, StarCatch, Swarm.
+Used in: Benchmark, FeatureGallery, LakeLights, PhysicsPile, StarCatch, Swarm.
 
 - `T Value`: The Resource; setting it replaces it, and reading it throws while nothing has been inserted.
 
@@ -1536,7 +1562,7 @@ Used in: Benchmark, PhysicsPile.
 
 Definition of a global singleton ECS Resource (POD in aligned unmanaged memory, or App-thread Object).
 
-Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
 
 - `static RegistryKind<ResourceDefinition> Kind`
 - `string Id`
@@ -1557,7 +1583,7 @@ Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, 
 
 A `ResourceDefinition` that knows the type it holds: a plain value kept in the World's words, or an object.
 
-Used in: Benchmark, CliffGate, Crowd, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
 
 ## RgbaImage
 
@@ -1578,7 +1604,7 @@ Used in: LanternTrail.
 
 The random numbers of the game, as a parameter of a System. The seed that the game starts with decides them, so a recording plays the same way again. Systems that take it run one after the other.
 
-Used in: FirstPerson, StarCatch, ThirdPerson.
+Used in: FirstPerson, LakeLights, StarCatch, ThirdPerson.
 
 - `float Next()`: A number from 0 up to 1, and never 1 itself.
 - `float Range(float min, float max)`: A number from `min` up to `max`, and never `max` itself when it is the greater one.
@@ -1750,7 +1776,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 
 Sines, powers, interpolation and rotations that give the same bits on every machine: what writes the World uses these, so that its World Hash is the same everywhere. `Math` and `MathF` ask the C library of the system for them, and `Vector3.Lerp`, `Quaternion.Slerp` or a `Matrix4x4` round differently on a processor with a fused multiply-add. That is no harm to what is only drawn or heard. `+ - * /`, square roots, rounding, `Vector3.Dot`, `Cross` and `Normalize`, products of quaternions and `Vector3.Transform` with a quaternion are the same everywhere.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `double Sin(double x)` and 1 more: The sine of an angle in radians.
 - `double Cos(double x)` and 1 more: The cosine of an angle in radians.
@@ -1839,7 +1865,7 @@ Used in: FeatureGallery.
 
 An executable ECS System with declared parameter access and optional Schedule placement.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `static RegistryKind<SystemDefinition> Kind`
 - `string Id`
@@ -1917,7 +1943,7 @@ Used in: Platformer.
 
 The value of `icicle.Time`: the delta of the running schedule and the elapsed time, in seconds, and how many Play Steps have ended.
 
-Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson.
+Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson.
 
 - `TimeData(float Dt, float Elapsed, uint Frame)`: The value of `icicle.Time`: the delta of the running schedule and the elapsed time, in seconds, and how many Play Steps have ended.
 - `float Dt`: Seconds that the running Schedule moves the game on: the time since the last Step times `GameClock.Scale`, or the fixed timestep in FixedUpdate.
@@ -1957,7 +1983,7 @@ Used in: TidalStation.
 
 Where an Entity is, how it is turned and how large it is, relative to its parent.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
 - `Vector3 Translation`: Position relative to the parent, or in the world without one.
 - `Quaternion Rotation`: Rotation relative to the parent, or in the world without one, as a unit quaternion in the order X, Y, Z, W.
@@ -2058,7 +2084,7 @@ Used in: LanternTrail, TidalStation.
 
 Keeps the rows that have a `T`, without reading it.
 
-Used in: Benchmark, Crowd, DawnCloister, FirstPerson, NightWatch, Orrery, Platformer, StarCatch, Swarm, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, NightWatch, Orrery, Platformer, StarCatch, Swarm, TidalStation.
 
 ## Without\<T>
 
@@ -2074,7 +2100,7 @@ Used in: Benchmark, Crowd, DawnCloister, Orrery.
 
 Live storage of Entities, aligned SoA Chunks, Hierarchy links, Resources, and Messages.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `T Get<T>(Entity entity)`: The `T` of `entity`, which has to have one.
 - `bool TryGet<T>(Entity entity, out T value)`: Reads the `T` of `entity`; false when the Entity is gone or has none, and then the value is zeros and not to be used.

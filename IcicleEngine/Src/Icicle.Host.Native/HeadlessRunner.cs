@@ -53,6 +53,9 @@ public sealed record RunOptions
     public string? SavePath { get; init; }
     public bool ReadOnly { get; init; }
     public TextWriter? Log { get; init; }
+
+    /// <summary>The place of this run in a game of several, null for a game of its own.</summary>
+    internal PlayerTurns.Seat? Seat { get; init; }
 }
 
 public sealed record RunResult(
@@ -449,6 +452,7 @@ public static class HeadlessRunner
                         ["source"] = r.Source,
                         ["message"] = r.Message,
                     };
+                    if (options.Seat is { } seat) obj["player"] = seat.Player;
                     if (r.Data is not null) obj["data"] = r.Data.DeepClone();
                     options.Log.WriteLine(JsonUtil.ToCompactJson(obj));
                 }
@@ -488,8 +492,9 @@ public static class HeadlessRunner
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
-            started = await OpenedLaunch.StartAsync(options.Launch, replay?.Lend(), cancellationToken).ConfigureAwait(false);
-            app = started.App;
+            async Task StartAsync() => started = await OpenedLaunch.StartAsync(options.Launch, replay?.Lend(), cancellationToken).ConfigureAwait(false);
+            await (options.Seat?.TakeAsync(StartAsync) ?? StartAsync()).ConfigureAwait(false);
+            app = started!.App;
             var shotReqs = options.Shots ?? [];
             // Shots are written through the Host Files under the launch Root.
             var ioRoot = started.Root;
@@ -518,7 +523,10 @@ public static class HeadlessRunner
             }
 
             var combined = script with { Steps = combinedSteps };
-            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, options.DrawEvery, GoOn: replay is not null));
+            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, options.DrawEvery, GoOn: replay is not null)
+            {
+                Step = options.Seat is { } seat ? step => seat.StepAsync(app, step) : null,
+            });
 
             if (options.SyncTest is { } back) syncTest = new(app, back);
 
@@ -623,13 +631,16 @@ public static class HeadlessRunner
 
             try
             {
-                await started!.DisposeAsync().ConfigureAwait(false);
+                async Task EndAsync() => await started!.DisposeAsync().ConfigureAwait(false);
+                await (options.Seat?.LeaveAsync(EndAsync) ?? EndAsync()).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 errors.Add(ToRunError(ex));
             }
         }
+
+        else if (options.Seat is { } seat) await seat.LeaveAsync(static () => Task.CompletedTask).ConfigureAwait(false);
 
         var failed = expects.Any(static x => !x.Ok) ||
             shots.Any(static s => s.Golden is not null && s.Golden.Status is not (GoldenStatus.Match or GoldenStatus.Updated));
@@ -667,6 +678,31 @@ public static class HeadlessRunner
             Notes = notes,
             SyncTest = syncTest is null ? null : new(syncTest.Compared, syncTest.Restarts, syncTest.DiffersAt, differences),
         };
+    }
+
+    /// <summary>
+    /// Runs one game for several players, each in an App of its own, a Step each by turns. Gives the results in the order of
+    /// <paramref name="players"/>, which differ in their scripts alone; all run as long as the longest.
+    /// </summary>
+    public static async Task<RunResult[]> RunTogetherAsync(IReadOnlyList<RunOptions> players, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(players);
+        var scripts = await Task.WhenAll(players.Select(player => LoadScriptAsync(player, cancellationToken))).ConfigureAwait(false);
+        if (Array.Exists(scripts, static script => script.Recording is not null))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, "A recording holds what all players did.", hint: "Run it without --players.");
+        var launch = players[0].Launch;
+        var starts = launch.Engine.Together(new PlayTogether(players.Count, launch.Start ?? new StartData(launch.Seed ?? 0)));
+        var frames = players.Select((player, i) => Math.Max(
+            player.Frames ?? 0, scripts[i].Steps.Select(static step => step.Frame).Concat(player.Shots?.Select(static shot => shot.Frame) ?? []).DefaultIfEmpty(1).Max())).Max();
+        var turns = new PlayerTurns(players.Count);
+        return await Task.WhenAll(players.Select((player, i) => Task.Run(() => RunHeadlessAsync(player with
+        {
+            Launch = player.Launch with { Start = starts[i] },
+            Script = scripts[i],
+            Frames = frames,
+            Shots = player.Shots?.Select(shot => shot with { Name = $"{shot.Name ?? $"frame-{shot.Frame}"}-player{i + 1}" }).ToArray(),
+            Seat = turns.Of(i),
+        }, cancellationToken), CancellationToken.None))).ConfigureAwait(false);
     }
 
     /// <summary>

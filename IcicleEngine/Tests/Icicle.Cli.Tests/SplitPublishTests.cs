@@ -88,6 +88,8 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("InputPlugin.Instance,", web);
         Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, static () => global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
+        Assert.DoesNotContain("BrowserConnection", web);
+        Assert.Contains("await BrowserConnection.LoadAsync(bridgeUrl)", Publish.GenerateWebProgram("game", new PublishFeatures(["icicle.net"])));
     }
 
     [Theory]
@@ -100,6 +102,7 @@ public sealed class SplitPublishTests : IDisposable
     [InlineData("icicle.particles icicle.vrm.materials", "ParticlePlugin VrmMaterialsPlugin", "Icicle.Particles Icicle.Vrm")]
     [InlineData("icicle.water", "WaterPlugin", "Icicle.Nature")]
     [InlineData("icicle.terrain icicle.plants", "TerrainPlugin PlantsPlugin", "Icicle.Nature")]
+    [InlineData("icicle.net", "NetPlugin", "Icicle.Net")]
     [InlineData("icicle.ui", "UiPlugin", "Icicle.UI Icicle.Text.Fonts")]
     [InlineData("acme.weather", "", "")]
     public void APublishedGameCarriesThePluginsItsProjectTurnsOnAndNoOthers(string on, string plugins, string projects)

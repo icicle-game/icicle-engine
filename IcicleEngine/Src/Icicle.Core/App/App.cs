@@ -81,6 +81,7 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.FramePacing);
         items.Add(CoreResources.StepSource);
         items.Add(StartData.Definition);
+        items.Add(LocalPlayer.Definition);
         items.Add(CoreResources.StepNumber);
         items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
@@ -188,7 +189,7 @@ public sealed class App : IAsyncDisposable
         _stepNumber = stepNumber;
         world.InsertObjectResource(CoreResources.Clock, Clock);
         _collectProfile = collectProfile;
-        _pluginContext = new PluginContext(registry, world, host, log, OnStep, OnSystemsRun);
+        _pluginContext = new PluginContext(registry, world, host, log, OnStep, OnSystemsRun, runs.WriterAt);
     }
 
     public GameClock Clock { get; } = new();
@@ -379,6 +380,7 @@ public sealed class App : IAsyncDisposable
             var config = new JsonFields(assembled.Resolution.Plugins[0].Config);
             var start = options.Start ?? new StartData((uint)config.Long("seed"));
             world.InsertObjectResource(StartData.Definition, start);
+            world.InsertObjectResource(LocalPlayer.Definition, new LocalPlayer());
 
             world.InsertResource(CoreResources.FixedTime, ("step", config.Float("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
             Xoshiro256StarStar.SeedWorld(world, start.Seed);

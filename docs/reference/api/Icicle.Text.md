@@ -4,6 +4,7 @@ The types of `Icicle.Text` that a Game uses. Written by a test from the comments
 
 - [TextAlign](#textalign): Where the lines of a text go in the width that they have.
 - [TextStyle](#textstyle): How text is shaped and how tall its lines are; sizes are logical pixels.
+- [TextWrap](#textwrap): Where a line that is too long goes on in the next one.
 
 ## TextAlign
 
@@ -11,7 +12,7 @@ The types of `Icicle.Text` that a Game uses. Written by a test from the comments
 
 Where the lines of a text go in the width that they have.
 
-Used in: LanternTrail, TidalStation.
+Used in: LakeLights, LanternTrail, TidalStation.
 
 - `Start`: At the left, also for a script that reads from right to left.
 - `Center`: In the middle.
@@ -23,7 +24,7 @@ Used in: LanternTrail, TidalStation.
 
 How text is shaped and how tall its lines are; sizes are logical pixels.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `TextStyle(string Family, double Size, double LineHeight, double? Weight = null, IReadOnlyList<string>? Features = null, string? Lang = null)`: How text is shaped and how tall its lines are; sizes are logical pixels.
 - `string Family`
@@ -33,3 +34,15 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `IReadOnlyList<string>? Features`
 - `string? Lang`
 - `ShapeStyle ToShapeStyle()`
+
+## TextWrap
+
+`enum TextWrap`
+
+Where a line that is too long goes on in the next one.
+
+Used in: LakeLights.
+
+- `None`
+- `Word`: Between two words.
+- `Anywhere`: At any letter.

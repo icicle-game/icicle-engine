@@ -35,6 +35,7 @@ public static class HostInputCodec
                 (GamepadButton)(ev.IntegerOrNull("buttons") ?? 0),
                 GamepadTracker.NormalizeAxes(ev.NumbersOrNull("axes") is { } axes ? Array.ConvertAll(axes, static axis => (float)axis) : null)),
             "touch" => new TouchInputEvent(window, Phase<TouchPhase>(ev), ev.IntegerOrNull("touchId") ?? 0, ev.Number("x"), ev.Number("y")),
+            "players" => DecodePlayers(ev),
             _ => throw new UnreachableException(),
         };
     }
@@ -50,7 +51,8 @@ public static class HostInputCodec
         "focus" => ["focused", "background"],
         "gamepad" => ["gamepadId", "connected", "buttons", "axes"],
         "touch" => ["phase", "touchId", "x", "y"],
-        _ => throw ev.Invalid("kind", $"must be pointer, wheel, key, text, ime, drop, focus, gamepad or touch, not \"{kind}\""),
+        "players" => ["player", "data"],
+        _ => throw ev.Invalid("kind", $"must be pointer, wheel, key, text, ime, drop, focus, gamepad, touch or players, not \"{kind}\""),
     };
 
     public static JsonObject Encode(HostInputEvent value)
@@ -81,6 +83,7 @@ public static class HostInputCodec
                 ["axes"] = new JsonArray([.. g.Axes.Select(static axis => (JsonNode?)JsonValue.Create((double)axis))]),
             },
             TouchInputEvent t => new JsonObject { ["kind"] = "touch", ["phase"] = NameOf(t.Phase), ["touchId"] = (long)t.TouchId, ["x"] = t.X, ["y"] = t.Y },
+            PlayersInputEvent p => new JsonObject { ["kind"] = "players", ["player"] = (long)p.Player, ["data"] = Convert.ToBase64String(p.Data.Span) },
             _ => throw new ArgumentException($"{value.GetType().Name} has no JSON form.", nameof(value)),
         };
         if (value is PointerInputEvent { Dx: { } dx }) fields["dx"] = dx;
@@ -89,6 +92,12 @@ public static class HostInputCodec
         if (value is ImeInputEvent { Cursor: { } cursor }) fields["cursor"] = (long)cursor;
         fields["window"] = value.Window;
         return fields;
+    }
+
+    private static PlayersInputEvent DecodePlayers(JsonFields ev)
+    {
+        try { return new PlayersInputEvent((uint)ev.Integer("player"), Convert.FromBase64String(ev.String("data"))); }
+        catch (FormatException) { throw ev.Invalid("data", "must be Base64"); }
     }
 
     private static PointerInputEvent DecodePointer(JsonFields ev, string window)

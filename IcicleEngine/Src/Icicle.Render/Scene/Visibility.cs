@@ -10,6 +10,7 @@ public sealed record RenderHiddenState(
     bool Only,
     int Version);
 
+/// <summary>Whether an Entity shows.</summary>
 public enum VisibilityMode
 {
     /// <summary>Shows unless a parent is hidden.</summary>

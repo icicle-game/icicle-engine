@@ -31,6 +31,8 @@ public sealed record NativeHostOptions
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
+    /// <summary>Knows which build of the Game this is. It is no function, which every published game would carry.</summary>
+    internal OpenedLaunch? Launch { get; init; }
     /// <summary>Backs <see cref="IHost.StartAgainAsync"/>; null when the App runs only once.</summary>
     public Func<StartData, Task>? StartAgain { get; init; }
 }
@@ -44,6 +46,7 @@ public sealed class NativeHost : IRenderHost
     private readonly bool _customFiles;
     private readonly Func<string, RgbaImage, Task>? _renderWriteImageAsync;
     private readonly Func<StartData, Task> _startAgain;
+    private readonly OpenedLaunch? _launch;
 
     public NativeHost(NativeHostOptions? options = null)
     {
@@ -67,6 +70,7 @@ public sealed class NativeHost : IRenderHost
         PresentationTargets = opts.PresentationTargets;
         FontFallback = opts.FontFallback;
         Upscaler = opts.Upscaler;
+        _launch = opts.Launch;
         _startAgain = opts.StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync;
         _renderWriteImageAsync = Files is null
             ? null
@@ -102,6 +106,10 @@ public sealed class NativeHost : IRenderHost
         _clock is not null
             ? _clock()
             : Stopwatch.GetElapsedTime(_startTicks).TotalMilliseconds;
+
+    public string? Build => _launch?.GameBuild();
+
+    public IHostConnection Connect(Uri address) => new WebSocketConnection(address);
 
     public Task StartAgainAsync(StartData start) => _startAgain(start);
 

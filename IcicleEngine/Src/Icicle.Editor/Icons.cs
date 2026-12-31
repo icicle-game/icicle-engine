@@ -92,6 +92,7 @@ public static class Icons
         "icicle.rootMotion" => IconName.Translate,
         "icicle.ragdoll" => IconName.Joint,
         "icicle.soundOcclusion" => IconName.Collider,
+        "icicle.net" => IconName.Avatar,
         "icicle.ui" => IconName.Layout,
         _ => IconName.Component,
     };

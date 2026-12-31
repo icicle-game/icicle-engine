@@ -86,6 +86,8 @@ How lightmaps and Light Probes are baked, and how what was baked shows.
 
 #### icicle.LightmapRuntime
 
+#### icicle.LocalPlayer
+
 #### icicle.MeshExtract
 
 #### icicle.Path2d
@@ -196,6 +198,12 @@ What the Cutscenes show now, for the Systems of the game that stand back for the
 ### With `[plugins."icicle.nav"]`
 
 #### icicle.NavMesh
+
+### With `[plugins."icicle.net"]`
+
+#### icicle.net.LocalInput
+
+#### icicle.net.Session
 
 ### With `[plugins."icicle.particles"]`
 

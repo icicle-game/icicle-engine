@@ -1882,6 +1882,12 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
+    /// <summary>Whether something that was asked for is not read yet, so that the next Step would do without it.</summary>
+    internal bool IsLoading
+    {
+        get { lock (_gate) return _inflight.Count > 0; }
+    }
+
     /// <summary>Waits until every in-flight load/import/decode (including transitive dependencies) has completed.</summary>
     public async Task SettledAsync(CancellationToken cancellationToken = default)
     {

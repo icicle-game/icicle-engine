@@ -45,7 +45,11 @@ public sealed record RunScriptReport(bool Ok, IReadOnlyList<StepOutcome> Steps);
 
 /// <param name="DrawEvery">Every how many Steps one is drawn. The last one always is, and one before an input: the interface of the game is laid out as it is drawn, and hit where it was.</param>
 /// <param name="GoOn">Goes on with a recording when its World comes out different, and leaves it to <see cref="ScriptRunner.Differs"/> to tell.</param>
-public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false, int DrawEvery = 1, bool GoOn = false);
+public sealed record RunScriptOptions(double Dt = 1.0 / 60.0, bool ReadOnly = false, int DrawEvery = 1, bool GoOn = false)
+{
+    /// <summary>Says when a Step is made and has the function it is given make it; null when nothing but the script drives the App.</summary>
+    public Func<MakeStep, Task>? Step { get; init; }
+}
 
 public sealed record ScriptRunnerHooks(
     Func<int, ValueTask>? BeforeStep = null,
@@ -321,6 +325,7 @@ public sealed class ScriptRunner
     private readonly ProtocolSend _send;
     private readonly double _dt;
     private readonly int _drawEvery;
+    private readonly Func<MakeStep, Task>? _step;
     private readonly RecordedSteps? _recorded;
     private readonly (int Index, RunScriptStep Step)[] _ordered;
     private readonly StepOutcome?[] _outcomes;
@@ -343,7 +348,7 @@ public sealed class ScriptRunner
 
         var opts = options ?? new RunScriptOptions();
         _app = app;
-        (_dt, _drawEvery) = (opts.Dt, opts.DrawEvery);
+        (_dt, _drawEvery, _step) = (opts.Dt, opts.DrawEvery, opts.Step);
         _recorded = script.Recording is { } recording ? new(app, recording, opts.GoOn) : null;
         _send = app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: opts.ReadOnly));
         _ordered = script.Steps
@@ -411,6 +416,7 @@ public sealed class ScriptRunner
         var recorded = _recorded is not null && _done < _recorded.Count;
         var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recorded?.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);
         if (recorded) _recorded!.Step(_done, draw);
+        else if (_step is not null) await _step((dt, _) => _app.Step(dt, draw)).ConfigureAwait(false);
         else _app.Step(_dt, draw);
         _done++;
         if (hooks?.AfterStep is not null) await hooks.AfterStep(_done).ConfigureAwait(false);

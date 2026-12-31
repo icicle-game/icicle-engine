@@ -1,0 +1,2716 @@
+id = "kf6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PointLight" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+"icicle.Visibility" = 1
+"lake.Bead" = 1
+"lake.Bulb" = 1
+"lake.Frost" = 1
+"lake.Limb" = 1
+"lake.Skater" = 1
+"lake.Sounds" = 1
+"lake.Spark" = 1
+"lake.StringLight" = 1
+"lake.TreeBulb" = 1
+"lake.TreeLight" = 1
+
+[[entities]]
+id = "camera_1"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.02, 0.035, 0.07, 1.0]
+player = 1
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.72
+near = 0.3
+far = 120.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 13.0, 17.0]
+rotation = [-0.265064, 0.0, 0.0, 0.964231]
+
+[[entities]]
+id = "camera_2"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.02, 0.035, 0.07, 1.0]
+player = 2
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.72
+near = 0.3
+far = 120.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 13.0, 17.0]
+rotation = [-0.265064, 0.0, 0.0, 0.964231]
+
+[[entities]]
+id = "ui"
+
+[entities.components."icicle.Camera"]
+path = "icicle.ui"
+clear = "none"
+order = 10
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "night"
+
+[entities.components."icicle.PostProcess"]
+tonemap = "agx"
+exposure = -0.55
+bloomEnabled = 1
+bloomThreshold = 1.1
+bloomIntensity = 0.3
+fogMode = "height"
+fogColor = [0.018, 0.042, 0.095]
+fogDensity = 0.008
+fogHeight = 0.0
+fogHeightFalloff = 0.1
+gradeContrast = 1.2
+gradeSaturation = 1.2
+vignetteIntensity = 0.35
+aoEnabled = 1
+ssrEnabled = 1
+ssrMaxRoughness = 0.55
+ssrThickness = 0.12
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "gradient"
+zenithColor = [0.01, 0.024, 0.075]
+horizonColor = [0.04, 0.085, 0.175]
+groundColor = [0.015, 0.025, 0.05]
+ambientIntensity = 1.0
+
+[[entities]]
+id = "moon"
+
+[entities.components."icicle.DirectionalLight"]
+color = [0.52, 0.68, 1.0]
+intensity = 0.62
+shadowDistance = 60.0
+shadowCascades = 2
+sourceAngle = 0.03
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+rotation = [-0.425557, 0.325723, 0.167511, 0.827494]
+
+[[entities]]
+id = "ice"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Ice"
+material = "icicle.material:kf4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "bank"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bank"
+material = "icicle.material:kf4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "rocks"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Rocks"
+material = "icicle.material:kf4a5b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "forest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/ForestNeedles"
+material = "icicle.material:kf4a2b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "forest_snow"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/ForestSnow"
+material = "icicle.material:kf4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "forest_trunks"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/ForestTrunks"
+material = "icicle.material:kf4a3b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "tree"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/FirNeedles"
+material = "icicle.material:kf4a2b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.421201, -11.6]
+
+[[entities]]
+id = "tree_snow"
+
+[entities.components."icicle.ChildOf"]
+parent = "tree"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/FirSnow"
+material = "icicle.material:kf4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "tree_trunk"
+
+[entities.components."icicle.ChildOf"]
+parent = "tree"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/FirTrunk"
+material = "icicle.material:kf4a3b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "cabin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Cabin"
+material = "icicle.material:kf4a4b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-9.6, 0.534573, -10.2]
+rotation = [0.0, 0.271547, 0.0, 0.962425]
+
+[[entities]]
+id = "cabin_roof"
+
+[entities.components."icicle.ChildOf"]
+parent = "cabin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/CabinRoof"
+material = "icicle.material:kf4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "cabin_windows"
+
+[entities.components."icicle.ChildOf"]
+parent = "cabin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/CabinWindows"
+material = "icicle.material:kf4a6b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "cabin_frames"
+
+[entities.components."icicle.ChildOf"]
+parent = "cabin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/CabinFrames"
+material = "icicle.material:kf4a3b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "cabin_light"
+
+[entities.components."icicle.ChildOf"]
+parent = "cabin"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.56, 0.22]
+intensity = 9.0
+range = 8.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.0, 2.2]
+
+[[entities]]
+id = "pier"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Pier"
+material = "icicle.material:kf4a4b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.4, 0.0, -7.6]
+rotation = [0.0, 0.940806, 0.0, 0.338946]
+
+[[entities]]
+id = "snowman"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Snowman"
+material = "icicle.material:kf4a1b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [8.4, 0.553311, -8.9]
+rotation = [0.0, -0.29552, 0.0, 0.955336]
+
+[[entities]]
+id = "snowman_bits"
+
+[entities.components."icicle.ChildOf"]
+parent = "snowman"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/SnowmanBits"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "snowman_nose"
+
+[entities.components."icicle.ChildOf"]
+parent = "snowman"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Carrot"
+material = "icicle.material:kf4amb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1"
+
+[entities.components."icicle.Transform"]
+translation = [-3.0, 0.0, 1.0]
+
+[entities.components."icicle.Visibility"]
+
+[entities.components."lake.Skater"]
+player = 1
+
+[[entities]]
+id = "skater_1_body"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_1"
+
+[[entities]]
+id = "skater_1_body_coat"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Coat"
+material = "icicle.material:kf4a7b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_body_trim"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Trim"
+material = "icicle.material:kf4aab2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_body_head"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Head"
+material = "icicle.material:kf4a9b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_body_hat"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Hat"
+material = "icicle.material:kf4a7b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_body_eyes"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Eyes"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_leg_left"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 0.47, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_1"
+side = -1.0
+
+[[entities]]
+id = "skater_1_leg_left_boot"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_leg_left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Leg"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_leg_left_blade"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_leg_left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Blade"
+material = "icicle.material:kf4acb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_leg_right"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1"
+
+[entities.components."icicle.Transform"]
+translation = [0.12, 0.47, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_1"
+side = 1.0
+
+[[entities]]
+id = "skater_1_leg_right_boot"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_leg_right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Leg"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_1_leg_right_blade"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_1_leg_right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Blade"
+material = "icicle.material:kf4acb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2"
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 0.0, 1.0]
+
+[entities.components."icicle.Visibility"]
+
+[entities.components."lake.Skater"]
+player = 2
+
+[[entities]]
+id = "skater_2_body"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_2"
+
+[[entities]]
+id = "skater_2_body_coat"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Coat"
+material = "icicle.material:kf4a8b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_body_trim"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Trim"
+material = "icicle.material:kf4aab2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_body_head"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Head"
+material = "icicle.material:kf4a9b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_body_hat"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Hat"
+material = "icicle.material:kf4a8b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_body_eyes"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_body"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Eyes"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_leg_left"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12, 0.47, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_2"
+side = -1.0
+
+[[entities]]
+id = "skater_2_leg_left_boot"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_leg_left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Leg"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_leg_left_blade"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_leg_left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Blade"
+material = "icicle.material:kf4acb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_leg_right"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2"
+
+[entities.components."icicle.Transform"]
+translation = [0.12, 0.47, 0.0]
+
+[entities.components."lake.Limb"]
+skater = "skater_2"
+side = 1.0
+
+[[entities]]
+id = "skater_2_leg_right_boot"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_leg_right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Leg"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "skater_2_leg_right_blade"
+
+[entities.components."icicle.ChildOf"]
+parent = "skater_2_leg_right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Blade"
+material = "icicle.material:kf4acb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+
+[[entities]]
+id = "lantern"
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 0.0, 1.0]
+
+[entities.components."icicle.Visibility"]
+
+[entities.components."lake.Skater"]
+player = 0
+
+[[entities]]
+id = "lantern_paper"
+
+[entities.components."icicle.ChildOf"]
+parent = "lantern"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Lantern"
+material = "icicle.material:kf4adb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.25, 0.0]
+
+[[entities]]
+id = "lantern_caps"
+
+[entities.components."icicle.ChildOf"]
+parent = "lantern"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/LanternCaps"
+material = "icicle.material:kf4abb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.25, 0.0]
+
+[[entities]]
+id = "lantern_light"
+
+[entities.components."icicle.ChildOf"]
+parent = "lantern"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.52, 0.2]
+intensity = 7.0
+range = 7.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.8, 0.0]
+
+[[entities]]
+id = "bead_01"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-2.785714, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 0
+before = [-2.785714, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_02"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-2.571429, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 1
+before = [-2.571429, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_03"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-2.357143, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 2
+before = [-2.357143, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_04"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-2.142857, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 3
+before = [-2.142857, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_05"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.928571, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 4
+before = [-1.928571, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_06"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.714286, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 5
+before = [-1.714286, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_07"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.5, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 6
+before = [-1.5, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_08"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.285714, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 7
+before = [-1.285714, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_09"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.071429, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 8
+before = [-1.071429, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_10"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.857143, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 9
+before = [-0.857143, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_11"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.642857, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 10
+before = [-0.642857, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_12"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.428571, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 11
+before = [-0.428571, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_13"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.214286, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 12
+before = [-0.214286, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_14"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 13
+before = [0.0, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_15"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.214286, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 14
+before = [0.214286, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_16"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.428571, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 15
+before = [0.428571, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_17"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.642857, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 16
+before = [0.642857, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_18"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.857143, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 17
+before = [0.857143, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_19"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.071429, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 18
+before = [1.071429, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_20"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.285714, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 19
+before = [1.285714, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_21"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.5, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 20
+before = [1.5, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_22"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.714286, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 21
+before = [1.714286, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_23"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.928571, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 22
+before = [1.928571, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_24"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.142857, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 23
+before = [2.142857, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_25"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.357143, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 24
+before = [2.357143, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_26"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.571429, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 25
+before = [2.571429, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "bead_27"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4afb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.785714, 0.5, 1.0]
+scale = [0.085, 0.085, 0.085]
+
+[entities.components."lake.Bead"]
+place = 26
+before = [2.785714, 0.0, 1.0]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+on = true
+
+[[entities]]
+id = "string_light_1"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.6, 0.25]
+intensity = 6.0
+range = 6.5
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.6, 1.0]
+
+[entities.components."lake.StringLight"]
+place = 4
+
+[[entities]]
+id = "string_light_2"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.6, 0.25]
+intensity = 6.0
+range = 6.5
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.6, 1.0]
+
+[entities.components."lake.StringLight"]
+place = 13
+
+[[entities]]
+id = "string_light_3"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.6, 0.25]
+intensity = 6.0
+range = 6.5
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.6, 1.0]
+
+[entities.components."lake.StringLight"]
+place = 22
+
+[[entities]]
+id = "bulb_01"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.594042, 1.626812, -9.679622]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 0
+
+[[entities]]
+id = "bulb_02"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.845809, 1.723998, -9.81096]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 1
+
+[[entities]]
+id = "bulb_03"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.804808, 1.815666, -10.863315]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 2
+
+[[entities]]
+id = "bulb_04"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.801581, 1.904362, -10.934004]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 3
+
+[[entities]]
+id = "bulb_05"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.865739, 1.991025, -13.283117]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 4
+
+[[entities]]
+id = "bulb_06"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.491298, 2.076148, -9.80072]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 5
+
+[[entities]]
+id = "bulb_07"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.554642, 2.160034, -10.619652]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 6
+
+[[entities]]
+id = "bulb_08"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.782061, 2.24289, -11.277528]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 7
+
+[[entities]]
+id = "bulb_09"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.080053, 2.324864, -10.1797]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 8
+
+[[entities]]
+id = "bulb_10"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.160582, 2.406069, -9.849526]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 9
+
+[[entities]]
+id = "bulb_11"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.281365, 2.486591, -10.435423]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 10
+
+[[entities]]
+id = "bulb_12"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.705341, 2.566501, -11.593276]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 11
+
+[[entities]]
+id = "bulb_13"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.233803, 2.645857, -12.739245]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 12
+
+[[entities]]
+id = "bulb_14"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.138056, 2.724705, -9.95235]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 13
+
+[[entities]]
+id = "bulb_15"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.995394, 2.803087, -10.312233]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 14
+
+[[entities]]
+id = "bulb_16"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.578514, 2.881038, -11.327198]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 15
+
+[[entities]]
+id = "bulb_17"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.326656, 2.958587, -10.748724]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 16
+
+[[entities]]
+id = "bulb_18"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.39667, 3.035761, -10.100853]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 17
+
+[[entities]]
+id = "bulb_19"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.708332, 3.112582, -10.249199]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 18
+
+[[entities]]
+id = "bulb_20"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.410838, 3.189072, -11.091061]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 19
+
+[[entities]]
+id = "bulb_21"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.360676, 3.265249, -12.167958]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 20
+
+[[entities]]
+id = "bulb_22"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.609026, 3.341129, -10.285064]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 21
+
+[[entities]]
+id = "bulb_23"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.431487, 3.416727, -10.243113]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 22
+
+[[entities]]
+id = "bulb_24"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.212832, 3.492056, -10.903514]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 23
+
+[[entities]]
+id = "bulb_25"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.340163, 3.567129, -11.299823]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 24
+
+[[entities]]
+id = "bulb_26"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.771019, 3.641958, -10.494059]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 25
+
+[[entities]]
+id = "bulb_27"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.175193, 3.716552, -10.288649]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 26
+
+[[entities]]
+id = "bulb_28"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.995688, 3.790921, -10.767527]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 27
+
+[[entities]]
+id = "bulb_29"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.271401, 3.865074, -11.6576]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 28
+
+[[entities]]
+id = "bulb_30"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.880839, 3.93902, -10.716506]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 29
+
+[[entities]]
+id = "bulb_31"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.05165, 4.012765, -10.378645]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 30
+
+[[entities]]
+id = "bulb_32"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.770755, 4.086316, -10.683748]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 31
+
+[[entities]]
+id = "bulb_33"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [1.162337, 4.159681, -11.751726]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 32
+
+[[entities]]
+id = "bulb_34"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.938989, 4.232866, -10.941164]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 33
+
+[[entities]]
+id = "bulb_35"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.241923, 4.305876, -10.504464]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 34
+
+[[entities]]
+id = "bulb_36"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.549047, 4.378717, -10.650541]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 35
+
+[[entities]]
+id = "bulb_37"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.022195, 4.451394, -11.278329]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 36
+
+[[entities]]
+id = "bulb_38"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.948201, 4.523912, -11.15736]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 37
+
+[[entities]]
+id = "bulb_39"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.390535, 4.596275, -10.656402]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 38
+
+[[entities]]
+id = "bulb_40"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.34079, 4.668488, -10.664127]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 39
+
+[[entities]]
+id = "bulb_41"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.861053, 4.740555, -12.048219]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 40
+
+[[entities]]
+id = "bulb_42"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.913246, 4.81248, -11.355414]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 41
+
+[[entities]]
+id = "bulb_43"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.494567, 4.884266, -10.824124]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 42
+
+[[entities]]
+id = "bulb_44"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.155022, 4.955918, -10.718809]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 43
+
+[[entities]]
+id = "bulb_45"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.689385, 5.027437, -11.070439]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 44
+
+[[entities]]
+id = "bulb_46"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.840669, 5.098828, -11.527012]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 45
+
+[[entities]]
+id = "bulb_47"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.55332, 5.170094, -10.997123]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 46
+
+[[entities]]
+id = "bulb_48"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.00074, 5.241237, -10.807281]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 47
+
+[[entities]]
+id = "bulb_49"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.517619, 5.31226, -12.166095]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 48
+
+[[entities]]
+id = "bulb_50"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.738446, 5.383167, -11.534498]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 49
+
+[[entities]]
+id = "bulb_51"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.568264, 5.453959, -11.165164]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 50
+
+[[entities]]
+id = "bulb_52"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.12076, 5.524638, -10.920992]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 51
+
+[[entities]]
+id = "bulb_53"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.355698, 5.595208, -11.039677]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 52
+
+[[entities]]
+id = "bulb_54"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.615601, 5.665671, -11.433898]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 53
+
+[[entities]]
+id = "bulb_55"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.542881, 5.736028, -11.318691]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 54
+
+[[entities]]
+id = "bulb_56"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.201238, 5.806282, -11.050554]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 55
+
+[[entities]]
+id = "bulb_57"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.212699, 5.876435, -12.116643]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 56
+
+[[entities]]
+id = "bulb_58"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.481774, 5.946489, -11.374002]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4agb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 57
+
+[[entities]]
+id = "bulb_59"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.482401, 6.016445, -11.449183]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 58
+
+[[entities]]
+id = "bulb_60"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Bulb"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-0.240327, 6.086306, -11.186189]
+scale = [0.105, 0.105, 0.105]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4ahb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 59
+
+[[entities]]
+id = "star"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Star"
+material = "icicle.material:kf4aeb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 6.771201, -11.6]
+scale = [0.75, 0.75, 0.75]
+
+[entities.components."lake.Bulb"]
+lit = "icicle.material:kf4afb2c0d"
+dark = "icicle.material:kf4aeb2c0d"
+
+[entities.components."lake.TreeBulb"]
+number = 60
+
+[[entities]]
+id = "tree_light"
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.62, 0.3]
+intensity = 0.0
+range = 15.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.421201, -11.0]
+
+[entities.components."lake.TreeLight"]
+
+[[entities]]
+id = "spark_01"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [4.24, 0.6, 0.0]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 1.575178
+phase = 5.945608
+
+[[entities]]
+id = "spark_02"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-3.795785, 0.6, 2.463053]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 1.188932
+phase = 1.12595
+
+[[entities]]
+id = "spark_03"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [0.504682, 0.6, -4.073357]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 2.197304
+phase = 1.447799
+
+[[entities]]
+id = "spark_04"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [3.821445, 0.6, 3.53061]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 4.210399
+phase = 0.722699
+
+[[entities]]
+id = "spark_05"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-6.617276, 0.6, -0.829102]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 5.628823
+phase = 5.389059
+
+[[entities]]
+id = "spark_06"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [6.001302, 0.6, -2.704096]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 0.017754
+phase = 3.400407
+
+[[entities]]
+id = "spark_07"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.939464, 0.6, 5.110446]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 0.671026
+phase = 1.619957
+
+[[entities]]
+id = "spark_08"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-3.596238, 0.6, -4.90472]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 2.618107
+phase = 2.848709
+
+[[entities]]
+id = "spark_09"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [7.620391, 0.6, 1.971248]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 2.939961
+phase = 5.824805
+
+[[entities]]
+id = "spark_10"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-7.76915, 0.6, 2.271633]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 1.625082
+phase = 1.179951
+
+[[entities]]
+id = "spark_11"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [3.67998, 0.6, -5.570298]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 4.210806
+phase = 5.944765
+
+[[entities]]
+id = "spark_12"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.677664, 0.6, 6.046856]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 5.795252
+phase = 5.52797
+
+[[entities]]
+id = "spark_13"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-7.959956, 0.6, -3.267491]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 0.404154
+phase = 5.882452
+
+[[entities]]
+id = "spark_14"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.222967, 0.6, -1.436268]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 4.07723
+phase = 5.473371
+
+[[entities]]
+id = "spark_15"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-5.56585, 0.6, 5.607806]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 2.562858
+phase = 1.377769
+
+[[entities]]
+id = "spark_16"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-1.272807, 0.6, -6.957179]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 4.979852
+phase = 4.155064
+
+[[entities]]
+id = "spark_17"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [7.740763, 0.6, 4.621078]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 4.891116
+phase = 1.264445
+
+[[entities]]
+id = "spark_18"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Spark"
+material = "icicle.material:kf4ajb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-10.327111, 0.6, 0.302528]
+scale = [0.24, 0.24, 0.24]
+
+[entities.components."lake.Spark"]
+heading = 0.843729
+phase = 4.795566
+
+[[entities]]
+id = "frost_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Frost"
+material = "icicle.material:kf4akb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [4.662075, 0.1, 3.916635]
+scale = [0.9, 0.9, 0.9]
+
+[entities.components."lake.Frost"]
+heading = 0.127036
+
+[[entities]]
+id = "frost_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Frost"
+material = "icicle.material:kf4akb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [-7.424944, 0.1, 0.7056]
+scale = [0.9, 0.9, 0.9]
+
+[entities.components."lake.Frost"]
+heading = 5.938372
+
+[[entities]]
+id = "frost_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:kf3p8q2v6n#mesh/Frost"
+material = "icicle.material:kf4akb2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [2.834833, 0.1, -4.629073]
+scale = [0.9, 0.9, 0.9]
+
+[entities.components."lake.Frost"]
+heading = 0.848352
+
+[[entities]]
+id = "sounds"
+
+[entities.components."lake.Sounds"]
+chime = "icicle.audio:kf9b0d6f8h"
+crack = "icicle.audio:kf9b1d6f8h"
+done = "icicle.audio:kf9b2d6f8h"

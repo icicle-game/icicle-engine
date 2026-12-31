@@ -106,6 +106,7 @@ public static class EditorPlugin
         private readonly SelectionModel _selection;
         private readonly AppSession _main;
         private readonly AppSession _game;
+        private readonly AppSession[] _otherGames;
         private readonly AppSession _self;
         private readonly Dictionary<string, AppSession> _apps;
         private readonly AssetCatalogue _assets;
@@ -217,6 +218,7 @@ public static class EditorPlugin
             _assets = new AssetCatalogue(_main);
             _assets.OnChanged(Rebuild);
             _game = CreateAppSession(PlaySession.PlayApp, files: _main.Undo);
+            _otherGames = [.. Enumerable.Range(2, 3).Select(player => CreateAppSession($"{PlaySession.PlayApp}{player}", files: null))];
             _self = CreateAppSession(EditorApp, files: null);
             _apps = new Dictionary<string, AppSession>(StringComparer.Ordinal)
             {
@@ -282,16 +284,19 @@ public static class EditorPlugin
                 ProjectOpen: () => !OnStart(),
                 Surface: () => _ui,
                 Rebuild: RebuildShell,
+                Play: () => _play!,
                 Measure: MeasureText));
 
             _play = new PlaySession(new PlaySessionOptions(
                 Main: _main,
                 Game: _game,
+                Others: _otherGames,
                 Save: SaveSettingAsync,
                 Changed: RebuildShell,
                 Leaving: LeavingAsync,
                 Toast: AddToast,
                 Surface: () => _ui));
+            _main.OnReplaced(() => _pump.RunBackground(_play.ReadProjectAsync, "play.read_project"));
             _play.OnEntered(HandlePlayStarted);
             _play.OnLeft(HandlePlayStopped);
 
@@ -1071,6 +1076,7 @@ public static class EditorPlugin
             _pump.RunBackground(_sceneSession.StartAsync, "scene.start");
             _pump.RunBackground(_window.PullAsync, "host.window");
             _pump.RunBackground(ReadHostAsync, "host.discover");
+            _pump.RunBackground(_play.ReadProjectAsync, "play.read_project");
 
             ctx.OnStep(() =>
             {
@@ -1257,6 +1263,7 @@ public static class EditorPlugin
         {
             _pump.RunBackground(CancelGesturesAsync, "play.stop.cancel");
             _game.Forget();
+            foreach (var other in _otherGames) other.Forget();
             _selection.Set(_mainSelection);
             _inspector.MarkStale();
             if (_broughtGame && SharedViewportGameGroup()?.Active == PanelIds.Game)
@@ -1397,7 +1404,8 @@ public static class EditorPlugin
                     Layout: _layouts.View(msg),
                     OpenLayouts: anchor => _pump.RunBackground(() => _layouts.PickAsync(anchor), "layouts.pick"),
                     Control: action => HandleWindowControl(action, edge: null),
-                    IsStartScreen: start),
+                    IsStartScreen: start,
+                    Players: _play.ForSeveral ? _play.Players : null),
                 new HeaderFit(tree.Width, measure));
 
             var children = new List<UiNode> { top };

@@ -413,11 +413,12 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         Query sources,
         Query audioVolumes,
         Hierarchy hierarchy,
+        LocalPlayer player,
         MessageWriter finished)
     {
         try
         {
-            StepVoices(dt, in mixer, store, assetEvents, addedSources, removedSources, listeners, sources, audioVolumes, hierarchy, finished);
+            StepVoices(dt, in mixer, store, assetEvents, addedSources, removedSources, listeners, sources, audioVolumes, hierarchy, player, finished);
         }
         finally
         {
@@ -437,6 +438,7 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         Query sources,
         Query audioVolumes,
         Hierarchy hierarchy,
+        LocalPlayer player,
         MessageWriter finished)
     {
         var (aeFrom, aeTo) = assetEvents.Window;
@@ -499,14 +501,14 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 for (var row = from; row < to; row++)
                 {
                     var listener = lCol.Get<AudioListener>(row);
-                    if (listener.Active != AudioListenerActive.Active || !Wins(in listener, entities[row], in bestListener)) continue;
+                    if (listener.Active != AudioListenerActive.Active || !player.Sees(listener.Player) || !Wins(in listener, entities[row], in bestListener)) continue;
                     bestListener = new ListenerCandidate(entities[row], listener.Priority, listener.Gain, AudioEars.At(gtFloats.Slice(row * gtStride + GtMatrixOff, 12)));
                 }
             });
         }
 
         var name = "AudioListener";
-        if (bestListener is null && WindowCamera.TryFind(hierarchy, out var camera, out var at))
+        if (bestListener is null && WindowCamera.TryFind(hierarchy, player, out var camera, out var at))
             (name, bestListener) = ("Camera", new ListenerCandidate(camera, 0, 1f, AudioEars.At(at)));
         string? unusedListener = null;
         if (bestListener is { } chosen && !(float.IsFinite(chosen.Gain) && IsFinite(chosen.Ears.Position)))
@@ -834,17 +836,18 @@ public sealed partial class AudioRuntime : IDisposable, IResource<AudioRuntime>
         }
 
         StepPreviews();
+        var player = world.Resource<LocalPlayer>();
         var picked = _listenedAt is not null ? new ListenerCandidate(Entity.None, 0, _earsGain, _ears) : PickActiveListener(visit =>
         {
             world.Query(new QuerySpec([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]))
                 .ForEach((e, row) =>
                 {
                     var l = row.Get(AudioComponents.AudioListener);
-                    visit(in l, TransformMath.CurrentGlobalMatrix(world, e), e);
+                    if (player.Sees(l.Player)) visit(in l, TransformMath.CurrentGlobalMatrix(world, e), e);
                 });
         });
 
-        if (picked is null && WindowCamera.TryFind(world, out var camera, out var at)) picked = new ListenerCandidate(camera, 0, 1f, AudioEars.At(at));
+        if (picked is null && WindowCamera.TryFind(world, player, out var camera, out var at)) picked = new ListenerCandidate(camera, 0, 1f, AudioEars.At(at));
         AudioListenerStatus? listener = picked is { } p
             ? new AudioListenerStatus(p.Entity.IsNone ? null : p.Entity.Raw, p.Ears.Position, -p.Ears.Back, p.Ears.Up, p.Priority, p.Gain)
             : null;

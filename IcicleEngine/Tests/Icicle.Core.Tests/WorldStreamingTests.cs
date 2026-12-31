@@ -246,7 +246,7 @@ public sealed class WorldStreamingTests
             "icicle.Camera",
             ComponentSchema.Create(
                 ("order", FieldSchema.I32),
-                ("target", FieldSchema.EnumOf("window", "image"))),
+                ("target", FieldSchema.EnumOf("window", "image")), ("player", FieldSchema.U32)),
             requires: [CoreComponents.Transform]);
         var camPlugin = new PluginDefinition("icicle.testcam", requires: [TransformPlugin.Instance], register: [fakeCamera]);
         var gamePlugin = new PluginDefinition("game.stream", register: [src]);
@@ -1897,7 +1897,7 @@ public sealed class WorldStreamingTests
             "icicle.Camera",
             ComponentSchema.Create(
                 ("order", FieldSchema.I32),
-                ("target", FieldSchema.EnumOf("window", "image"))));
+                ("target", FieldSchema.EnumOf("window", "image")), ("player", FieldSchema.U32)));
         var camPlugin = new PluginDefinition("icicle.testcam_gt", register: [fakeCamera]);
         var plugin = new PluginDefinition("game.gt_only", register: [src]);
 

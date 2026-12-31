@@ -57,6 +57,7 @@ public static class WindowControlNames
 
 public sealed record HeaderLayoutBadge(string Name, bool IsUser, bool Modified);
 
+/// <param name="Players">How many play when Play starts next, null for a game for one.</param>
 public sealed record HeaderViewModel(
     SceneHeaderSummary? Scene,
     PlayState Play,
@@ -69,7 +70,8 @@ public sealed record HeaderViewModel(
     HeaderLayoutBadge Layout,
     Action<string> OpenLayouts,
     Action<WindowAction> Control,
-    bool IsStartScreen = false);
+    bool IsStartScreen = false,
+    int? Players = null);
 
 public sealed record HeaderFit(double Width, Func<UiText, double>? Measure = null);
 
@@ -86,6 +88,7 @@ public static class HeaderView
     private const double DirtyDotWidth = 10.0;
     private const double SegmentWidth = 32.0;
     private const double ClockWidth = 160.0;
+    private const double PlayersWidth = 56.0;
     private const double WindowButtonWidth = 46.0;
     private const double PaletteWidth = 240.0;
     private const double LayoutWidth = 112.0;
@@ -140,9 +143,10 @@ public static class HeaderView
     }
 
     /// <summary>Determines responsive collapse thresholds for a header of <paramref name="width"/> logical pixels.</summary>
-    public static HeaderYieldResult Yield(double width, double startX, double projectWidth, double sceneWidth)
+    /// <param name="hasPlayers">Whether the number of players is beside Play.</param>
+    public static HeaderYieldResult Yield(double width, double startX, double projectWidth, double sceneWidth, bool hasPlayers = false)
     {
-        var room = width / 2.0 - (3.0 * SegmentWidth) / 2.0 - 24.0 - startX;
+        var room = width / 2.0 - (3.0 * SegmentWidth) / 2.0 - 24.0 - startX - (hasPlayers ? PlayersWidth + 8.0 : 0.0);
         double Need(double projMax, double sceneMax) =>
             Math.Min(projectWidth, projMax) + Math.Min(sceneWidth, sceneMax) + 2.0 * NameButtonChrome + SlashWidth + DirtyDotWidth;
         var sceneMax = Need(200.0, 240.0) > room ? 120.0 : 240.0;
@@ -228,7 +232,8 @@ public static class HeaderView
         var sceneText = scene is null ? null : new UiText(scene.Scene(msg), EditorControls.TextStyleOf(t.Type.Body), Verbatim: true);
         var fits = Yield(fit.Width, t.Size.Header + LeftGap,
             projectText is null ? 0.0 : measure(projectText),
-            sceneText is null ? 0.0 : measure(sceneText));
+            sceneText is null ? 0.0 : measure(sceneText),
+            view.Players is not null);
 
         var leftKids = new List<UiNode>(3);
         if (view.IsStartScreen)
@@ -481,6 +486,28 @@ public static class HeaderView
                     Segment("play.step", IconName.Step),
                 ],
             });
+
+            if (view.Players is { } players)
+            {
+                var tip = ctx.CommandTooltip("play.players");
+                headerKids.Add(HeaderButton(
+                    "play.players",
+                    tip.Title,
+                    tip,
+                    [
+                        EditorControls.IconNode("icon", IconName.Avatar, t.Size.Icon),
+                        new UiNode { Key = "count", Text = new UiText(msg.Formatters.Integer(players), EditorControls.TextStyleOf(t.Type.Body, ["tnum"])), Style = new UiStyle { Color = t.Color.Text.Primary } },
+                        chevron,
+                    ],
+                    extraStyle: new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = fit.Width / 2.0 - (3.0 * SegmentWidth) / 2.0 - 8.0 - PlayersWidth,
+                        Top = (t.Size.Header - controlH) / 2.0,
+                        Width = PlayersWidth,
+                    },
+                    onClick: e => view.Run("play.players", e.NodeId)));
+            }
 
             if (view.Play != PlayState.Stopped)
             {

@@ -23,6 +23,7 @@ public sealed record ProjectSettingsOptions(
     Func<bool> ProjectOpen,
     Func<UiSurface?> Surface,
     Action Rebuild,
+    Func<PlaySession> Play,
     Func<UiText, double?>? Measure = null);
 
 /// <summary>
@@ -428,8 +429,30 @@ public sealed class ProjectSettingsModal
                 msg.Format(I18nKeys.ProjectSettingsOptionsFrom, ("name", from.Length == 0 ? msg.Get(I18nKeys.ProjectSettingsGameCode) : NameOf(msg, from, out _))), t.Color.Text.Primary);
         }
         var locked = _options.Code.Refused()?.Invoke(msg);
-        return SettingsFrame.Section(t, "options", title: null, [.. row.Fields.Select(field => Option(ctx, row, field, locked))]);
+        UiNode[] options = [.. row.Fields.Select(field => Option(ctx, row, field, locked))];
+        if (row.Id != PlaySession.NetPlugin) return SettingsFrame.Section(t, "options", title: null, options);
+        var network = _options.Play().Network;
+        return Column("options-and-network", t.Space[4],
+        [
+            SettingsFrame.Section(t, "options", msg.Get(I18nKeys.ProjectSettingsInTheGame), options),
+            SettingsFrame.Section(t, "network", msg.Get(I18nKeys.ProjectSettingsInTheEditor),
+                NetworkField(ctx, "delay", network.Delay, 1000, msg.Get(I18nKeys.ProjectSettingsNetworkDelay), msg.Get(I18nKeys.ProjectSettingsNetworkDelayHint)),
+                NetworkField(ctx, "jitter", network.Jitter, 1000, msg.Get(I18nKeys.ProjectSettingsNetworkJitter), msg.Get(I18nKeys.ProjectSettingsNetworkJitterHint)),
+                NetworkField(ctx, "loss", network.Loss, 50, msg.Get(I18nKeys.ProjectSettingsNetworkLoss), msg.Get(I18nKeys.ProjectSettingsNetworkLossHint))),
+        ], new UiStyle { FlexShrink = 0.0 });
     }
+
+    /// <summary>One number of the network between the players in the Editor, which is no part of the Project.</summary>
+    private UiNode NetworkField(BuildContext ctx, string key, double value, double most, string label, string hint) => _fields.Number(ctx, new NumberFieldSpec(
+        $"network-{key}", label, _dragged is { } dragged && dragged.Option == key && JsonNodeHelpers.TryGetDouble(dragged.Value, out var now) ? now : value,
+        edit =>
+        {
+            var next = Math.Round(Math.Clamp(edit.Apply(value), 0.0, most));
+            _dragged = edit.Phase == FieldPhase.Drag ? (key, JsonValue.Create(next)) : null;
+            if (edit.Phase is FieldPhase.Drag or FieldPhase.Cancel) _options.Rebuild();
+            else _options.Play().SetNetwork(key, next);
+        },
+        new NumberSpec(Integer: true, Unit: key == "loss" ? "%" : "ms", Min: 0.0, Max: most), DefaultValue: 0.0, LabelTooltip: new UiTooltip(label, Description: hint)));
 
     // One field of a Plugin's options. The file holds an option only while it is not the usual one, which the schema names.
     private UiNode Option(BuildContext ctx, PluginRow row, SchemaField field, string? disabled)

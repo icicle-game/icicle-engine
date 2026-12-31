@@ -13,8 +13,9 @@ using Microsoft.CodeAnalysis.Text;
 namespace Icicle.Generators;
 
 /// <summary>
-/// Makes a Component, Resource or Message of a partial struct with <c>[IcicleComponent]</c>, <c>[IcicleResource]</c> or
-/// <c>[IcicleMessage]</c>: its schema, its <c>Definition</c>, and the methods between its fields and the words of a row.
+/// Makes a Component, Resource, Message or the input of a player of a partial struct with <c>[IcicleComponent]</c>,
+/// <c>[IcicleResource]</c>, <c>[IcicleMessage]</c> or <c>[IcicleInput]</c>: its schema, its <c>Definition</c>, and the methods between
+/// its fields and the words of a row.
 /// </summary>
 [Generator(LanguageNames.CSharp)]
 public sealed class IcicleComponentGenerator : IIncrementalGenerator
@@ -30,6 +31,11 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
     private static readonly DiagnosticDescriptor WrongShape = Error("ICICLE008", "Not a plain struct", "'{0}' {1}");
 
     private static readonly DiagnosticDescriptor WrongOption = Error("ICICLE009", "Option does not fit", "'{0}' {1}");
+
+    /// <summary>The bytes that the input of one player may take in a tick; the relay takes no more either.</summary>
+    private const int MostInput = 32;
+
+    private static readonly DiagnosticDescriptor WrongInput = Error("ICICLE011", "Not fit to be sent", "'{0}' {1}");
 
     private static DiagnosticDescriptor Error(string id, string title, string message) =>
         new(id, title, message, "Icicle.Generators", DiagnosticSeverity.Error, isEnabledByDefault: true);
@@ -59,7 +65,11 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         Component,
         Resource,
         Message,
+        Input,
     }
+
+    /// <summary>Where the engine has what <paramref name="entry"/> becomes.</summary>
+    private static string SpaceOf(Entry entry) => entry == Entry.Input ? "global::Icicle.Net." : Core;
 
     /// <summary>What a type takes in the words of a schema, and in the struct itself.</summary>
     private readonly struct Shape
@@ -127,6 +137,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         Register(context, "Icicle.Core.IcicleComponentAttribute", Entry.Component);
         Register(context, "Icicle.Core.IcicleResourceAttribute", Entry.Resource);
         Register(context, "Icicle.Core.IcicleMessageAttribute", Entry.Message);
+        Register(context, "Icicle.Net.IcicleInputAttribute", Entry.Input);
     }
 
     private static void Register(IncrementalGeneratorInitializationContext context, string attribute, Entry entry) =>
@@ -249,6 +260,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             (structEnd, structAlign) = (structAt + shape.Size, Math.Max(structAlign, shape.StructAlign));
         }
         direct &= fields.Count > 0 && RoundUp(align, end) == RoundUp(structAlign, structEnd);
+        if (entry == Entry.Input && RoundUp(align, end) is > MostInput and var bytes)
+            Report(WrongInput, symbol, symbol.Name, $"takes {bytes} bytes, and what a player does in a tick may take {MostInput}: send what is held and where one looks, and work out the rest in the Systems");
 
         return new Output(hint, Emit(symbol, found.Attributes[0], entry, fields, direct), problems.ToImmutable());
     }
@@ -279,6 +292,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         var parts = field.Length > 0 && field.Kind == Kind.Float ? field.Length : field.Length > 0 ? 0 : field.Kind switch { Kind.Vector3 => 3, Kind.Vector4 or Kind.Quaternion => 4, _ => 0 };
         if (Is("Color") && parts is not (3 or 4)) return "is no Vector3 or Vector4, so it cannot be a color";
         if (Is("Rotation") && (parts != 4 || field.Length > 0)) return "is no Quaternion, so it cannot be a rotation";
+        if (entry == Entry.Input && field.Kind == Kind.AssetHandle) return "is an AssetHandle, which is another number at each player: send which of the choices it is, and look the Asset up in the World";
         if (Is("Required") && (entry != Entry.Message || field.Kind != Kind.AssetHandle || field.Length > 0)) return "is Required, which only the Asset of a Message can be";
         if (given.TryGetValue("Slider", out var slider) && slider is { Kind: TypedConstantKind.Array, IsNull: false, Values.Length: not (2 or 3) })
             return $"has a Slider of {slider.Values.Length} numbers, which takes the least, the greatest and, when it has one, the step";
@@ -457,7 +471,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
         for (var parent = symbol.ContainingType; parent is not null; parent = parent.ContainingType) outer.Push(parent);
         foreach (var parent in outer) text.Append($"partial {(parent.IsRecord ? "record " : "")}{(parent.IsValueType ? "struct" : "class")} {Escaped(parent.Name)}\n{{\n");
 
-        text.Append($"partial {(symbol.IsRecord ? "record " : "")}struct {type} : {Core}I{entry}<{type}>\n{{\n");
+        text.Append($"partial {(symbol.IsRecord ? "record " : "")}struct {type} : {SpaceOf(entry)}I{entry}<{type}>\n{{\n");
         var defaults = fields.Any(static f => f.HasDefault);
         // A zeroed Entity is the first one of a World, so a field nobody set has to say None.
         var none = string.Concat(fields.Where(static f => f.Kind == Kind.Entity && !f.HasDefault).Select(static f => f.Length == 0
@@ -478,8 +492,8 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             else for (var word = 0; word < field.Words; word++) text.Append($"    public static readonly uint __icicleMask_{field.Index}_{word} = {mask}[{word}];\n");
         }
 
-        text.Append($"    public static readonly {Core}{entry}Definition<{type}> Definition = {Core}{entry}Definition.Define<{type}>({Literal(id)}, __icicleSchema, readRow: ReadRow, writeRow: WriteRow{options});\n    }}\n");
-        text.Append($"\n    /// <summary>What an App registers.</summary>\n    public static {Core}{entry}Definition<{type}> Definition => __Icicle.Definition;\n");
+        text.Append($"    public static readonly {SpaceOf(entry)}{entry}Definition<{type}> Definition = {SpaceOf(entry)}{entry}Definition.Define<{type}>({Literal(id)}, __icicleSchema, readRow: ReadRow, writeRow: WriteRow{options});\n    }}\n");
+        text.Append($"\n    /// <summary>What an App registers.</summary>\n    public static {SpaceOf(entry)}{entry}Definition<{type}> Definition => __Icicle.Definition;\n");
         if (entry == Entry.Component)
             text.Append($"\n    public static implicit operator {Core}ComponentInit(in {type} value) => Definition.Init(in value);\n");
 

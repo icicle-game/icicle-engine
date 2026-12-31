@@ -1286,7 +1286,10 @@ public static class SceneCodec
         TomlEmitter.Emit(scene, SceneJsonSchema(registry));
 
     /// <summary>Produces canonical-order entity/resource details matching <see cref="WorldHasher.Compute"/>.</summary>
-    public static WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver = null)
+    public static WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver = null) => GetWorldDetail(world, assetRefResolver, static (_, rank) => $"~{rank}");
+
+    /// <param name="nameOf">The id of an Entity without a Scene Id, of it and its place in the order of the hash.</param>
+    internal static WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver, Func<Entity, int, string> nameOf)
     {
         ArgumentNullException.ThrowIfNull(world);
         var snap = WorldHasher.ComputeCanonical(world, assetRefResolver);
@@ -1296,7 +1299,7 @@ public static class SceneCodec
             var e = snap.Entities[snap.Order[k]];
             ids[e] = world.TryLocate(e, out var arch, out _, out _) && arch.Has(CoreComponents.SceneId)
                 ? world.GetObject<string>(e, CoreComponents.SceneId)!
-                : $"~{k}";
+                : nameOf(e, k);
         }
         JsonNode? IdOf(Entity e) => ids.TryGetValue(e, out var id) ? JsonValue.Create(id) : null;
 
@@ -1366,7 +1369,7 @@ public static class SceneCodec
         return diffs;
     }
 
-    private static void DiffJson(JsonNode? a, JsonNode? b, string path, List<WorldDifference> diffs)
+    internal static void DiffJson(JsonNode? a, JsonNode? b, string path, List<WorldDifference> diffs)
     {
         if (JsonSchemaValidator.NodesEqual(a, b)) return;
         if (a is JsonObject oa && b is JsonObject ob)

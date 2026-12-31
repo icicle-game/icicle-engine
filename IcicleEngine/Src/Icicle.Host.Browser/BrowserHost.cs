@@ -81,6 +81,9 @@ public sealed class BrowserHost : IHost, IDisposable
     /// <summary>Backs <see cref="StartAgainAsync"/>; null when the App runs only once.</summary>
     internal Func<StartData, Task>? StartAgain { get; init; }
 
+    public IHostConnection Connect(Uri address) => OperatingSystem.IsBrowser() ? new BrowserConnection(address)
+        : throw new IcicleError(IcicleErrorCodes.BadState, "Only a browser has the network of this Host.");
+
     public Task StartAgainAsync(StartData start) => (StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync)(start);
 
     public BrowserInput BrowserInput { get; }
@@ -133,7 +136,8 @@ public sealed class BrowserHost : IHost, IDisposable
 }
 
 /// <summary>Shared <see cref="IRenderHost"/> adapter wrapping a <see cref="BrowserHost"/> without per-read dictionary allocations.</summary>
-public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
+/// <param name="content">What <see cref="IHost.Build"/> is worked out from.</param>
+public sealed class BrowserRenderHostAdapter(BrowserHost inner, ContentPackIndex? content = null) : IRenderHost
 {
     private readonly BrowserHost _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
@@ -151,5 +155,7 @@ public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
     public IGpu? Gpu => _inner.Gpu;
     public string GpuBackend => "webgpu";
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.InterfaceTargets;
+    public string? Build => content?.GameBuild;
+    public IHostConnection Connect(Uri address) => _inner.Connect(address);
     public Task StartAgainAsync(StartData start) => _inner.StartAgainAsync(start);
 }

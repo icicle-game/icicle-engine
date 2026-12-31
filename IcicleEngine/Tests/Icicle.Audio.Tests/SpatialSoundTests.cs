@@ -11,7 +11,7 @@ public sealed class SpatialSoundTests : IAsyncDisposable
     /// <summary>A Camera as the renderer defines it, as far as whoever looks for one by name needs it.</summary>
     private static readonly ComponentDefinition Camera = ComponentDefinition.Define(
         "icicle.Camera",
-        ComponentSchema.Create(("order", FieldSchema.I32), ("target", FieldSchema.EnumOf("window", "image"))),
+        ComponentSchema.Create(("order", FieldSchema.I32), ("target", FieldSchema.EnumOf("window", "image")), ("player", FieldSchema.U32)),
         requires: [CoreComponents.Transform]);
 
     private readonly FakeAudioBackend _heard = new();

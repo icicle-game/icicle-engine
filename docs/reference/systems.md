@@ -22,6 +22,7 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.physics.collect` *play* | `added(icicle.CharacterController)`, `added(icicle.CharacterController2D)`, `added(icicle.Collider)`, `added(icicle.Collider2D)`, `added(icicle.ConvexHull)`, `added(icicle.HeightField)`, `added(icicle.PhysicsJoint)`, `added(icicle.RigidBody)`, `added(icicle.RigidBody2D)`, `icicle.physics.SyncState`, `removed(icicle.CharacterController)`, `removed(icicle.CharacterController2D)`, `removed(icicle.Collider)`, `removed(icicle.Collider2D)`, `removed(icicle.ConvexHull)`, `removed(icicle.HeightField)`, `removed(icicle.PhysicsJoint)`, `removed(icicle.RigidBody)`, `removed(icicle.RigidBody2D)` |  | `icicle.physics.jolt` |
 | `icicle.ui.input` [`icicle.input.consume`] | the World | the World | `icicle.ui` |
 | `icicle.input.step` *play* | `icicle.InputActions`, `icicle.InputFrame`, `icicle.InputState` |  |  |
+| `icicle.net.seal` *play* | the World | the World | `icicle.net` |
 
 ## icicle.fixedUpdate
 
@@ -92,7 +93,7 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.sort2d.keys` | `icicle.GlobalTransform`, `icicle.Sorting`, `icicle.SortingLayers` | `icicle.SortKey` |  |
 | `icicle.cutscene.camera` [`icicle.view`] | the World | the World | `icicle.cutscene` |
 | `icicle.streaming.update` | the World | the World |  |
-| `icicle.audio.step` [`icicle.audio`] *play* | `added(icicle.AudioSource)`, `icicle.AssetEvent`, `icicle.Assets`, `icicle.AudioListener`, `icicle.AudioMixer`, `icicle.AudioRuntime`, `icicle.AudioVolume`, `icicle.ConsoleValues`, `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.PlaySound`, `icicle.Time`, `icicle.Transform`, `icicle.Volume`, `removed(icicle.AudioSource)` | `icicle.AudioFinished`, `icicle.AudioSource` | `icicle.audio` |
+| `icicle.audio.step` [`icicle.audio`] *play* | `added(icicle.AudioSource)`, `icicle.AssetEvent`, `icicle.Assets`, `icicle.AudioListener`, `icicle.AudioMixer`, `icicle.AudioRuntime`, `icicle.AudioVolume`, `icicle.ConsoleValues`, `icicle.GlobalTransform`, `icicle.Hierarchy`, `icicle.LocalPlayer`, `icicle.PlaySound`, `icicle.Time`, `icicle.Transform`, `icicle.Volume`, `removed(icicle.AudioSource)` | `icicle.AudioFinished`, `icicle.AudioSource` | `icicle.audio` |
 
 ## icicle.last
 

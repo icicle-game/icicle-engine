@@ -12,7 +12,7 @@
 2. 引擎其余部分不需要认识它；
 3. 去掉它，发布包会明显变小，或者它带着自己的原生库。
 
-由此单独成工程的有：`Icicle.Animation`（Animation Player、Animation Graph、IK、逐帧动画）、`Icicle.Vrm`、`Icicle.Particles`、`Icicle.Nature`（水、地形和植物），加上原来就分开的 `Icicle.Audio`、`Icicle.Physics`、`Icicle.UI` 和 `Icicle.Text.Fonts`。骨骼本身（Skeleton、Joint）留在 `Icicle.Core`：网格蒙皮和物理都要读它，动画只是写它的一方。`Icicle.Animation` 与 `Icicle.Vrm` 要直接读写组件的行，`Icicle.Core` 把内部成员开放给这两个工程，而不是把跳过变更标记的写法公开给所有 Game。
+由此单独成工程的有：`Icicle.Animation`（Animation Player、Animation Graph、IK、逐帧动画）、`Icicle.Vrm`、`Icicle.Particles`、`Icicle.Nature`（水、地形和植物）、`Icicle.Net`（几个人一起玩），加上原来就分开的 `Icicle.Audio`、`Icicle.Physics`、`Icicle.UI` 和 `Icicle.Text.Fonts`。骨骼本身（Skeleton、Joint）留在 `Icicle.Core`：网格蒙皮和物理都要读它，动画只是写它的一方。`Icicle.Animation` 与 `Icicle.Vrm` 要直接读写组件的行，`Icicle.Core` 把内部成员开放给这两个工程，而不是把跳过变更标记的写法公开给所有 Game。
 
 **发布时按需带上。** `icicle publish` 扫描代码、Scene、State Tree、Logic Graph 和素材，得出用到哪些模块，只引用并登记它们。编辑器、`icicle run` 这类工具登记全部模块，因为作者随时会用到新的。游戏里出现没有登记的 Component 时照旧报错，不悄悄忽略。Inspection Protocol 也是一个 Plugin（`InspectionPlugin`）：工具带它，发布的游戏不带，`App.Inspection` 在没有登记它时直接抛错。
 

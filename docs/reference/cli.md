@@ -19,7 +19,8 @@ Runs a Game headless and prints its Run Result.
   --adapter software|hardware          The GPU; hardware by default in a native window, else software
   --frames <n>                         Steps to run; the Run Script's last frame by default, or 1
   --dt <seconds>                       Seconds per Step; 1/60 by default
-  --script <file>                      A Run Script, or the recording of a published game that failed
+  --script <file> ...                  A Run Script, or the recording of a published game that failed; with --players one for each, in their order
+  --players <n>                        How many play the game together, each in an App of its own and without a delay; it fails at the first difference between their Worlds
   --shot <frame>[:name] ...            Screenshots a frame
   --out <dir>                          Where shots are written, relative to the Project; .icicle/out by default
   --golden <dir>                       The Golden Images shots are compared with
@@ -135,6 +136,15 @@ Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBu
   --host <host>  Host to bind; 127.0.0.1 by default
 ```
 
+## relay
+
+```text
+Usage: icicle relay [flags]
+Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.
+  --port <port>     Port to listen on; 7777 by default (0 picks a free port)
+  --host <address>  Address of this computer to listen on; 127.0.0.1 by default, which only this computer reaches, and 0.0.0.0 is every network
+```
+
 ## ids
 
 ```text
@@ -151,7 +161,7 @@ Gives each file of a Project an Asset Id, and refers by it where a file refers b
 Usage: icicle new <dir> [flags]
 Creates a Project from a Project Template.
   --template <name>  The Project Template to start from: empty, 3d, 2d, first-person, third-person or platformer; 3d by default
-  --example <name>   The Example to copy instead: star-catch, tidal-station, dawn-cloister, night-watch, lantern-trail, cliff-gate, crowd, physics-pile, orrery, swarm, feature-gallery or benchmark
+  --example <name>   The Example to copy instead: star-catch, tidal-station, dawn-cloister, night-watch, lantern-trail, lake-lights, cliff-gate, crowd, physics-pile, orrery, swarm, feature-gallery or benchmark
 ```
 
 ## desktop

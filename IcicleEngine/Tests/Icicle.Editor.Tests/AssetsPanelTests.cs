@@ -216,15 +216,17 @@ internal static class CorePanelTestHarness
         private readonly EditorCommandRegistry _registry;
         private readonly Func<UiSurface?>? _surface;
 
-        public PlayDriver(AppSession main, AppSession game, Func<UiSurface?>? surface = null)
+        public PlayDriver(AppSession main, AppSession game, Func<UiSurface?>? surface = null, params IReadOnlyList<AppSession> others)
         {
             _surface = surface;
             Session = new PlaySession(new PlaySessionOptions(
                 main,
                 game,
+                others,
                 Save: static (_, _, _, _) => Task.FromResult(true),
                 Changed: static () => { },
                 Leaving: static () => Task.CompletedTask,
+                Toast: Toasts.Add,
                 Surface: surface));
             var selection = new SelectionModel();
             var services = new StubServices(selection, (_, m, p) => main.CallAsync(m, p));
@@ -233,6 +235,10 @@ internal static class CorePanelTestHarness
         }
 
         public PlaySession Session { get; }
+
+        public List<EditorToast> Toasts { get; } = [];
+
+        public Task<CommandOutcome> RunAsync(string id, JsonObject? args = null) => _registry.RunAsync(id, args, CommandSource.Protocol);
 
         public async Task ToggleAsync(double now = 0.0)
         {

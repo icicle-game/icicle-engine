@@ -51,6 +51,7 @@ Draws the World as its Entity sees it, looking along -Z with +Y up. Brings `icic
 | `clear` | `color`, `none` |  | What is behind everything the Camera draws. |
 | `clearColor` | 4 × number, a color | `[0, 0, 0, 1]` | The color behind everything, with the Clear Color. Where its alpha is below 1, earlier Cameras show through. |
 | `path` | text | `"icicle.forwardPlus"` | The Render Path that draws the picture: icicle.forwardPlus or icicle.visibilityBuffer for 3D, icicle.2d for Sprites. An unknown one is an error. |
+| `player` | whole number, at least 0 |  | In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine. |
 
 ### icicle.CameraShown
 
@@ -620,6 +621,7 @@ The ears of the game: Spatial sources are heard from its position, facing its -Z
 | `gain` | number, at least 0 | `1` | Loudness factor of everything heard, Spatial or not, while this listener is the one in use. |
 | `active` | `inactive`, `active` | `"active"` | An Inactive listener is never used. |
 | `priority` | whole number |  | The Active listener with the highest Priority is used; on a tie, the one with the lowest Entity id. |
+| `player` | whole number, at least 0 |  | In a game for several, the number of the player who hears with it, from 1; 0 is for all. |
 
 ### icicle.AudioSource
 

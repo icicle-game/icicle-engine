@@ -45,6 +45,7 @@ public static class AudioPlugin
             ["listeners"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioListener), QueryTerm.Read(CoreComponents.GlobalTransform)]),
             ["audioVolumes"] = SystemParam.Query([QueryTerm.Read(AudioComponents.AudioVolume), QueryTerm.Read(VolumeComponents.Volume), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(CoreComponents.Transform)]),
             ["hierarchy"] = SystemParam.Hierarchy(),
+            ["player"] = SystemParam.Res(LocalPlayer.Definition),
             ["plays"] = SystemParam.ReadMessages(AudioMessages.PlaySound),
             ["finished"] = SystemParam.WriteMessages(AudioMessages.AudioFinished),
         },
@@ -68,6 +69,7 @@ public static class AudioPlugin
                     ctx.Query("sources"),
                     ctx.Query("audioVolumes"),
                     ctx.Hierarchy,
+                    ctx.Resource<LocalPlayer>("player"),
                     ctx.MessagesWriter("finished"));
             }
             finally

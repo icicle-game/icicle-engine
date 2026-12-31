@@ -105,9 +105,11 @@ public sealed record UiStyle
     /// <summary>How high the node is; null for as high as its content, or as its parent where that stretches it.</summary>
     public DimensionValue? Height { get; init; }
     public DimensionValue? MinWidth { get; init; }
+    /// <summary>The node takes no more than this, however wide its content is.</summary>
     public DimensionValue? MaxWidth { get; init; }
     public DimensionValue? MinHeight { get; init; }
     public DimensionValue? MaxHeight { get; init; }
+    /// <summary>The share of the room left over that the node takes, by the side of what its neighbours have here; 0 takes none.</summary>
     public double? FlexGrow { get; init; }
     public double? FlexShrink { get; init; }
     public DimensionValue? FlexBasis { get; init; }
@@ -120,6 +122,7 @@ public sealed record UiStyle
     public AlignContent? AlignContent { get; init; }
     /// <summary>Room between the edges of the node and its content, in logical pixels.</summary>
     public Edges? Padding { get; init; }
+    /// <summary>Room around the node, in logical pixels. A negative number moves it over its neighbour.</summary>
     public Edges? Margin { get; init; }
     /// <summary>Room between the children, in logical pixels.</summary>
     public Gap? Gap { get; init; }
@@ -156,6 +159,7 @@ public sealed record UiStyle
     public UiColor? Color { get; init; }
     public UiColor? ScrollbarColor { get; init; }
 
+    /// <summary>The pointer over the node, by its name in CSS, such as <c>pointer</c> or <c>text</c>.</summary>
     public string? Cursor { get; init; }
 
     private IgnoredCacheField<UiStyle> _layoutOwner;
@@ -253,12 +257,16 @@ public sealed record UiStates
 /// <summary>Editable text field configuration; in-flight typed text lives in <see cref="UiTree.State"/>.</summary>
 public sealed record UiTextInput
 {
+    /// <summary>What the field shows. What is typed over it stays until this changes.</summary>
     public required string Value { get; init; }
+    /// <summary>The font and the size of the text.</summary>
     public TextStyle? Style { get; init; }
+    /// <summary>Shown faintly while the field is empty.</summary>
     public string? Placeholder { get; init; }
     public bool Multiline { get; init; }
     public UiColor? SelectionColor { get; init; }
     public bool? SelectOnFocus { get; init; }
+    /// <summary>Told the whole text after every change.</summary>
     public Action<string>? OnChange { get; init; }
     public Action<string>? OnSubmit { get; init; }
     public Action? OnEscape { get; init; }
@@ -574,6 +582,7 @@ public sealed record UiNode
     public UiStates? States { get; init; }
     /// <summary>A text; the node takes its size when it has none of its own.</summary>
     public UiText? Text { get; init; }
+    /// <summary>Makes the node a field to type in.</summary>
     public UiTextInput? TextInput { get; init; }
     /// <summary>A picture that fills the box as <see cref="UiImage.Fit"/> says.</summary>
     public UiImage? Image { get; init; }
@@ -599,6 +608,7 @@ public sealed record UiNode
     public bool? Focusable { get; init; }
     public string? Panel { get; init; }
     public bool DefaultFocus { get; init; }
+    /// <summary>Takes the keyboard when it appears.</summary>
     public bool AutoFocus { get; init; }
     public UiDrag? Drag { get; init; }
     public UiDrop? Drop { get; init; }

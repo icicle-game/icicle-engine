@@ -115,6 +115,28 @@ public interface IHostFiles
 
 public sealed record HostFontFile(byte[] Bytes, int Index, string Name, string Path);
 
+public enum ConnectionState
+{
+    Opening,
+    Open,
+    /// <summary>For good, and all that had come is received.</summary>
+    Closed,
+}
+
+/// <summary>A connection that brings whole messages, all of them and in order, or closes. No call waits.</summary>
+public interface IHostConnection : IDisposable
+{
+    ConnectionState State { get; }
+
+    /// <summary>Why it is closed, for a person to read; null while it is not, or when the other side ended it.</summary>
+    string? Problem { get; }
+
+    /// <summary>Does nothing unless it is open.</summary>
+    void Send(ReadOnlySpan<byte> message);
+
+    bool TryReceive(out ReadOnlyMemory<byte> message);
+}
+
 /// <summary>Host capability surface queried by engine code instead of probing globals.</summary>
 public interface IHost
 {
@@ -131,6 +153,12 @@ public interface IHost
     IHostInput? Input => null;
     IHostAudio? Audio => null;
     HostStorage? Storage => null;
+
+    /// <summary>Names the code and the content of the game: the same for the desktop and the browser, and another after any change; null when the Host does not know.</summary>
+    string? Build => null;
+
+    /// <summary>Begins to connect to a server at a <c>ws</c> or <c>wss</c> address. It does not wait, and what goes wrong is said by the connection.</summary>
+    IHostConnection Connect(Uri address) => throw new IcicleError(IcicleErrorCodes.BadState, "This Host has no network.");
 
     /// <summary>
     /// Builds this App afresh, with the start Scene and <paramref name="start"/>, and puts it in the place of this one, which is

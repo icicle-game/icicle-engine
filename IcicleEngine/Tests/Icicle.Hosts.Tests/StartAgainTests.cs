@@ -30,14 +30,16 @@ public sealed class StartAgainTests : IDisposable
                     register: [Mark.Definition, SystemDefinition.Define("game.play", on: CoreSchedules.Update, run: (Rng random, StartData start, TimeData time, Commands commands) =>
                     {
                         commands.Spawn(new Mark { Value = random.Next(), Kept = ++_kept, Level = start.Data.IsEmpty ? 0 : start.Data.Span[0] });
-                        if (start.Data.IsEmpty && time.Frame == 5) _ = host.StartAgainAsync(new StartData(7, new byte[] { 3 }));
+                        if (!start.Data.IsEmpty) return;
+                        if (time.Frame == 5) _ = host.StartAgainAsync(new StartData(7, new byte[] { 3 }));
+                        else if (time.Frame > 5) (System.AppContext.GetData("test.nextHasCome") as System.Threading.ManualResetEventSlim)?.Wait(100);
                     })],
                     startSync: (ctx, _) => host = ctx.Host);
             }
         }
         """;
 
-    private async Task<NativeAppHost> OpenAsync(StartData? start = null)
+    private async Task<NativeAppHost> OpenAsync(StartData? start = null, Action? onFrameAsked = null)
     {
         var game = Path.Combine(_root, "Game.cs");
         await File.WriteAllTextAsync(game, Source);
@@ -46,7 +48,7 @@ public sealed class StartAgainTests : IDisposable
         {
             Launch = new AppLaunchInputs { GamePath = game, ScenePath = "Start.scene", Start = start },
             FixedDt = 1.0 / 60,
-            RequestFrame = _ => { },
+            RequestFrame = _ => onFrameAsked?.Invoke(),
             WatchCode = false,
         });
     }
@@ -265,6 +267,26 @@ public sealed class StartAgainTests : IDisposable
             host.Tick(0);
             return before;
         }
+    }
+
+    [Fact]
+    public async Task TheNextAppGoesOnWhenItComesInTheMiddleOfAStepOfTheOneBefore()
+    {
+        using var hasCome = new ManualResetEventSlim();
+        AppContext.SetData("test.nextHasCome", hasCome);
+        try
+        {
+            var stepping = 0;
+            // The one before asks for its frames in its Steps, and the next one when it takes its place.
+            await using var host = await OpenAsync(onFrameAsked: () => { if (Environment.CurrentManagedThreadId != stepping) hasCome.Set(); });
+            hasCome.Reset();
+            stepping = Environment.CurrentManagedThreadId;
+            var menu = host.TryGetApp("main")!;
+            while (!hasCome.IsSet) host.Tick(0);
+            Assert.NotSame(menu, host.TryGetApp("main"));
+            FirstSteps(host);
+        }
+        finally { AppContext.SetData("test.nextHasCome", null); }
     }
 
     [Fact]

@@ -651,6 +651,24 @@ public sealed class AudioRuntimeAndProtocolTests
         Assert.Equal(0f, Assert.Single(fake.Updated).Mix.Right, 3);
     }
 
+    [Fact]
+    public async Task EachPlayerHearsWithTheListenerThatIsForThem()
+    {
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, AudioPlugin.Instance, InspectionPlugin.Instance], Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
+        app.World.Spawn(new Transform(new Vector3(1f, 0f, 0f)), new AudioListener { Player = 1 });
+        app.World.Spawn(new Transform(new Vector3(2f, 0f, 0f)), new AudioListener { Player = 2 });
+        foreach (var player in new[] { 1u, 2u })
+        {
+            app.World.Resource<LocalPlayer>().Number = player;
+            app.Step(0.1);
+            Assert.Equal(player, (await client.CallAsync("audio.status"))!["listener"]!["position"]![0]!.GetValue<float>());
+        }
+    }
+
     [Theory]
     [InlineData("mixer", "sfx", float.NaN)]
     [InlineData("mixer", "master", float.PositiveInfinity)]

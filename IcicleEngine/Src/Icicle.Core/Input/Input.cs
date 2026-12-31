@@ -179,6 +179,14 @@ public sealed record TouchInputEvent(
     double X,
     double Y) : HostInputEvent(Window);
 
+/// <summary>
+/// What all players of a game do in the Step it comes in. The connection to them sends it and not a window; as part of the input, it
+/// is in every recording.
+/// </summary>
+/// <param name="Player">The number of the player at this machine.</param>
+/// <param name="Data">Who is there, and what of their input has changed.</param>
+public sealed record PlayersInputEvent(uint Player, ReadOnlyMemory<byte> Data) : HostInputEvent("main");
+
 /// <summary>Pull-based Host input and IME bridge drained once per Step.</summary>
 public interface IHostInput
 {

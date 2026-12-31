@@ -16,6 +16,7 @@
     <Project Path="Src/Icicle.Physics/Icicle.Physics.csproj" />
     <Project Path="Src/Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
     <Project Path="Src/Icicle.Nature/Icicle.Nature.csproj" />
+    <Project Path="Src/Icicle.Net/Icicle.Net.csproj" />
     <Project Path="Src/Icicle.Importers/Icicle.Importers.csproj" />
     <Project Path="Src/Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
     <Project Path="Src/Icicle.Host.Native/Icicle.Host.Native.csproj" />
@@ -28,6 +29,7 @@
     <Project Path="Tests/Icicle.Core.Tests/Icicle.Core.Tests.csproj" />
     <Project Path="Tests/Icicle.Animation.Tests/Icicle.Animation.Tests.csproj" />
     <Project Path="Tests/Icicle.Cutscenes.Tests/Icicle.Cutscenes.Tests.csproj" />
+    <Project Path="Tests/Icicle.Net.Tests/Icicle.Net.Tests.csproj" />
     <Project Path="Tests/Icicle.Gpu.Tests/Icicle.Gpu.Tests.csproj" />
     <Project Path="Tests/Icicle.Text.Tests/Icicle.Text.Tests.csproj" />
     <Project Path="Tests/Icicle.Audio.Tests/Icicle.Audio.Tests.csproj" />

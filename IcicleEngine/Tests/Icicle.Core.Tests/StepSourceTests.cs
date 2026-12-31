@@ -61,6 +61,16 @@ public sealed class StepSourceTests
     }
 
     [Fact]
+    public async Task AStepByHandIsOneOfTheStepSource()
+    {
+        var (app, ran, _) = await StartAsync(new Told(2));
+        await using var _1 = app;
+        AppDriver.TryGet(app)!.Pause();
+        AppDriver.TryGet(app)!.ManualStep();
+        Assert.Equal(["step 0.0333", "step 0.0333", "draw"], ran);
+    }
+
+    [Fact]
     public async Task AnEditAppAsksNoStepSource()
     {
         var source = new Told();

@@ -33,6 +33,7 @@ The types of `Icicle.UI` that a Game uses. Written by a test from the comments i
 - [UiStyle](#uistyle): Combined layout, paint, and cursor style for a `UiNode`.
 - [UiSurface](#uisurface): Complete UI input state machine paired with a `UiTree`: rounded-box picking, bubbling, pointer capture/lock, multi-click detection, hover intents with submenu safe triangles, Panel focus scopes, 7 composite roving widgets with type-ahead, strict keyboard routing, clipboard, drag-and-drop with edge auto-scrolling and OS file drops, and timed tooltips.
 - [UiText](#uitext): Text attached to a UI node: plain string or rich spans, style, and wrapping/truncation options.
+- [UiTextInput](#uitextinput): Editable text field configuration; in-flight typed text lives in `UiTree.State`.
 - [UiTree](#uitree): Declarative UI tree supporting memoized `BuildBoundary` subtrees, stale-boundary verification, 5-layer Portals, virtualized lists and grids, smooth scrolling, and incremental GPU instance emission.
 - [UiVariants](#uivariants): Paint-only overrides applied in order: Hover → Press → DropTarget → FocusVisible.
 - [UiVectorStroke](#uivectorstroke): Anti-aliased GPU polyline or quadratic Bezier stroke in node-local logical coordinates.
@@ -44,7 +45,7 @@ The types of `Icicle.UI` that a Game uses. Written by a test from the comments i
 
 Where the children of a node go across the direction in which they follow each other: up and down in a row, left and right in a column.
 
-Used in: Benchmark, FeatureGallery, StarCatch.
+Used in: Benchmark, FeatureGallery, LakeLights, StarCatch.
 
 - `Start`: At the top or left.
 - `Center`: In the middle.
@@ -57,7 +58,7 @@ Used in: Benchmark, FeatureGallery, StarCatch.
 
 A width, height or place: pixels, a share of the parent, or as large as the content; a plain number means pixels.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, TidalStation.
 
 - `DimensionValue(DimensionKind Kind, double Value = 0)`: A width, height or place: pixels, a share of the parent, or as large as the content; a plain number means pixels.
 - `DimensionKind Kind`
@@ -76,7 +77,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, TidalStation.
 
 Four-side spacing: top, right, bottom, left.
 
-Used in: Benchmark, StarCatch.
+Used in: Benchmark, LakeLights, StarCatch.
 
 - `Edges(double Top, double Right, double Bottom, double Left)`: Four-side spacing: top, right, bottom, left.
 - `double Top`
@@ -93,7 +94,7 @@ Used in: Benchmark, StarCatch.
 
 How the children of a node follow each other.
 
-Used in: Benchmark, FeatureGallery, StarCatch.
+Used in: Benchmark, FeatureGallery, LakeLights, StarCatch.
 
 - `Row`: From left to right, which is the default.
 - `Column`: From top to bottom.
@@ -273,7 +274,7 @@ Used in: TidalStation.
 
 Where the children of a node go along the direction in which they follow each other, when there is room left.
 
-Used in: Benchmark, FeatureGallery.
+Used in: Benchmark, FeatureGallery, LakeLights.
 
 - `Start`: At the beginning, which is the default.
 - `Center`: In the middle.
@@ -288,7 +289,7 @@ Used in: Benchmark, FeatureGallery.
 
 Whether a node stands in line with its siblings.
 
-Used in: Benchmark, LanternTrail, TidalStation.
+Used in: Benchmark, LakeLights, LanternTrail, TidalStation.
 
 - `Relative`: In line with its siblings, which is the default; Left, Top, Right and Bottom move it from there, while its siblings stay.
 - `Absolute`: Where Left, Top, Right and Bottom put it in its parent; its siblings leave no room for it.
@@ -316,7 +317,7 @@ Used in: Benchmark.
 
 Inside border widths and color.
 
-Used in: Benchmark, FeatureGallery, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, TidalStation.
 
 - `UiBorder(Sides Widths, UiColor Color)`: Inside border widths and color.
 - `Sides Widths`
@@ -328,7 +329,7 @@ Used in: Benchmark, FeatureGallery, TidalStation.
 
 sRGB RGBA color with straight-alpha components in `[0, 1]`.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `UiColor(double R, double G, double B, double A)`: sRGB RGBA color with straight-alpha components in `[0, 1]`.
 - `double R`
@@ -457,7 +458,7 @@ Used in: LanternTrail.
 
 A piece of the UI: a box with text, a picture or other nodes in it. A node never changes; to show something else, make another.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `string? Key`: Its name among its siblings, which has to be unique there: by it a node stays the same one, with its focus and scrolling, when others come and go; without it its place counts.
 - `UiRole? Role`: What it is, such as a button: that decides whether it can have the focus, and which keys work on it.
@@ -466,7 +467,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `UiVariants? Variants`: How it looks otherwise while the pointer is over it, or while it is pressed or focused.
 - `UiStates? States`
 - `UiText? Text`: A text; the node takes its size when it has none of its own.
-- `UiTextInput? TextInput`
+- `UiTextInput? TextInput`: Makes the node a field to type in.
 - `UiImage? Image`: A picture that fills the box as `UiImage.Fit` says.
 - `UiIcon? Icon`: An icon in the middle of the box, in `UiStyle.Color`.
 - `IReadOnlyList<UiVectorStroke>? VectorPaths`: Lines drawn over the box, with points in logical pixels from its top left; they take no room.
@@ -485,7 +486,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `bool? Focusable`
 - `string? Panel`
 - `bool DefaultFocus`
-- `bool AutoFocus`
+- `bool AutoFocus`: Takes the keyboard when it appears.
 - `UiDrag? Drag`
 - `UiDrop? Drop`
 - `UiHoverIntent? HoverIntent`
@@ -523,7 +524,7 @@ Used in: TidalStation.
 
 Paint-only visual style properties; state variants may only change these so they never relayout.
 
-Used in: FeatureGallery, LanternTrail, TidalStation.
+Used in: FeatureGallery, LakeLights, LanternTrail, TidalStation.
 
 - `UiFill? Background`: What fills the box: a color or a gradient; null keeps that of the style.
 - `UiBorder? Border`
@@ -570,7 +571,7 @@ Used in: TidalStation.
 
 Semantic control roles; 11 are focusable by default.
 
-Used in: FeatureGallery, LanternTrail, TidalStation.
+Used in: FeatureGallery, LakeLights, LanternTrail, TidalStation.
 
 - `Button`
 - `Checkbox`
@@ -602,7 +603,7 @@ Used in: FeatureGallery, LanternTrail, TidalStation.
 
 Runtime registry connecting UI Surfaces to window HUD cameras, offscreen image cameras, and Host Input: routes each window's events to its HUD and 3D world panels, resolves cursor and IME ownership across surfaces, and projects world-panel IME rectangles into window coordinates.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `static ResourceDefinition<UiRuntime> Resource`
 - `GlyphAtlas Atlas`
@@ -653,17 +654,17 @@ Used in: TidalStation.
 
 Combined layout, paint, and cursor style for a `UiNode`.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `static UiStyle Empty`
 - `FlexDirection? FlexDirection`: How the children follow each other: in a row by default.
 - `DimensionValue? Width`: How wide the node is; null for as wide as its content, or as its parent where that stretches it.
 - `DimensionValue? Height`: How high the node is; null for as high as its content, or as its parent where that stretches it.
 - `DimensionValue? MinWidth`
-- `DimensionValue? MaxWidth`
+- `DimensionValue? MaxWidth`: The node takes no more than this, however wide its content is.
 - `DimensionValue? MinHeight`
 - `DimensionValue? MaxHeight`
-- `double? FlexGrow`
+- `double? FlexGrow`: The share of the room left over that the node takes, by the side of what its neighbours have here; 0 takes none.
 - `double? FlexShrink`
 - `DimensionValue? FlexBasis`
 - `JustifyContent? JustifyContent`: Where the children go along the direction in which they follow each other: at the beginning by default.
@@ -672,7 +673,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `FlexWrap? FlexWrap`
 - `AlignContent? AlignContent`
 - `Edges? Padding`: Room between the edges of the node and its content, in logical pixels.
-- `Edges? Margin`
+- `Edges? Margin`: Room around the node, in logical pixels. A negative number moves it over its neighbour.
 - `Gap? Gap`: Room between the children, in logical pixels.
 - `PositionMode? Position`: Whether the node stands in line with its siblings, as by default, or only where `UiStyle.Left`, `UiStyle.Top`, `UiStyle.Right` and `UiStyle.Bottom` put it.
 - `DimensionValue? Top`: How far the node is from the top of its parent with `PositionMode.Absolute`, else how far it moves down.
@@ -690,7 +691,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `double? Opacity`
 - `UiColor? Color`: The color of text, icons and drawn lines, here and in the nodes below that set none; white by default.
 - `UiColor? ScrollbarColor`
-- `string? Cursor`
+- `string? Cursor`: The pointer over the node, by its name in CSS, such as `pointer` or `text`.
 - `LayoutStyle ToLayoutStyle(bool forceNoShrink = false)`
 - `UiStyle WithPaint(UiPaintStyle variant)`: Overlays non-null paint properties of `variant` without changing layout fields.
 
@@ -743,7 +744,7 @@ Used in: Benchmark, TidalStation.
 
 Text attached to a UI node: plain string or rich spans, style, and wrapping/truncation options.
 
-Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
+Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalStation.
 
 - `string? Text`
 - `IReadOnlyList<TextSpan>? Spans`
@@ -757,6 +758,27 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 - `string PlainText`: Concatenated plain string of `UiText.Text` or `UiText.Spans`.
 - `static TextLayout LayoutUiText(TextEngine engine, UiText text, double? maxWidth, string? locale = null)`: Lays out `text` at `maxWidth`; falls back to `locale` when style lacks a lang.
 - `static LayoutMeasure UiTextMeasure(TextEngine engine, UiText text, string? locale = null)`: Creates a cached `LayoutMeasure` delegate for a text leaf node.
+
+## UiTextInput
+
+`record UiTextInput : IEquatable<UiTextInput>`
+
+Editable text field configuration; in-flight typed text lives in `UiTree.State`.
+
+Used in: LakeLights.
+
+- `string Value`: What the field shows. What is typed over it stays until this changes.
+- `TextStyle? Style`: The font and the size of the text.
+- `string? Placeholder`: Shown faintly while the field is empty.
+- `bool Multiline`
+- `UiColor? SelectionColor`
+- `bool? SelectOnFocus`
+- `Action<string>? OnChange`: Told the whole text after every change.
+- `Action<string>? OnSubmit`
+- `Action? OnEscape`
+- `Func<string, bool>? OnCommit`: Makes the field an inline edit: what is typed is a draft that lasts only as long as the edit. Enter, Tab, a click elsewhere, `UiSurface.EndText` and the field going away hand over a draft that differs from `UiTextInput.Value`; Escape drops it. Answers `false` for text that is no good value: Enter then leaves it in the field, and leaving drops it and calls `UiTextInput.OnReverted`.
+- `Action? OnReverted`
+- `Action<bool>? OnEnded`: The inline edit is over; told `true` when a key ended it, so the focus is still on the field and stays there. Without this, Escape also leaves the field.
 
 ## UiTree
 
@@ -822,7 +844,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, TidalStation.
 
 Paint-only overrides applied in order: Hover → Press → DropTarget → FocusVisible.
 
-Used in: FeatureGallery, LanternTrail, TidalStation.
+Used in: FeatureGallery, LakeLights, LanternTrail, TidalStation.
 
 - `UiPaintStyle? Hover`: How the node looks while the pointer is over it or a node below it; null for no change.
 - `UiPaintStyle? Press`: How the node looks while it is pressed, on top of `UiVariants.Hover`; null for no change.

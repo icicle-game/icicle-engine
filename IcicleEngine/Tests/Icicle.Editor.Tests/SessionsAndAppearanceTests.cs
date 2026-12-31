@@ -207,6 +207,7 @@ public sealed class SessionsAndAppearanceTests
         return new PlaySession(new PlaySessionOptions(
             Main: App("main"),
             Game: App(PlaySession.PlayApp),
+            Others: [App("play2"), App("play3"), App("play4")],
             Save: static (_, _, _, _) => Task.FromResult(true),
             Changed: changed ?? (static () => { }),
             Leaving: static () => Task.CompletedTask,
@@ -239,6 +240,7 @@ public sealed class SessionsAndAppearanceTests
         var play = new PlaySession(new PlaySessionOptions(
             Main: main,
             Game: game,
+            Others: [],
             Save: (t, k, v, _) => { saved.Add((t, k, v)); return Task.FromResult(true); },
             Changed: () => { },
             Leaving: () => Task.CompletedTask));

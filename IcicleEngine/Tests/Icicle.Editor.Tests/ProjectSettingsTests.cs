@@ -30,7 +30,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             Main: _rig.Main, Ready: static () => true, Refused: () => _locked, CancelGestures: () => _rig.Undo.CancelAsync(),
             Status: static _ => { }, Toast: static _ => { }, Dismiss: static _ => { }));
         _modal = new ProjectSettingsModal(new ProjectSettingsOptions(
-            _rig.Registry, _rig.Main, code, ProjectOpen: static () => true, Surface: () => _rig.Surface, Rebuild: Rebuild));
+            _rig.Registry, _rig.Main, code, ProjectOpen: static () => true, Surface: () => _rig.Surface, Rebuild: Rebuild, Play: () => _rig.Play));
         _modal.Register(_rig.Registry);
         _rig.Faked["host.plugins"] = _ => Plugins();
         _rig.Faked["host.set_plugins"] = given =>

@@ -17,8 +17,9 @@ public sealed record StudioLaunch(
     string? Locale = null,
     double? UiScale = null);
 
+/// <param name="Players">One for each who plays, which differ in their scripts alone.</param>
 public sealed record ParsedRunCommand(
-    RunOptions Options,
+    IReadOnlyList<RunOptions> Players,
     string? LogFile,
     string? ReportFile);
 
@@ -86,6 +87,7 @@ public static partial class Launch
         new("dawn-cloister", IconName.LightDirectional, IsExample: true),
         new("night-watch", IconName.Avatar, IsExample: true),
         new("lantern-trail", IconName.Game, IsExample: true),
+        new("lake-lights", IconName.LightPoint, IsExample: true),
         new("cliff-gate", IconName.Model, IsExample: true),
         new("crowd", IconName.Skeleton, IsExample: true),
         new("physics-pile", IconName.RigidBody, IsExample: true),
@@ -114,7 +116,8 @@ public static partial class Launch
         .. LaunchFlags.Start,
         new("frames", "Steps to run; the Run Script's last frame by default, or 1", "<n>"),
         new("dt", "Seconds per Step; 1/60 by default", "<seconds>"),
-        new("script", "A Run Script, or the recording of a published game that failed", "<file>"),
+        new("script", "A Run Script, or the recording of a published game that failed; with --players one for each, in their order", "<file>", Multiple: true),
+        new("players", "How many play the game together, each in an App of its own and without a delay; it fails at the first difference between their Worlds", "<n>"),
         new("shot", "Screenshots a frame", "<frame>[:name]", Multiple: true),
         new("out", "Where shots are written, relative to the Project; .icicle/out by default", "<dir>"),
         new("golden", "The Golden Images shots are compared with", "<dir>"),
@@ -217,6 +220,12 @@ public static partial class Launch
     [
         new("port", "Port to bind; 4173 by default (0 picks a free port)", "<port>"),
         new("host", "Host to bind; 127.0.0.1 by default", "<host>"),
+    ];
+
+    public static IReadOnlyList<FlagSpec> RelayFlags { get; } =
+    [
+        new("port", "Port to listen on; 7777 by default (0 picks a free port)", "<port>"),
+        new("host", "Address of this computer to listen on; 127.0.0.1 by default, which only this computer reaches, and 0.0.0.0 is every network", "<address>"),
     ];
 
     public static IReadOnlyList<FlagSpec> IdsFlags { get; } =
@@ -371,6 +380,13 @@ public static partial class Launch
         if (syncTest == 0)
             throw CliFlagParser.UsageError("--sync-test must be at least 1.");
 
+        var scripts = bag.GetList("script") ?? [];
+        var players = CliFlagParser.WholeInt32("players", bag.GetString("players")) ?? 1;
+        if (players is < 1 or > 8) throw CliFlagParser.UsageError("--players must be from 1 to 8.");
+        if (scripts.Count > players) throw CliFlagParser.UsageError(players == 1 ? "Give one --script, or --players with one for each." : $"There are {scripts.Count} scripts for {players} players.");
+        if (players > 1 && new[] { "dt", "save", "hash-every" }.FirstOrDefault(flag => bag.GetString(flag) is not null) is { } alone)
+            throw CliFlagParser.UsageError($"--{alone} is for a game of one player.");
+
         var shotTexts = bag.GetList("shot");
         var shots = shotTexts?.Select(ParseShot).ToArray();
         var tolText = bag.GetString("tolerance");
@@ -381,7 +397,7 @@ public static partial class Launch
             Launch = launch,
             Frames = CliFlagParser.WholeInt32("frames", bag.GetString("frames")),
             Dt = dt,
-            ScriptPath = bag.GetString("script"),
+            ScriptPath = scripts.FirstOrDefault(),
             Shots = shots,
             OutDir = bag.GetString("out") ?? ".icicle/out",
             GoldenDir = bag.GetString("golden"),
@@ -394,7 +410,7 @@ public static partial class Launch
             ReadOnly = bag.GetBool("read-only"),
         };
 
-        return new ParsedRunCommand(options, bag.GetString("log"), bag.GetString("report"));
+        return new ParsedRunCommand([.. Enumerable.Range(0, players).Select(i => options with { ScriptPath = scripts.ElementAtOrDefault(i) })], bag.GetString("log"), bag.GetString("report"));
     }
 
     public static ParsedServeCommand ParseServe(IReadOnlyList<string> args)

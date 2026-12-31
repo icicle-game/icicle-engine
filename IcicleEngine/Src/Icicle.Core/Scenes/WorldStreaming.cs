@@ -425,7 +425,7 @@ public static class WorldStreamingPlugin
 
         if (dst.Count > 0) return;
 
-        if (WindowCamera.TryFind(world, out var camera, out var at))
+        if (WindowCamera.TryFind(world, null, out var camera, out var at))
             dst.Add(new WorldStreamingRuntime.SourceSnapshot(camera, new Vector3(at[3], at[7], at[11]), 1f, 0xFFFF_FFFFu, true));
     }
 

@@ -37,6 +37,15 @@ Runs small rule graphs on Entities, such as a gate that opens at a score.
 
 Finds ways around obstacles and walks Nav Agents along them.
 
+### icicle.net
+
+Lets up to 8 people play one game over a network.
+
+| Option | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `leastDelay` | whole number, 1 to 30 | `2` | The fewest ticks until what a player does counts, each a 60th of a second. More hides an uneven connection. |
+| `mostDelay` | whole number, 1 to 30 | `15` | The most ticks until what a player does counts. On a worse connection it comes late, for that player alone. |
+
 ### icicle.particles
 
 Simulates and draws VFX Effects: smoke, sparks, trails and force fields.

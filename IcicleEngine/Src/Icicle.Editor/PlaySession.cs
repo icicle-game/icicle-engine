@@ -37,9 +37,18 @@ public readonly record struct PlayPast(long First, long Last, long Shown, PlayMi
 /// <summary>A change that playing again would miss, as <c>play.history</c> names it.</summary>
 public sealed record PlayMissed(long Step, string Kind, string What, string? Of);
 
+/// <summary>The network that the Editor makes out between several players.</summary>
+/// <param name="Delay">Milliseconds of the way in one direction.</param>
+/// <param name="Jitter">Up to how many milliseconds longer it takes.</param>
+/// <param name="Loss">How many of a hundred packets are lost and sent again.</param>
+public readonly record struct PlayNetwork(double Delay, double Jitter, double Loss);
+
+/// <param name="Game">The App of player 1, which all tools of the Editor look at.</param>
+/// <param name="Others">Those of the players after it, whose pictures the Game View shows as well.</param>
 public sealed record PlaySessionOptions(
     AppSession Main,
     AppSession Game,
+    IReadOnlyList<AppSession> Others,
     Func<string, string, JsonNode?, PreferenceFile, Task<bool>> Save,
     Action Changed,
     Func<Task> Leaving,
@@ -47,7 +56,7 @@ public sealed record PlaySessionOptions(
     Func<UiSurface?>? Surface = null);
 
 /// <summary>
-/// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
+/// Manages the Play session (<see cref="PlayApp"/>, and an App for each further player): spawns via <c>host.create_app</c>, pauses/resumes/steps,
 /// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>, also when a clock poll fails.
 /// It routes the Editor to an App: <see cref="Shown"/> and <see cref="AppOf"/> change only when <see cref="Frame"/>
 /// tells the <see cref="OnEntered"/> and <see cref="OnLeft"/> listeners, on the frame thread and in order.
@@ -55,6 +64,8 @@ public sealed record PlaySessionOptions(
 public sealed class PlaySession
 {
     public const string PlayApp = "play";
+    /// <summary>The Plugin of a game for several; without it there is one player.</summary>
+    internal const string NetPlugin = "icicle.net";
     private const double ClockMs = 100.0;
 
     private readonly PlaySessionOptions _options;
@@ -65,6 +76,9 @@ public sealed class PlaySession
     private readonly Queue<bool> _transitions = new();
     private bool _playing;
     private bool _focusGameView = true;
+    private int _players = 1;
+    private PlayNetwork _network;
+    private IReadOnlyList<AppSession> _games = [];
     private PlayState _state = PlayState.Stopped;
     private PlayClock _clock;
     private bool _busy;
@@ -77,6 +91,17 @@ public sealed class PlaySession
     public PlayState State => _state;
     public bool FocusGameView => _focusGameView;
     public PlayClock Clock => _clock;
+
+    /// <summary>Whether the open Project is a game for several.</summary>
+    public bool ForSeveral { get; private set; }
+
+    /// <summary>How many play when Play starts next.</summary>
+    public int Players => ForSeveral ? _players : 1;
+
+    public PlayNetwork Network => _network;
+
+    /// <summary>The Apps of the players who play now, the first that of player 1; empty while nobody does.</summary>
+    public IReadOnlyList<AppSession> Games => _playing ? _games : [];
 
     /// <summary>The past Steps of a paused Play App, null while it runs. <see cref="PlayPast.Shown"/> is already the Step on its way.</summary>
     public PlayPast? Past => _target is { } target ? _past.GetValueOrDefault() with { Shown = target } : _past;
@@ -136,19 +161,43 @@ public sealed class PlaySession
         _clockPoll = options.Game.Poll("play.poll_clock", ClockMs, ReadClockAsync, ApplyClock);
     }
 
+    /// <summary>Finds out whether the open Project is a game for several; to be called for each build of it.</summary>
+    public async Task ReadProjectAsync()
+    {
+        JsonObject? read;
+        try { read = await _options.Main.CallAsync("host.project", new JsonObject()) as JsonObject; }
+        // No Project is open.
+        catch (IcicleError) { read = null; }
+        var several = read?["manifest"]?["plugins"]?[NetPlugin] is not null;
+        if (several == ForSeveral) return;
+        ForSeveral = several;
+        _options.Changed();
+    }
+
     public void Configure(JsonObject settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        if (settings["play"] is JsonObject table &&
-            JsonNodeHelpers.TryGetBool(table["focusGameView"], out var fgv))
-        {
-            _focusGameView = fgv;
-        }
-        else
-        {
-            _focusGameView = true;
-        }
+        var table = settings["play"] as JsonObject;
+        _focusGameView = !JsonNodeHelpers.TryGetBool(table?["focusGameView"], out var focus) || focus;
+        double Number(string key, double least, double most) => JsonNodeHelpers.TryGetDouble(table?[key], out var number) ? Math.Clamp(number, least, most) : least;
+        _players = (int)Number("players", 1, _options.Others.Count + 1);
+        _network = new(Number("delay", 0, 1000), Number("jitter", 0, 1000), Number("loss", 0, 50));
     }
+
+    /// <summary>Sets one number of the <see cref="Network"/>, by its name in the settings. It counts when Play starts next.</summary>
+    public void SetNetwork(string key, double value)
+    {
+        _network = key switch
+        {
+            "delay" => _network with { Delay = value },
+            "jitter" => _network with { Jitter = value },
+            _ => _network with { Loss = value },
+        };
+        EditorAsync.Track(_options.Save("play", key, JsonValue.Create(value), PreferenceFile.Settings), "play.save_network");
+        _options.Changed();
+    }
+
+    private Task CallGamesAsync(string method) => Task.WhenAll(_games.Select(game => game.CallAsync(method, new JsonObject())));
 
     /// <summary>Once per frame on the frame thread: tells the listeners every Play start and stop since the last frame, then polls the clock.</summary>
     public void Frame(double now)
@@ -190,13 +239,25 @@ public sealed class PlaySession
                     // Not creating yet: Leaving may rebuild Main first, so the Play App clones current code.
                     await _options.Leaving();
                     _creating = true;
-                    await _options.Main.CallAsync("host.create_app", new JsonObject
+                    AppSession[] others = [.. _options.Others.Take(Players - 1)];
+                    var create = new JsonObject
                     {
                         ["appId"] = _options.Game.Id,
                         ["mode"] = "play",
                         ["sceneFrom"] = _options.Main.Id,
-                        ["history"] = true,
-                    });
+                        // One of several cannot go back on its own.
+                        ["history"] = others.Length == 0,
+                    };
+                    if (others.Length > 0)
+                    {
+                        create["together"] = new JsonObject
+                        {
+                            ["appIds"] = JsonUtil.StringArray(others.Select(static app => app.Id)),
+                            ["delay"] = _network.Delay, ["jitter"] = _network.Jitter, ["loss"] = _network.Loss,
+                        };
+                    }
+                    await _options.Main.CallAsync("host.create_app", create);
+                    _games = [_options.Game, .. others];
                 }
                 finally
                 {
@@ -220,7 +281,7 @@ public sealed class PlaySession
             Run: async (_, _) =>
             {
                 var pausing = _state == PlayState.Running;
-                await _options.Game.CallAsync(pausing ? "app.pause" : "app.resume", new JsonObject());
+                await CallGamesAsync(pausing ? "app.pause" : "app.resume");
                 SetState(pausing ? PlayState.Paused : PlayState.Running);
                 return null;
             })
@@ -237,9 +298,10 @@ public sealed class PlaySession
             {
                 if (_state == PlayState.Running)
                 {
-                    await _options.Game.CallAsync("app.pause", new JsonObject());
+                    await CallGamesAsync("app.pause");
                     SetState(PlayState.Paused);
                 }
+                foreach (var other in _games.Skip(1)) await other.CallAsync("app.step", new JsonObject());
                 var stepped = await _options.Game.CallAsync("app.step", new JsonObject()) as JsonObject;
                 SetClock(stepped);
                 // The Step made is one more to show, and the oldest one may have gone.
@@ -265,7 +327,7 @@ public sealed class PlaySession
             {
                 Description = static m => m.Get(I18nKeys.CommandsPlayPastHint),
                 Icon = icon,
-                Enabled = ctx => WhilePlaying(ctx) ?? (Past is { } past && !can(past) ? cannot : null),
+                Enabled = ctx => WhilePlaying(ctx) ?? (_games.Count > 1 ? static m => m.Get(I18nKeys.CommandsPlayPastForOne) : Past is { } past && !can(past) ? cannot : null),
             });
 
         ShowCommand("play.step-back", static m => m.Get(I18nKeys.CommandsPlayStepBack), IconName.ChevronLeft,
@@ -286,7 +348,32 @@ public sealed class PlaySession
         {
             Description = static m => m.Get(I18nKeys.CommandsPlayContinueHint),
             Icon = IconName.Play,
-            Enabled = ctx => WhilePlaying(ctx) ?? CannotContinue(),
+            Enabled = ctx => WhilePlaying(ctx) ?? (_games.Count > 1 ? static m => m.Get(I18nKeys.CommandsPlayPastForOne) : CannotContinue()),
+        });
+
+        registry.Register(new EditorCommand(
+            Id: "play.players",
+            Title: static m => m.Get(I18nKeys.CommandsPlayPlayers),
+            Run: (_, args) =>
+            {
+                if (JsonNodeHelpers.TryGetInt64(args?["players"], out var players)) _players = (int)players;
+                EditorAsync.Track(_options.Save("play", "players", JsonValue.Create(_players), PreferenceFile.Settings), "play.save_players");
+                _options.Changed();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Icon = IconName.Avatar,
+            Description = static m => m.Get(I18nKeys.CommandsPlayPlayersHint),
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(
+                new Dictionary<string, JsonObject> { ["players"] = JsonSchemaValidator.IntegerSchema(1, _options.Others.Count + 1) }, required: ["players"]),
+            Enabled = _ => !ForSeveral ? static m => m.Get(I18nKeys.CommandsPlayForOne) : _state != PlayState.Stopped ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null,
+            Ask = async ctx =>
+            {
+                var items = Enumerable.Range(1, _options.Others.Count + 1).Select(static players => new QuickPickItem<JsonNode>(
+                    $"{players}", new JsonObject { ["players"] = players },
+                    m => players == 1 ? m.Get(I18nKeys.CommandsPlayOnePlayer) : m.Format(I18nKeys.CommandsPlaySeveralPlayers, ("count", m.Formatters.Integer(players))))).ToArray();
+                return await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(static m => m.Get(I18nKeys.CommandsPlayPlayers), items, ActiveId: $"{_players}"));
+            },
         });
 
         registry.Register(new EditorCommand(
@@ -428,7 +515,7 @@ public sealed class PlaySession
         EditorAsync.Track(_options.Leaving(), "play.leaving");
         try
         {
-            await _options.Main.CallAsync("host.dispose_app", new JsonObject { ["appId"] = _options.Game.Id });
+            await Task.WhenAll(_games.Select(game => _options.Main.CallAsync("host.dispose_app", new JsonObject { ["appId"] = game.Id })));
         }
         finally
         {
@@ -446,7 +533,7 @@ public sealed class PlaySession
         try
         {
             var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
-            return new ClockRead(asked, info, asked == PlayState.Paused ? await ReadPastAsync() : null, null);
+            return new ClockRead(asked, info, asked == PlayState.Paused && _games.Count == 1 ? await ReadPastAsync() : null, null);
         }
         catch (Exception ex)
         {
@@ -466,11 +553,22 @@ public sealed class PlaySession
         }
         if (_state != read.Asked || _busy || _showing || read.Info is not { } info) return;
         var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
+        // When a Step of one failed, the others would play on without it.
+        if (paused && _state == PlayState.Running && _games.Count > 1) EditorAsync.Track(PauseAllAsync(), "play.pause_all");
         SetState(paused ? PlayState.Paused : PlayState.Running);
         var was = (_clock, _past);
         SetClock(info);
         if (paused) _past = read.Past ?? _past;
         if ((_clock, _past) != was) Moved();
+    }
+
+    /// <summary>Pauses the others too, and says why the one has stopped.</summary>
+    private async Task PauseAllAsync()
+    {
+        await CallGamesAsync("app.pause");
+        var why = (await _options.Main.CallAsync("host.apps") as JsonArray ?? [])
+            .Where(app => _games.Any(game => game.Id == app?["appId"]?.GetValue<string>())).Select(static app => app!["lastError"]?.GetValue<string>()).FirstOrDefault(static error => error is not null);
+        if (why is not null) _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayStoppedForAll), Detail: why));
     }
 
     private void SetState(PlayState next)

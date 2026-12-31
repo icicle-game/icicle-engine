@@ -10,5 +10,9 @@
     <InternalsVisibleTo Include="Icicle.Animation" />
     <InternalsVisibleTo Include="Icicle.Vrm" />
     <InternalsVisibleTo Include="Icicle.Cutscenes" />
+    <InternalsVisibleTo Include="Icicle.Net" />
+    <InternalsVisibleTo Include="Icicle.Net.Tests" />
+    <InternalsVisibleTo Include="Icicle.Render.Tests" />
+    <InternalsVisibleTo Include="Icicle.Audio.Tests" />
   </ItemGroup>
 </Project>

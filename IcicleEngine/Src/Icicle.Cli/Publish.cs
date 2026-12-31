@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.Native;
+using Icicle.Net;
 using Icicle.Physics.Jolt;
 using Icicle.UI;
 
@@ -331,6 +332,7 @@ public static partial class Publish
         "Icicle.Host.Native.dll",
         "Icicle.Importers.dll",
         "Icicle.Nature.dll",
+        "Icicle.Net.dll",
         "Icicle.Particles.dll",
         "Icicle.Physics.Jolt.dll",
         "Icicle.Physics.dll",
@@ -559,6 +561,7 @@ public static partial class Publish
         var joltInit = includeJolt
             ? "        JoltPhysicsBackend.RegisterDefaultBridge(await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false));\n"
             : string.Empty;
+        var netInit = features.Has(NetPlugin.Instance.Name) ? "        await BrowserConnection.LoadAsync(bridgeUrl).ConfigureAwait(false);\n" : string.Empty;
         return $$"""
             using System.Runtime.InteropServices.JavaScript;
             using System.Runtime.Versioning;
@@ -576,7 +579,7 @@ public static partial class Publish
                 [JSExport]
                 public static async Task BootAsync({{string.Join(", ", paramList)}})
                 {
-            {{joltInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, static () => {{gameExpr}},
+            {{joltInit}}{{netInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, static () => {{gameExpr}},
                     {{CliEnginePlugins.PublishedExpression(features, "        ")}}).ConfigureAwait(false);
                 }
             }
@@ -848,7 +851,8 @@ public static partial class Publish
                 stage.StagingDir,
                 ct,
                 buildTimestamp: options.BuildTimestamp,
-                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct)).ConfigureAwait(false);
+                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct),
+                codeHash: prepared.CodeHash).ConfigureAwait(false);
             bakedAssets = bakeRes.Assets;
             buildTimestamp = bakeRes.BuildTimestamp;
 
@@ -875,7 +879,7 @@ public static partial class Publish
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp, codeHash: prepared.CodeHash).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
@@ -1077,6 +1081,8 @@ public static partial class Publish
 
         var includeText = features.Fonts;
         var includeJolt = features.Has(JoltPhysicsPlugin.Name);
+        if (features.Has(NetPlugin.Instance.Name))
+            File.Copy(Path.Combine(Path.GetDirectoryName(browserJs)!, "icicle-net.js"), Path.Combine(wwwroot, "icicle-net.js"));
 
         await File.WriteAllTextAsync(
             Path.Combine(wwwroot, "main.js"),
@@ -1125,7 +1131,8 @@ public static partial class Publish
             stage.StagingDir,
             ct,
             buildTimestamp: options.BuildTimestamp,
-            writePackIndex: true).ConfigureAwait(false);
+            writePackIndex: true,
+            codeHash: prepared.CodeHash).ConfigureAwait(false);
         var bakedAssets = bakeRes.Assets;
 
         var artifactsDir = PublishCacheDir(stage.ProjectDir, options.WasmThreads ? "web-mt" : "web", profile);

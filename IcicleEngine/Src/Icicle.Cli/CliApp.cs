@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -69,6 +70,7 @@ public static class CliApp
         new("publish", "[projectDir] [flags]", "Publishes a desktop or web bundle, or exports an Android or iOS project.", Launch.PublishFlags, PublishCommandAsync),
         new("patch", "[projectDir] [flags]", "Generates an incremental merged .icpak patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
         new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
+        new("relay", "[flags]", "Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.", Launch.RelayFlags, RelayCommandAsync),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
         new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync),
@@ -207,14 +209,18 @@ public static class CliApp
                 logWriter = new StreamWriter(logFull, append: false, Utf8NoBom);
             }
 
-            var runOpts = parsed.Options with
+            var launch = opts.Equip(parsed.Players[0].Launch);
+            var log = TextWriter.Synchronized(logWriter ?? io.Stderr);
+            RunOptions[] players = [.. parsed.Players.Select(player => player with { Launch = launch, Log = log })];
+            var results = players.Length > 1 ? await HeadlessRunner.RunTogetherAsync(players, ct).ConfigureAwait(false) : [await HeadlessRunner.RunHeadlessAsync(players[0], ct).ConfigureAwait(false)];
+            var exitCode = results.Max(static result => result.ExitCode);
+            var report = results is [var only] ? HeadlessRunner.RunResultToJson(only) : new JsonObject
             {
-                Launch = opts.Equip(parsed.Options.Launch),
-                Log = logWriter ?? io.Stderr,
+                ["ok"] = exitCode == 0,
+                ["exitCode"] = exitCode,
+                ["players"] = new JsonArray([.. results.Select(static result => (JsonNode)HeadlessRunner.RunResultToJson(result))]),
             };
-
-            var result = await HeadlessRunner.RunHeadlessAsync(runOpts, ct).ConfigureAwait(false);
-            var json = $"{JsonUtil.ToCompactJson(HeadlessRunner.RunResultToJson(result))}\n";
+            var json = $"{JsonUtil.ToCompactJson(report)}\n";
             if (parsed.ReportFile is not null)
             {
                 await AtomicFile.WriteWholeAsync(
@@ -223,7 +229,7 @@ public static class CliApp
                     ct).ConfigureAwait(false);
             }
             await io.Stdout.WriteAsync(json).ConfigureAwait(false);
-            return result.ExitCode;
+            return exitCode;
         }
         finally
         {
@@ -611,6 +617,39 @@ public static class CliApp
         await using var server = await PreviewServer.StartAsync(new PreviewServerOptions(dir, host, port), ct).ConfigureAwait(false);
         await WriteServingInfoAsync(io.Stderr, "Previewing at", server.Url).ConfigureAwait(false);
         await WaitForCancellationOrCloseAsync(server.Closed, ct).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static async Task<int> RelayCommandAsync(
+        IReadOnlyList<string> args,
+        CliIo io,
+        CliAppOptions opts,
+        CancellationToken ct)
+    {
+        _ = opts;
+        var bag = CliFlagParser.ParseArgs(args, Launch.RelayFlags);
+        if (bag.Positionals.Count > 0)
+            throw CliFlagParser.UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals)}.");
+        var port = CliFlagParser.WholeInt32("port", bag.GetString("port")) ?? 7777;
+        if (port > IPEndPoint.MaxPort)
+            throw CliFlagParser.UsageError($"--port is at most {IPEndPoint.MaxPort}, not {port}.");
+        if (!IPAddress.TryParse(bag.GetString("host", "127.0.0.1"), out var address))
+            throw CliFlagParser.UsageError($"--host takes an address of this computer, such as 127.0.0.1 or 0.0.0.0, not \"{bag.GetString("host")}\".");
+
+        void Say(string level, string text) => io.Stderr.WriteLine(JsonUtil.ToCompactJson(new JsonObject { ["level"] = level, ["source"] = "relay", ["msg"] = text }));
+        await using var server = new RelayServer(address, port, fault => Say("error", fault));
+        await WriteServingInfoAsync(
+            io.Stderr,
+            IPAddress.IsLoopback(address) ? "Only this computer reaches the relay, for --host names no other address. It listens at" : "Whoever reaches this computer reaches the relay. It listens at",
+            $"ws://{server.Address}").ConfigureAwait(false);
+        // What is said does not grow with what others do.
+        for (var said = (Rooms: 0, Guests: 0); !ct.IsCancellationRequested && !server.Ended.IsCompleted;)
+        {
+            if (server.Count is var now && now != said) Say("info", $"Rooms: {now.Rooms}, players: {now.Guests}");
+            said = now;
+            await WaitForCancellationOrCloseAsync(Task.WhenAny(server.Ended, Task.Delay(5000, ct)), ct).ConfigureAwait(false);
+        }
+        if (server.Ended.IsFaulted) await server.Ended.ConfigureAwait(false);
         return 0;
     }
 
