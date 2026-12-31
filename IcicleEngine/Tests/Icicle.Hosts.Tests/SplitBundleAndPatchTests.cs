@@ -67,7 +67,7 @@ public sealed class SplitBundleAndPatchTests
         var entry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin");
 
         using var loaded = SplitGameLoader.Load(map, entry);
-        Assert.Equal("multi-helper", loaded.Plugin.Name);
+        Assert.Equal("multi-helper", loaded.CreatePlugin().Name);
     }
 
     [Theory]

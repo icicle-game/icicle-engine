@@ -75,6 +75,14 @@ public sealed class BrowserHost : IHost, IDisposable
     public IHostAudio? Audio => BrowserAudio;
     public HostStorage? Storage => BrowserStorage;
 
+    /// <summary>What the App of this Host is to begin with, null for what its options say.</summary>
+    public StartData? Start { get; init; }
+
+    /// <summary>Backs <see cref="StartAgainAsync"/>; null when the App runs only once.</summary>
+    internal Func<StartData, Task>? StartAgain { get; init; }
+
+    public Task StartAgainAsync(StartData start) => (StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync)(start);
+
     public BrowserInput BrowserInput { get; }
     public BrowserAudio BrowserAudio { get; }
     public BrowserStorage BrowserStorage { get; }
@@ -143,4 +151,5 @@ public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
     public IGpu? Gpu => _inner.Gpu;
     public string GpuBackend => "webgpu";
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.InterfaceTargets;
+    public Task StartAgainAsync(StartData start) => _inner.StartAgainAsync(start);
 }

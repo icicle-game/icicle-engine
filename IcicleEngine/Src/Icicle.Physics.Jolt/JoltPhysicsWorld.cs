@@ -1474,7 +1474,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
 
     private static Quaternion PlanarRotation(float angle) =>
         float.IsFinite(angle)
-            ? new Quaternion(0f, 0f, MathF.Sin(angle * 0.5f), MathF.Cos(angle * 0.5f))
+            ? new Quaternion(0f, 0f, SimMath.Sin(angle * 0.5f), SimMath.Cos(angle * 0.5f))
             : Quaternion.Identity;
 
     private static int Bits(float v) => BitConverter.SingleToInt32Bits(v);

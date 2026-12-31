@@ -6,11 +6,14 @@ using Icicle.Core;
 namespace Icicle.Host.Native;
 
 /// <summary>A live split-mode game plugin loaded inside a collectible <see cref="AssemblyLoadContext"/>.</summary>
-public sealed class LoadedSplitGame(IPlugin plugin, AssemblyLoadContext context, string entryAssembly) : IDisposable
+public sealed class LoadedSplitGame(Func<IPlugin> create, AssemblyLoadContext context, string entryAssembly) : IDisposable
 {
     private int _disposed;
+    // Made at once, so that an entry that cannot be used is refused when the Game is loaded.
+    private IPlugin? _first = create();
 
-    public IPlugin Plugin { get; } = plugin;
+    /// <summary>Makes the Plugin of the Game, once for each start.</summary>
+    public IPlugin CreatePlugin() => Interlocked.Exchange(ref _first, null) ?? create();
     public AssemblyLoadContext Context { get; } = context;
     public string EntryAssembly { get; } = entryAssembly;
 
@@ -71,7 +74,7 @@ public static class SplitGameLoader
         {
             var entrySimple = Path.GetFileNameWithoutExtension(entry.Assembly);
             var entryAsm = alc.LoadFromAssemblyName(new AssemblyName(entrySimple));
-            return new LoadedSplitGame(InstantiateEntry(entryAsm, entry.Type, entry.Member), alc, entry.Assembly);
+            return new LoadedSplitGame(() => InstantiateEntry(entryAsm, entry.Type, entry.Member), alc, entry.Assembly);
         }
         catch
         {

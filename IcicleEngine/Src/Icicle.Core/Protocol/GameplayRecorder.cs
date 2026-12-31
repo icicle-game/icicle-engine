@@ -20,6 +20,11 @@ public sealed record RecordedFailure(string Code, int Step, string Exception, IR
 public sealed record RunRecording(uint Seed, string Scene, string Build, string Content,
     IReadOnlyList<double> Deltas, IReadOnlyList<string> Hashes, int Omitted, IReadOnlyList<RecordedAsset>? Assets = null)
 {
+    /// <summary>What the game was started with beside the seed.</summary>
+    public ReadOnlyMemory<byte> Data { get; init; }
+
+    public StartData Start => new(Seed, Data);
+
     /// <summary>Where it ran, null unless it is of a published Game.</summary>
     public RecordedMachine? Machine { get; init; }
     public RecordedFailure? Failure { get; init; }
@@ -31,6 +36,7 @@ public sealed record RunRecording(uint Seed, string Scene, string Build, string 
         if (!continues)
         {
             doc = new JsonObject { ["seed"] = (long)Seed, ["scene"] = Scene, ["build"] = Build, ["content"] = Content };
+            if (!Data.IsEmpty) doc["data"] = Convert.ToBase64String(Data.Span);
             if (Machine is { } on)
                 doc["machine"] = new JsonObject { ["system"] = on.System, ["processor"] = on.Processor, ["graphics"] = on.Graphics, ["executor"] = on.Executor, ["threads"] = on.Threads };
         }
@@ -77,9 +83,12 @@ public sealed record RunRecording(uint Seed, string Scene, string Build, string 
                 assets.Add(asset);
             }
         }
+        var data = new byte[StartData.MaxBytes];
+        if (!Convert.TryFromBase64String(fields.StringOrNull("data") ?? "", data, out var length)) throw fields.Invalid("data", $"must be up to {StartData.MaxBytes} bytes in Base64");
         return new(fields.Long("seed") is >= 0 and <= uint.MaxValue and var seed ? (uint)seed : throw fields.Invalid("seed", "must be an unsigned 32-bit integer"),
             fields.String("scene"), fields.String("build"), fields.String("content"), deltas, hashes, omitted, assets)
         {
+            Data = data.AsMemory(0, length),
             Machine = fields.ObjectOrNull("machine") is { } on
                 ? new(on.String("system"), on.String("processor"), on.String("graphics"), on.String("executor"), on.Integer("threads")) : null,
             Failure = fields.ObjectOrNull("failure") is { } failure
@@ -116,7 +125,7 @@ public sealed class GameplayRecorder
             throw new InvalidOperationException("Recording must start before the first Play Step.");
         (_app, _whole, _hashEvery, _windowSize) = (app, whole, hashEvery, windowSize);
         _hasInput = app.Registry.GetEntry(ResourceDefinition.Kind, HostInputPlugin.InputFrame.Id) is not null;
-        _info = new(seed, scene, build, content, [], [], 0);
+        _info = new(seed, scene, build, content, [], [], 0) { Data = app.Start.Data };
         _assetCursor = app.Assets.Changes.End;
         _step = Stepped;
         app.OnStep(() =>

@@ -174,7 +174,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(44, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.RotationX)));
         Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ExcludeSensors)));
 
-        Assert.Equal(5u, JoltAbi.AbiVersion);
+        Assert.Equal(6u, JoltAbi.AbiVersion);
 
         Assert.Equal(40, Marshal.SizeOf<IjQueryHit>());
         Assert.Equal(0, Off<IjQueryHit>(nameof(IjQueryHit.EntityRaw)));
@@ -328,7 +328,7 @@ public sealed class JoltAbiAndBridgeTests
     public void NativeBridge_BatchQueries_ValidateSpansAndReturnDeterministicResults()
     {
         var bridge = NativeJoltBridge.Shared;
-        Assert.Equal(5u, bridge.Version());
+        Assert.Equal(6u, bridge.Version());
         var world = bridge.WorldCreate(32u, 128u, 64u, 0, 4u, 2u);
         try
         {

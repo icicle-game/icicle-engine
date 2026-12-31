@@ -38,8 +38,8 @@ public sealed record PublishedGameOptions
     /// <summary>The bundle: <c>project.icicle</c> and <c>content/*.icpak</c>, or the loose Project when not <see cref="Baked"/>.</summary>
     public required string BundleDir { get; init; }
 
-    /// <summary>The Game linked into the executable; <see langword="null"/> loads it from the Content Packs' assemblies.</summary>
-    public IPlugin? Game { get; init; }
+    /// <summary>Makes the Plugin of the Game linked into the executable, once for each start; <see langword="null"/> loads it from the Content Packs' assemblies.</summary>
+    public Func<IPlugin>? Game { get; init; }
 
     /// <summary>The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</summary>
     public EnginePlugins Engine { get; init; } = EnginePlugins.None;
@@ -108,7 +108,7 @@ public sealed class PublishedGame : IDisposable
             var launch = new AppLaunchInputs(Inspection: null)
             {
                 GamePath = options.BundleDir,
-                GamePlugin = options.Game ?? split!.Plugin,
+                GameFactory = _ => options.Game?.Invoke() ?? split!.CreatePlugin(),
                 Baked = options.Baked,
                 ScenePath = options.Flags.Scene,
                 Mode = AppMode.Play,

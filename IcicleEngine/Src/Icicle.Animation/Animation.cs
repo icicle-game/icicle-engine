@@ -999,10 +999,10 @@ public static partial class AnimationCodec
             NormalizeQuat(dst);
             return;
         }
-        var theta = Math.Acos(Math.Clamp(dot, -1.0, 1.0));
-        var sinTheta = Math.Sin(theta);
-        var wa = Math.Sin((1.0 - t) * theta) / sinTheta;
-        var wb = Math.Sin(t * theta) / sinTheta;
+        var theta = SimMath.Acos(Math.Clamp(dot, -1.0, 1.0));
+        var sinTheta = SimMath.Sin(theta);
+        var wa = SimMath.Sin((1.0 - t) * theta) / sinTheta;
+        var wb = SimMath.Sin(t * theta) / sinTheta;
         dst[0] = (float)(wa * ax + wb * bx);
         dst[1] = (float)(wa * ay + wb * by);
         dst[2] = (float)(wa * az + wb * bz);
@@ -2047,7 +2047,7 @@ public static class AnimationPlugin
                     place.Translation += Vector3.Transform(step.Move * place.Scale, place.Rotation);
                     // In a mirror a turn to the left is one to the right.
                     var turn = place.Scale.X * place.Scale.Z < 0f ? -step.Turn : step.Turn;
-                    place.Rotation = Quaternion.Normalize(place.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
+                    place.Rotation = Quaternion.Normalize(place.Rotation * SimMath.AxisAngle(Vector3.UnitY, turn));
                     places.Set(at.Row, in place);
                 }
             }

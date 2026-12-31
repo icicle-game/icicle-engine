@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
@@ -33,13 +32,6 @@ internal sealed record SceneSpawnResolution(
 /// </summary>
 internal static class SceneSpawn
 {
-    private sealed class CounterBox
-    {
-        public uint Value;
-    }
-
-    private static readonly ConditionalWeakTable<World, CounterBox> SpawnCounters = new();
-
     /// <summary>The decoded document of Ready Scene asset <paramref name="scene"/>, or null.</summary>
     internal static JsonObject? Document(AssetStore assets, uint scene) => assets.GetData(scene) switch
     {
@@ -98,9 +90,7 @@ internal static class SceneSpawn
         {
             var instance = under!.Value;
             SceneCodec.DespawnChildren(world, instance);
-            var counter = SpawnCounters.GetOrCreateValue(world);
-            counter.Value++;
-            Record(world, instance, counter.Value);
+            Record(world, instance, ++world.SceneSpawns);
         }
 
         spawned ??= new Entity[plan.Count];
@@ -352,11 +342,18 @@ internal static class SceneSpawn
     internal sealed class Job
     {
         private readonly PreparedScenePlan _plan;
-        private readonly Entity[] _spawned;
+        private Entity[] _spawned;
         private readonly Entity _owner;
         private readonly Entity _rootOwner;
         private readonly string _relPrefix;
-        private readonly List<ComponentInit> _inits = [];
+        private List<ComponentInit> _inits = [];
+
+        public Job Copy()
+        {
+            var copy = (Job)MemberwiseClone();
+            (copy._spawned, copy._inits) = ([.. _spawned], []);
+            return copy;
+        }
 
         internal Job(World world, PreparedScenePlan plan)
         {

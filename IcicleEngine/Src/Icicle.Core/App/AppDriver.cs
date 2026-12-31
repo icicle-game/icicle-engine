@@ -8,6 +8,19 @@ public interface IFramePacing
     bool Ready();
 }
 
+/// <summary>Makes one Step of <paramref name="dt"/> seconds; one that is not drawn leaves the picture as it was.</summary>
+public delegate void MakeStep(double dt, bool draw = true);
+
+/// <summary>Says which Steps a Play App makes, in place of the clock, so that all players of one round make the same.</summary>
+public interface IStepSource
+{
+    /// <summary>
+    /// Called for each frame with the seconds since the one before. It has <paramref name="step"/> make every Step that is due:
+    /// none, one or several, of which only the last needs to be drawn.
+    /// </summary>
+    void Advance(double elapsed, MakeStep step);
+}
+
 /// <summary>
 /// Requests a single coalesced <see cref="App.Redraw"/> on the next frame while paused, or one Step of a running
 /// on-demand App.
@@ -26,7 +39,7 @@ public sealed record DriveOptions(
 /// <summary>
 /// Frame-loop driver supporting real-time stepping (capped at <see cref="MaxStep"/> = 0.1s) with
 /// <see cref="IFramePacing"/> backpressure, fixed-dt stepping (bypassing backpressure), Edit Mode
-/// zero-dt stepping, auto-pause on exception, and coalesced <see cref="IRedrawRequest"/> redraws.
+/// zero-dt stepping, the Steps of an <see cref="IStepSource"/> in their place, auto-pause on exception, and coalesced <see cref="IRedrawRequest"/> redraws.
 /// An <see cref="DriveOptions.OnDemand"/> driver steps a running App only when something requests a frame;
 /// a Step that follows an idle gap gets dt 0.
 /// </summary>
@@ -37,6 +50,7 @@ public sealed class AppDriver : IRedrawRequest
     private static readonly ConditionalWeakTable<App, AppDriver> ActiveDrivers = new();
 
     private readonly App _app;
+    private readonly MakeStep _step;
     private Action<Action<double>>? _requestFrame;
     private readonly double? _fixedDt;
     private readonly Action<bool, string?>? _onPausedChange;
@@ -52,6 +66,7 @@ public sealed class AppDriver : IRedrawRequest
     private AppDriver(App app, Action<Action<double>> requestFrame, DriveOptions options)
     {
         _app = app;
+        _step = app.Step;
         _requestFrame = requestFrame;
         _fixedDt = options.FixedDt;
         _onPausedChange = options.OnPausedChange;
@@ -212,7 +227,8 @@ public sealed class AppDriver : IRedrawRequest
                     ? Math.Min(MaxStep, Math.Max(0.0, (nowMs - _lastTimestampMs.Value) / 1000.0))
                     : 0.0;
                 var stepDt = _app.Mode == AppMode.Edit ? 0.0 : (_fixedDt ?? realDt);
-                _app.Step(stepDt);
+                if (_app.Mode == AppMode.Play && _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is { } source) source.Advance(stepDt, _step);
+                else _app.Step(stepDt);
             }
             catch (Exception ex)
             {

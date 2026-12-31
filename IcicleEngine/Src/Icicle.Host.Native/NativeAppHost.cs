@@ -75,6 +75,8 @@ public sealed record AppLaunchInputs(PluginRef? Inspection)
     public bool EcsPreference { get; init; }
     /// <summary>Deterministic RNG seed for <c>icicle.app</c>; left out, the one its options give, else 0.</summary>
     public uint? Seed { get; init; }
+    /// <summary>What each Game App begins with, its seed in place of <see cref="Seed"/>; left out, that seed and no data.</summary>
+    public StartData? Start { get; init; }
     /// <summary>GPU adapter preference for shared device creation.</summary>
     public GpuAdapterPreference GpuAdapter { get; init; } = GpuAdapterPreference.Software;
     /// <summary>Optional custom <see cref="IGpu"/> override (e.g. fake GPU in tests).</summary>
@@ -96,6 +98,8 @@ public sealed record NativeAppHostOptions
     public Action? OnAppsChanged { get; init; }
     /// <summary>Runs on every App the Host starts, by its App Id, before the App takes a frame or a client.</summary>
     public Func<string, App, Task>? OnStarting { get; init; }
+    /// <summary>Runs on an App that takes the place of another because the game starts again, by its App Id, once its Scene is loaded and before its first Step.</summary>
+    public Func<string, App, Task>? OnStartedAgain { get; init; }
     /// <summary>Custom frame scheduler receiving <see cref="NativeAppHost.Tick"/>; defaults to a 60 Hz timer.</summary>
     public Action<Action<double>>? RequestFrame { get; init; }
     public ISystemFiles? SystemFiles { get; init; }
@@ -118,6 +122,7 @@ public sealed record CreateAppRequest
     /// <summary>Whether the App keeps its last Steps: see <see cref="App.KeepHistory"/>.</summary>
     public bool History { get; init; }
     public ExecutorMode? ExecutorMode { get; init; }
+    internal StartData? Start { get; init; }
 }
 
 public sealed record AppConnectOptions(
@@ -176,6 +181,9 @@ public sealed class NativeAppHost : IAsyncDisposable
     /// <summary>What an App had before its first Step, to give the same to another.</summary>
     private sealed record Beginning(LaunchState Launch, string[] ExtraWindows, JsonObject? Scene = null, string? ScenePath = null)
     {
+        /// <summary>That of the App when it was created, for one whose code was changed since: it began with the World of then.</summary>
+        public Beginning First { get => field ?? this; init; }
+
         public async Task LoadAsync(App app, CancellationToken ct)
         {
             if (ExtraWindows.Length > 0)
@@ -417,6 +425,16 @@ public sealed class NativeAppHost : IAsyncDisposable
             IcicleErrorCodes.BadState,
             "The App was served from a Game, not a Project.",
             hint: $"Serve a Project directory, one with {ProjectManifestCodec.FileName}, to have a Project.");
+    }
+
+    /// <summary>
+    /// Puts a new App in the place of <paramref name="appId"/> that begins with the Scene which that was created with, and with
+    /// <paramref name="start"/>. The old one goes on until then, and stays when the new one does not start.
+    /// </summary>
+    public Task<HostAppInfo> StartAgainAsync(string appId, StartData start, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(start);
+        return TrackBuildAsync(ct => StartAgainCoreAsync(appId, start, ct), cancellationToken);
     }
 
     /// <summary>
@@ -819,7 +837,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     CheckSame();
                     // What the earlier build stepped after the snapshot would be lost.
                     if (keepWorld) held = old.Driver.Hold();
-                    return new(launch, extraWindows, keepWorld ? SceneCodec.ForBuild(SceneCodec.SaveScene(old.App).Scene, newApp.Registry).ToJson() : null);
+                    return new(launch, extraWindows, keepWorld ? SceneCodec.ForBuild(SceneCodec.SaveScene(old.App).Scene, newApp.Registry).ToJson() : null) { First = old.Beginning!.First };
                 },
                 checkBeforeCommit: CheckSame,
                 ct,
@@ -829,8 +847,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                     written = true;
                     _revisions.Wrote(revision, change.Path);
                 },
-                // What the earlier build saved last may still be on its way to the disk.
-                built: () => old.App.World.FindObjectResource<HostStorage>(StoragePlugin.Resource)?.WrittenAsync().WaitAsync(ct) ?? Task.CompletedTask).ConfigureAwait(false);
+                built: () => SavedAsync(old.App, ct)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -901,6 +918,47 @@ public sealed class NativeAppHost : IAsyncDisposable
         lock (_tickGate) player.Open();
         return ToInfo(next);
     }
+
+    private async Task<HostAppInfo> StartAgainCoreAsync(string appId, StartData start, CancellationToken ct)
+    {
+        var (_, old) = GameApp(appId);
+        var launch = old.Beginning!.Launch;
+        var revision = _revisions.NextRevision();
+        App? started = null;
+        Entry next;
+        try
+        {
+            next = await BuildAndStartAppAsync(
+                launch,
+                old.Asked with { Paused = old.Paused, Start = start },
+                explicitPlugin: null,
+                generation: old.Generation + 1,
+                revision: revision,
+                begin: app =>
+                {
+                    started = app;
+                    return old.Beginning.First with { Launch = launch, ExtraWindows = ExtraWindows(old.App) };
+                },
+                checkBeforeCommit: () => CheckStill(old),
+                ct,
+                begun: () => _options.OnStartedAgain?.Invoke(appId, started!) ?? Task.CompletedTask,
+                built: () => SavedAsync(old.App, ct)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Nobody may wait for the answer: the game asks in the middle of a Step.
+            old.App.Log.Write(LogLevel.Error, "host", $"The game did not start again: {ex.Message}");
+            throw;
+        }
+        launch.CurrentRevision = revision;
+        await EndEarlierAsync(old, next).ConfigureAwait(false);
+        TableChanged();
+        return ToInfo(next);
+    }
+
+    /// <summary>What <paramref name="app"/> saved last may still be on its way to the disk, and the next App reads it.</summary>
+    private static Task SavedAsync(App app, CancellationToken ct) =>
+        app.World.FindObjectResource<HostStorage>(StoragePlugin.Resource)?.WrittenAsync().WaitAsync(ct) ?? Task.CompletedTask;
 
     private (LaunchState Launch, Entry Entry) GameApp(string appId)
     {
@@ -985,6 +1043,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                 WatchAssets = _options.WatchCode,
                 Lent = player.Of(lent) with { PresentationTargets = lent.PresentationTargets ?? hidden?.Windows ?? WindowTextures.PresentationTargets(request.AppId) },
                 Built = built,
+                Start = request.Start,
+                StartAgain = isEditor ? null : start => StartAgainAsync(request.AppId, start),
                 Adopt = async started =>
                 {
                     if (_options.OnStarting is { } onStarting) await onStarting(request.AppId, started).ConfigureAwait(false);
@@ -1059,7 +1119,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 loadedRev,
                 driver,
                 startPaused,
-                request.History ? beginning : null)
+                beginning)
             {
                 LastError = firstStepFailed,
             };

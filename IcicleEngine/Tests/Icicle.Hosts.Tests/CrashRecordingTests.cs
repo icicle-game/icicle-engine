@@ -85,6 +85,35 @@ public sealed class CrashRecordingTests : IDisposable
         // A replay keeps none of its own.
         Assert.Equal([file], Kept());
     }
+
+    [Fact]
+    public async Task AGameThatStartedAgainIsRecordedFromThatStartOn()
+    {
+        var bundle = await BundleAsync();
+        PluginDefinition Round()
+        {
+            IHost host = null!;
+            StartData begins = null!;
+            return Game(each: (step, ctx) =>
+            {
+                if (step == 3 && begins.Data.IsEmpty) _ = host.StartAgainAsync(new StartData(9, new byte[] { 5 }));
+                if (step == 4 && !begins.Data.IsEmpty) throw new NoAmmoException();
+            }, start: (ctx, _) =>
+            {
+                (host, begins) = (ctx.Host, ctx.World.Resource<StartData>());
+                return default;
+            });
+        }
+
+        // It ends by its failure, which is in the second App.
+        Assert.Equal(1, await RunAsync(bundle, Round, []));
+
+        var file = Assert.Single(Kept());
+        var recording = RunScriptCodec.Read(Text(file)).Recording!;
+        Assert.Equal((9u, "05", 4, 4), (recording.Seed, Convert.ToHexString(recording.Data.Span), recording.Deltas.Count, recording.Failure!.Step));
+        Assert.Equal(0, await RunAsync(bundle, Round, ["--replay", file]));
+    }
+
     /// <summary>What a run writes to stderr, and its exit code.</summary>
     private static async Task<(int Code, string Said)> HearAsync(Func<Task<int>> run)
     {

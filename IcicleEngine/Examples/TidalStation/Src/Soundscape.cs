@@ -4,7 +4,7 @@ using System.Linq;
 using System.Numerics;
 using Icicle.Audio;
 using Icicle.Core;
-using static System.MathF;
+using static Icicle.Core.SimMath;
 
 /// <summary>Everything that sounds in the station has a place. The rooms of the Scene, under Rooms, give it their echo and keep it in.</summary>
 internal sealed class Soundscape(World world) : IDisposable
@@ -77,7 +77,7 @@ internal sealed class Soundscape(World world) : IDisposable
         float low = 0, mid = 0, high = 0, air = 0;
         for (int i=0; i<samples.Length; i++)
         {
-            float t=i/(float)Rate, w=Tau*t;
+            float t=i/(float)Rate, w=MathF.Tau*t;
             float noise = 2*random.NextSingle()-1;
             low += .014f*(noise-low);
             mid += .094f*(noise-mid);
@@ -95,7 +95,7 @@ internal sealed class Soundscape(World world) : IDisposable
                 Fans => .075f*Sin(75*w+.22f*mod) + .034f*Sin(150*w) + mid*.25f + (high-low)*.066f,
                 Switch => .39f*Sin(880*w)*Exp(-16*t) + (mid+high)*Exp(-68*t)*.58f
                     + (t>.09f?.23f*Sin(1320*w)*Exp(-12*(t-.09f)):0),
-                _ => .12f*Sin(w*(633+77*t)+.7f*Sin(w*2.9f))*Sin(PI*t/seconds)*Exp(-2*t),
+                _ => .12f*Sin(w*(633+77*t)+.7f*Sin(w*2.9f))*Sin(MathF.PI*t/seconds)*Exp(-2*t),
             };
         }
         for (int i=0; i<length; i++)
@@ -104,9 +104,10 @@ internal sealed class Soundscape(World world) : IDisposable
             if (i < overlap)
             {
                 float f = (float)i / overlap;
-                value = float.Lerp(samples[length+i],value,f*f*(3-2*f));
+                value = Lerp(samples[length+i],value,f*f*(3-2*f));
             }
-            writer.Write((short)(Tanh(value)*32767));
+            float e = Exp(2*value);
+            writer.Write((short)((e-1)/(e+1)*32767));
         }
         return stream.ToArray();
     }

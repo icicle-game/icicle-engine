@@ -1,0 +1,69 @@
+# What a player does in any Project: looks around, walks, jumps now and then, and turns with the arrows. It uses no place on the
+# screen, because a click means something else in a window of another size.
+format = "icicle.run@1"
+
+[[steps]]
+frame = 9
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }]
+
+[[steps]]
+frame = 13
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "up" }, { kind = "pointer", phase = "move", x = 400, y = 300, dx = 90, dy = 30 }]
+
+[[steps]]
+frame = 20
+call = "input.send"
+[steps.params]
+events = [{ kind = "pointer", phase = "move", x = 400, y = 300, dx = 37, dy = -11 }]
+
+[[steps]]
+frame = 40
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "down" }]
+
+[[steps]]
+frame = 100
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", phase = "down" }, { kind = "key", code = "Space", phase = "down" }]
+
+[[steps]]
+frame = 104
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 160
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyD", phase = "up" }, { kind = "pointer", phase = "move", x = 400, y = 300, dx = -260, dy = 0 }]
+
+[[steps]]
+frame = 190
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }]
+
+[[steps]]
+frame = 194
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 240
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "KeyW", phase = "up" }, { kind = "key", code = "ArrowRight", phase = "down" }]
+
+[[steps]]
+frame = 300
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "ArrowRight", phase = "up" }, { kind = "key", code = "KeyA", phase = "down" }, { kind = "key", code = "Space", phase = "down" }]

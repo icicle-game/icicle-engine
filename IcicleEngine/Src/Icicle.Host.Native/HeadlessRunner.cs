@@ -46,6 +46,10 @@ public sealed record RunOptions
     public ImageTolerance? Tolerance { get; init; }
     public string? ExpectHash { get; init; }
     public int? HashEvery { get; init; }
+    /// <inheritdoc cref="RunScriptOptions.DrawEvery"/>
+    public int DrawEvery { get; init; } = 1;
+    /// <summary>After every Step, how many to go back and to play again; null for none. The run ends with an error at the first that comes out different.</summary>
+    public int? SyncTest { get; init; }
     public string? SavePath { get; init; }
     public bool ReadOnly { get; init; }
     public TextWriter? Log { get; init; }
@@ -72,7 +76,16 @@ public sealed record RunResult(
 {
     /// <summary>How the recording of a published game came out, null when the script was none.</summary>
     public IReadOnlyList<string>? Notes { get; init; }
+
+    /// <summary>What came of <see cref="RunOptions.SyncTest"/>, null without it.</summary>
+    public SyncTestResult? SyncTest { get; init; }
 }
+
+/// <param name="Compared"><inheritdoc cref="Icicle.Core.SyncTest.Compared" path="/summary/node()"/></param>
+/// <param name="Restarts"><inheritdoc cref="Icicle.Core.SyncTest.Restarts" path="/summary/node()"/></param>
+/// <param name="DiffersAt"><inheritdoc cref="Icicle.Core.SyncTest.DiffersAt" path="/summary/node()"/></param>
+/// <param name="Differences">What was different, first as it was the first time.</param>
+public sealed record SyncTestResult(int Compared, int Restarts, int? DiffersAt, IReadOnlyList<WorldDifference> Differences);
 
 public sealed record RunDivergence(
     int? Frame,
@@ -92,11 +105,13 @@ public static class HeadlessRunner
 
     private static readonly RunScript EmptyScript = new(RunScript.CurrentFormat, []);
 
-    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 3 runtime error.</summary>
-    public static int ExitCodeOf(string kind) =>
-        string.Equals(kind, IcicleErrorCodes.Gpu, StringComparison.Ordinal)
-            ? 4
-            : (InputErrorKinds.Contains(kind) ? 2 : 3);
+    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 1 a check that failed, 3 runtime error.</summary>
+    public static int ExitCodeOf(string kind) => kind switch
+    {
+        IcicleErrorCodes.Gpu => 4,
+        IcicleErrorCodes.NotTheSame => 1,
+        _ => InputErrorKinds.Contains(kind) ? 2 : 3,
+    };
 
     public static JsonObject RunErrorToJson(RunError err)
     {
@@ -205,6 +220,15 @@ public static class HeadlessRunner
             obj["hashes"] = hashArr;
         }
         if (r.Notes is not null) obj["notes"] = JsonUtil.StringArray(r.Notes);
+        if (r.SyncTest is { } sync)
+        {
+            obj["syncTest"] = new JsonObject { ["compared"] = sync.Compared, ["restarts"] = sync.Restarts };
+            if (sync.DiffersAt is { } differs)
+            {
+                obj["syncTest"]!["differsAt"] = differs;
+                obj["syncTest"]!["differences"] = new JsonArray([.. sync.Differences.Select(static difference => (JsonNode?)difference.ToJson())]);
+            }
+        }
         if (r.Inputs is not null)
             obj["inputs"] = RunInputsToJson(r.Inputs);
         return obj;
@@ -392,6 +416,8 @@ public static class HeadlessRunner
         HeadlessApp? started = null;
         App? app = null;
         ScriptRunner? runner = null;
+        SyncTest? syncTest = null;
+        IReadOnlyList<WorldDifference> differences = [];
         long logCursor = 0;
         WorldHashResult? endHash = null;
         JsonNode? perf = null;
@@ -437,6 +463,19 @@ public static class HeadlessRunner
             }
         }
 
+        void PlayAgain()
+        {
+            if (syncTest is null) return;
+            differences = syncTest.AfterStep() ?? [];
+            // The Steps played again have logged it all once more.
+            logCursor = app!.Log.Read(since: logCursor).Cursor;
+            if (syncTest.DiffersAt is not { } differs) return;
+            var first = differences.Count > 0 ? differences[0] : null;
+            throw new IcicleError(IcicleErrorCodes.NotTheSame,
+                $"Step {differs} came out different when it was played again{(first is null ? "" : $": {first.Path} was {first.Before?.ToJsonString() ?? "not there"} and then {first.After?.ToJsonString() ?? "not there"}")}{(differences.Count > 1 ? $", and {differences.Count - 1} more" : "")}.",
+                hint: "Something that writes this goes by what is not in the World, such as a field of a class: keep that in a Component or a Resource. Physics does not go back yet, so bodies and characters that move can be the reason too.");
+        }
+
         try
         {
             var script = await LoadScriptAsync(options, cancellationToken).ConfigureAwait(false);
@@ -479,7 +518,9 @@ public static class HeadlessRunner
             }
 
             var combined = script with { Steps = combinedSteps };
-            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, GoOn: replay is not null));
+            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, options.DrawEvery, GoOn: replay is not null));
+
+            if (options.SyncTest is { } back) syncTest = new(app, back);
 
             var lastStep = combinedSteps.Count > 0 ? combinedSteps.Max(static s => s.Frame) : 0;
             var defaultFrames = combinedSteps.Count > 0 ? lastStep : 1;
@@ -488,8 +529,8 @@ public static class HeadlessRunner
             var report = await runner.RunToAsync(
                 targetFrames,
                 new ScriptRunnerHooks(
-                    BeforeStep: f => { RecordHash(f); return ValueTask.CompletedTask; },
-                    AfterStep: _ => { FlushLog(); return ValueTask.CompletedTask; }),
+                    BeforeStep: f => { RecordHash(f); syncTest?.BeforeStep(); return ValueTask.CompletedTask; },
+                    AfterStep: _ => { FlushLog(); PlayAgain(); return ValueTask.CompletedTask; }),
                 cancellationToken).ConfigureAwait(false);
 
             played = true;
@@ -624,6 +665,7 @@ public static class HeadlessRunner
             Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options with { Launch = options.Launch with { Seed = seed } }) : null)
         {
             Notes = notes,
+            SyncTest = syncTest is null ? null : new(syncTest.Compared, syncTest.Restarts, syncTest.DiffersAt, differences),
         };
     }
 

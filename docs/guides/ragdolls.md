@@ -24,7 +24,7 @@ ragdoll.Value = ragdoll.Value with { Limp = true, Velocity = push };
 
 ```csharp
 var lies = RagdollPose.Root(world, faller.Figure);
-var turned = Quaternion.CreateFromAxisAngle(Vector3.UnitY, lies.Yaw);
+var turned = SimMath.AxisAngle(Vector3.UnitY, lies.Yaw);
 // Both clips end above the feet, which is not where the hips lie.
 var stands = lies.Position + Vector3.Transform(new Vector3(0f, 0f, lies.FaceUp ? -0.36f : 0.24f), turned);
 var ground = physics.Value.Raycast(stands + Vector3.UnitY, -Vector3.UnitY, 3f, new PhysicsQueryFilter(Ground))?.Point ?? stands;

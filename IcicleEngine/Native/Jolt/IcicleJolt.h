@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        5u
+#define IJ_ABI_VERSION        6u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f

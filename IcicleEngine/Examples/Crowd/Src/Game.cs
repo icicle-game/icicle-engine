@@ -145,13 +145,13 @@ public static class Game
 
     private static double Toward(double x, double to, double by) => x + Math.Clamp(to - x, -by, by);
     private static double Hypot(double dx, double dz) => Math.Sqrt(dx * dx + dz * dz);
-    private static (double X, double Z) Polar(double r, double angle) => (r * Math.Sin(angle), r * Math.Cos(angle));
+    private static (double X, double Z) Polar(double r, double angle) => (r * SimMath.Sin(angle), r * SimMath.Cos(angle));
     private static (double X, double Z) PlaceOf(uint index) => Polar(0.78 * Math.Sqrt(index + 0.6), index * Golden);
 
     private static void Choose(ref Walker a)
     {
         var pick = a.Act == AgentAct.Dance ? 0.4 * Mulberry32.NextDouble(ref a.Seed) : Mulberry32.NextDouble(ref a.Seed);
-        var angle = Math.Atan2(a.AtX, a.AtZ);
+        var angle = SimMath.Atan2(a.AtX, a.AtZ);
         var side = Mulberry32.NextDouble(ref a.Seed) < 0.5 ? -1.0 : 1.0;
         a.Left = 25.0;
         if (pick > 0.66)
@@ -197,7 +197,7 @@ public static class Game
             (a.AtX, a.AtZ) = Polar(r, index * Golden);
             Choose(ref a);
             a.Speed = a.Act == AgentAct.Run ? RunSpeed : WalkSpeed;
-            a.Heading = Math.Atan2(a.GoalX - a.AtX, a.GoalZ - a.AtZ);
+            a.Heading = SimMath.Atan2(a.GoalX - a.AtX, a.GoalZ - a.AtZ);
         }
         return a.ToAgent();
     }
@@ -210,7 +210,7 @@ public static class Game
         var k = ((room - gap) / room) * (1.5 + a.Speed);
         var nx = dx / gap;
         var nz = dz / gap;
-        var ahead = -(nx * Math.Sin(a.Heading) + nz * Math.Cos(a.Heading));
+        var ahead = -(nx * SimMath.Sin(a.Heading) + nz * SimMath.Cos(a.Heading));
         var aside = 0.9 * Math.Max(ahead, 0.0);
         pushX += k * (nx + aside * nz);
         pushZ += k * (nz - aside * nx);
@@ -293,7 +293,7 @@ public static class Game
                 {
                     a.Act = AgentAct.Dance;
                     a.Left = 8.0 + 12.0 * Mulberry32.NextDouble(ref a.Seed);
-                    a.Heading = Math.Atan2(Math.Sin(a.Heading), Math.Cos(a.Heading));
+                    a.Heading = SimMath.Atan2(SimMath.Sin(a.Heading), SimMath.Cos(a.Heading));
                 }
                 else if (a.Left <= 0.0 || (a.Act != AgentAct.Dance && far < 0.6))
                 {
@@ -322,13 +322,13 @@ public static class Game
                 var want = pace * Math.Clamp(0.35 + far, 0.0, 1.0);
                 var vx = (dx / far) * want + pushX;
                 var vz = (dz / far) * want + pushZ;
-                var turn = Math.Atan2(vx, vz) - a.Heading;
-                var shortTurn = Math.Atan2(Math.Sin(turn), Math.Cos(turn));
+                var turn = SimMath.Atan2(vx, vz) - a.Heading;
+                var shortTurn = SimMath.Atan2(SimMath.Sin(turn), SimMath.Cos(turn));
                 a.Heading += Toward(0.0, shortTurn, 3.5 * dt);
                 var speed = Math.Min(Hypot(vx, vz), pace) * Math.Clamp(1.2 - Math.Abs(shortTurn) / 1.6, 0.0, 1.0);
                 a.Speed = Toward(a.Speed, speed, 3.0 * dt);
-                a.AtX = x + Math.Sin(a.Heading) * a.Speed * dt;
-                a.AtZ = z + Math.Cos(a.Heading) * a.Speed * dt;
+                a.AtX = x + SimMath.Sin(a.Heading) * a.Speed * dt;
+                a.AtZ = z + SimMath.Cos(a.Heading) * a.Speed * dt;
                 var run = Math.Clamp((a.Speed - WalkSpeed) / (RunSpeed - WalkSpeed), 0.0, 1.0);
                 var walking = a.Speed / WalkSpeed / WalkSeconds;
                 var running = a.Speed / RunSpeed / RunSeconds;
@@ -376,7 +376,7 @@ public static class Game
                 {
                     at.Value = new Transform(
                         new Vector3(agent.At.X, 0f, agent.At.Y),
-                        Quaternion.CreateFromAxisAngle(Vector3.UnitY, agent.Heading),
+                        SimMath.AxisAngle(Vector3.UnitY, agent.Heading),
                         new Vector3((float)(0.94 + 0.12 * ((agent.Index * 0.7549) % 1.0))));
 
                     var running = Math.Clamp((agent.Speed - WalkSpeed * 1.15) / (RunSpeed * 0.8 - WalkSpeed * 1.15), 0.0, 1.0);
@@ -432,13 +432,13 @@ public static class Game
         {
             foreach (var (orbit, at) in cameras)
             {
-                var angle = orbit.Swing * Math.Sin(((double)time.Elapsed / orbit.Seconds) * 2.0 * Math.PI);
+                var angle = orbit.Swing * SimMath.Sin(((double)time.Elapsed / orbit.Seconds) * 2.0 * Math.PI);
                 var (x, z) = Polar(orbit.Distance, angle);
                 at.Value = at.Value with
                 {
                     Translation = new Vector3((float)(orbit.Target.X + x), orbit.Target.Y + orbit.Height, (float)(orbit.Target.Z + z)),
-                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)angle) *
-                        Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)-Math.Atan2(orbit.Height, orbit.Distance)),
+                    Rotation = SimMath.AxisAngle(Vector3.UnitY, (float)angle) *
+                        SimMath.AxisAngle(Vector3.UnitX, (float)-SimMath.Atan2(orbit.Height, orbit.Distance)),
                 };
             }
         });

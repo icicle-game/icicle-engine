@@ -170,9 +170,9 @@ public sealed class ContentPackStoreTests : IDisposable
 
         // The base pack alone: its Game, assets and start Scene.
         using (var split1 = await ContentPackStore.LoadSplitGameAsync(bundleDir))
-        await using (var open1 = await OpenedLaunch.StartAsync(Baked(split1.Plugin)))
+        await using (var open1 = await OpenedLaunch.StartAsync(Baked(split1.CreatePlugin())))
         {
-            Assert.Equal("demo.v1", split1.Plugin.Name);
+            Assert.Equal("demo.v1", split1.CreatePlugin().Name);
             Assert.Equal("hello-v1", await ReadTextAsync(open1.App, "Assets/msg.txt"));
             Assert.Equal(1, open1.App.World.AliveEntityCount);
         }
@@ -207,9 +207,9 @@ public sealed class ContentPackStoreTests : IDisposable
         });
 
         using (var split3 = await ContentPackStore.LoadSplitGameAsync(bundleDir))
-        await using (var open3 = await OpenedLaunch.StartAsync(Baked(split3.Plugin)))
+        await using (var open3 = await OpenedLaunch.StartAsync(Baked(split3.CreatePlugin())))
         {
-            Assert.Equal("demo.v3", split3.Plugin.Name);
+            Assert.Equal("demo.v3", split3.CreatePlugin().Name);
             Assert.Equal("hello-v3", await ReadTextAsync(open3.App, "Assets/msg.txt"));
             Assert.Equal(["Scenes/main.scene", "msg.txt"], await open3.App.Host.Files!.ListAsync("Assets"));
             Assert.Equal(2, open3.App.World.AliveEntityCount);
@@ -265,7 +265,7 @@ public sealed class ContentPackStoreTests : IDisposable
             baseBytes[before.Header.PayloadOffset] ^= 0xFF;
         await File.WriteAllBytesAsync(basePackPath, baseBytes);
         using (var splitAfterCorrupt = await ContentPackStore.LoadSplitGameAsync(bundleDir))
-        await using (var afterCorrupt = await OpenedLaunch.StartAsync(Baked(splitAfterCorrupt.Plugin)))
+        await using (var afterCorrupt = await OpenedLaunch.StartAsync(Baked(splitAfterCorrupt.CreatePlugin())))
             Assert.Equal("hello-v3", await ReadTextAsync(afterCorrupt.App, "Assets/msg.txt"));
         using (var corrupt = ContentPackSet.OpenDirectory(contentDir))
             await Assert.ThrowsAsync<InvalidDataException>(() => corrupt.VerifyAllFilesCrc32Async());

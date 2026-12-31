@@ -119,7 +119,11 @@ The random numbers of the game: the same seed gives the same ones.
 
 #### icicle.SpritePool
 
+#### icicle.StartData
+
 #### icicle.StepNumber
+
+#### icicle.StepSource
 
 #### icicle.Storage
 

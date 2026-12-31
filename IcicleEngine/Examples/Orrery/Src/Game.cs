@@ -97,7 +97,7 @@ public static class Game
     private static readonly (double Radius, int Count)[] Rings = [(1.45, 40), (1.7, 52)];
 
     private static double OrbitOf(int planet) => 3.1 + 1.6 * planet;
-    private static double SpeedOf(int planet) => 0.9 * Math.Pow(OrbitOf(planet) / 3.0, -1.3);
+    private static double SpeedOf(int planet) => 0.9 * SimMath.Pow(OrbitOf(planet) / 3.0, -1.3);
     private static double ReachOf(int planets) => OrbitOf(planets - 1) + 2.0;
 
     private static Func<double> Randoms(uint seed)
@@ -140,7 +140,7 @@ public static class Game
 
         var around = planet * Golden + 1.0;
         var off = wide * (4.0 / 3.0);
-        var shaft = new Vector3((float)(off * Math.Cos(around)), (float)(height + 0.02), (float)(-off * Math.Sin(around)));
+        var shaft = new Vector3((float)(off * SimMath.Cos(around)), (float)(height + 0.02), (float)(-off * SimMath.Sin(around)));
         var pinion = Wheel(commands, root, new Turn(speed: -3.0 * speed), shaft, new Vector3((float)(wide / 3.0), 0.35f, (float)(wide / 3.0)), parts.Pinion, parts.Steel);
         var post = commands.Spawn(new Transform(default, Quaternion.Identity, new Vector3(1f, (float)(1.0 / 0.35), 1f)), new ChildOf(pinion), new Turn());
         Part(commands, post, new Transform(default, new Quaternion(0f, 0f, -Sqrt12, Sqrt12), new Vector3((float)height, 0.12f, 0.12f)), parts.Rod, parts.Steel);
@@ -163,7 +163,7 @@ public static class Game
                 {
                     var a = (g / (double)Rings[i].Count) * Tau;
                     var r = radius * (1.02 + 0.05 * random());
-                    var grain = new Vector3((float)(r * Math.Cos(a)), 0.02f, (float)(-r * Math.Sin(a)));
+                    var grain = new Vector3((float)(r * SimMath.Cos(a)), 0.02f, (float)(-r * SimMath.Sin(a)));
                     Wheel(commands, hoop, new Turn(phase: a, speed: 1.0 + random()), grain, new Vector3(0.022f), parts.Rocks[g % 2], parts.Dust);
                 }
             }
@@ -191,7 +191,7 @@ public static class Game
         {
             var a = ((w + 0.25 * random()) / whirls) * Tau;
             var r = orbit + 0.8;
-            var at = new Vector3((float)(r * Math.Cos(a)), (float)(0.1 * random()), (float)(-r * Math.Sin(a)));
+            var at = new Vector3((float)(r * SimMath.Cos(a)), (float)(0.1 * random()), (float)(-r * SimMath.Sin(a)));
             var way = w % 2 != 0 ? -1.0 : 1.0;
             var whirl = Axis(commands, belt, new Turn(tilt: 0.5 * (random() - 0.5), speed: way * (0.5 + 0.4 * random())), at);
             for (var h = 0; h < 10; h++)
@@ -202,7 +202,7 @@ public static class Game
                 {
                     var b = (k / 8.0) * Tau + random();
                     var far = 0.04 + 0.05 * random();
-                    var rock = new Vector3((float)(far * Math.Cos(b)), (float)(0.06 * (random() - 0.5)), (float)(-far * Math.Sin(b)));
+                    var rock = new Vector3((float)(far * SimMath.Cos(b)), (float)(0.06 * (random() - 0.5)), (float)(-far * SimMath.Sin(b)));
                     var big = (float)((0.024 + 0.026 * random()) * (1.3 - 0.06 * h));
                     Wheel(commands, roll, new Turn(random() * Tau, random() * Tau, 2.0 * random()), rock, new Vector3(big), parts.Rocks[k % 2], parts.Stones[planet % 4]);
                 }
@@ -224,7 +224,7 @@ public static class Game
                 var r = 90.0 * Math.Sqrt(1.0 - y * y);
                 var b = random();
                 var bright = b * b * b * b;
-                var at = new Vector3((float)(r * Math.Cos(a)), (float)(90.0 * y), (float)(r * Math.Sin(a)));
+                var at = new Vector3((float)(r * SimMath.Cos(a)), (float)(90.0 * y), (float)(r * SimMath.Sin(a)));
                 Part(commands, shell, at, new Vector3((float)(0.16 + 0.22 * bright)), parts.Star, s % 5 != 0 ? parts.Pearl : parts.Glow);
             }
         }
@@ -289,8 +289,8 @@ public static class Game
             foreach (var (turn, at) in nodes)
             {
                 var half = (turn.Phase + turn.Speed * elapsed) * 0.5;
-                var (sin, cos) = (Math.Sin(half), Math.Cos(half));
-                var (sinTilt, cosTilt) = (Math.Sin(turn.Tilt * 0.5), Math.Cos(turn.Tilt * 0.5));
+                var (sin, cos) = (SimMath.Sin(half), SimMath.Cos(half));
+                var (sinTilt, cosTilt) = (SimMath.Sin(turn.Tilt * 0.5), SimMath.Cos(turn.Tilt * 0.5));
                 at.Value = at.Value with { Rotation = new Quaternion((float)(sinTilt * cos), (float)(cosTilt * sin), (float)(sinTilt * sin), (float)(cosTilt * cos)) };
             }
         });
@@ -303,7 +303,7 @@ public static class Game
             foreach (Mut<Orrery> orrery in orreries)
             {
                 var to = ReachOf((int)orrery.Value.Planets);
-                var reach = orrery.Value.Reach == 0f ? (float)to : (float)(to + (orrery.Value.Reach - to) * Math.Exp(-2.5 * (double)time.Dt));
+                var reach = orrery.Value.Reach == 0f ? (float)to : (float)(to + (orrery.Value.Reach - to) * SimMath.Exp(-2.5 * (double)time.Dt));
                 orrery.Value = orrery.Value with { Reach = reach };
                 foreach (var (at, _, _) in tables) at.Value = at.Value with { Scale = new Vector3(reach) };
 
@@ -312,14 +312,14 @@ public static class Game
                 {
                     var turn = 0.4 + ((double)time.Elapsed / orbit.Seconds) * Tau;
                     var distance = wide * orbit.Margin;
-                    var flat = distance * Math.Cos(orbit.Elevation);
+                    var flat = distance * SimMath.Cos(orbit.Elevation);
                     at.Value = at.Value with
                     {
                         Translation = new Vector3(
-                            (float)(flat * Math.Sin(turn)),
-                            (float)(distance * Math.Sin(orbit.Elevation) - 0.11 * wide),
-                            (float)(flat * Math.Cos(turn))),
-                        Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)turn) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, -orbit.Elevation),
+                            (float)(flat * SimMath.Sin(turn)),
+                            (float)(distance * SimMath.Sin(orbit.Elevation) - 0.11 * wide),
+                            (float)(flat * SimMath.Cos(turn))),
+                        Rotation = SimMath.AxisAngle(Vector3.UnitY, (float)turn) * SimMath.AxisAngle(Vector3.UnitX, -orbit.Elevation),
                     };
                 }
             }

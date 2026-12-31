@@ -86,7 +86,7 @@ public sealed class SplitPublishTests : IDisposable
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("[JSExport]", web);
         Assert.Contains("InputPlugin.Instance,", web);
-        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, global::Demo.Game.CreatePlugin(),", web);
+        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, static () => global::Demo.Game.CreatePlugin(),", web);
         Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
     }
 

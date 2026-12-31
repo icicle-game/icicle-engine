@@ -107,6 +107,50 @@ public sealed class FollowCameraTests
         Assert.Equal(50f, w.Get<GlobalTransform>(camera).Translation.X, .001f);
     }
 
+    [Fact]
+    public async Task AWorldPutBackToAnEarlierStepHasEachCameraAsItWasThen()
+    {
+        var (left, right) = (new FollowCamera(), new FollowCamera());
+        Entity one = default, two = default, first = default, second = default;
+        var turns = SystemDefinition.Define("game.turns", on: CoreSchedules.Update, paramsMap: new() { ["world"] = SystemParam.World() }, run: ctx =>
+        {
+            var frame = ctx.World.GetResource(CoreResources.Time).Frame;
+            // Asked once and never again: from then on only the World knows.
+            if (frame == 2) left.Follow(one, first, new CameraOrbit(5, Yaw: 1));
+            if (frame == 12) left.Follow(two, first, new CameraOrbit(3, Yaw: 2));
+            if (frame == 14) left.Teleport();
+            if (frame == 4) right.Follow(two, second, new CameraOrbit(5, Pitch: 1));
+            if (frame == 12) right.Follow(one, second, new CameraOrbit(9, Pitch: .5f));
+        });
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
+                new PluginDefinition("game.view", register: [turns, left.System("game.left"), right.System("game.right")])]));
+        await app.StartAsync();
+        var w = app.World;
+        (one, two, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
+        List<StepImage> images = [app.Capture()];
+        List<object> shown = [];
+        object Shown() => (w.Get<Transform>(one), w.Get<Transform>(two), left.Pose, right.Pose, left.HasTarget, right.HasTarget, WorldHasher.Compute(w).Hash);
+        for (var i = 0; i < 20; i++)
+        {
+            app.Step(1d / 60);
+            images.Add(app.Capture());
+            shown.Add(Shown());
+        }
+        Assert.Equal(shown.Count, shown.Distinct().Count());
+
+        foreach (var back in new[] { 0, 3, 11, 13, 18 })
+        {
+            app.GoBack(images[back]);
+            if (back > 0) Assert.Equal(shown[back - 1], Shown());
+            for (var i = back; i < 20; i++)
+            {
+                app.Step(1d / 60);
+                Assert.Equal(shown[i], Shown());
+            }
+        }
+    }
+
     [Theory]
     [InlineData(30)]
     [InlineData(60)]

@@ -71,7 +71,7 @@ public static class Game
         {
             foreach (var (spin, at) in spinning)
             {
-                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, spin.Speed * time.Dt);
+                var turn = SimMath.AxisAngle(Vector3.UnitZ, spin.Speed * time.Dt);
                 at.Value = at.Value with { Rotation = Quaternion.Normalize(turn * at.Value.Rotation) };
             }
         });

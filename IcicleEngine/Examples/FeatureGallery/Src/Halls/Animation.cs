@@ -77,9 +77,9 @@ public static class CharacterAnimation
                 at.Value = at.Value with
                 {
                     Translation = new Vector3(
-                        orbit.CenterX + orbit.AmpX * MathF.Sin(time.Elapsed * orbit.FreqX + orbit.Phase),
-                        orbit.CenterY + orbit.AmpY * MathF.Cos(time.Elapsed * orbit.FreqY + orbit.Phase),
-                        orbit.CenterZ + orbit.AmpZ * MathF.Sin(time.Elapsed * orbit.FreqZ + orbit.Phase)),
+                        orbit.CenterX + orbit.AmpX * SimMath.Sin(time.Elapsed * orbit.FreqX + orbit.Phase),
+                        orbit.CenterY + orbit.AmpY * SimMath.Cos(time.Elapsed * orbit.FreqY + orbit.Phase),
+                        orbit.CenterZ + orbit.AmpZ * SimMath.Sin(time.Elapsed * orbit.FreqZ + orbit.Phase)),
                 };
             }
         });

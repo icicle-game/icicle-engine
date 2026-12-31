@@ -151,9 +151,9 @@ public static class Game
                 var angle = ((i + (layer % 2) / 2.0) / around) * Math.PI * 2.0;
                 yield return new Placed(
                     false,
-                    Math.Cos(angle) * radius,
+                    SimMath.Cos(angle) * radius,
                     (layer + 0.5) * CubeSize,
-                    Math.Sin(angle) * radius,
+                    SimMath.Sin(angle) * radius,
                     -angle,
                     layer / 2);
             }
@@ -180,7 +180,7 @@ public static class Game
         for (; i >= first + ring * 6; ring++) first += ring * 6;
         var place = ((i - first) * 5) % (ring * 6);
         var angle = (place / (double)(ring * 6)) * Math.PI * 2.0 + ring * 0.5;
-        return (Math.Cos(angle) * ring * 4.2, Math.Sin(angle) * ring * 4.2);
+        return (SimMath.Cos(angle) * ring * 4.2, SimMath.Sin(angle) * ring * 4.2);
     }
 
     private static IEnumerable<Placed> Layout(int count)
@@ -195,8 +195,8 @@ public static class Game
                 3 => Turret(10, 9),
                 _ => Wall(10),
             };
-            var turn = i > 0 && i % 4 == 0 ? Math.Atan2(x, z) : 0.0;
-            var (sin, cos) = (Math.Sin(turn), Math.Cos(turn));
+            var turn = i > 0 && i % 4 == 0 ? SimMath.Atan2(x, z) : 0.0;
+            var (sin, cos) = (SimMath.Sin(turn), SimMath.Cos(turn));
             foreach (var b in blocks)
             {
                 if (count-- <= 0) yield break;
@@ -254,7 +254,7 @@ public static class Game
                 foreach (var b in Layout((int)pile.Count))
                 {
                     commands.Spawn(
-                        new Transform(new Vector3((float)b.X, (float)b.Y, (float)b.Z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)b.Turn)),
+                        new Transform(new Vector3((float)b.X, (float)b.Y, (float)b.Z), SimMath.AxisAngle(Vector3.UnitY, (float)b.Turn)),
                         new MeshRenderer { Mesh = b.IsPlank ? pile.Plank : pile.Cube, Material = pile.Materials[b.Color % 6] },
                         new RigidBody { Kind = RigidBodyKind.Dynamic },
                         new Collider

@@ -42,7 +42,7 @@ public static class Game
         {
             foreach (var (spin, at) in spinning)
             {
-                var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spin.Speed * time.Dt);
+                var turn = SimMath.AxisAngle(Vector3.UnitY, spin.Speed * time.Dt);
                 at.Value = at.Value with { Rotation = Quaternion.Normalize(turn * at.Value.Rotation) };
             }
         });
@@ -85,13 +85,6 @@ public static class Game
     private static bool Ready(AssetStore assets, uint scene) =>
         assets.GetInfo(scene)?.State == AssetState.Ready &&
         assets.DependsOn(scene).All(asset => assets.GetInfo(asset)?.State is AssetState.Ready or AssetState.Failed);
-
-    /// <summary>The rotation of something at <paramref name="from"/> that looks at <paramref name="to"/>.</summary>
-    internal static Quaternion Look(Vector3 from, Vector3 to)
-    {
-        Matrix4x4.Invert(Matrix4x4.CreateLookAt(from, to, Vector3.UnitY), out var turn);
-        return Quaternion.CreateFromRotationMatrix(turn);
-    }
 
     public static IPlugin CreatePlugin()
     {

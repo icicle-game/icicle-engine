@@ -220,13 +220,13 @@ public static class Game
                     var species = pick < 0.5 ? 0u : pick < 0.72 ? 3u : pick < 0.88 ? 1u : 2u;
                     commands.Spawn(
                         new Transform(new Vector3(
-                            (float)(Math.Cos(around) * outR * school.Reach.X),
-                            (float)(Math.Sin(around) * outR * school.Reach.Y),
+                            (float)(SimMath.Cos(around) * outR * school.Reach.X),
+                            (float)(SimMath.Sin(around) * outR * school.Reach.Y),
                             (float)depth)),
                         new Sprite { Texture = school.Texture, Size = new Vector2(size) },
                         new Creature
                         {
-                            Velocity = new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)),
+                            Velocity = new Vector2((float)SimMath.Cos(angle), (float)SimMath.Sin(angle)),
                             Depth = (float)depth,
                             Stroke = (float)(Trait(i, 5u) * 4.0),
                             Species = species,
@@ -243,11 +243,11 @@ public static class Game
         {
             var t = (double)time.Elapsed;
             var (x, y, scatters) = pointer.State == PointerState.None
-                ? ((float)(9.0 * Math.Sin(t * 0.21)), (float)(3.4 * Math.Sin(t * 0.34 + 1.0)), t % 9.0 > 8.5)
+                ? ((float)(9.0 * SimMath.Sin(t * 0.21)), (float)(3.4 * SimMath.Sin(t * 0.34 + 1.0)), t % 9.0 > 8.5)
                 : (pointer.X, pointer.Y, pointer.State == PointerState.Scatter);
             call.Value = new Call { State = scatters ? CallState.Scatter : CallState.Gather, X = x, Y = y };
 
-            var size = (float)((scatters ? 4.6 : 2.6) * (1.0 + 0.06 * Math.Sin(t * 5.0)));
+            var size = (float)((scatters ? 4.6 : 2.6) * (1.0 + 0.06 * SimMath.Sin(t * 5.0)));
             var color = scatters ? new Vector4(1f, 0.3f, 0.16f, 0.95f) : new Vector4(1f, 0.86f, 0.55f, 0.9f);
             foreach (var (at, sprite, _) in lures)
             {
@@ -362,7 +362,7 @@ public static class Game
                 if (scatters)
                 {
                     var dr = distance / 6.5;
-                    var force = Math.Exp(-(dr * dr)) * (0.35 + nerve);
+                    var force = SimMath.Exp(-(dr * dr)) * (0.35 + nerve);
                     ax -= ux * force * 60.0;
                     ay -= uy * force * 60.0;
                     fright = Math.Max(fright, Math.Min(1.0, force * 1.6));
@@ -371,14 +371,14 @@ public static class Game
                 {
                     var pull = 8.0 * Math.Min(1.0, distance / 2.5) * (1.0 - 0.7 * fright);
                     var dr = distance / 5.0;
-                    var turn = 5.0 * Math.Exp(-(dr * dr));
+                    var turn = 5.0 * SimMath.Exp(-(dr * dr));
                     ax += ux * pull - uy * turn;
                     ay += uy * pull + ux * turn;
                 }
 
                 var way = index * 2.399963 + now * (0.5 + 1.1 * depth);
-                ax += 2.0 * Math.Cos(way + Math.Sin(now * 1.7 + index));
-                ay += 2.0 * Math.Sin(way);
+                ax += 2.0 * SimMath.Cos(way + SimMath.Sin(now * 1.7 + index));
+                ay += 2.0 * SimMath.Sin(way);
                 var rx = px / reachX;
                 var ry = py / reachY;
                 var outDist = Math.Sqrt(rx * rx + ry * ry) - 1.02 + 0.3 * nerve;
@@ -416,9 +416,9 @@ public static class Game
                 var tint = Tints[species & 3u];
                 var light = (float)(0.22 + 0.78 * depth);
                 var dg = distance / 4.0;
-                var glow = (float)(0.75 + 0.5 * Math.Exp(-(dg * dg)) + 0.025 * py);
-                var own = Vector3.Lerp(tint, Frightened, (float)fright);
-                var rgb = Vector3.Max(Vector3.Zero, Vector3.Lerp(Deep, own, light) * glow);
+                var glow = (float)(0.75 + 0.5 * SimMath.Exp(-(dg * dg)) + 0.025 * py);
+                var own = SimMath.Lerp(tint, Frightened, (float)fright);
+                var rgb = Vector3.Max(Vector3.Zero, SimMath.Lerp(Deep, own, light) * glow);
                 sprite.Value = sprite.Value with
                 {
                     Color = new Vector4(rgb, (float)(0.55 + 0.45 * depth)),

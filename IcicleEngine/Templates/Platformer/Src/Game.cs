@@ -106,7 +106,7 @@ public static class Game
                 {
                     var from = camera.Value.Translation;
                     var to = new Vector3(Math.Clamp(on.Translation.X, 11f, 45f), Math.Clamp(on.Translation.Y + 1f, 6f, 10f), from.Z);
-                    camera.Value = camera.Value with { Translation = Vector3.Lerp(from, to, 1f - MathF.Exp(-8f * time.Dt)) };
+                    camera.Value = camera.Value with { Translation = SimMath.Lerp(from, to, 1f - SimMath.Exp(-8f * time.Dt)) };
                 }
             }
             if (time.Frame == 0)

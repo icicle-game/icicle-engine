@@ -22,6 +22,6 @@ public static class GlobalIllumination
         run: static (TimeData time, Query<Slide, Mut<Transform>> sliding) =>
         {
             foreach (var (slide, at) in sliding)
-                at.Value = at.Value with { Translation = at.Value.Translation with { X = slide.OriginX + MathF.Sin(time.Elapsed * slide.Speed) * slide.Amplitude } };
+                at.Value = at.Value with { Translation = at.Value.Translation with { X = slide.OriginX + SimMath.Sin(time.Elapsed * slide.Speed) * slide.Amplitude } };
         });
 }

@@ -1,6 +1,8 @@
 # 确定性契约：同一 Host 构建内可复现，与 Worker 数量无关
 
 > **Note:** Host 构建现在指 .NET 运行时与引擎构建；[ADR-0023](0023-jolt-build-variants-and-determinism-exception.md) 给物理开的例外已由 [ADR-0078](0078-jolt-physics-dual-target-backend.md) 取消。
+>
+> **Note:** 已由 [ADR-00xx](00xx-own-mathematics.md) 修订：引擎自带数学函数，结果跨处理器、跨桌面与浏览器也一致；下文“不保证跨浏览器或跨 Host 一致”、“代价太大”和“lockstep 联网不在目标之内”不再成立。
 
 只要 Host 构建相同（JS 引擎版本和引擎构建都相同），并且初始 Scene、随机种子、输入脚本和每次 Step 的 `dt` 序列都相同，App 跑出的 World 状态 hash 就必须相同，与 Worker 数量和是否启用多核都无关。不保证跨浏览器或跨 Host 一致：ECMAScript 的 `Math.sin` 一类函数允许各实现有差异，要跨实现一致就得自带数学库，代价太大，而且 lockstep 联网不在目标之内。GPU 结果在不同适配器上不能逐位复现，所以 gameplay 状态永远不依赖 GPU 回读，渲染结果只用带容差的黄金图像来比对。之所以把「与 Worker 数量无关」写进契约，是因为 agent 要靠「1 个线程和 N 个线程跑出相同 hash」来验证并行调度，也要靠 hash 做存档往返和回放检查。
 

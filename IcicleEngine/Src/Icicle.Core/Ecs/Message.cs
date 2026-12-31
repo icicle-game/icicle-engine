@@ -462,6 +462,52 @@ public sealed unsafe class MessageStore : IDisposable
         }
     }
 
+    /// <summary>How many Messages of all kinds have been sent since the start.</summary>
+    internal long Sent => _logs.Values.Sum(static log => log.End);
+
+    /// <summary>The Messages of one kind that can still be read, and their numbers.</summary>
+    internal sealed record LogImage(long First, long Mark, long End, uint[] Words);
+
+    /// <summary>A copy of the Messages that can still be read, for <see cref="Put"/>.</summary>
+    internal LogImage[] Capture()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var images = new LogImage[_logs.Count];
+        var at = 0;
+        foreach (var log in _logs.Values)
+        {
+            var words = log.End == log.First ? [] : new uint[(log.End - log.First) * log.StrideWords];
+            for (long seq = log.First, written = 0; seq < log.End;)
+            {
+                var (segment, slot) = Math.DivRem(seq - log.Base, log.PerSegment);
+                var count = Math.Min(log.PerSegment - slot, log.End - seq);
+                new ReadOnlySpan<uint>((uint*)log.Segments[log.Head + (int)segment] + slot * log.StrideWords, (int)count * log.StrideWords)
+                    .CopyTo(words.AsSpan((int)written));
+                seq += count;
+                written += count * log.StrideWords;
+            }
+            images[at++] = new(log.First, log.Mark, log.End, words);
+        }
+        return images;
+    }
+
+    /// <summary>Puts copied Messages in the place of those there are now.</summary>
+    internal void Put(LogImage[] images)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var at = 0;
+        foreach (var log in _logs.Values)
+        {
+            var image = images[at++];
+            for (; log.Head < log.Segments.Count; log.Head++) log.Pool.Push(log.Segments[log.Head]);
+            log.Segments.Clear();
+            log.Head = 0;
+            (log.Base, log.First, log.Mark, log.End) = (image.First, image.First, image.Mark, image.First);
+            for (; log.End < image.End; log.End++)
+                image.Words.AsSpan((int)(log.End - image.First) * log.StrideWords, log.StrideWords).CopyTo(EnsureSlot(log, out var word, clearSlot: false)[word..]);
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -497,6 +543,9 @@ public sealed class MessageReader
         _message = message;
         _cursor = store.Live(message).First;
     }
+
+    /// <summary>The number of the first Message it has not read.</summary>
+    internal long Cursor { get => _cursor; set => _cursor = value; }
 
     public bool WasIterated { get; private set; }
     public (long From, long To) Window => (_from, _to);

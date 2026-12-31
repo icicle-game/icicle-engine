@@ -96,14 +96,6 @@ public static class LightingLoad
         new("extreme", GiPreset.High, 6144, 192, 1024u, 256u, true, 14.5f, 19.5f, 7.6f),
     ];
 
-    private sealed class Runtime : IResource<Runtime>
-    {
-        public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.lighting.Runtime", state: false);
-
-        public uint BuiltTier = uint.MaxValue;
-        public bool TsrEnabled;
-    }
-
     private static Vector3 LightColor(int index)
     {
         var hue = ((index * 0.61803399f) % 1f) * 6f;
@@ -122,39 +114,35 @@ public static class LightingLoad
         return new(r, g, b);
     }
 
-    private static void ApplyTsr(RenderViews views, Runtime rt, bool enabled)
-    {
+    private static void ApplyTsr(RenderViews views, bool enabled) =>
         views.SetUpscaling("main", enabled ? new UpscalingSettings("tsr", UpscaleQuality.Quality, Sharpness: 0.25f) : null);
-        rt.TsrEnabled = enabled;
-    }
 
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.lighting.build",
         on: CoreSchedules.Update,
-        run: static (ResMut<Runtime> runtime, ResMut<LightingCounters> counters, ResMut<GlobalIllumination> illumination, RenderViews views, MessageReader<ToggleTsr> toggles,
+        run: static (ResMut<Built> built, ResMut<LightingCounters> counters, ResMut<GlobalIllumination> illumination, RenderViews views, MessageReader<ToggleTsr> toggles,
             Query<StressConfig, LightingAssets> configs, Query<With<OccluderMotion>> occluders, Query<With<DynamicLightMotion>> lights,
             Query<Mut<Transform>, With<Camera>> cameras, Commands commands) =>
         {
-            var rt = runtime.Value;
             var toggleTsr = false;
             foreach (var _ in toggles) toggleTsr = !toggleTsr;
 
             foreach (var (config, assets) in configs)
             {
                 var tier = config.Tier;
-                if (rt.BuiltTier != tier)
+                if (built.Value.Tier != tier)
                 {
-                    rt.BuiltTier = tier;
+                    built.Value = built.Value with { Tier = (int)tier };
                     var spec = Tiers[tier];
 
                     illumination.Value = new GlobalIllumination { Enabled = true, Preset = spec.Preset, Hysteresis = 0.96f };
 
-                    ApplyTsr(views, rt, spec.DefaultTsr);
+                    ApplyTsr(views, spec.DefaultTsr);
 
                     foreach (var (entity, _) in occluders) commands.Despawn(entity);
                     foreach (var (entity, _) in lights) commands.Despawn(entity);
 
-                    var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.45f, spec.CameraDist));
+                    var pitch = SimMath.AxisAngle(Vector3.UnitX, -SimMath.Atan2(spec.CameraHeight * 0.45f, spec.CameraDist));
                     foreach (var (camera, _) in cameras) camera.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
 
                     var occCount = (int)spec.Occluders;
@@ -165,8 +153,8 @@ public static class LightingLoad
                         var radius = 3.2f + MathF.Sqrt(frac) * (spec.SpreadRadius - 3.2f);
                         var angle = i * GoldenAngle;
                         var layer = i % 5;
-                        var ox = MathF.Cos(angle) * radius;
-                        var oz = MathF.Sin(angle) * (radius * 0.78f) - 1.2f;
+                        var ox = SimMath.Cos(angle) * radius;
+                        var oz = SimMath.Sin(angle) * (radius * 0.78f) - 1.2f;
                         var oy = 0.8f + layer * 1.45f;
 
                         // The mascot wears the materials of its own mesh.
@@ -205,7 +193,7 @@ public static class LightingLoad
                     var rows = Math.Max(1, (int)MathF.Ceiling(lightCount / (float)cols));
                     var spanX = spec.SpreadRadius * 1.75f;
                     var spanZ = spec.SpreadRadius * 1.45f;
-                    var downRot = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.42f);
+                    var downRot = SimMath.AxisAngle(Vector3.UnitX, -MathF.PI * 0.42f);
 
                     for (var i = 0; i < lightCount; i++)
                     {
@@ -247,14 +235,15 @@ public static class LightingLoad
                         Tier = tier,
                         Occluders = spec.Occluders,
                         DynamicLights = spec.DynamicLights,
-                        TsrEnabled = rt.TsrEnabled ? 1u : 0u,
+                        TsrEnabled = spec.DefaultTsr ? 1u : 0u,
                     };
                 }
 
                 if (toggleTsr)
                 {
-                    ApplyTsr(views, rt, !rt.TsrEnabled);
-                    counters.Value = counters.Value with { TsrEnabled = rt.TsrEnabled ? 1u : 0u };
+                    var enabled = counters.Value.TsrEnabled == 0u;
+                    ApplyTsr(views, enabled);
+                    counters.Value = counters.Value with { TsrEnabled = enabled ? 1u : 0u };
                 }
             }
         });
@@ -273,10 +262,10 @@ public static class LightingLoad
                 transform.Value = transform.Value with
                 {
                     Translation = new Vector3(
-                        o.Origin.X + MathF.Sin(t) * o.Amplitude,
-                        o.Origin.Y + MathF.Cos(t * 0.7f) * (o.Amplitude * 0.35f),
-                        o.Origin.Z + MathF.Cos(t * 0.5f) * (o.Amplitude * 0.5f)),
-                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * o.Spin + o.Phase),
+                        o.Origin.X + SimMath.Sin(t) * o.Amplitude,
+                        o.Origin.Y + SimMath.Cos(t * 0.7f) * (o.Amplitude * 0.35f),
+                        o.Origin.Z + SimMath.Cos(t * 0.5f) * (o.Amplitude * 0.5f)),
+                    Rotation = SimMath.AxisAngle(Vector3.UnitY, elapsed * o.Spin + o.Phase),
                 };
             }
         });
@@ -295,14 +284,14 @@ public static class LightingLoad
                 var next = transform.Value with
                 {
                     Translation = new Vector3(
-                        l.Origin.X + MathF.Cos(a) * l.DriftRadius,
-                        l.Origin.Y + MathF.Sin(a * 1.3f) * 0.25f,
-                        l.Origin.Z + MathF.Sin(a) * l.DriftRadius),
+                        l.Origin.X + SimMath.Cos(a) * l.DriftRadius,
+                        l.Origin.Y + SimMath.Sin(a * 1.3f) * 0.25f,
+                        l.Origin.Z + SimMath.Sin(a) * l.DriftRadius),
                 };
                 if (l.IsSpot != 0u)
                 {
-                    next.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a * 0.45f) *
-                                    Quaternion.CreateFromAxisAngle(Vector3.UnitX, -1.25f + MathF.Sin(a) * 0.2f);
+                    next.Rotation = SimMath.AxisAngle(Vector3.UnitY, a * 0.45f) *
+                                    SimMath.AxisAngle(Vector3.UnitX, -1.25f + SimMath.Sin(a) * 0.2f);
                 }
                 transform.Value = next;
             }
@@ -315,8 +304,8 @@ public static class LightingLoad
         run: static (TimeData time, Query<Mut<Transform>, With<SunOrbit>> suns) =>
         {
             var elapsed = time.Elapsed;
-            var rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
-                           Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.92f + MathF.Sin(elapsed * 0.2f) * 0.14f);
+            var rotation = SimMath.AxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
+                           SimMath.AxisAngle(Vector3.UnitX, -0.92f + SimMath.Sin(elapsed * 0.2f) * 0.14f);
             foreach (var (transform, _) in suns) transform.Value = transform.Value with { Rotation = rotation };
         });
 
@@ -335,10 +324,9 @@ public static class LightingLoad
             var tsr = world.Resource<LightingCounters>().TsrEnabled != 0u ? "on" : "off";
             return $"GI {spec.Preset.ToString().ToLowerInvariant()} ({spec.Probes:N0} probes, {spec.RaysPerProbe} rays each) | {spec.Occluders:N0} moving things | {spec.DynamicLights} lights | TSR {tsr}";
         },
-        Reset = static world => world.SetResource(new Runtime()),
         Entries =
         [
-            LightingAssets.Definition, OccluderMotion.Definition, DynamicLightMotion.Definition, SunOrbit.Definition, ToggleTsr.Definition, LightingCounters.Definition, Runtime.Definition,
+            LightingAssets.Definition, OccluderMotion.Definition, DynamicLightMotion.Definition, SunOrbit.Definition, ToggleTsr.Definition, LightingCounters.Definition,
             BuildSystem, AnimateOccludersSystem, AnimateLightsSystem, AnimateSunSystem,
         ],
     };

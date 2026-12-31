@@ -179,6 +179,32 @@ public sealed class PhysicsVolumeTests
         // About 5 KB per step is fixed scheduler overhead; one 8-byte allocation per body would add 80 KB.
         Assert.True(allocated < 64 * 1024, $"Expected no per-body allocations, got {allocated} bytes over 10 steps.");
     }
+
+    /// <summary>The native library has the same powers as the engine, bit for bit.</summary>
+    [Theory]
+    [InlineData(0.3f)]
+    [InlineData(2.5f)]
+    [InlineData(47f)]
+    [InlineData(900f)]
+    public async Task PhysicsVolume_DragsCharactersByTheSamePowerOnEveryMachine(float drag)
+    {
+        await using var app = await StartAppAsync();
+        app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(
+                ("linearDrag", drag),
+                ("acceleration", Vec3(6f, 0f, 0f)),
+                ("flags", (uint)PhysicsVolumeFlags.AffectCharacters)));
+        var hero = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 5f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+        app.Step(1.0 / 60.0);
+        var dt = app.World.Resource<FixedTimeData>().Step;
+        Assert.Equal(6f * dt * SimMath.Exp(-drag * dt), app.World.Get<CharacterState>(hero).Velocity.X);
+    }
+
     [Fact]
     public async Task PhysicsVolume_BuoysAndPushesCharacters_WithoutRewritingCharacterMove_AndStopsOnExit()
     {

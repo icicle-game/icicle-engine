@@ -60,7 +60,7 @@ public static class PhysicsVolumes
                 var targetGrav = (av.Flags & PhysicsVolumeFlags.OverrideGravity) != 0
                     ? av.Gravity
                     : wg * (av.GravityScale * baseGravScale);
-                effGrav = Vector3.Lerp(effGrav, targetGrav, w);
+                effGrav = SimMath.Lerp(effGrav, targetGrav, w);
                 if ((av.Flags & PhysicsVolumeFlags.Fluid) != 0 && av.Buoyancy > 0f)
                 {
                     extraAccel -= wg * (av.Buoyancy * w);

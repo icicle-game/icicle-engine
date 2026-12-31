@@ -632,6 +632,18 @@ struct JointRecord {
     Ref<TwoBodyConstraint> constraint;
 };
 
+// e to the power of x, for x up to 0. Every C library rounds std::exp in its own way; this is SimMath.Exp of Icicle.Core.
+float ExpDown(float x) {
+    if (!(x >= -700.0f)) return 0.0f;
+    const double doublings = std::nearbyint(x * 1.4426950408889634);
+    const double r = x - doublings * 0.6931471804855391 - doublings * 7.440617110012397e-11;
+    const double r2 = r * r;
+    const double tail = 0.5000000000000012 + 0.166666666666667 * r + r2 * (0.04166666666651543 + 0.008333333333307184 * r)
+        + r2 * r2 * (0.0013888888947013055 + 0.0001984126991744855 * r + r2 * (2.480148994461855e-05 + 2.755721623292611e-06 * r)
+            + r2 * r2 * (2.763127965730281e-07 + 2.5117884004799374e-08 * r));
+    return static_cast<float>(std::ldexp(1.0 + (r + r2 * tail), static_cast<int>(doublings)));
+}
+
 struct CharacterRecord {
     bool                  alive = false;
     uint32_t              char_id = 0;
@@ -2514,7 +2526,7 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
                 extra = Vec3(rec.input.extra_accel[0], rec.input.extra_accel[1], rec.is_planar ? 0.0f : rec.input.extra_accel[2]);
             }
             const float drag = (use_in && std::isfinite(rec.input.drag)) ? std::max(0.0f, rec.input.drag) : 0.0f;
-            const float decay = std::exp(-drag * dt);
+            const float decay = ExpDown(-drag * dt);
             if (extra.IsNearZero(0.0f) && drag == 0.0f) {
                 rec.volume_vel = Vec3::sZero();
             } else {

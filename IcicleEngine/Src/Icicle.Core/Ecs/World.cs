@@ -385,7 +385,11 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     private readonly int[] _resourceStrides;
     private readonly int _resourceBytes;
     private byte* _resourceBuffer;
+    /// <summary>How often a Scene Instance was spawned, which numbers them.</summary>
+    internal uint SceneSpawns { get; set; }
+
     private readonly object?[] _objectResources;
+    internal IEnumerable<object?> ObjectResources => _objectResources;
 
     private sealed class ArchetypeKeyComparer : IEqualityComparer<int[]>, IAlternateEqualityComparer<ReadOnlySpan<int>, int[]>
     {

@@ -292,11 +292,12 @@ internal sealed partial class StationRenderer : IDisposable
             }
         }
         frame[58] = visitor.ShowFps && !visitor.Graphics.Open ? Math.Min(9999, _fps) : -1;
-        visitor.Speeds.CopyTo(frame[52..]);
+        var visit = world.Resource<Visit>();
+        ((ReadOnlySpan<float>)visit.Speeds).CopyTo(frame[52..]);
         visitor.History.CopyTo(frame[60..]);
-        frame[20] = visitor.Time;
+        frame[20] = (float)visit.Time;
         frame[21] = srgb ? 1 : 0;
-        frame[22] = visitor.Running;
+        frame[22] = visit.Running;
         frame[23] = visitor.Indirect ? 1 : 0;
         _origin.CopyTo(frame[24..]);
         _step.CopyTo(frame[28..]);

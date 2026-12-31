@@ -25,7 +25,7 @@ public readonly record struct RagdollPose(Vector3 Position, float Yaw, bool Face
         var front = Placement.Rotate(turned, -Vector3.UnitZ);
         // The shortest turn that brings its head up; a figure on its head has no shortest one, and keeps its front.
         if (up.Y > -0.999f) front = Placement.Rotate(Placement.Unit(new Quaternion(-up.Z, 0f, up.X, 1f + up.Y)), front);
-        return new RagdollPose(position, MathF.Atan2(-front.X, -front.Z), Placement.Rotate(turned, -Vector3.UnitZ).Y > 0f);
+        return new RagdollPose(position, SimMath.Atan2(-front.X, -front.Z), Placement.Rotate(turned, -Vector3.UnitZ).Y > 0f);
     }
 
     private static Entity? FindRoot(World world, Entity entity)

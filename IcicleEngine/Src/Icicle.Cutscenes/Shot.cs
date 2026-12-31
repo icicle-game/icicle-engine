@@ -92,7 +92,7 @@ internal sealed class ShotCameras
             {
                 var start = from ?? game;
                 var s = shot!.Linear ? part : part * part * (3f - 2f * part);
-                pose = new Pose(Vector3.Lerp(start.Place, pose.Place, s), Quaternion.Slerp(start.Turn, pose.Turn, s), float.Lerp(start.FovY, pose.FovY, s));
+                pose = new Pose(SimMath.Lerp(start.Place, pose.Place, s), SimMath.Slerp(start.Turn, pose.Turn, s), SimMath.Lerp(start.FovY, pose.FovY, s));
             }
             shown.FovY = pose.FovY;
             var m = TransformMath.GlobalMatrix(new Transform(pose.Place, pose.Turn));
@@ -143,14 +143,14 @@ internal sealed class ShotCameras
         {
             var back = eye - (target.Translation + shot.LookOffset);
             if (back.Length() is > 1e-4f and var far)
-                turn = Quaternion.CreateFromYawPitchRoll(MathF.Atan2(back.X, back.Z), -MathF.Asin(Math.Clamp(back.Y / far, -1f, 1f)), 0f);
+                turn = SimMath.YawPitchRoll(SimMath.Atan2(back.X, back.Z), -SimMath.Asin(Math.Clamp(back.Y / far, -1f, 1f)), 0f);
         }
         if (shot.Shake > 0f)
         {
             var phase = MathF.Tau * shot.ShakeSpeed * time;
             // Rates without a common measure, so that it does not repeat; each sum stays between -1 and 1.
-            float Sway(float a, float b) => 0.6f * MathF.Sin(phase * 0.83f + a) + 0.4f * MathF.Sin(phase * 1.71f + b);
-            turn *= Quaternion.CreateFromYawPitchRoll(shot.Shake * Sway(0f, 1.3f), shot.Shake * Sway(2.1f, 4.4f), 0.5f * shot.Shake * Sway(3.7f, 0.6f));
+            float Sway(float a, float b) => 0.6f * SimMath.Sin(phase * 0.83f + a) + 0.4f * SimMath.Sin(phase * 1.71f + b);
+            turn *= SimMath.YawPitchRoll(shot.Shake * Sway(0f, 1.3f), shot.Shake * Sway(2.1f, 4.4f), 0.5f * shot.Shake * Sway(3.7f, 0.6f));
         }
         return new Pose(eye, Quaternion.Normalize(turn), shot.FovY > 0f ? shot.FovY : fovY);
     }
@@ -164,6 +164,6 @@ internal sealed class ShotCameras
     {
         var next = Array.FindIndex(times, t => t > time);
         if (next < 0) return values[^1];
-        return next == 0 ? values[0] : float.Lerp(values[next - 1], values[next], (time - times[next - 1]) / (times[next] - times[next - 1]));
+        return next == 0 ? values[0] : SimMath.Lerp(values[next - 1], values[next], (time - times[next - 1]) / (times[next] - times[next - 1]));
     }
 }

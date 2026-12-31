@@ -131,6 +131,14 @@ public interface IHost
     IHostInput? Input => null;
     IHostAudio? Audio => null;
     HostStorage? Storage => null;
+
+    /// <summary>
+    /// Builds this App afresh, with the start Scene and <paramref name="start"/>, and puts it in the place of this one, which is
+    /// then disposed. This one goes on until the other is ready, and for good when that fails; only in a browser, which has room
+    /// for one, it ends first.
+    /// </summary>
+    Task StartAgainAsync(StartData start) =>
+        Task.FromException(new IcicleError(IcicleErrorCodes.BadState, "This Host runs an App only once."));
 }
 
 /// <summary>Default headless single-threaded Host with no clock, IO, input, or audio.</summary>

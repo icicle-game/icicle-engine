@@ -51,17 +51,9 @@ internal readonly record struct Placement(Vector3 Position, Quaternion Rotation,
         return length > 1e-6f ? new Quaternion(q.X / length, q.Y / length, q.Z / length, q.W / length) : Quaternion.Identity;
     }
 
-    public static Quaternion About(Vector3 axis, float angle)
-    {
-        var (sin, cos) = Math.SinCos(angle * 0.5);
-        return new Quaternion(axis * (float)sin, (float)cos);
-    }
-
     public static Vector3 Cross(Vector3 a, Vector3 b) => new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
 
     public static float Length(Vector3 v) => MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
-
-    public static Vector3 Mix(Vector3 from, Vector3 to, float share) => from * (1f - share) + to * share;
 
     /// <summary>The short way from one rotation to the other.</summary>
     public static Quaternion Mix(Quaternion from, Quaternion to, float share)
@@ -310,7 +302,7 @@ internal static class RagdollSteps
         var axis = Placement.Cross(length, Placement.Cross(data.Axis, length));
         axis /= Placement.Length(axis);
         // The solver only knows limits that are the same both ways, so the joint counts from the middle of the bend.
-        var middle = Placement.Rotate(Placement.About(axis, (data.BendMin + data.BendMax) * 0.5f), length);
+        var middle = Placement.Rotate(SimMath.AxisAngle(axis, (data.BendMin + data.BendMax) * 0.5f), length);
         var rest = TransformMath.MultiplyRotations(Quaternion.Conjugate(parent.Along), Placement.Unit(data.Rest));
         var (toParent, toPart) = (Quaternion.Conjugate(parent.Along), Quaternion.Conjugate(part.Along));
         var joined = bodies.CreateSwingTwistJoint(new SwingTwistJointDesc(
@@ -408,7 +400,7 @@ internal static class RagdollSteps
                     foreach (var part in figure.Parts)
                     {
                         if (!steps.TryGet(part.Joint, out var poses)) continue;
-                        part.Position = Placement.Mix(poses.PreviousTranslation, poses.Translation, share);
+                        part.Position = SimMath.Lerp(poses.PreviousTranslation, poses.Translation, share);
                         part.Rotation = Placement.Mix(poses.PreviousRotation, poses.Rotation, share);
                         if (part.Parent is null)
                             (part.HeldTranslation, part.HeldRotation) = parents.TryGet(part.Joint, out var child)
@@ -453,7 +445,7 @@ internal static class RagdollSteps
             part.Written = part.Own with { Rotation = Placement.Mix(part.Own.Rotation, part.HeldRotation, weight) };
             if (part.Parent is null)
             {
-                part.Written.Translation = Placement.Mix(part.Own.Translation, part.HeldTranslation, weight);
+                part.Written.Translation = SimMath.Lerp(part.Own.Translation, part.HeldTranslation, weight);
                 pose.SetTranslation(part.Joint, part.Written.Translation);
             }
             pose.SetRotation(part.Joint, part.Written.Rotation);

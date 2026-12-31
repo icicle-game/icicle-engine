@@ -83,6 +83,12 @@ internal sealed record AppStart
 
     public LentHostOptions? Lent { get; init; }
 
+    /// <summary>What the App begins with; left out, what the launch says.</summary>
+    public StartData? Start { get; init; }
+
+    /// <summary>Has the Host build the App afresh; left out, it runs once.</summary>
+    public Func<StartData, Task>? StartAgain { get; init; }
+
     /// <summary>Runs once the App is built, before it starts and reads what the player has saved.</summary>
     public Func<Task>? Built { get; init; }
 
@@ -344,6 +350,7 @@ public sealed class OpenedLaunch : IDisposable
                 GpuDevice = start.GpuDevice,
                 GpuBackend = lent?.GpuBackend ?? "vulkan",
                 PresentationTargets = lent?.PresentationTargets,
+                StartAgain = start.StartAgain,
             });
 
             List<PluginRef> plugins = [StoragePlugin.Instance];
@@ -364,7 +371,8 @@ public sealed class OpenedLaunch : IDisposable
                 Mode: mode,
                 EcsPreference: game && _request.EcsPreference,
                 OffPluginsOf: chosen.OffPluginsOf,
-                Echo: _request.Engine.Published ? EngineLog.ToConsole : null));
+                Echo: _request.Engine.Published ? EngineLog.ToConsole : null,
+                Start: game ? start.Start ?? _request.Start : null));
             revision?.LogWarnings(app);
             if (start.BuildOnly)
                 return (app, plugin, revision);

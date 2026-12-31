@@ -12,7 +12,7 @@ public readonly record struct WindowFocus(bool Focused, bool Background = false,
     bool RegainedFocus = false, bool EnteredBackground = false);
 
 /// <summary>The input events of this Step in their order, and which of them the UI or another System has used.</summary>
-public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<InputFrameStore>
+public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<InputFrameStore>, IGoesBack
 {
     static ResourceDefinition<InputFrameStore> IResource<InputFrameStore>.Definition => HostInputPlugin.InputFrame;
 
@@ -70,6 +70,28 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     }
 
     public bool IsTyped(int index) => _typed.Contains(index);
+
+    object IGoesBack.Capture()
+    {
+        var copy = new InputFrameStore();
+        copy.TakeOver(this);
+        return copy;
+    }
+
+    void IGoesBack.GoBack(object image) => TakeOver((InputFrameStore)image);
+
+    // Not the events that wait for the next Step: they are what comes, not what was.
+    private void TakeOver(InputFrameStore other)
+    {
+        _current = other._current;
+        foreach (var (to, from) in new[] { (_consumed, other._consumed), (_taken, other._taken), (_typed, other._typed) })
+        {
+            to.Clear();
+            to.UnionWith(from);
+        }
+        _focus.Clear();
+        foreach (var (window, focus) in other._focus) _focus[window] = focus;
+    }
 
     /// <summary>How often <see cref="Events"/> were filled.</summary>
     internal uint Fills { get; private set; }
@@ -316,7 +338,7 @@ public readonly record struct InputActionTransition(string Action, bool Pressed)
 /// Held controls reflect the latest input. Edges and deltas cover this Step, or inside
 /// FixedUpdate all input since the preceding fixed update, shared by every reader.
 /// </summary>
-public sealed class InputStateStore : IResource<InputStateStore>
+public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
 {
     static ResourceDefinition<InputStateStore> IResource<InputStateStore>.Definition => InputPlugin.InputState;
 
@@ -381,6 +403,44 @@ public sealed class InputStateStore : IResource<InputStateStore>
     private uint _generation;
     public InputDevice LastDevice { get; private set; }
     private readonly Dictionary<int, GamepadSnapshot> _maskedPads = [];
+
+    object IGoesBack.Capture()
+    {
+        var copy = new InputStateStore();
+        copy.TakeOver(this);
+        return copy;
+    }
+
+    void IGoesBack.GoBack(object image) => TakeOver((InputStateStore)image);
+
+    private void TakeOver(InputStateStore other)
+    {
+        static void Pads(Dictionary<int, GamepadSnapshot> to, Dictionary<int, GamepadSnapshot> from)
+        {
+            to.Clear();
+            // The axes of a masked pad are written in place.
+            foreach (var (id, pad) in from) to[id] = pad with { Axes = (float[])pad.Axes.Clone() };
+        }
+
+        _frame.Clear();
+        _frame.Append(other._frame);
+        _fixed.Clear();
+        _fixed.Append(other._fixed);
+        _queued.Clear();
+        _queued.AddRange(other._queued);
+        _keysDown.Clear();
+        _keysDown.UnionWith(other._keysDown);
+        _mouseDown.Clear();
+        _mouseDown.UnionWith(other._mouseDown);
+        (_mouseX, _mouseY, _lastPointer) = (other._mouseX, other._mouseY, other._lastPointer);
+        Pads(_gamepads, other._gamepads);
+        Pads(_maskedPads, other._maskedPads);
+        _touches.Clear();
+        foreach (var (id, touch) in other._touches) _touches[id] = touch;
+        _actionValues.Clear();
+        foreach (var (name, value) in other._actionValues) _actionValues[name] = value;
+        (_lastActions, _generation, LastDevice) = (other._lastActions, other._generation, other.LastDevice);
+    }
 
     internal void QueueFixedChanges(bool enabled)
     {

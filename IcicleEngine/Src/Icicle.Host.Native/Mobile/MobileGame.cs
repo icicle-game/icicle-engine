@@ -53,7 +53,7 @@ public sealed class MobileGame : IAsyncDisposable
         _published = await PublishedGame.OpenAsync(new PublishedGameOptions
         {
             BundleDir = root,
-            Game = game,
+            Game = () => game,
             Engine = engine,
             SettingsDir = RuntimeDirectory ?? storage,
             PlayerStorage = PlayerStorageOf,

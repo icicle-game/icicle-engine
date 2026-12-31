@@ -68,12 +68,12 @@ internal readonly struct WaterWaves
     public WaterWaves(in Water water)
     {
         // The waves are as high as they are long, all together as the Water says.
-        var together = (1f - MathF.Pow(Shorter, Count)) / (1f - Shorter);
+        var together = (1f - SimMath.Pow(Shorter, Count)) / (1f - Shorter);
         var share = 1f;
         for (var i = 0; i < Count; i++, share *= Shorter)
         {
             var number = 2f * MathF.PI / (water.WaveLength * share);
-            var (sin, cos) = MathF.SinCos(water.WaveHeading + Turned[i]);
+            var (sin, cos) = SimMath.SinCos(water.WaveHeading + Turned[i]);
             _x = _x.WithElement(i, -sin * number);
             _z = _z.WithElement(i, -cos * number);
             _height = _height.WithElement(i, 0.5f * water.WaveHeight * share / together);
@@ -88,9 +88,22 @@ internal readonly struct WaterWaves
     public float HeightAt(float x, float z, float time)
     {
         if (_height[0] == 0f) return 0f;
-        var bend = Vector256.Sin(x * (Along * _x - Across * _z) + z * (Along * _z + Across * _x) + Apart * Vector256<float>.Indices);
-        var s = 0.5f * Vector256.Sin(x * _x + z * _z + Bend * bend - _speed * time) + Vector256.Create(0.5f);
+        var bend = Sine(x * (Along * _x - Across * _z) + z * (Along * _z + Across * _x) + Apart * Vector256<float>.Indices);
+        var s = 0.5f * Sine(x * _x + z * _z + Bend * bend - _speed * time) + Vector256.Create(0.5f);
         return Vector256.Sum(_height * (2f * s * s - Vector256.Create(0.75f)));
+    }
+
+    /// <summary>All eight sines at once, the same on every machine; right to 4e-6, which is a hundredth of a millimeter in a wave of 3 m.</summary>
+    private static Vector256<float> Sine(Vector256<float> angle)
+    {
+        var turns = angle * (0.5f / MathF.PI);
+        turns -= Vector256.Floor(turns + Vector256.Create(0.5f));
+        // The half of the turn that is left has its quarters mirrored onto the first one.
+        var size = Vector256.Abs(turns);
+        var x = Vector256.Min(size, Vector256.Create(0.5f) - size) * MathF.Tau;
+        var z = x * x;
+        var sine = x * (Vector256<float>.One + z * (Vector256.Create(-1f / 6f) + z * (Vector256.Create(1f / 120f) + z * (Vector256.Create(-1f / 5040f) + z * (1f / 362880f)))));
+        return Vector256.CopySign(sine, turns);
     }
 }
 

@@ -59,7 +59,7 @@ public static class Game
         write: static (world, value) =>
         {
             var (sun, at) = TheSun(world);
-            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitX, (Height(at) - (float)value) * MathF.PI / 180f);
+            var turn = SimMath.AxisAngle(Vector3.UnitX, (Height(at) - (float)value) * MathF.PI / 180f);
             world.Set(sun, at with { Rotation = Quaternion.Normalize(at.Rotation * turn) });
         });
 
@@ -81,7 +81,7 @@ public static class Game
         {
             var count = 0u;
             foreach (var _ in views) count++;
-            var near = 1f - MathF.Exp(-2.5f * time.Dt);
+            var near = 1f - SimMath.Exp(-2.5f * time.Dt);
             foreach (var (visitor, at) in visitors)
             {
                 var number = visitor.Value.View;
@@ -97,15 +97,15 @@ public static class Game
                     if (view.Order != number) continue;
                     at.Value = at.Value with
                     {
-                        Translation = Vector3.Lerp(at.Value.Translation, to.Translation, near),
-                        Rotation = Quaternion.Slerp(at.Value.Rotation, to.Rotation, near),
+                        Translation = SimMath.Lerp(at.Value.Translation, to.Translation, near),
+                        Rotation = SimMath.Slerp(at.Value.Rotation, to.Rotation, near),
                     };
                     foreach (var (lens, _) in lenses)
                     {
                         lens.Value = lens.Value with
                         {
-                            DofFocusDistance = float.Lerp(lens.Value.DofFocusDistance, view.Focus, near),
-                            DofBlurScale = float.Lerp(lens.Value.DofBlurScale, view.Blur, near),
+                            DofFocusDistance = SimMath.Lerp(lens.Value.DofFocusDistance, view.Focus, near),
+                            DofBlurScale = SimMath.Lerp(lens.Value.DofBlurScale, view.Blur, near),
                         };
                     }
                     screen.Print($"{number}/{count}  {view.Title}", key: "cloister.view", seconds: 0, color: new ScreenColor(1f, 0.86f, 0.62f));
@@ -131,11 +131,11 @@ public static class Game
         {
             var turn = time.Dt * console.Get<float>(RingSpeed);
             foreach (var (spin, at) in spinning)
-                at.Value = at.Value with { Rotation = Quaternion.Normalize(at.Value.Rotation * Quaternion.CreateFromAxisAngle(spin.Axis, spin.Speed * turn)) };
+                at.Value = at.Value with { Rotation = Quaternion.Normalize(at.Value.Rotation * SimMath.AxisAngle(spin.Axis, spin.Speed * turn)) };
             foreach (var (swing, at) in swinging)
             {
-                var angle = swing.Angle * MathF.Sin(time.Elapsed * MathF.Tau / swing.Period + swing.Phase);
-                at.Value = at.Value with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, angle) };
+                var angle = swing.Angle * SimMath.Sin(time.Elapsed * MathF.Tau / swing.Period + swing.Phase);
+                at.Value = at.Value with { Rotation = SimMath.AxisAngle(Vector3.UnitZ, angle) };
             }
         });
 
@@ -146,7 +146,7 @@ public static class Game
     }
 
     /// <summary>Degrees above the horizon. The light travels along -Z of its Entity.</summary>
-    private static float Height(in Transform sun) => MathF.Asin(Vector3.Transform(Vector3.UnitZ, sun.Rotation).Y) * 180f / MathF.PI;
+    private static float Height(in Transform sun) => SimMath.Asin(Vector3.Transform(Vector3.UnitZ, sun.Rotation).Y) * 180f / MathF.PI;
 
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "cloister",

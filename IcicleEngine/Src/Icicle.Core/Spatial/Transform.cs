@@ -29,7 +29,7 @@ public static unsafe class TransformMath
         var half = angle * 0.5;
         return new Transform(
             new Vector3(x, y, 0f),
-            new Quaternion(0f, 0f, (float)Math.Sin(half), (float)Math.Cos(half)),
+            new Quaternion(0f, 0f, (float)SimMath.Sin(half), (float)SimMath.Cos(half)),
             new Vector3(sx, sy, 1f));
     }
 
@@ -38,7 +38,7 @@ public static unsafe class TransformMath
     {
         var z = (double)rotation.Z;
         var w = (double)rotation.W;
-        return (float)(w < 0.0 ? 2.0 * Math.Atan2(-z, -w) : 2.0 * Math.Atan2(z, w));
+        return (float)(w < 0.0 ? 2.0 * SimMath.Atan2(-z, -w) : 2.0 * SimMath.Atan2(z, w));
     }
 
     /// <summary>Computes a row-major 3x4 affine global matrix in deterministic IEEE-754 float precision (no FMA).</summary>

@@ -47,7 +47,7 @@ public partial struct UiAnimationCounters
     public uint Rigs;
     public uint Joints;
     public uint UiNodes;
-    public uint MemoEnabled;
+    public uint MemoEnabled = 1u;
 }
 
 /// <summary>Hundreds of dressed figures that walk, run and dance, behind a wall of up to 12,000 UI nodes in three scripts.</summary>
@@ -98,8 +98,9 @@ public static class UiAnimationLoad
     {
         public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.uiAnimation.Runtime", state: false);
 
-        public uint BuiltTier = uint.MaxValue;
-        public bool MemoEnabled = true;
+        /// <summary>What the HUD shows, -1 before there is anything.</summary>
+        public int Tier = -1;
+        public bool MemoEnabled;
         public uint FrameTick;
         public readonly int[] ChunkPulses = new int[MaxChunks];
         public UiTree? HudTree;
@@ -188,7 +189,7 @@ public static class UiAnimationLoad
         {
             var width = rt.HudTree!.Width;
             var height = rt.HudTree.Height;
-            if (rt.BuiltTier == uint.MaxValue)
+            if (rt.Tier < 0)
             {
                 // Deferred until the first Update step spawns the active tier.
                 return new UiNode
@@ -202,7 +203,7 @@ public static class UiAnimationLoad
                 };
             }
 
-            var tier = rt.BuiltTier;
+            var tier = rt.Tier;
             var spec = Tiers[tier];
             var chunkCount = spec.Chunks;
             var totalCards = ((int)spec.UiNodes - HeaderOverheadNodes - chunkCount) / NodesPerCard;
@@ -319,24 +320,25 @@ public static class UiAnimationLoad
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.uiAnimation.build",
         on: CoreSchedules.Update,
-        run: static (ResMut<Runtime> runtime, ResMut<UiAnimationCounters> counters, MessageReader<ToggleMemo> toggles, Query<StressConfig, UiAnimationAssets> configs,
+        run: static (ResMut<Runtime> runtime, ResMut<Built> built, ResMut<UiAnimationCounters> counters, MessageReader<ToggleMemo> toggles, Query<StressConfig, UiAnimationAssets> configs,
             Query<With<RigAgent>> rigs, Query<Camera, Mut<Transform>> cameras, Commands commands) =>
         {
             var rt = runtime.Value;
-            foreach (var _ in toggles) rt.MemoEnabled = !rt.MemoEnabled;
+            var memo = counters.Value.MemoEnabled;
+            foreach (var _ in toggles) memo ^= 1u;
 
             foreach (var (config, assets) in configs)
             {
                 var tier = config.Tier;
                 var spec = Tiers[tier];
-                if (rt.BuiltTier != tier)
+                if (built.Value.Tier != tier)
                 {
-                    rt.BuiltTier = tier;
+                    built.Value = built.Value with { Tier = (int)tier };
                     Array.Clear(rt.ChunkPulses);
 
                     foreach (var (entity, _) in rigs) commands.Despawn(entity);
 
-                    var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.65f, spec.CameraDist));
+                    var pitch = SimMath.AxisAngle(Vector3.UnitX, -SimMath.Atan2(spec.CameraHeight * 0.65f, spec.CameraDist));
                     foreach (var (camera, transform) in cameras)
                     {
                         if (camera.Order == 0) transform.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
@@ -361,12 +363,13 @@ public static class UiAnimationLoad
                                 Phase = (i * 0.618034f) % 1f,
                                 Scale = scale,
                             },
-                            new Transform(new Vector3(MathF.Sin(baseAngle) * radius, 0f, MathF.Cos(baseAngle) * radius)) { Scale = new Vector3(scale) },
+                            new Transform(new Vector3(SimMath.Sin(baseAngle) * radius, 0f, SimMath.Cos(baseAngle) * radius)) { Scale = new Vector3(scale) },
                             new SceneInstance { Scene = assets.Character },
                             new AnimationPlayer());
                     }
                 }
 
+                (rt.Tier, rt.MemoEnabled) = ((int)tier, memo != 0u);
                 rt.FrameTick++;
                 if ((rt.FrameTick & 3u) == 0u)
                 {
@@ -380,7 +383,7 @@ public static class UiAnimationLoad
                     Rigs = spec.Rigs,
                     Joints = spec.Rigs * JointsPerRig,
                     UiNodes = spec.UiNodes,
-                    MemoEnabled = rt.MemoEnabled ? 1u : 0u,
+                    MemoEnabled = memo,
                 };
             }
         });
@@ -398,12 +401,12 @@ public static class UiAnimationLoad
                 foreach (var (a, transform, animation) in rigs)
                 {
                     var angle = a.BaseAngle + elapsed * a.AngularSpeed;
-                    var x = MathF.Sin(angle) * a.Radius;
-                    var z = MathF.Cos(angle) * a.Radius;
+                    var x = SimMath.Sin(angle) * a.Radius;
+                    var z = SimMath.Cos(angle) * a.Radius;
                     var heading = a.Mode == 2u
                         ? angle + MathF.PI
                         : angle + (a.AngularSpeed >= 0f ? MathF.PI * 0.5f : -MathF.PI * 0.5f);
-                    transform.Value = new Transform(new Vector3(x, 0f, z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, heading), new Vector3(a.Scale));
+                    transform.Value = new Transform(new Vector3(x, 0f, z), SimMath.AxisAngle(Vector3.UnitY, heading), new Vector3(a.Scale));
 
                     // The clip of its Mode plays alone; the others keep time beside it.
                     var player = animation.Value;
@@ -478,6 +481,7 @@ public static class UiAnimationLoad
             // There is no Runtime yet when the game starts.
             if (world.GetObjectResource(Runtime.Definition)?.HudTree is { } shown && ui.WindowSurface("main")?.Tree == shown) ui.RemoveWindowUi("main");
             world.SetResource(new Runtime());
+            world.SetResource(new UiAnimationCounters());
         },
         Enter = static world =>
         {

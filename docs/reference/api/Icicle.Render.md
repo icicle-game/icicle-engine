@@ -547,7 +547,7 @@ Used in: TidalStation.
 
 ## RenderViews
 
-`class RenderViews : IResource<RenderViews>`
+`class RenderViews : IResource<RenderViews>, IGoesBack`
 
 What the Cameras show in each window, and how: the way it is drawn and the scaling.
 

@@ -261,7 +261,7 @@ public static class PhysicsStep
     internal static Quaternion AboutZ(float angle)
     {
         var half = angle * 0.5f;
-        return new Quaternion(0f, 0f, MathF.Sin(half), MathF.Cos(half));
+        return new Quaternion(0f, 0f, SimMath.Sin(half), SimMath.Cos(half));
     }
 
     private static bool SameBits(float a, float b) =>

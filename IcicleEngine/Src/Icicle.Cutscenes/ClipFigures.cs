@@ -111,7 +111,7 @@ internal sealed class ClipFigures
                 if (TransformMath.TransformUnder(TransformMath.CurrentGlobalMatrix(world, mark)) is not { HasValue: true } at) continue;
                 var place = new Transform(
                     at.Value.Translation + Vector3.Transform(travel.Move, at.Value.Rotation),
-                    at.Value.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, travel.Turn));
+                    at.Value.Rotation * SimMath.AxisAngle(Vector3.UnitY, travel.Turn));
                 var above = ValueCodec.TryGetParent(world, who) is { } parent ? TransformMath.CurrentGlobalMatrix(world, parent) : [];
                 if (TransformMath.TransformUnder(TransformMath.GlobalMatrix(place), above) is not { HasValue: true } local) continue;
                 var placed = own with { Translation = local.Value.Translation, Rotation = local.Value.Rotation };

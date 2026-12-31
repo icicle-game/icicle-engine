@@ -97,6 +97,8 @@ public sealed class LaunchTests : IDisposable
             "--tolerance", "0.1,0.2",
             "--expect-hash", "deadbeef",
             "--hash-every", "3",
+            "--draw-every", "9",
+            "--sync-test", "7",
             "--save", "end.scene",
             "--read-only",
             "--log", "run.log",
@@ -117,6 +119,8 @@ public sealed class LaunchTests : IDisposable
         Assert.Equal(0.2, o.Tolerance!.Ratio);
         Assert.Equal("deadbeef", o.ExpectHash);
         Assert.Equal(3, o.HashEvery);
+        Assert.Equal(9, o.DrawEvery);
+        Assert.Equal(7, o.SyncTest);
         Assert.Equal("end.scene", o.SavePath);
         Assert.True(o.ReadOnly);
         Assert.Equal("run.log", parsed.LogFile);
@@ -226,6 +230,7 @@ public sealed class LaunchTests : IDisposable
     [InlineData(new[] { "g", "--shot", "end" }, "--shot")]
     [InlineData(new[] { "g", "--tolerance", "1" }, "--tolerance")]
     [InlineData(new[] { "g", "--hash-every", "0" }, "--hash-every")]
+    [InlineData(new[] { "g", "--sync-test", "0" }, "--sync-test")]
     [InlineData(new[] { "g", "--threads", "0" }, "--threads")]
     [InlineData(new[] { "g", "--threads", "257" }, "--threads must be from 1 to 256")]
     [InlineData(new[] { "g", "--executor", "./mod.dll#Run" }, "--executor must be one of auto, single, parallel")]

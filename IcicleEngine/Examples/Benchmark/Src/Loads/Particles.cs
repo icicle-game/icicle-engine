@@ -51,25 +51,18 @@ public static class ParticlesLoad
     private static readonly ForceFieldKind[] FieldKinds =
         [ForceFieldKind.Vortex, ForceFieldKind.Turbulence, ForceFieldKind.Attractor, ForceFieldKind.Repulsor, ForceFieldKind.Wind];
 
-    private sealed class State : IResource<State>
-    {
-        public static ResourceDefinition<State> Definition { get; } = ResourceDefinition.DefineObject<State>("stress.particles.State", state: false);
-
-        public int BuiltTier = -1;
-    }
-
     private static readonly SystemDefinition PopulateSystem = SystemDefinition.Define(
         "stress.particles.populate",
         on: CoreSchedules.Update,
         before: ["icicle.particles.step", "stress.particles.sway"],
         pinned: true,
-        run: static (World world, State state, ParticleStepBuffer particles, Query<StressConfig, ParticleAssets> configs,
+        run: static (World world, ParticleStepBuffer particles, Query<StressConfig, ParticleAssets> configs,
             Query<With<ParticlesSpawned>> spawned, Query<With<ParticleSystem>> systems, MessageReader<ParticlesBurst> bursts) =>
         {
             if (!configs.TryFirst(out var config, out var handles)) return;
             var targetTier = (int)config.Tier;
 
-            if (targetTier != state.BuiltTier)
+            if (targetTier != world.Resource<Built>().Tier)
             {
                 var doomed = new List<Entity>();
                 foreach (var (entity, _) in spawned) doomed.Add(entity);
@@ -89,7 +82,7 @@ public static class ParticlesLoad
                 for (var i = 0; i < sysCount; i++)
                 {
                     var angle = (i / (float)sysCount) * MathF.Tau;
-                    var pos = new Vector3(MathF.Cos(angle) * ringRadius, 0.35f, MathF.Sin(angle) * ringRadius);
+                    var pos = new Vector3(SimMath.Cos(angle) * ringRadius, 0.35f, SimMath.Sin(angle) * ringRadius);
                     world.Spawn(
                         new ParticlesSpawned(),
                         new Transform(pos),
@@ -115,14 +108,14 @@ public static class ParticlesLoad
                     };
                     world.Spawn(
                         new ParticlesSpawned(),
-                        new Transform(new Vector3(MathF.Cos(angle) * orbitR, baseY, MathF.Sin(angle) * orbitR)),
+                        new Transform(new Vector3(SimMath.Cos(angle) * orbitR, baseY, SimMath.Sin(angle) * orbitR)),
                         new ParticleForceField
                         {
                             Kind = kind,
                             Shape = isGlobal ? ForceFieldShape.Global : ForceFieldShape.Sphere,
                             Strength = baseStrength,
                             Radius = 4.2f + band * 1.8f,
-                            Direction = kind == ForceFieldKind.Vortex ? Vector3.UnitY : Vector3.Normalize(new Vector3(MathF.Cos(angle), 0.25f, MathF.Sin(angle))),
+                            Direction = kind == ForceFieldKind.Vortex ? Vector3.UnitY : Vector3.Normalize(new Vector3(SimMath.Cos(angle), 0.25f, SimMath.Sin(angle))),
                             HalfExtents = new Vector3(2f),
                             Frequency = 0.6f + (i % 5) * 0.25f,
                         },
@@ -137,7 +130,7 @@ public static class ParticlesLoad
                         });
                 }
 
-                state.BuiltTier = targetTier;
+                world.SetResource(world.Resource<Built>() with { Tier = targetTier });
             }
 
             foreach (var _ in bursts)
@@ -160,16 +153,16 @@ public static class ParticlesLoad
                     transform.Value = transform.Value with
                     {
                         Translation = new Vector3(
-                            MathF.Cos(angle) * sway.OrbitRadius,
-                            sway.BaseY + MathF.Sin(t * 1.1f + sway.Phase) * 0.9f,
-                            MathF.Sin(angle) * sway.OrbitRadius),
+                            SimMath.Cos(angle) * sway.OrbitRadius,
+                            sway.BaseY + SimMath.Sin(t * 1.1f + sway.Phase) * 0.9f,
+                            SimMath.Sin(angle) * sway.OrbitRadius),
                     };
                 }
                 var force = field.Value;
-                force.Strength = sway.BaseStrength * (0.72f + 0.28f * MathF.Cos(t * 1.4f + sway.Phase));
+                force.Strength = sway.BaseStrength * (0.72f + 0.28f * SimMath.Cos(t * 1.4f + sway.Phase));
                 if (force.Kind != ForceFieldKind.Vortex)
                 {
-                    force.Direction = Vector3.Normalize(new Vector3(MathF.Cos(angle), 0.2f * MathF.Sin(angle * 0.7f), MathF.Sin(angle)));
+                    force.Direction = Vector3.Normalize(new Vector3(SimMath.Cos(angle), 0.2f * SimMath.Sin(angle * 0.7f), SimMath.Sin(angle)));
                 }
                 field.Value = force;
             }
@@ -185,7 +178,6 @@ public static class ParticlesLoad
             new("Space", "burst", static world => world.Send(new ParticlesBurst())),
         ],
         Asks = static (_, tier) => $"{ParticleCapacities[tier]:N0} particles | {SystemCounts[tier]} effects ({SystemCounts[tier] * 2} emitters) | {ForceFieldCounts[tier]} force fields",
-        Reset = static world => world.SetResource(new State()),
-        Entries = [ParticleAssets.Definition, FieldSway.Definition, ParticlesSpawned.Definition, ParticlesBurst.Definition, State.Definition, PopulateSystem, SwaySystem],
+        Entries = [ParticleAssets.Definition, FieldSway.Definition, ParticlesSpawned.Definition, ParticlesBurst.Definition, PopulateSystem, SwaySystem],
     };
 }

@@ -157,7 +157,7 @@ public static class NavGeometry
                 var quarter = Segments(shape.Radius) / 4;
                 (float, float) Ring(int i, float y)
                 {
-                    var (sin, cos) = MathF.SinCos(MathF.PI / 2 * i / quarter);
+                    var (sin, cos) = SimMath.SinCos(MathF.PI / 2 * i / quarter);
                     return (shape.Radius * cos, shape.Radius * sin + y);
                 }
                 return Turned(shape.Radius,
@@ -171,7 +171,7 @@ public static class NavGeometry
     /// <summary>How many flat sides stand for a circle of this radius: a multiple of four, at most 128.</summary>
     private static int Segments(float radius)
     {
-        var sides = MathF.PI / MathF.Acos(1 - MathF.Min(RoundTolerance / MathF.Max(radius, RoundTolerance), 1));
+        var sides = MathF.PI / SimMath.Acos(1 - MathF.Min(RoundTolerance / MathF.Max(radius, RoundTolerance), 1));
         return Math.Clamp((int)MathF.Ceiling(sides / 4) * 4, 8, 128);
     }
 
@@ -183,7 +183,7 @@ public static class NavGeometry
         {
             Vector3 At((float Radius, float Y) point, int turn)
             {
-                var (sin, cos) = MathF.SinCos(2 * MathF.PI * (turn % sides) / sides);
+                var (sin, cos) = SimMath.SinCos(2 * MathF.PI * (turn % sides) / sides);
                 return new Vector3(point.Radius * cos, point.Y, point.Radius * sin);
             }
             for (var i = 1; i < outline.Length; i++)

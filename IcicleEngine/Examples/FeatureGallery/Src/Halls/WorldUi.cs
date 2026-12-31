@@ -85,8 +85,8 @@ public static class WorldUi
                 var angle = time.Elapsed * circle.Speed;
                 at.Value = at.Value with
                 {
-                    Translation = new Vector3(MathF.Cos(angle) * circle.Radius, at.Value.Translation.Y, MathF.Sin(angle) * circle.Radius),
-                    Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -angle),
+                    Translation = new Vector3(SimMath.Cos(angle) * circle.Radius, at.Value.Translation.Y, SimMath.Sin(angle) * circle.Radius),
+                    Rotation = SimMath.AxisAngle(Vector3.UnitY, -angle),
                 };
             }
         });

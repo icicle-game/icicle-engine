@@ -943,6 +943,31 @@ Pushes a dynamic 2D body once: the next physics step applies the values and sets
 | `linear` | 2 × number |  | Newton seconds along the X and Y of the world, at the center of mass; the velocity changes by this divided by the mass. |
 | `angular` | number |  | Newton meter seconds that change how fast the body turns, counterclockwise when positive. |
 
+### icicle.FollowCameraState
+
+Whom a FollowCamera follows and how far on its way it is, on the Entity of its Camera. The FollowCamera adds, writes and removes it, so that a World put back to an earlier Step has the Camera as it was then.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `mover` | whole number, at least 0 |  | Which FollowCamera moves this Camera: a number made from the id of its System. |
+| `target` | Entity |  | The Entity it follows. |
+| `distance` | number, in m |  | How far from the target the game wants it. |
+| `yaw` | number, in rad |  | How far to the left the game has it turned. |
+| `pitch` | number, in rad |  | How far above the target the game wants it, as an angle. |
+| `pivot` | 3 × number, in m |  | The point it looks at, from the origin of the target. |
+| `radius` | number, in m |  | The room it needs around itself. |
+| `clearance` | number, in m |  | How much further than that it stays away from what is in the way. |
+| `halfLife` | number, in s |  | The time in which it halves the way that is left. |
+| `layers` | whole number, at least 0 |  | The physics layers that are in its way. |
+| `currentPivot` | 3 × number, in m |  | The point it looks at now, which glides after the target. |
+| `currentRotation` | 4 × number | `[0, 0, 0, 1]` | Which way it is turned now, before it makes room for what is in the way. |
+| `currentDistance` | number, in m |  | How far from that point it is now. |
+| `jumps` | true or false | `true` | Whether it jumps to its place in the next Step instead of gliding there. |
+| `obstructed` | true or false |  | Whether something was in its way in the last Step. |
+| `hasTarget` | true or false |  | Whether there was a target in the last Step. |
+| `translation` | 3 × number, in m |  | Where it was put last. |
+| `rotation` | 4 × number | `[0, 0, 0, 1]` | How it was turned last. |
+
 ### icicle.PhysicsHandle
 
 Stable handle assigned by the physics backend; NoBodyHandle until built. Derived.

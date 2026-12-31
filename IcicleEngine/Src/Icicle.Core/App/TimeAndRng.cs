@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 namespace Icicle.Core;
 
 /// <summary>Per-App game time controls. Changes take effect at the next Step boundary.</summary>
-public sealed class GameClock : IResource<GameClock>
+public sealed class GameClock : IResource<GameClock>, IGoesBack
 {
     static ResourceDefinition<GameClock> IResource<GameClock>.Definition => CoreResources.Clock;
 
@@ -32,6 +32,10 @@ public sealed class GameClock : IResource<GameClock>
     public double UnscaledDelta { get; private set; }
     /// <summary>Real seconds since the start, pauses included.</summary>
     public double UnscaledElapsed { get; private set; }
+
+    object IGoesBack.Capture() => (Scale, Paused, Stopped, UnscaledDelta, UnscaledElapsed);
+
+    void IGoesBack.GoBack(object image) => (_scale, Paused, Stopped, UnscaledDelta, UnscaledElapsed) = ((double, bool, bool, double, double))image;
 
     internal double Advance(double delta)
     {
@@ -104,6 +108,8 @@ public static class CoreResources
     public static ResourceDefinition InputState => InputPlugin.InputState;
     public static ResourceDefinition FramePacing { get; } =
         ResourceDefinition.DefineObject<IFramePacing>("icicle.FramePacing", state: false);
+    public static ResourceDefinition StepSource { get; } =
+        ResourceDefinition.DefineObject<IStepSource>("icicle.StepSource", state: false);
     public static ResourceDefinition RedrawRequest { get; } =
         ResourceDefinition.DefineObject<IRedrawRequest>("icicle.RedrawRequest", state: false);
 }

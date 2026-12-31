@@ -23,11 +23,11 @@ public static class Particles
         {
             foreach (var (sway, field) in winds)
             {
-                var angle = MathF.Sin(time.Elapsed * sway.Speed) * 0.9f;
+                var angle = SimMath.Sin(time.Elapsed * sway.Speed) * 0.9f;
                 field.Value = field.Value with
                 {
-                    Direction = new Vector3(MathF.Cos(angle), 0.12f, MathF.Sin(angle)),
-                    Strength = sway.Strength * (0.7f + 0.3f * MathF.Cos(time.Elapsed * sway.Speed * 1.5f)),
+                    Direction = new Vector3(SimMath.Cos(angle), 0.12f, SimMath.Sin(angle)),
+                    Strength = sway.Strength * (0.7f + 0.3f * SimMath.Cos(time.Elapsed * sway.Speed * 1.5f)),
                 };
             }
         });

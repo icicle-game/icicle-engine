@@ -13,7 +13,7 @@ namespace Icicle.Render;
 public sealed record WindowSummary(int Width, int Height, bool Enabled, bool Presented);
 
 /// <summary>What the Cameras show in each window, and how: the way it is drawn and the scaling.</summary>
-public sealed class RenderViews : IResource<RenderViews>
+public sealed class RenderViews : IResource<RenderViews>, IGoesBack
 {
     static ResourceDefinition<RenderViews> IResource<RenderViews>.Definition => Resource;
 
@@ -89,6 +89,12 @@ public sealed class RenderViews : IResource<RenderViews>
     /// frame.
     /// </summary>
     public IReadOnlyList<CameraView> Views => _views;
+
+    // Where the pointer is in the World goes by the View it was over.
+    object IGoesBack.Capture() => (_extracted, _views);
+
+    void IGoesBack.GoBack(object image) => (_extracted, _views) = ((List<CameraView>, List<CameraView>))image;
+
     public IReadOnlyDictionary<string, ViewMode> Modes => _resolvedModes;
     public IReadOnlyDictionary<string, GridSettings> Grids => _grids;
 

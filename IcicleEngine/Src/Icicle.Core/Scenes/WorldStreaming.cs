@@ -107,6 +107,8 @@ internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities)
     /// <summary>Entities collected in BFS order; popped from the tail so deepest leaves despawn first.</summary>
     public List<Entity> BfsEntities { get; } = leafFirstEntities;
     public int RemainingIndex { get; set; } = leafFirstEntities.Count - 1;
+
+    public StagedDespawnJob Copy() => (StagedDespawnJob)MemberwiseClone();
 }
 
 /// <summary>Where a Sub-Scene is in World Streaming; <see cref="SubSceneLifecycle.WireName"/> gives its <c>icicle.SubSceneState</c> string.</summary>
@@ -154,6 +156,13 @@ internal sealed class SubSceneLifecycle
     public uint SyncedSpawned { get; set; }
     public uint SyncedTotal { get; set; }
     public float SyncedDistance { get; set; } = float.NaN;
+
+    public SubSceneLifecycle Copy()
+    {
+        var copy = (SubSceneLifecycle)MemberwiseClone();
+        (copy.SpawnJob, copy.DespawnJob) = (SpawnJob?.Copy(), DespawnJob?.Copy());
+        return copy;
+    }
 
     /// <summary>Loading, spawning, loaded or unloading: the Sub-Scene holds its Scene and is the Scene of the Entities under it.</summary>
     public bool IsActive => Phase is SubScenePhase.Loading or SubScenePhase.Spawning or SubScenePhase.Loaded or SubScenePhase.Unloading;
@@ -305,7 +314,7 @@ internal sealed class SubSceneLifecycle
 }
 
 /// <summary>Non-state runtime state and reusable scratch buffers for <see cref="WorldStreamingPlugin"/>.</summary>
-public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>
+public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>, IGoesBack
 {
     static ResourceDefinition<WorldStreamingRuntime> IResource<WorldStreamingRuntime>.Definition => WorldStreamingResources.Runtime;
 
@@ -335,6 +344,14 @@ public sealed class WorldStreamingRuntime : IResource<WorldStreamingRuntime>
     internal List<SubSceneCandidate> CandidatesScratch { get; } = [];
     internal List<Entity> StaleKeysScratch { get; } = [];
     internal List<uint> PendingReleasesScratch { get; } = [];
+
+    object IGoesBack.Capture() => Tracked.Select(static one => KeyValuePair.Create(one.Key, one.Value.Copy())).ToArray();
+
+    void IGoesBack.GoBack(object image)
+    {
+        Tracked.Clear();
+        foreach (var (entity, was) in (KeyValuePair<Entity, SubSceneLifecycle>[])image) Tracked[entity] = was.Copy();
+    }
 }
 
 /// <summary>Registers Sub-Scene streaming components, config/runtime resources, budgeted streaming system, and <c>scene.streaming_*</c> RPCs.</summary>

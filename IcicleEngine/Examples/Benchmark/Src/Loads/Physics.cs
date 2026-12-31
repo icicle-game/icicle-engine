@@ -44,6 +44,10 @@ public partial struct PhysicsCounters
     public uint QueriesExecuted;
     public uint RaycastHits;
     public uint OverlapHits;
+    /// <summary>Fixed steps since it was built.</summary>
+    public uint Ticks;
+    /// <summary>Salvos that are due, fired in the next Update.</summary>
+    public uint DueSalvos;
 }
 
 /// <summary>Towers of boxes, planks, capsules and balls under fire, while thousands of rays and shapes ask what they touch.</summary>
@@ -77,10 +81,6 @@ public static class PhysicsLoad
     {
         public static ResourceDefinition<Runtime> Definition { get; } = ResourceDefinition.DefineObject<Runtime>("stress.physics.Runtime", state: false);
 
-        public uint BuiltTier = uint.MaxValue;
-        public uint FixedTicks;
-        public uint NextSerial;
-        public uint PendingAutoSalvos;
         public RaycastRequest[] RayRequests = [];
         public QueryHit?[] RayResults = [];
         public OverlapShapeRequest[] OverlapRequests = [];
@@ -102,7 +102,7 @@ public static class PhysicsLoad
         var slot = ((index - first) * 5) % (ring * 6);
         var angle = (slot / (double)(ring * 6)) * Math.PI * 2.0 + ring * 0.42;
         var radius = ring * 4.4;
-        return ((float)(Math.Cos(angle) * radius), (float)(Math.Sin(angle) * radius));
+        return ((float)(SimMath.Cos(angle) * radius), (float)(SimMath.Sin(angle) * radius));
     }
 
     private static IEnumerable<Placed> Skyscraper(int stories, int colorOffset)
@@ -160,9 +160,9 @@ public static class PhysicsLoad
         for (var p = 0; left > 0; p++)
         {
             var (px, pz) = PlotOf(p);
-            var turn = p == 0 ? 0f : MathF.Atan2(px, pz);
-            var cos = MathF.Cos(turn);
-            var sin = MathF.Sin(turn);
+            var turn = p == 0 ? 0f : SimMath.Atan2(px, pz);
+            var cos = SimMath.Cos(turn);
+            var sin = SimMath.Sin(turn);
             foreach (var b in Skyscraper(stories, p))
             {
                 if (left-- <= 0) yield break;
@@ -180,11 +180,10 @@ public static class PhysicsLoad
     private static readonly SystemDefinition BuildSystem = SystemDefinition.Define(
         "stress.physics.build",
         on: CoreSchedules.Update,
-        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, MessageReader<Rebuild> rebuilds, Query<StressConfig, PhysicsAssets> configs,
+        run: static (ResMut<Built> built, ResMut<PhysicsCounters> counters, MessageReader<Rebuild> rebuilds, Query<StressConfig, PhysicsAssets> configs,
             Query<With<TowerPiece>> pieces, Query<With<Cannonball>> balls, Query<Mut<Transform>, With<Camera>> cameras, Commands commands) =>
         {
             var rebuild = rebuilds.Any();
-            var rt = runtime.Value;
 
             // Colliders are scaled with the mesh, so their sizes below are the mesh's own.
             var capsuleScale = new Vector3((CapsuleRadius * 2f) / CubeSize, (2f * (CapsuleRadius + CapsuleHalfHeight)) / CubeSize, (CapsuleRadius * 2f) / CubeSize);
@@ -193,12 +192,9 @@ public static class PhysicsLoad
             foreach (var (config, assets) in configs)
             {
                 var tier = config.Tier;
-                if (rt.BuiltTier == tier && !rebuild) continue;
+                if (built.Value.Tier == tier && !rebuild) continue;
 
-                rt.BuiltTier = tier;
-                rt.FixedTicks = 0u;
-                rt.NextSerial = 0u;
-                rt.PendingAutoSalvos = 0u;
+                built.Value = built.Value with { Tier = (int)tier };
 
                 var spec = Tiers[tier];
                 counters.Value = new PhysicsCounters { Tier = tier, Bodies = spec.Bodies };
@@ -206,7 +202,7 @@ public static class PhysicsLoad
                 foreach (var (entity, _) in pieces) commands.Despawn(entity);
                 foreach (var (entity, _) in balls) commands.Despawn(entity);
 
-                var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.Atan2(spec.CameraHeight * 0.72f, spec.CameraDist));
+                var pitch = SimMath.AxisAngle(Vector3.UnitX, -SimMath.Atan2(spec.CameraHeight * 0.72f, spec.CameraDist));
                 foreach (var (camera, _) in cameras) camera.Value = new Transform(new Vector3(0f, spec.CameraHeight, spec.CameraDist), pitch);
 
                 foreach (var b in LayoutTowers((int)spec.Bodies))
@@ -232,7 +228,7 @@ public static class PhysicsLoad
                     };
 
                     commands.Spawn(
-                        new Transform(new Vector3(b.X, b.Y, b.Z), Quaternion.CreateFromAxisAngle(Vector3.UnitY, b.Yaw), scale),
+                        new Transform(new Vector3(b.X, b.Y, b.Z), SimMath.AxisAngle(Vector3.UnitY, b.Yaw), scale),
                         new MeshRenderer { Mesh = mesh, Material = assets.Materials[b.Color % ColorCount] },
                         new RigidBody { Kind = RigidBodyKind.Dynamic },
                         collider,
@@ -245,14 +241,12 @@ public static class PhysicsLoad
         "stress.physics.salvo",
         on: CoreSchedules.Update,
         after: ["stress.physics.build"],
-        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, MessageReader<FireSalvo> salvos,
+        run: static (Built built, ResMut<PhysicsCounters> counters, MessageReader<FireSalvo> salvos,
             Query<PhysicsAssets> configs, Query<Cannonball> balls, Commands commands) =>
         {
-            var rt = runtime.Value;
-            if (rt.BuiltTier == uint.MaxValue) return;
+            if (built.Tier < 0) return;
 
-            var asked = (int)rt.PendingAutoSalvos;
-            rt.PendingAutoSalvos = 0u;
+            var asked = (int)counters.Value.DueSalvos;
             foreach (var _ in salvos) asked++;
             if (asked <= 0) return;
 
@@ -264,18 +258,18 @@ public static class PhysicsLoad
             var drop = Math.Min(flying.Count, Math.Max(0, flying.Count + totalNew - MaxCannonballs));
             for (var i = 0; i < drop; i++) commands.Despawn(flying[i].Entity);
 
-            var radius = Tiers[rt.BuiltTier].CameraDist * 0.7f;
+            var radius = Tiers[built.Tier].CameraDist * 0.7f;
             foreach (PhysicsAssets assets in configs)
             {
                 var firstSalvo = counters.Value.Salvos;
-                counters.Value = counters.Value with { Salvos = firstSalvo + (uint)asked };
+                counters.Value = counters.Value with { Salvos = firstSalvo + (uint)asked, DueSalvos = 0u };
                 for (var s = 0; s < asked; s++)
                 {
                     var baseAngle = (firstSalvo + s) * 0.65f;
                     for (var k = 0; k < SalvoBallCount; k++)
                     {
                         var angle = baseAngle + k * (MathF.PI * 2f / SalvoBallCount);
-                        var origin = new Vector3(MathF.Cos(angle) * radius, 4.5f + (k % 2) * 2.2f, MathF.Sin(angle) * radius);
+                        var origin = new Vector3(SimMath.Cos(angle) * radius, 4.5f + (k % 2) * 2.2f, SimMath.Sin(angle) * radius);
                         var target = new Vector3(0f, 2.2f + (k % 3) * 1.4f, 0f);
                         commands.Spawn(
                             new Transform(origin),
@@ -283,7 +277,7 @@ public static class PhysicsLoad
                             new RigidBody { Kind = RigidBodyKind.Dynamic, Flags = RigidBodyFlags.Ccd | RigidBodyFlags.CanSleep },
                             new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.5f, Density = 3200f, Friction = 0.45f, Restitution = 0.2f },
                             new Velocity { Linear = Vector3.Normalize(target - origin) * SalvoSpeed },
-                            new Cannonball { Serial = rt.NextSerial++ });
+                            new Cannonball { Serial = (uint)((firstSalvo + s) * SalvoBallCount + k) });
                     }
                 }
             }
@@ -294,20 +288,22 @@ public static class PhysicsLoad
         on: CoreSchedules.FixedUpdate,
         after: [PhysicsPlugin.PhysicsSetId],
         edit: EditPolicy.Skip,
-        run: static (ResMut<Runtime> runtime, ResMut<PhysicsCounters> counters, ResOpt<PhysicsQueries> physics) =>
+        run: static (ResMut<Runtime> runtime, Built built, ResMut<PhysicsCounters> counters, ResOpt<PhysicsQueries> physics,
+            Query<With<PhysicsAssets>> configs) =>
         {
             var rt = runtime.Value;
-            if (rt.BuiltTier == uint.MaxValue) return;
+            if (built.Tier < 0 || !configs.TryFirst(out _)) return;
             if (physics.Value is not { } queries) return;
 
-            var tick = ++rt.FixedTicks;
-            if (tick % SalvoIntervalTicks == 0u) rt.PendingAutoSalvos++;
+            var now = counters.Value;
+            var tick = ++now.Ticks;
+            if (tick % SalvoIntervalTicks == 0u) now.DueSalvos++;
 
-            var count = Tiers[rt.BuiltTier].QueriesPerStep;
+            var count = Tiers[built.Tier].QueriesPerStep;
             var rayCount = count / 2;
             var overlapCount = count - rayCount;
             var phase = tick * 0.13f;
-            var ringRadius = Tiers[rt.BuiltTier].CameraDist * 0.55f;
+            var ringRadius = Tiers[built.Tier].CameraDist * 0.55f;
 
             if (rt.RayRequests.Length < rayCount)
             {
@@ -319,8 +315,8 @@ public static class PhysicsLoad
             {
                 var a = phase + (i / (float)Math.Max(1, rayCount)) * MathF.PI * 2f;
                 var y = 0.6f + (i % 8) * 0.9f;
-                var origin = new Vector3(MathF.Cos(a) * ringRadius, y, MathF.Sin(a) * ringRadius);
-                var target = new Vector3(MathF.Sin(a * 2f) * 1.5f, MathF.Max(0.1f, y * 0.45f), MathF.Cos(a * 2f) * 1.5f);
+                var origin = new Vector3(SimMath.Cos(a) * ringRadius, y, SimMath.Sin(a) * ringRadius);
+                var target = new Vector3(SimMath.Sin(a * 2f) * 1.5f, MathF.Max(0.1f, y * 0.45f), SimMath.Cos(a * 2f) * 1.5f);
                 var dir = Vector3.Normalize(target - origin);
                 rt.RayRequests[i] = new RaycastRequest(origin, dir, maxDist);
             }
@@ -334,12 +330,11 @@ public static class PhysicsLoad
             {
                 var a = -phase + (i / (float)Math.Max(1, overlapCount)) * MathF.PI * 2f;
                 var r = (i % 5) * 2.4f;
-                var pose = QueryPose.At(new Vector3(MathF.Cos(a) * r, 0.7f + (i % 6) * 0.85f, MathF.Sin(a) * r));
+                var pose = QueryPose.At(new Vector3(SimMath.Cos(a) * r, 0.7f + (i % 6) * 0.85f, SimMath.Sin(a) * r));
                 rt.OverlapRequests[i] = new OverlapShapeRequest((i & 1) == 0 ? sphereShape : boxShape, pose);
             }
             var overlapHits = (uint)queries.OverlapShapeBatch(rt.OverlapRequests.AsSpan(0, overlapCount), Span<Entity>.Empty);
 
-            var now = counters.Value;
             now.QueriesExecuted += (uint)count;
             now.RaycastHits += rayHits;
             now.OverlapHits += overlapHits;

@@ -13,6 +13,7 @@ public sealed class WorldImage
 
     internal sealed record Content(
         uint Tick,
+        uint SceneSpawns,
         ChunkImage[][] Archetypes,
         byte[][] Locations,
         uint NextIndex,
@@ -96,6 +97,31 @@ public sealed class WorldImage
 
     /// <summary>What it takes beside the image it was compared with.</summary>
     public long OwnBytes { get; }
+
+    /// <summary>
+    /// Whether both hold the same Entities with the same Components and values, in the same order, and the same plain Resources.
+    /// When something changed does not count.
+    /// </summary>
+    internal bool HoldsTheSameAs(WorldImage other)
+    {
+        static bool Same(Array? a, Array? b) => ReferenceEquals(a, b) || (a, b) switch
+        {
+            (byte[] one, byte[] two) => one.AsSpan().SequenceEqual(two),
+            (object?[] one, object?[] two) => one.AsSpan().SequenceEqual(two),
+            _ => false,
+        };
+
+        static bool SameChunk((ChunkImage, ChunkImage) pair) => ReferenceEquals(pair.Item1, pair.Item2) ||
+            (Same(pair.Item1.Entities, pair.Item2.Entities) && pair.Item1.Columns.Zip(pair.Item2.Columns).All(static columns => Same(columns.First, columns.Second)));
+
+        // One may know more Archetypes than the other, which then has nothing in them.
+        for (var i = 0; i < Math.Max(Held.Archetypes.Length, other.Held.Archetypes.Length); i++)
+        {
+            var (chunks, others) = (Held.Archetypes.ElementAtOrDefault(i) ?? [], other.Held.Archetypes.ElementAtOrDefault(i) ?? []);
+            if (chunks.Length != others.Length || !chunks.Zip(others).All(SameChunk)) return false;
+        }
+        return Held.Resources.Zip(other.Held.Resources).All(static pages => Same(pages.First, pages.Second));
+    }
 }
 
 public sealed unsafe partial class World
@@ -183,6 +209,7 @@ public sealed unsafe partial class World
         _sceneIds ??= [.. _sceneIdIndex.Select(static id => KeyValuePair.Create(id.Key, id.Value.ToArray()))];
         var held = new WorldImage.Content(
             Tick,
+            SceneSpawns,
             archetypes,
             Pages(MemoryMarshal.AsBytes(_locations.AsSpan(0, (int)_nextIndex)), old?.Locations),
             _nextIndex,
@@ -218,6 +245,14 @@ public sealed unsafe partial class World
         Put(present.Held);
         _present = null;
         Shown = null;
+    }
+
+    /// <summary>Puts <paramref name="image"/> in the place of the content for good: the World goes on from there.</summary>
+    internal void GoBack(WorldImage image)
+    {
+        if (!ReferenceEquals(image.World, this)) throw new ArgumentException("The image is one of another World.", nameof(image));
+        if (Shown is not null) throw new InvalidOperationException("The World shows an image: return to the present first.");
+        Put(image.Held);
     }
 
     private void Put(WorldImage.Content image)
@@ -278,7 +313,7 @@ public sealed unsafe partial class World
             if (resource is { IsObject: true, IsState: true }) _objectResources[dense] = image.Objects[dense];
         }
 
-        Tick = image.Tick;
+        (Tick, SceneSpawns) = (image.Tick, image.SceneSpawns);
         for (var i = 0; i < _stamps.Length; i++) _stamps[i]++;
         Revision++;
         Structure++;

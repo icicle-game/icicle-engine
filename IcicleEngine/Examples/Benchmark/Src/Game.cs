@@ -14,6 +14,16 @@ public partial struct StressConfig
     [IcicleField(Min = 0, Max = 3)] public uint Tier = 1u;
 }
 
+/// <summary>What the World is filled with. It is part of the World, so a World put back to an earlier Step is filled again when it has to be.</summary>
+[IcicleResource("stress.Built")]
+public partial struct Built
+{
+    /// <summary>The load whose Scene was entered last, 0 for none.</summary>
+    public uint Load;
+    /// <summary>The tier it was built at, -1 before.</summary>
+    public int Tier = -1;
+}
+
 /// <summary>A key of a <see cref="Load"/> and how it sends its message.</summary>
 public sealed record LoadKey(string Code, string Does, Action<World> Send);
 
@@ -27,7 +37,7 @@ public sealed class Load
     /// <summary>Says how much there is at a tier.</summary>
     public required Func<World, int, string> Asks { get; init; }
     /// <summary>Forgets what it has built. Every load does so when another Scene takes over.</summary>
-    public required Action<World> Reset { get; init; }
+    public Action<World>? Reset { get; init; }
     /// <summary>What it needs beside its Scene once that is there.</summary>
     public Action<World>? Enter { get; init; }
     public required IDefinedEntry[] Entries { get; init; }
@@ -45,28 +55,24 @@ public static class Game
         [GeometryLoad.Load, ParticlesLoad.Load, PhysicsLoad.Load, SpritesLoad.Load, LightingLoad.Load, UiAnimationLoad.Load];
 
     /// <summary>Sets up what the Scene that has just come needs, and clears away what the one before it left.</summary>
-    private static SystemDefinition EnterSystem()
-    {
-        var entered = 0u;
-        return SystemDefinition.Define(
-            "stress.enter",
-            on: CoreSchedules.First,
-            edit: EditPolicy.Run,
-            run: (World world, RenderViews views, Query<StressConfig> configs) =>
-            {
-                var to = 0u;
-                foreach (StressConfig config in configs) to = config.Load;
-                if (to == entered) return;
-                entered = to;
-                foreach (var load in Loads) load.Reset(world);
-                views.SetMode("main", ViewMode.Lit);
-                views.SetUpscaling("main", null);
-                if (to == 0) return;
-                var now = Loads[to - 1];
-                if (now.Light is { } light) world.SetResource(light);
-                now.Enter?.Invoke(world);
-            });
-    }
+    private static readonly SystemDefinition EnterSystem = SystemDefinition.Define(
+        "stress.enter",
+        on: CoreSchedules.First,
+        edit: EditPolicy.Run,
+        run: static (World world, RenderViews views, Query<StressConfig> configs) =>
+        {
+            var to = 0u;
+            foreach (StressConfig config in configs) to = config.Load;
+            if (to == world.Resource<Built>().Load) return;
+            world.SetResource(new Built { Load = to });
+            foreach (var load in Loads) load.Reset?.Invoke(world);
+            views.SetMode("main", ViewMode.Lit);
+            views.SetUpscaling("main", null);
+            if (to == 0) return;
+            var now = Loads[to - 1];
+            if (now.Light is { } light) world.SetResource(light);
+            now.Enter?.Invoke(world);
+        });
 
     /// <summary>Turns keys into tiers, into messages of the load, and into another load once its assets are there.</summary>
     private static SystemDefinition KeysSystem(Times times)
@@ -170,10 +176,11 @@ public static class Game
         return new PluginDefinition(
             "stress",
             requires: [ToonPlugin.Plugin],
-            register: [StressConfig.Definition, EnterSystem(), KeysSystem(times), StatusSystem(times), .. Loads.SelectMany(l => l.Entries)],
+            register: [StressConfig.Definition, Built.Definition, EnterSystem, KeysSystem(times), StatusSystem(times), .. Loads.SelectMany(l => l.Entries)],
             startSync: (ctx, _) =>
             {
-                foreach (var load in Loads) load.Reset(ctx.World);
+                ctx.World.SetResource(new Built());
+                foreach (var load in Loads) load.Reset?.Invoke(ctx.World);
                 times.Host = ctx.Host;
                 ctx.OnStep(times.End);
             });

@@ -92,7 +92,7 @@ public sealed class GameEntryTests : IDisposable
             using var loaded = SplitGameLoader.Load(
                 new Dictionary<string, byte[]> { ["Demo.Game.dll"] = dll },
                 new ContentGameEntry("Demo.Game.dll", entryType, member));
-            return loaded.Plugin;
+            return loaded.CreatePlugin();
         }
     }
 

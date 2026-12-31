@@ -70,7 +70,6 @@ public static class SpritesLoad
         public static ResourceDefinition<State> Definition { get; } = ResourceDefinition.DefineObject<State>("stress.sprites.State", state: false, threadSafe: true);
 
         public readonly float[] Grid = new float[Rows * Columns * CellStride];
-        public int BuiltTier = -1;
         public float LureX;
         public float LureY;
         public bool Scatters;
@@ -122,9 +121,9 @@ public static class SpritesLoad
         on: CoreSchedules.Update,
         before: ["stress.sprites.sense"],
         pinned: true,
-        run: static (World world, State state, Query<StressConfig, SpriteAssets> configs, Query<With<Boid>> boids) =>
+        run: static (World world, Query<StressConfig, SpriteAssets> configs, Query<With<Boid>> boids) =>
         {
-            if (!configs.TryFirst(out var config, out var assets) || config.Tier == state.BuiltTier) return;
+            if (!configs.TryFirst(out var config, out var assets) || config.Tier == world.Resource<Built>().Tier) return;
             var targetTier = (int)config.Tier;
 
             var doomed = new List<Entity>();
@@ -156,12 +155,12 @@ public static class SpritesLoad
                 var size = (0.18f + 0.22f * depth) * sizeScale;
 
                 world.Spawn(
-                    new Transform(new Vector3(MathF.Cos(around) * outR * ReachX, MathF.Sin(around) * outR * ReachY, depth)),
+                    new Transform(new Vector3(SimMath.Cos(around) * outR * ReachX, SimMath.Sin(around) * outR * ReachY, depth)),
                     new Sorting { Layer = layer, Order = (int)(i % SortGroupCount) },
                     new Sprite { Texture = assets.Creatures, Size = new Vector2(size), Rect = new Vector4(0f, species * 0.25f, 0.25f, 0.25f) },
                     new Boid
                     {
-                        Velocity = new Vector2(MathF.Cos(angle), MathF.Sin(angle)),
+                        Velocity = new Vector2(SimMath.Cos(angle), SimMath.Sin(angle)),
                         Depth = depth,
                         Stroke = Trait(i, 5u) * 4.0f,
                         Species = species,
@@ -169,7 +168,7 @@ public static class SpritesLoad
                     });
             }
 
-            state.BuiltTier = targetTier;
+            world.SetResource(world.Resource<Built>() with { Tier = targetTier });
         });
 
     private static readonly SystemDefinition SenseSystem = SystemDefinition.Define(
@@ -182,8 +181,8 @@ public static class SpritesLoad
             if (pointer.State == PointerMode.None)
             {
                 state.Scatters = (t % 9.0f) > 8.4f;
-                state.LureX = 11.5f * MathF.Sin(t * 0.23f);
-                state.LureY = 4.6f * MathF.Sin(t * 0.37f + 0.9f);
+                state.LureX = 11.5f * SimMath.Sin(t * 0.23f);
+                state.LureY = 4.6f * SimMath.Sin(t * 0.37f + 0.9f);
             }
             else
             {
@@ -213,9 +212,9 @@ public static class SpritesLoad
         after: ["stress.sprites.sense"],
         parallel: true,
         slicePartitions: 16,
-        run: static (Query<Mut<Boid>, Mut<Transform>, Mut<Sprite>> boids, State state, TimeData time) =>
+        run: static (Query<Mut<Boid>, Mut<Transform>, Mut<Sprite>> boids, State state, Built built, TimeData time) =>
         {
-            var tier = Math.Max(state.BuiltTier, 0);
+            var tier = Math.Max(built.Tier, 0);
             var dt = MathF.Min(time.Dt, 1.0f / 30.0f);
             var lureX = state.LureX;
             var lureY = state.LureY;
@@ -268,7 +267,7 @@ public static class SpritesLoad
                 if (scatters)
                 {
                     var dr = dist * (1.0f / 7.0f);
-                    var force = MathF.Exp(-(dr * dr)) * (0.4f + nerve);
+                    var force = SimMath.Exp(-(dr * dr)) * (0.4f + nerve);
                     ax -= ux * force * 56.0f;
                     ay -= uy * force * 56.0f;
                     fright = MathF.Max(fright, MathF.Min(1.0f, force * 1.5f));
@@ -277,7 +276,7 @@ public static class SpritesLoad
                 {
                     var pull = 7.5f * MathF.Min(1.0f, dist * 0.35f) * (1.0f - 0.65f * fright);
                     var dr = dist * 0.16f;
-                    var swirl = 6.2f * MathF.Exp(-(dr * dr));
+                    var swirl = 6.2f * SimMath.Exp(-(dr * dr));
                     ax += ux * pull - uy * swirl;
                     ay += uy * pull + ux * swirl;
                 }
@@ -321,8 +320,8 @@ public static class SpritesLoad
                 var tint = Tints[boid.Species & 3u];
                 var light = 0.28f + 0.72f * depth;
                 var glow = 0.78f + 0.42f / (1.0f + distSq * 0.04f) + 0.02f * py;
-                var own = Vector3.Lerp(tint, Frightened, fright);
-                var rgb = Vector3.Max(Vector3.Zero, Vector3.Lerp(Deep, own, light) * glow);
+                var own = SimMath.Lerp(tint, Frightened, fright);
+                var rgb = Vector3.Max(Vector3.Zero, SimMath.Lerp(Deep, own, light) * glow);
                 sp.Color = new Vector4(rgb, 0.58f + 0.42f * depth);
                 sp.Rect = new Vector4((int)stroke * 0.25f, boid.Species * 0.25f, 0.25f, 0.25f);
                 sprite.Value = sp;

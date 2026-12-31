@@ -34,11 +34,11 @@ public static class VirtualGeometry
         {
             foreach (var (orbit, at) in cameras)
             {
-                var angle = MathF.Sin(time.Elapsed * orbit.OrbitSpeed) * 0.85f;
-                var zoom = 0.5f - 0.5f * MathF.Cos(time.Elapsed * orbit.ZoomSpeed);
-                var radius = float.Lerp(orbit.MinRadius, orbit.MaxRadius, zoom);
-                var eye = new Vector3(MathF.Sin(angle) * radius, orbit.Height + 5.2f * zoom, MathF.Cos(angle) * radius + 4f);
-                at.Value = at.Value with { Translation = eye, Rotation = Game.Look(eye, new Vector3(0, orbit.TargetY, -18)) };
+                var angle = SimMath.Sin(time.Elapsed * orbit.OrbitSpeed) * 0.85f;
+                var zoom = 0.5f - 0.5f * SimMath.Cos(time.Elapsed * orbit.ZoomSpeed);
+                var radius = SimMath.Lerp(orbit.MinRadius, orbit.MaxRadius, zoom);
+                var eye = new Vector3(SimMath.Sin(angle) * radius, orbit.Height + 5.2f * zoom, SimMath.Cos(angle) * radius + 4f);
+                at.Value = at.Value with { Translation = eye, Rotation = SimMath.LookAt(eye, new Vector3(0, orbit.TargetY, -18), Vector3.UnitY) };
             }
         });
 
@@ -73,7 +73,7 @@ public static class VirtualGeometry
 
         void Place(uint mesh, Vector3 at, Vector3 scale, uint material = 0, float spin = 0f)
         {
-            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)(Random() * Math.PI * 2.0));
+            var turn = SimMath.AxisAngle(Vector3.UnitY, (float)(Random() * Math.PI * 2.0));
             var placed = commands.Spawn(new Generated(), new MeshRenderer { Mesh = mesh, Material = material }, new Transform(at, turn, scale));
             if (spin != 0f) commands.Set(placed, new Spin { Speed = spin });
         }
@@ -129,7 +129,7 @@ public static class VirtualGeometry
             var y = (float)(near ? 4.2 + (n % 4) * 1.6 : 6.5 + (n % 5) * 2.1);
             Place(
                 i % 2 == 0 ? knot : sphere,
-                new Vector3((float)(Math.Sin(angle) * distance), y, (float)(-22.0 - Math.Cos(angle) * distance * 0.85)),
+                new Vector3((float)(SimMath.Sin(angle) * distance), y, (float)(-22.0 - SimMath.Cos(angle) * distance * 0.85)),
                 new Vector3(size),
                 spin: i % 3 == 0 ? 0.25f : 0f);
         }

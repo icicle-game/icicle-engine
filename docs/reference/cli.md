@@ -26,6 +26,8 @@ Runs a Game headless and prints its Run Result.
   --tolerance <threshold>,<ratio>      How far a shot may be from its Golden Image
   --expect-hash <hash>                 The World Hash the run must end with
   --hash-every <n>                     Records the World Hash of every n-th frame, for icicle diff
+  --draw-every <n>                     Draws only every n-th frame and those that an input or a call needs; the World comes out the same
+  --sync-test <n>                      Goes back n Steps after every Step, plays them again and fails when the World comes out different: it finds what a game keeps outside of it
   --save <file>                        Where to write the end Scene
   --read-only                          Refuses write and control methods during the Run Script
   --log <file>                         Where to write the log; stderr by default

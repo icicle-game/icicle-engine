@@ -700,7 +700,7 @@ Used in: Benchmark, FeatureGallery, LanternTrail, StarCatch, TidalStation.
 
 Complete UI input state machine paired with a `UiTree`: rounded-box picking, bubbling, pointer capture/lock, multi-click detection, hover intents with submenu safe triangles, Panel focus scopes, 7 composite roving widgets with type-ahead, strict keyboard routing, clipboard, drag-and-drop with edge auto-scrolling and OS file drops, and timed tooltips.
 
-Used in: Benchmark.
+Used in: Benchmark, TidalStation.
 
 - `static double ClickIntervalMs = 400`
 - `static double ClickDistancePx = 4`

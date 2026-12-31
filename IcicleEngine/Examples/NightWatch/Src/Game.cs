@@ -141,7 +141,7 @@ public static class Game
                 if (!places.TryGet(sight.Thief, out var thief)) continue;
                 var to = thief.Translation - at.Translation;
                 var far = to.Length();
-                sight.Sees = far > 0.01f && far < sight.Range && Vector3.Dot(to / far, Ahead(at)) > MathF.Cos(sight.Angle) &&
+                sight.Sees = far > 0.01f && far < sight.Range && Vector3.Dot(to / far, Ahead(at)) > SimMath.Cos(sight.Angle) &&
                     queries.Raycast(at.Translation + Vector3.UnitY * EyeHeight, to / far, far) is null;
                 if (sight.Sees) sight.Place = thief.Translation;
                 row.Value = sight;
@@ -259,7 +259,7 @@ public static class Game
             {
                 // Whoever is set back to the gate has not run there.
                 var speed = MathF.Min(Vector3.Distance(at.Translation, stride.Value.Last) / dt, 4f);
-                speed = float.Lerp(stride.Value.Speed, speed, 1f - MathF.Exp(-12f * dt));
+                speed = SimMath.Lerp(stride.Value.Speed, speed, 1f - SimMath.Exp(-12f * dt));
                 stride.Value = new Stride { Last = at.Translation, Speed = speed };
                 var doing = turn.HasValue ? 1f : 0f;
                 if (thief.HasValue)
@@ -275,12 +275,12 @@ public static class Game
     private static float OffAhead(in Transform at, Vector3 to)
     {
         var ahead = Ahead(at);
-        return MathF.IEEERemainder(MathF.Atan2(-to.X, -to.Z) - MathF.Atan2(-ahead.X, -ahead.Z), MathF.Tau);
+        return MathF.IEEERemainder(SimMath.Atan2(-to.X, -to.Z) - SimMath.Atan2(-ahead.X, -ahead.Z), MathF.Tau);
     }
 
     private static Transform Turned(in Transform at, float angle, float most) => at with
     {
-        Rotation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitY, Math.Clamp(angle, -most, most)) * at.Rotation),
+        Rotation = Quaternion.Normalize(SimMath.AxisAngle(Vector3.UnitY, Math.Clamp(angle, -most, most)) * at.Rotation),
     };
 
     private static Vector3 Ahead(in Transform at) => Vector3.Transform(-Vector3.UnitZ, at.Rotation);

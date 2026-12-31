@@ -88,7 +88,7 @@ public static class RagdollHall
                         if (faller.Since < 1.2f) break;
                         #region get up
                         var lies = RagdollPose.Root(world, faller.Figure);
-                        var turned = Quaternion.CreateFromAxisAngle(Vector3.UnitY, lies.Yaw);
+                        var turned = SimMath.AxisAngle(Vector3.UnitY, lies.Yaw);
                         // Both clips end above the feet, which is not where the hips lie.
                         var stands = lies.Position + Vector3.Transform(new Vector3(0f, 0f, lies.FaceUp ? -0.36f : 0.24f), turned);
                         var ground = physics.Value.Raycast(stands + Vector3.UnitY, -Vector3.UnitY, 3f, new PhysicsQueryFilter(Ground))?.Point ?? stands;
@@ -108,15 +108,15 @@ public static class RagdollHall
                         var way = (faller.Home - at.Value.Translation) with { Y = 0f };
                         var there = way.Length() < 0.05f;
                         if (!there) walk = Vector3.Normalize(way) * MathF.Min(1.5f, way.Length() * 4f);
-                        var ahead = there ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(-way.X, -way.Z));
-                        at.Value = at.Value with { Rotation = Quaternion.Slerp(at.Value.Rotation, ahead, 1f - MathF.Exp(-8f * time.Dt)) };
+                        var ahead = there ? Quaternion.Identity : SimMath.AxisAngle(Vector3.UnitY, SimMath.Atan2(-way.X, -way.Z));
+                        at.Value = at.Value with { Rotation = SimMath.Slerp(at.Value.Rotation, ahead, 1f - SimMath.Exp(-8f * time.Dt)) };
                         if (there && MathF.Abs(at.Value.Rotation.W) > 0.9999f) act = FallerAct.Stands;
                         break;
                 }
                 if (act != faller.Act) (faller.Act, faller.Since) = (act, 0f);
                 move.Value = new CharacterMove { Velocity = walk };
                 var stride = graph.Value.GetParam(SpeedParam);
-                graph.Value = graph.Value.WithParam(SpeedParam, float.Lerp(stride, walk.Length(), 1f - MathF.Exp(-10f * time.Dt)));
+                graph.Value = graph.Value.WithParam(SpeedParam, SimMath.Lerp(stride, walk.Length(), 1f - SimMath.Exp(-10f * time.Dt)));
                 row.Value = faller;
                 if (act == FallerAct.Stands) screen.Print("Space: push it", key: "gallery.status", seconds: 0);
             }

@@ -9,6 +9,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Src/Icicle.Generators/UnequalMath.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 </Project>

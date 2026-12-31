@@ -1,6 +1,6 @@
 using System;
 using System.Numerics;
-using static System.MathF;
+using Icicle.Core;
 
 internal static class Layout
 {
@@ -35,13 +35,13 @@ internal static class Layout
 
     public static bool Walkable(Vector3 p)
     {
-        float x = Abs(p.X), z = p.Z;
+        float x = MathF.Abs(p.X), z = p.Z;
         foreach (var c in Carts)
-            if (Abs(p.X-c.X)<.86f && Abs(z-c.Z)<.76f) return false;
+            if (MathF.Abs(p.X-c.X)<.86f && MathF.Abs(z-c.Z)<.76f) return false;
         foreach (var c in Cabinets)
-            if (Abs(p.X-c.X)<.97f && Abs(z-c.Z)<.79f) return false;
+            if (MathF.Abs(p.X-c.X)<.97f && MathF.Abs(z-c.Z)<.79f) return false;
         foreach (var c in Seats)
-            if (Abs(p.X-c.X)<.68f && Abs(z-c.Z)<.71f) return false;
+            if (MathF.Abs(p.X-c.X)<.68f && MathF.Abs(z-c.Z)<.71f) return false;
         if (z >= .65f)
         {
             if (x is > 3.51f and < 5.65f && z is > 2.62f and < 44) return false;
@@ -58,7 +58,7 @@ internal static class Layout
             if (x > 12.7f) return false;
             foreach (int row in Units)
             {
-                if (x > 6 && Abs(z-row)<1.58f) return false;
+                if (x > 6 && MathF.Abs(z-row)<1.58f) return false;
                 if ((x - 6.4f) * (x - 6.4f) + (z - row) * (z - row) < 4.15f * 4.15f) return false;
             }
             return true;
@@ -133,11 +133,11 @@ internal static class Tour
         {
             float m = (v2-v0)*span/(c.Time-a.Time);
             float n = (v3-v1)*span/(d.Time-b.Time);
-            return float.Lerp(v1,v2,t*t*(3-2*t)) + t*(1-t)*((1-t)*m-t*n);
+            return SimMath.Lerp(v1,v2,t*t*(3-2*t)) + t*(1-t)*((1-t)*m-t*n);
         }
         float x = Curve(a.X,b.X,c.X,d.X);
         float z = Curve(a.Z,b.Z,c.Z,d.Z);
-        var p = new Vector3(x,1.68f+.018f*Sin(6.2f*time)+.033f*Sin(.7f*time),z);
+        var p = new Vector3(x,1.68f+.018f*SimMath.Sin(6.2f*time)+.033f*SimMath.Sin(.7f*time),z);
         return (p,Curve(a.Yaw,b.Yaw,c.Yaw,d.Yaw),Curve(a.Pitch,b.Pitch,c.Pitch,d.Pitch));
     }
 }

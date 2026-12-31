@@ -28,7 +28,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private static readonly string[] ModeHints =
         ["直接显示原始像素，边缘可能出现锯齿。", "仅平滑当前帧的边缘，适合快速运动。", "融合多帧细节，减少远处细线和植被的闪烁。"];
     private readonly World _world;
-    private Entity _camera;
+    private Entity _camera = Entity.None;
     private readonly UiRuntime _ui;
     private readonly UiTree _tree;
     private readonly Effect _defaults;
@@ -159,7 +159,20 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         _tree.Invalidate();
     }
 
-    public bool HandleInput(InputStateStore input, InputFrameStore frame, float dt)
+    /// <summary>Whether the menu took the input. <paramref name="open"/> is what the World says of it, and changes with it.</summary>
+    public bool HandleInput(InputStateStore input, InputFrameStore frame, float dt, ref bool open)
+    {
+        if (Open != open)
+        {
+            Open = open;
+            _tree.Invalidate();
+        }
+        bool taken = TakeInput(input, frame, dt);
+        open = Open;
+        return taken;
+    }
+
+    private bool TakeInput(InputStateStore input, InputFrameStore frame, float dt)
     {
         if (!Open) Touch.Read(frame, dt);
         bool Press(string code) => input.IsKeyJustPressed(code);
@@ -173,16 +186,15 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             _tree.Invalidate();
             if (!Open) Save();
         }
-        if ((Open || Touch.Active) && _ui.WindowSurface("main") is null)
+        bool shown = Open || Touch.Active;
+        if (shown != _world.Alive(_camera))
         {
-            _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), new Transform()]);
-            _ui.SetWindowUi("main", _tree);
+            if (shown) _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), new Transform()]);
+            else _world.Despawn(_camera);
         }
-        else if (toggle && !Open && !Touch.Active)
-        {
-            _ui.RemoveWindowUi("main");
-            if (_world.Alive(_camera)) _world.Despawn(_camera);
-        }
+        var surface = _ui.WindowSurface("main");
+        if (shown && surface is null) _ui.SetWindowUi("main", _tree);
+        else if (!shown && surface?.Tree == _tree) _ui.RemoveWindowUi("main");
         if (toggle) return true;
         if (Press("KeyG")) Change(1);
         if (Press("F3")) Change(Rows.Length);

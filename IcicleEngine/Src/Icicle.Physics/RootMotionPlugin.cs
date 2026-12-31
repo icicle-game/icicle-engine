@@ -75,7 +75,7 @@ public static class RootMotionPlugin
                 characters.Locate(character, ref at);
                 at.Chunk!.TryGetColumn(CoreComponents.Transform, out var turned);
                 var now = turned.Get<Transform>(at.Row);
-                now.Rotation = Quaternion.Normalize(now.Rotation * Quaternion.CreateFromAxisAngle(Vector3.UnitY, turn));
+                now.Rotation = Quaternion.Normalize(now.Rotation * SimMath.AxisAngle(Vector3.UnitY, turn));
                 turned.Set(at.Row, in now);
             }
         });

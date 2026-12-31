@@ -68,7 +68,8 @@ internal sealed class RootTrackExtractor
             throw new InvalidDataException($"The clip \"{clip}\" does not move \"{_nodeId}\", so it has no root motion to take.");
         }
 
-        var above = Matrix4x4.Identity;
+        // From the parent of the node up to the root.
+        var above = new List<(Vector3 Translation, Quaternion Rotation, Vector3 Scale)>();
         var aboveTurn = Quaternion.Identity;
         for (var at = _doc.Nodes[_node].Parent; at is { } parent; at = _doc.Nodes[parent].Parent)
         {
@@ -79,10 +80,10 @@ internal sealed class RootTrackExtractor
             var rotation = new Quaternion(turned[0], turned[1], turned[2], turned[3]);
             if (_turn && Vector3.Distance(scale, new Vector3(scale.X)) > 1e-3f * MathF.Abs(scale.X))
                 throw new InvalidDataException($"\"{_nodeId}\" is below a node with a different scale on each axis, in which its turn cannot be taken; set rootMotion.turn = false.");
-            above *= Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(new Vector3(place));
+            if (scale.X * scale.Y * scale.Z == 0f) throw new InvalidDataException($"\"{_nodeId}\" is below a node of scale 0, so it has no root motion to take.");
+            above.Add((new Vector3(place), rotation, scale));
             aboveTurn = rotation * aboveTurn;
         }
-        if (!Matrix4x4.Invert(above, out var below)) throw new InvalidDataException($"\"{_nodeId}\" is below a node of scale 0, so it has no root motion to take.");
         var belowTurn = Quaternion.Inverse(aboveTurn);
 
         var rest = _doc.Nodes[_node];
@@ -99,17 +100,20 @@ internal sealed class RootTrackExtractor
         var (firstPlace, isStill) = (Vector3.Zero, true);
         for (var i = 0; i < times.Length; i++)
         {
-            var place = Vector3.Transform(move < 0 ? rest.Translation : new Vector3(Sample(channels[move], times[i], 3)), above);
+            var place = move < 0 ? rest.Translation : new Vector3(Sample(channels[move], times[i], 3));
+            foreach (var node in above) place = Vector3.Transform(place * node.Scale, node.Rotation) + node.Translation;
             var (turn, turnedSoFar) = (nodeTurns[i], headings[i]);
             if (i == 0) firstPlace = place;
-            var back = Quaternion.CreateFromAxisAngle(Vector3.UnitY, -turnedSoFar);
+            var back = SimMath.AxisAngle(Vector3.UnitY, -turnedSoFar);
             // The node keeps its first place in the pose, seen from an Animation Player that goes and turns with it.
             var way = place - Vector3.Transform(firstPlace, Quaternion.Inverse(back));
             if (!_height) way.Y = 0f;
             isStill &= way.Length() <= Tolerance && MathF.Abs(turnedSoFar) <= Tolerance;
             way.CopyTo(moves, i * 3);
             turns[i] = turnedSoFar;
-            Vector3.Transform(Vector3.Transform(place - way, back), below).CopyTo(stays, i * 3);
+            var stay = Vector3.Transform(place - way, back);
+            for (var k = above.Count - 1; k >= 0; k--) stay = Vector3.Transform(stay - above[k].Translation, Quaternion.Inverse(above[k].Rotation)) / above[k].Scale;
+            stay.CopyTo(stays, i * 3);
             Quaternion.Normalize(belowTurn * back * turn).AsVector4().CopyTo(faces, i * 4);
         }
         if (isStill && _clips is null) return null;
@@ -130,13 +134,13 @@ internal sealed class RootTrackExtractor
         for (var degrees = 0; degrees < 180; degrees++)
         {
             var angle = float.DegreesToRadians(degrees);
-            var across = new Vector3(MathF.Sin(angle), 0f, MathF.Cos(angle));
+            var across = new Vector3(SimMath.Sin(angle), 0f, SimMath.Cos(angle));
             var (headings, level, heading) = (new float[turns.Length], 1f, 0f);
             for (var i = 0; i < turns.Length; i++)
             {
                 var now = Vector3.Transform(across, turns[i] * toFirst);
                 level = MathF.Min(level, new Vector2(now.X, now.Z).Length());
-                heading += MathF.IEEERemainder(MathF.Atan2(now.X, now.Z) - angle - heading, 2f * MathF.PI);
+                heading += MathF.IEEERemainder(SimMath.Atan2(now.X, now.Z) - angle - heading, 2f * MathF.PI);
                 headings[i] = heading;
             }
             if (level > bestLevel + Tolerance) (best, bestLevel) = (headings, level);

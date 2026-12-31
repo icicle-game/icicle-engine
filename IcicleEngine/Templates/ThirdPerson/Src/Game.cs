@@ -80,7 +80,7 @@ public static class Game
             foreach (var (player, state, move) in players)
             {
                 var jump = input.JustPressed("jump") && state.GroundState == CharacterGroundState.OnGround;
-                var velocity = Vector3.Transform(new Vector3((float)x, 0f, (float)z) * player.Speed, Quaternion.CreateFromAxisAngle(Vector3.UnitY, player.Yaw));
+                var velocity = Vector3.Transform(new Vector3((float)x, 0f, (float)z) * player.Speed, SimMath.AxisAngle(Vector3.UnitY, player.Yaw));
                 move.Value = new CharacterMove
                 {
                     Velocity = velocity with { Y = jump ? player.Jump : 0f },
@@ -99,14 +99,14 @@ public static class Game
             {
                 var player = row.Value;
                 var velocity = state.Velocity with { Y = 0f };
-                var soon = 1f - MathF.Exp(-12f * time.Dt);
-                player.Stride = float.Lerp(player.Stride, velocity.Length(), soon);
+                var soon = 1f - SimMath.Exp(-12f * time.Dt);
+                player.Stride = SimMath.Lerp(player.Stride, velocity.Length(), soon);
                 row.Value = player;
                 if (!figures.TryGet(player.Figure, out var at, out var graph)) continue;
                 if (velocity.Length() > 0.1f)
                 {
-                    var ahead = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(-velocity.X, -velocity.Z));
-                    at.Value = at.Value with { Rotation = Quaternion.Slerp(at.Value.Rotation, ahead, soon) };
+                    var ahead = SimMath.AxisAngle(Vector3.UnitY, SimMath.Atan2(-velocity.X, -velocity.Z));
+                    at.Value = at.Value with { Rotation = SimMath.Slerp(at.Value.Rotation, ahead, soon) };
                 }
                 var inAir = state.GroundState != CharacterGroundState.OnGround;
                 graph.Value = graph.Value.WithParam(SpeedParam, player.Stride).WithParam(InAirParam, inAir ? 1f : 0f);

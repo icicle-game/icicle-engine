@@ -8,12 +8,27 @@ using Icicle.Core.Protocol;
 using Icicle.Render;
 using Icicle.Render.Pools;
 
+/// <summary>How the crossing stands. Its Entities are gone when the Scene is loaded anew, and then all begins again.</summary>
+[IcicleResource("cliff.Crossing")]
+public partial struct Crossing
+{
+    public Entity Rule = Entity.None;
+    public Entity Door = Entity.None;
+    public Entity Walker = Entity.None;
+    /// <summary>-1 on the left plate, 1 on the right one, 0 between them.</summary>
+    public int At;
+    public bool Open;
+    /// <summary>The brush has raised the hill on the left.</summary>
+    public bool Raised;
+}
+
 public static class Game
 {
     public static IPlugin CreatePlugin() => new PluginDefinition("cliff",
         register:
         [
             Pass.Definition,
+            Crossing.Definition,
             SystemDefinition.Define("cliff.walk", on: CoreSchedules.First,
                 after: [InputPlugin.StepSystemId, AssetStore.ApplySystemId], pinned: true,
                 run: static (World world) => world.Resource<Pass>().Walk()),
@@ -46,9 +61,7 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
     private TerrainStream _stream = null!;
     private TerrainField _source = null!, _land = null!, _raised = null!;
     private uint _ridge, _box, _logic, _moss, _stone, _cedar, _honey, _pearl, _pine, _ball, _disk;
-    private Entity _rule = Entity.None, _door, _walker;
-    private int _x, _rebuilt;
-    private bool _open;
+    private int _rebuilt;
 
     private uint Load(string reference)
     {
@@ -89,17 +102,14 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
         await _assets.SettledAsync();
     }
 
-    private void Populate()
+    private Crossing Populate()
     {
         if (_assets.GetData<LogicGraph>(_logic) is null) throw new FormatException(_assets.GetInfo(_logic)?.Error);
-        _open = false;
-        _x = 0;
         _stream?.Dispose();
-        _source = null!;
         var terrain = new TerrainMeshes(world, "valley", _moss, _pine);
         _stream = new TerrainStream(49, terrain.Acquire, fineRadius: 1);
-        LoadRidge();
-        _rule = world.Spawn(new Generated(), new LogicRules { Graph = _logic });
+        ShowGround(raised: false);
+        var rule = world.Spawn(new Generated(), new LogicRules { Graph = _logic });
         foreach (int side in new[] { -1, 1 })
         {
             float x = side * 1.7f;
@@ -115,55 +125,67 @@ internal sealed class Pass(World world) : IDisposable, IResource<Pass>
         Shape(_box, _cedar, new(0, 3.35f, -1), new(5.4f, 0.5f, 0.9f));
         Shape(_box, _stone, new(0, 3.7f, -1), new(6.1f, 0.26f, 1.3f));
         Shape(_box, _honey, new(0, 3.27f, -0.5f), new(0.68f, 0.88f, 0.1f));
-        _door = Shape(_box, _cedar, new(0, 1.6f, -1), new(2.9f, 3.2f, 0.25f));
-        _walker = Shape(_ball, _cedar, new(0, 0.56f, 2), new(0.96f));
+        return new Crossing
+        {
+            Rule = rule,
+            Door = Shape(_box, _cedar, new(0, 1.6f, -1), new(2.9f, 3.2f, 0.25f)),
+            Walker = Shape(_ball, _cedar, new(0, 0.56f, 2), new(0.96f)),
+        };
     }
 
-    private void LoadRidge()
+    private void ShowGround(bool raised)
     {
         var source = _assets.GetData<TerrainField>(_ridge) ?? throw new FormatException(_assets.GetInfo(_ridge)?.Error);
-        if (source == _source) return;
-        _source = source;
-        _land = source.Raise(new(-9, -6), 7, 5).Raise(new(10, -7), 8, 6).Raise(new(-11, 4), 7, 2.8f)
-            .Raise(new(11, 5), 7, 2.4f).Raise(new(-5, -18), 10, 9).Raise(new(6, -17), 9, 6);
-        _raised = _land.Raise(new(-8, 0), 4.5f, 5);
-        _rebuilt = _stream.Sync(_land, Vector2.Zero);
+        if (source != _source)
+        {
+            _source = source;
+            _land = source.Raise(new(-9, -6), 7, 5).Raise(new(10, -7), 8, 6).Raise(new(-11, 4), 7, 2.8f)
+                .Raise(new(11, 5), 7, 2.4f).Raise(new(-5, -18), 10, 9).Raise(new(6, -17), 9, 6);
+            _raised = _land.Raise(new(-8, 0), 4.5f, 5);
+        }
+        if (_stream.Sync(raised ? _raised : _land, Vector2.Zero) is > 0 and var built) _rebuilt = built;
     }
 
     public void Walk()
     {
-        if (!world.Alive(_rule)) Populate();
-        else LoadRidge();
+        var now = world.Resource<Crossing>();
+        if (!world.Alive(now.Rule)) now = Populate();
         foreach (var change in _input.ActionTransitions)
         {
             if (!change.Pressed) continue;
             if (change.Action == "brush")
             {
-                _rebuilt = _stream.Sync(_raised, Vector2.Zero);
-                (_land, _raised) = (_raised, _land);
+                now.Raised = !now.Raised;
                 continue;
             }
             if (change.Action is not ("left" or "right")) continue;
-            _x = Math.Clamp(_x + (change.Action == "right" ? 1 : -1), -1, 1);
-            world.Set(_walker, world.Get<Transform>(_walker) with { Translation = new(_x * 2, _x == 0 ? 0.56f : 0.68f, 2) });
-            world.Set(_rule, world.Get<LogicRules>(_rule) with { Inside = _x != 0 });
+            now.At = Math.Clamp(now.At + (change.Action == "right" ? 1 : -1), -1, 1);
+            world.Set(now.Walker, world.Get<Transform>(now.Walker) with { Translation = new(now.At * 2, now.At == 0 ? 0.56f : 0.68f, 2) });
+            world.Set(now.Rule, world.Get<LogicRules>(now.Rule) with { Inside = now.At != 0 });
         }
+        world.SetResource(now);
+        ShowGround(now.Raised);
     }
 
     public void ShowGate()
     {
-        bool open = world.Get<LogicRules>(_rule).Open;
-        if (_open == open) return;
-        _open = open;
-        world.Set(_door, world.Get<Transform>(_door) with { Translation = new(0, open ? -1.64f : 1.6f, -1) });
+        var now = world.Resource<Crossing>();
+        bool open = world.Get<LogicRules>(now.Rule).Open;
+        if (now.Open == open) return;
+        world.SetResource(now with { Open = open });
+        world.Set(now.Door, world.Get<Transform>(now.Door) with { Translation = new(0, open ? -1.64f : 1.6f, -1) });
     }
 
-    public JsonObject Status() => new()
+    public JsonObject Status()
     {
-        ["position"] = _x, ["score"] = world.Get<LogicRules>(_rule).Score,
-        ["open"] = _open, ["rebuilt"] = _rebuilt, ["patches"] = _stream.Resident.Count,
-        ["hill"] = _land[-8, 0],
-    };
+        var now = world.Resource<Crossing>();
+        return new()
+        {
+            ["position"] = now.At, ["score"] = world.Get<LogicRules>(now.Rule).Score,
+            ["open"] = now.Open, ["rebuilt"] = _rebuilt, ["patches"] = _stream.Resident.Count,
+            ["hill"] = (now.Raised ? _raised : _land)[-8, 0],
+        };
+    }
 
     public void Dispose()
     {

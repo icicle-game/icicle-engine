@@ -136,7 +136,7 @@ internal readonly record struct RootTravel(Vector3 Move, float Turn)
     private static Vector3 Turned(Vector3 v, float angle)
     {
         if (angle == 0f) return v;
-        var (sin, cos) = MathF.SinCos(angle);
+        var (sin, cos) = SimMath.SinCos(angle);
         return new Vector3(v.X * cos + v.Z * sin, v.Y, v.Z * cos - v.X * sin);
     }
 }
@@ -160,7 +160,7 @@ public sealed record AnimationRootTrack(uint Target, float[] Times, float[] Move
         if (next == Times.Length) return Key(next - 1);
         var (a, b) = (Key(next - 1), Key(next));
         var part = (time - Times[next - 1]) / (Times[next] - Times[next - 1]);
-        return new RootTravel(Vector3.Lerp(a.Move, b.Move, part), a.Turn + (b.Turn - a.Turn) * part);
+        return new RootTravel(SimMath.Lerp(a.Move, b.Move, part), a.Turn + (b.Turn - a.Turn) * part);
     }
 
     /// <summary>

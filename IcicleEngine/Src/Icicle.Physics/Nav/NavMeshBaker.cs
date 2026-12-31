@@ -1,3 +1,5 @@
+using Icicle.Core;
+
 namespace Icicle.Physics.Nav;
 
 /// <summary>Pure managed 2.5D heightfield NavMesh baker.</summary>
@@ -98,7 +100,7 @@ public static class NavMeshBaker
         int totalCells = nx * nz;
         var columns = new List<Span>?[totalCells];
 
-        float cosMaxSlope = MathF.Cos(maxSlopeRad);
+        float cosMaxSlope = SimMath.Cos(maxSlopeRad);
         float mergeEps = maxClimb * 0.25f;
 
         // 1. Rasterize triangles into 2.5D vertical spans per XZ column.

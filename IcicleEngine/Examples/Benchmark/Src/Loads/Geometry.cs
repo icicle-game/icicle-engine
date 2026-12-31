@@ -36,6 +36,18 @@ public partial struct GeometryAssets
 [IcicleComponent("stress.geometry.Spawned")]
 public partial struct GeometrySpawned;
 
+/// <summary>How far the sculptures reach, and what the keys of this load have chosen.</summary>
+[IcicleResource("stress.geometry.State")]
+public partial struct GeometryView
+{
+    public bool ForwardPlus;
+    /// <summary>Which of the View Modes that the key goes through.</summary>
+    public uint Mode;
+    [IcicleField(Unit = "m")] public float Radius = 22f;
+
+    public readonly string Path => ForwardPlus ? "icicle.forwardPlus" : "icicle.visibilityBuffer";
+}
+
 /// <summary>Draws the Scene the other way: through the Visibility Buffer or with Forward+.</summary>
 [IcicleMessage("stress.geometry.SwitchPath")]
 public partial struct SwitchPath;
@@ -62,16 +74,6 @@ public static class GeometryLoad
         new(0.72f, 0.52f, 1.0f),
         new(1.0f, 0.92f, 0.68f),
     ];
-
-    private sealed class State : IResource<State>
-    {
-        public static ResourceDefinition<State> Definition { get; } = ResourceDefinition.DefineObject<State>("stress.geometry.State", state: false);
-
-        public int BuiltTier = -1;
-        public string RenderPath = "icicle.visibilityBuffer";
-        public int ViewModeIndex;
-        public float CitadelRadius = 22f;
-    }
 
     private static Quaternion LookAtQuat(double ex, double ey, double ez, double tx, double ty, double tz)
     {
@@ -120,17 +122,17 @@ public static class GeometryLoad
     private static readonly SystemDefinition SwitchSystem = SystemDefinition.Define(
         "stress.geometry.switch",
         on: CoreSchedules.Update,
-        run: static (State state, RenderViews views, MessageReader<SwitchPath> paths, MessageReader<NextView> modes, Query<Mut<Camera>, With<OrbitCamera>> cameras) =>
+        run: static (ResMut<GeometryView> view, RenderViews views, MessageReader<SwitchPath> paths, MessageReader<NextView> modes, Query<Mut<Camera>, With<OrbitCamera>> cameras) =>
         {
             foreach (var _ in paths)
             {
-                state.RenderPath = state.RenderPath == "icicle.visibilityBuffer" ? "icicle.forwardPlus" : "icicle.visibilityBuffer";
-                foreach (var (camera, _) in cameras) camera.Value = camera.Value with { Path = state.RenderPath };
+                view.Value = view.Value with { ForwardPlus = !view.Value.ForwardPlus };
+                foreach (var (camera, _) in cameras) camera.Value = camera.Value with { Path = view.Value.Path };
             }
             foreach (var _ in modes)
             {
-                state.ViewModeIndex = (state.ViewModeIndex + 1) % ViewModes.Length;
-                views.SetMode("main", ViewModes[state.ViewModeIndex]);
+                view.Value = view.Value with { Mode = (view.Value.Mode + 1) % (uint)ViewModes.Length };
+                views.SetMode("main", ViewModes[view.Value.Mode]);
             }
         });
 
@@ -139,9 +141,9 @@ public static class GeometryLoad
         on: CoreSchedules.Update,
         before: ["stress.geometry.spin", "stress.geometry.orbitCamera"],
         pinned: true,
-        run: static (World world, State state, Query<StressConfig, GeometryAssets> configs, Query<With<GeometrySpawned>> spawnedBefore) =>
+        run: static (World world, Query<StressConfig, GeometryAssets> configs, Query<With<GeometrySpawned>> spawnedBefore) =>
         {
-            if (!configs.TryFirst(out var config, out var assets) || config.Tier == state.BuiltTier) return;
+            if (!configs.TryFirst(out var config, out var assets) || config.Tier == world.Resource<Built>().Tier) return;
             var targetTier = (int)config.Tier;
 
             var doomed = new List<Entity>();
@@ -156,7 +158,8 @@ public static class GeometryLoad
             var occluders = Math.Clamp(totalInstances / 32, 8, 32);
             var sculptures = totalInstances - 1 - occluders;
             var footprint = MathF.Sqrt(sculptures) * 2.15f + 16f;
-            state.CitadelRadius = footprint * 0.58f;
+            var citadel = footprint * 0.58f;
+            world.SetResource(world.Resource<GeometryView>() with { Radius = citadel });
 
             var rng = 0x1c1c1e04u ^ ((uint)targetTier * 0x9e3779b1u);
             float NextRng()
@@ -179,13 +182,13 @@ public static class GeometryLoad
             {
                 var ring = i & 1;
                 var angle = (i / (float)occluders) * MathF.Tau;
-                var radius = state.CitadelRadius * (ring == 0 ? 0.36f : 0.68f);
+                var radius = citadel * (ring == 0 ? 0.36f : 0.68f);
                 world.Spawn(
                     new GeometrySpawned(),
                     new MeshRenderer { Mesh = assets.Box, Material = assets.Materials[1] },
                     new Transform(
-                        new Vector3(MathF.Cos(angle) * radius, 3.2f + ring * 1.4f, MathF.Sin(angle) * radius),
-                        Quaternion.CreateFromAxisAngle(Vector3.UnitY, -angle),
+                        new Vector3(SimMath.Cos(angle) * radius, 3.2f + ring * 1.4f, SimMath.Sin(angle) * radius),
+                        SimMath.AxisAngle(Vector3.UnitY, -angle),
                         new Vector3(1.1f, 6.4f + ring * 2.8f, 5.2f + ring * 1.6f)));
             }
 
@@ -200,13 +203,13 @@ public static class GeometryLoad
                 var countInCluster = perCluster + (c < remainder ? 1 : 0);
                 var frac = (c + 0.5f) / clusterCount;
                 var cAngle = c * 2.3999632f; // golden angle spiral
-                var cRadius = MathF.Sqrt(frac) * state.CitadelRadius;
+                var cRadius = MathF.Sqrt(frac) * citadel;
                 var cY = 1.2f + (c % 4) * 1.8f;
                 var pivotSpeed = (c % 2 == 0 ? 1f : -1f) * (0.14f + (c % 5) * 0.04f);
 
                 var pivot = world.Spawn(
                     new GeometrySpawned(),
-                    new Transform(new Vector3(MathF.Cos(cAngle) * cRadius, cY, MathF.Sin(cAngle) * cRadius)),
+                    new Transform(new Vector3(SimMath.Cos(cAngle) * cRadius, cY, SimMath.Sin(cAngle) * cRadius)),
                     new Spin { Speed = pivotSpeed, Phase = cAngle, Tilt = ((c % 3) - 1) * 0.06f });
 
                 var levels = Math.Max(1, (int)MathF.Ceiling(MathF.Sqrt(countInCluster) * 0.5f));
@@ -232,8 +235,8 @@ public static class GeometryLoad
                         new ChildOf(pivot),
                         new MeshRenderer { Mesh = mesh, Material = assets.Materials[spawned % MaterialCount] },
                         new Transform(
-                            new Vector3(MathF.Cos(a) * localR, localY, MathF.Sin(a) * localR),
-                            Quaternion.CreateFromAxisAngle(Vector3.UnitY, phase),
+                            new Vector3(SimMath.Cos(a) * localR, localY, SimMath.Sin(a) * localR),
+                            SimMath.AxisAngle(Vector3.UnitY, phase),
                             new Vector3(scale)),
                         new Spin { Speed = childSpeed, Phase = phase, Tilt = ((k % 5) - 2) * 0.08f });
                     spawned++;
@@ -247,11 +250,11 @@ public static class GeometryLoad
             {
                 var angle = (i / (float)totalLights) * MathF.Tau;
                 var band = i % 3;
-                var radius = state.CitadelRadius * (0.28f + band * 0.30f);
+                var radius = citadel * (0.28f + band * 0.30f);
                 var y = 5.5f + band * 4.0f;
-                var pos = new Vector3(MathF.Cos(angle) * radius, y, MathF.Sin(angle) * radius);
+                var pos = new Vector3(SimMath.Cos(angle) * radius, y, SimMath.Sin(angle) * radius);
                 var color = LightPalette[i % LightPalette.Length];
-                var range = 14f + state.CitadelRadius * 0.25f;
+                var range = 14f + citadel * 0.25f;
 
                 if ((i & 3) == 0)
                 {
@@ -266,7 +269,7 @@ public static class GeometryLoad
                 }
             }
 
-            state.BuiltTier = targetTier;
+            world.SetResource(world.Resource<Built>() with { Tier = targetTier });
         });
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
@@ -279,9 +282,9 @@ public static class GeometryLoad
             var elapsed = time.Elapsed;
             foreach (var (spin, transform) in spinners)
             {
-                var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spin.Phase + spin.Speed * elapsed);
+                var yaw = SimMath.AxisAngle(Vector3.UnitY, spin.Phase + spin.Speed * elapsed);
                 var q = spin.Tilt != 0f
-                    ? Quaternion.CreateFromAxisAngle(Vector3.UnitX, spin.Tilt) * yaw
+                    ? SimMath.AxisAngle(Vector3.UnitX, spin.Tilt) * yaw
                     : yaw;
                 transform.Value = transform.Value with { Rotation = q };
             }
@@ -290,19 +293,19 @@ public static class GeometryLoad
     private static readonly SystemDefinition OrbitCameraSystem = SystemDefinition.Define(
         "stress.geometry.orbitCamera",
         on: CoreSchedules.Update,
-        run: static (State state, TimeData time, Query<OrbitCamera, Mut<Transform>> cameras) =>
+        run: static (GeometryView view, TimeData time, Query<OrbitCamera, Mut<Transform>> cameras) =>
         {
             var elapsed = (double)time.Elapsed;
-            var minR = Math.Max(8.0, state.CitadelRadius * 0.42);
-            var maxR = Math.Max(22.0, state.CitadelRadius * 1.48);
+            var minR = Math.Max(8.0, view.Radius * 0.42);
+            var maxR = Math.Max(22.0, view.Radius * 1.48);
             foreach (var (camera, transform) in cameras)
             {
                 var angle = elapsed * camera.OrbitSpeed;
-                var zoom = 0.5 - 0.5 * Math.Cos(elapsed * camera.ZoomSpeed);
+                var zoom = 0.5 - 0.5 * SimMath.Cos(elapsed * camera.ZoomSpeed);
                 var radius = minR + (maxR - minR) * zoom;
-                var ex = Math.Sin(angle) * radius;
-                var ey = 5.5 + state.CitadelRadius * (0.22 + 0.34 * zoom);
-                var ez = Math.Cos(angle) * radius;
+                var ex = SimMath.Sin(angle) * radius;
+                var ey = 5.5 + view.Radius * (0.22 + 0.34 * zoom);
+                var ez = SimMath.Cos(angle) * radius;
                 transform.Value = transform.Value with
                 {
                     Translation = new Vector3((float)ex, (float)ey, (float)ez),
@@ -323,13 +326,13 @@ public static class GeometryLoad
         ],
         Asks = static (world, tier) =>
         {
-            var state = world.Resource<State>();
-            return $"{InstanceCounts[tier]:N0} instances | {LightCounts[tier]} lights | {MaterialCount} materials | {state.RenderPath} | {ViewModes[state.ViewModeIndex]}";
+            var view = world.Resource<GeometryView>();
+            return $"{InstanceCounts[tier]:N0} instances | {LightCounts[tier]} lights | {MaterialCount} materials | {view.Path} | {ViewModes[view.Mode]}";
         },
-        Reset = static world => world.SetResource(new State()),
+        Reset = static world => world.SetResource(new GeometryView()),
         Entries =
         [
-            Spin.Definition, OrbitCamera.Definition, GeometrySpawned.Definition, GeometryAssets.Definition, SwitchPath.Definition, NextView.Definition, State.Definition,
+            Spin.Definition, OrbitCamera.Definition, GeometrySpawned.Definition, GeometryAssets.Definition, SwitchPath.Definition, NextView.Definition, GeometryView.Definition,
             SwitchSystem, PopulateSystem, SpinSystem, OrbitCameraSystem,
         ],
     };

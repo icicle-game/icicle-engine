@@ -184,7 +184,7 @@ public sealed class PackageGraphTests
         return (process.ExitCode, $"{await stdout}\n{stderr}");
     }
 
-    private static string FindRepoRoot()
+    internal static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
@@ -346,7 +346,7 @@ public sealed class PackageGraphTests
         Assert.Empty(problems);
     }
 
-    private static IEnumerable<string> EnumerateCSharpFiles(string rootDir)
+    internal static IEnumerable<string> EnumerateCSharpFiles(string rootDir)
     {
         if (!Directory.Exists(rootDir)) yield break;
         foreach (var file in Directory.EnumerateFiles(rootDir, "*.cs", SearchOption.AllDirectories))

@@ -35,9 +35,11 @@ internal sealed class CrashRecording(string folder, PublishedBuild game, AppLaun
     private GameplayRecorder? _recorder;
     private GameplayRecordingFile? _recording;
 
-    /// <summary>Starts to record. A game that cannot be recorded runs all the same.</summary>
-    public void Begin(DesktopAppHost host, App app)
+    /// <summary>Starts to record, in place of the App before when the game has started again. A game that cannot be recorded runs all the same.</summary>
+    public async Task BeginAsync(DesktopAppHost host, App app)
     {
+        await DiscardAsync().ConfigureAwait(false);
+        (_recording, _recorder) = (null, null);
         FileStream? file = null;
         try
         {
@@ -49,8 +51,9 @@ internal sealed class CrashRecording(string folder, PublishedBuild game, AppLaun
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or IcicleError or InvalidOperationException)
         {
             app.Log.Write(LogLevel.Warn, "host", $"This run is not recorded: {e.Message}");
-            file?.Dispose();
-            if (file is not null) Delete();
+            if (file is null) return;
+            await file.DisposeAsync().ConfigureAwait(false);
+            Delete();
         }
     }
 

@@ -576,7 +576,7 @@ public static partial class Publish
                 [JSExport]
                 public static async Task BootAsync({{string.Join(", ", paramList)}})
                 {
-            {{joltInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, {{gameExpr}},
+            {{joltInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, static () => {{gameExpr}},
                     {{CliEnginePlugins.PublishedExpression(features, "        ")}}).ConfigureAwait(false);
                 }
             }

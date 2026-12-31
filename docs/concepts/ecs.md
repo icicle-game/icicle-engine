@@ -97,7 +97,7 @@ public partial struct Knock
 
 ## 同样的输入，同样的结果
 
-同一个构建，给同样的种子和输入，每一步之后的 World 逐位相同，用一个数（**World Hash**）就能比较。所以试玩可以[录下来重放](../guides/record-and-check.md)。为了保持这一点，随机数用 `Rng`，时间用 `TimeData`，不要用 `Random.Shared` 和 `DateTime.Now`。
+同一个版本，给同样的种子和输入，每一步之后的 World 在每台机器上都逐位相同，用一个数（**World Hash**）就能比较。所以试玩可以[录下来重放](../guides/record-and-check.md)。为了保持这一点，随机数用 `Rng`，时间用 `TimeData`，不要用 `Random.Shared` 和 `DateTime.Now`；正弦、乘方、插值和旋转用 `SimMath`，不要用 `MathF.Sin`、`Vector3.Lerp` 和 `Quaternion.Slerp`，它们在另一台机器上末位不同。
 
 ## 谁在操作游戏
 

@@ -16,6 +16,8 @@ public sealed record DesktopAppHostOptions
     public Action? OnAppsChanged { get; init; }
     /// <inheritdoc cref="NativeAppHostOptions.OnStarting"/>
     internal Func<string, App, Task>? OnStarting { get; init; }
+    /// <inheritdoc cref="NativeAppHostOptions.OnStartedAgain"/>
+    internal Func<string, App, Task>? OnStartedAgain { get; init; }
     /// <inheritdoc cref="NativeAppHostOptions.Paused"/>
     internal bool Paused { get; init; }
     /// <summary>Where the saves of a Project are, by its storage ID.</summary>
@@ -33,8 +35,8 @@ public sealed record RunDesktopAppOptions
     public int? MaxFrames { get; init; }
     public bool StopOnFailure { get; init; }
     public string? RecordPath { get; init; }
-    /// <summary>Runs once the Game has started, before its first Step.</summary>
-    internal Action<DesktopAppHost, App>? OnStarted { get; init; }
+    /// <summary>Runs once the Game has started, before its first Step, and on each App it starts again with.</summary>
+    internal Func<DesktopAppHost, App, Task>? OnStarted { get; init; }
     public UpscaleQuality? UpscaleQuality { get; init; }
     public double? UpscaleSharpness { get; init; }
     public HttpServeOptions? Http { get; init; }
@@ -213,6 +215,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     options.OnAppsChanged?.Invoke();
                 },
                 OnStarting = options.OnStarting,
+                OnStartedAgain = options.OnStartedAgain,
                 Lend = appId => new LentHostOptions
                 {
                     Name = "desktop",
@@ -471,10 +474,22 @@ public static class DesktopDriver
                 return Task.CompletedTask;
             }
 
+            GameplayRecordingFile? recording = null;
+            GameplayRecordingFile? Record(App app) => options.RecordPath is { } path
+                ? GameplayRecordingFile.Create(path, app, hostOpts.App, running!.Window.DrawnSize) : null;
+
             running = await DesktopAppHost.CreateAsync(hostOpts with
             {
                 Upscaler = pref,
                 OnStarting = Upscale,
+                OnStartedAgain = async (appId, app) =>
+                {
+                    if (appId != "main") return;
+                    // A recording is of one App: the last.
+                    if (recording is not null) await recording.EndAsync().ConfigureAwait(false);
+                    recording = Record(app);
+                    if (options.OnStarted is { } onStarted) await onStarted(running!, app).ConfigureAwait(false);
+                },
                 OnAppsChanged = () =>
                 {
                     server?.AppsChanged();
@@ -490,10 +505,11 @@ public static class DesktopDriver
 
             using var wakeOnCancel = cancellationToken.Register(running.Thread.Wake);
             var main = running.AppHost.TryGetApp("main");
-            var recording = options.RecordPath is { } path && main is not null
-                ? GameplayRecordingFile.Create(path, main, hostOpts.App, running.Window.DrawnSize) : null;
-            if (main is not null) options.OnStarted?.Invoke(running, main);
-            var monitored = options.StopOnFailure ? main : null;
+            if (main is not null)
+            {
+                recording = Record(main);
+                if (options.OnStarted is { } onStarted) await onStarted(running, main).ConfigureAwait(false);
+            }
             string? failure = null;
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
@@ -509,7 +525,7 @@ public static class DesktopDriver
                 await running.Thread.InvokeAsync(() =>
                     running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds)).ConfigureAwait(false);
                 frames++;
-                if (monitored is not null && (failure = AppDriver.GetFailureCode(monitored)) is not null) break;
+                if (options.StopOnFailure && running.AppHost.TryGetApp("main") is { } now && (failure = AppDriver.GetFailureCode(now)) is not null) break;
 
                 // A frame bound counts frames, so the loop never idles on demand: on-demand Apps step every frame.
                 var bounded = options.MaxFrames.HasValue;

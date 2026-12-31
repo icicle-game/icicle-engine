@@ -53,6 +53,7 @@ public static class PhysicsPlugin
             PhysicsComponents.PhysicsJoint,
             PhysicsComponents.PhysicsVolume,
             PhysicsComponents.BlockingVolume,
+            FollowCameraState.Definition,
             PhysicsResources.Gravity,
             .. PhysicsResources.ConsoleGravity.Variables,
             PhysicsResources.PhysicsSettings,

@@ -801,7 +801,7 @@ public sealed class BrowserHostTests
         };
         var game = new PluginDefinition("test.game", startSync: (ctx, _) => world = ctx.World);
 
-        await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, EnginePlugins.None, onFailure: _ => { });
+        await using var host = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", () => game, EnginePlugins.None, onFailure: _ => { });
 
         Assert.Equal(1, entitiesAtFirstFrame);
         var app = host.App;
@@ -833,7 +833,7 @@ public sealed class BrowserHostTests
         var game = new PluginDefinition("test.game", disposeSync: (_, _) => disposed = true);
 
         await Assert.ThrowsAnyAsync<Exception>(
-            () => PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", game, EnginePlugins.None, onFailure: _ => { }));
+            () => PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", () => game, EnginePlugins.None, onFailure: _ => { }));
 
         Assert.True(disposed);
         Assert.Empty(bridge.AttachedCanvases);
@@ -860,7 +860,7 @@ public sealed class BrowserHostTests
             using var published = await Icicle.Host.Native.PublishedGame.OpenAsync(new Icicle.Host.Native.PublishedGameOptions
             {
                 BundleDir = bundle,
-                Game = Game(),
+                Game = Game,
                 Engine = engine,
                 SettingsDir = dir,
                 PlayerStorage = _ => new MemoryStorage(),
@@ -876,7 +876,7 @@ public sealed class BrowserHostTests
             }
             bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
                 new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
-            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game(), engine, onFailure: _ => { });
+            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, engine, onFailure: _ => { });
 
             var order = Order(desktop.App);
             Assert.Equal(["icicle.storage", "icicle.content", "test.extra", "test.tool", "test.on", "test.offered", "test.game"], order[^7..]);

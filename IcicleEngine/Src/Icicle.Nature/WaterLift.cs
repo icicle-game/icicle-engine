@@ -83,7 +83,7 @@ internal static class WaterLift
         var part = hull.Volume * Density / 8f;
         var (x, y, z) = (Apart(hull.X), Apart(hull.Y), Apart(hull.Z));
         static float Upright(Vector3 side) => side.Y * side.Y / side.LengthSquared();
-        static Vector3 Apart(Vector3 side) => side * float.Lerp(0.57735f, 0.5f, Upright(side));
+        static Vector3 Apart(Vector3 side) => side * SimMath.Lerp(0.57735f, 0.5f, Upright(side));
         static Vector3 Up(Vector3 side) => side * Upright(side) * MathF.Sign(side.Y);
         // From the middle of a part to its top, as a height and along the sides that stand.
         var reach = 0.5f * new Vector3(hull.X.Y, hull.Y.Y, hull.Z.Y).Length();
@@ -91,7 +91,7 @@ internal static class WaterLift
 
         // Taken at the end of the step, as it would be without the water: a body that weighs next to nothing would be thrown back
         // and forth by a push that belongs to where it was. The water then yields by what it changes itself in the step.
-        var size = MathF.Cbrt(hull.Volume);
+        var size = SimMath.Pow(hull.Volume, 1f / 3f);
         var falling = velocity.Linear + gravity * dt;
         var stiffness = part * gravity.Length() / (2f * reach);
         var (force, torque, resistance) = (Vector3.Zero, Vector3.Zero, 0f);

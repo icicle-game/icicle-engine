@@ -99,6 +99,7 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [SceneTransitionState](#scenetransitionstate): What a `SceneTransition` does: nothing yet, loading the next level, playing one, or failed for `SceneTransition.Error`.
 - [ScreenColor](#screencolor): The color of a line on the screen: red, green and blue from 0 to 1.
 - [ScreenPrinter](#screenprinter): Writes lines of text over the game, for a System that takes it as a parameter.
+- [SimMath](#simmath): Sines, powers, interpolation and rotations that give the same bits on every machine: what writes the World uses these, so that its World Hash is the same everywhere.
 - [SkinnedMesh](#skinnedmesh): Draws the Mesh of this Entity bent by the Joints of a Skeleton, which also place it: its own Transform does not move it.
 - [StateTreeEvent](#statetreeevent): Something that happened to an Entity, for its tree to act on.
 - [StateTreePlugin](#statetreeplugin): Runs the `StateTree` of every Entity that has one.
@@ -166,6 +167,8 @@ Used in: CliffGate, LanternTrail, TidalStation.
 - `IReadOnlyDictionary<string, double> SystemTimings`
 - `RegistryReport GetRegistryReport()`
 - `ScheduleReport GetScheduleReport()`
+- `StepImage Capture(StepImage? previous = null)`: An image of all that the next Step goes by, to go back to. What is equal in `previous` is shared with it.
+- `void GoBack(StepImage image)`: Makes the App as it was at `image`: the next Step is the one that followed then, with the same Entities.
 - `void BetweenSteps(Action action)`: Runs `action` on the calling thread as a turn on the World, which nothing else touches meanwhile; throws once the App is disposed.
 - `void OnStep(Action listener)`: Runs `listener` after each Step or Redraw, in its turn.
 - `StepHistory? History`: The Steps kept to look at again, null for an App that keeps none.
@@ -448,6 +451,7 @@ Used in: LanternTrail, TidalStation.
 - `ResourceDefinition InputActions`
 - `ResourceDefinition InputState`
 - `ResourceDefinition FramePacing`
+- `ResourceDefinition StepSource`
 - `ResourceDefinition RedrawRequest`
 
 ## CoreSchedules
@@ -651,7 +655,7 @@ Used in: LanternTrail.
 
 ## GameClock
 
-`class GameClock : IResource<GameClock>`
+`class GameClock : IResource<GameClock>, IGoesBack`
 
 Per-App game time controls. Changes take effect at the next Step boundary.
 
@@ -872,6 +876,7 @@ Used in: Benchmark, Crowd, Orrery, PhysicsPile, Swarm.
 - `IHostInput? Input`
 - `IHostAudio? Audio`
 - `HostStorage? Storage`
+- `Task StartAgainAsync(StartData start)`: Builds this App afresh, with the start Scene and `start`, and puts it in the place of this one, which is then disposed. This one goes on until the other is ready, and for good when that fails; only in a browser, which has room for one, it ends first.
 
 ## IHostInput
 
@@ -974,7 +979,7 @@ Used in: Benchmark, PhysicsPile.
 
 Makes a `partial struct` a Resource: one value for the whole World, with the same fields a Component may have.
 
-Used in: Benchmark, LanternTrail, PhysicsPile, StarCatch, Swarm.
+Used in: Benchmark, CliffGate, LanternTrail, PhysicsPile, StarCatch, Swarm, TidalStation.
 
 - `IcicleResourceAttribute(string id)`: Makes a `partial struct` a Resource: one value for the whole World, with the same fields a Component may have.
 - `string Id`
@@ -1026,7 +1031,7 @@ Used in: LanternTrail.
 
 ## InputFrameStore
 
-`class InputFrameStore : IResource<InputFrameStore>`
+`class InputFrameStore : IResource<InputFrameStore>, IGoesBack`
 
 The input events of this Step in their order, and which of them the UI or another System has used.
 
@@ -1061,7 +1066,7 @@ Used in: Benchmark, CliffGate, LanternTrail.
 
 ## InputStateStore
 
-`class InputStateStore : IResource<InputStateStore>`
+`class InputStateStore : IResource<InputStateStore>, IGoesBack`
 
 Held controls reflect the latest input. Edges and deltas cover this Step, or inside FixedUpdate all input since the preceding fixed update, shared by every reader.
 
@@ -1738,6 +1743,31 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 
 - `void Print(string text, string? key = null, double? seconds = 2, ScreenColor? color = null, string? window = null)`: Shows a line of text over the game.
 - `void Clear(string? key = null)`: Takes away the line of `key`, or every line.
+
+## SimMath
+
+`static class SimMath`
+
+Sines, powers, interpolation and rotations that give the same bits on every machine: what writes the World uses these, so that its World Hash is the same everywhere. `Math` and `MathF` ask the C library of the system for them, and `Vector3.Lerp`, `Quaternion.Slerp` or a `Matrix4x4` round differently on a processor with a fused multiply-add. That is no harm to what is only drawn or heard. `+ - * /`, square roots, rounding, `Vector3.Dot`, `Cross` and `Normalize`, products of quaternions and `Vector3.Transform` with a quaternion are the same everywhere.
+
+Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
+
+- `double Sin(double x)` and 1 more: The sine of an angle in radians.
+- `double Cos(double x)` and 1 more: The cosine of an angle in radians.
+- `<tuple> SinCos(double x)` and 1 more: The sine and the cosine of an angle in radians, for less than one after the other.
+- `double Tan(double x)` and 1 more: The tangent of an angle in radians.
+- `double Asin(double x)` and 1 more: The angle whose sine is `x`, from -pi/2 to pi/2.
+- `double Acos(double x)` and 1 more: The angle whose cosine is `x`, from 0 to pi.
+- `double Atan(double x)` and 1 more: The angle whose tangent is `x`, from -pi/2 to pi/2.
+- `double Atan2(double y, double x)` and 1 more: The angle of the point (`x`, `y`) from the X axis, from -pi to pi.
+- `double Exp(double x)` and 1 more: e to the power of `x`.
+- `double Log(double x)` and 1 more: The natural logarithm.
+- `double Pow(double x, double y)` and 1 more: `x` to the power of `y`; exact where multiplying is, so 2 to the power of 10 is 1024.
+- `double Lerp(double a, double b, double t)` and 4 more: From `a` at 0 to `b` at 1, both exactly; outside of that it goes on.
+- `Quaternion Slerp(Quaternion a, Quaternion b, float t)`: The shorter way from one unit quaternion to the other, at an even speed.
+- `Quaternion AxisAngle(Vector3 axis, float angle)`: The turn by `angle` about `axis`, whose length is 1.
+- `Quaternion YawPitchRoll(float yaw, float pitch, float roll)`: First the turn by `roll` about Z, then by `pitch` about X, then by `yaw` about Y.
+- `Quaternion LookAt(Vector3 from, Vector3 to, Vector3 up)`: The turn of something at `from` whose front, -Z, looks at `to`.
 
 ## SkinnedMesh
 

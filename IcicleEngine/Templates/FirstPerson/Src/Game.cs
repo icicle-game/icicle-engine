@@ -58,7 +58,7 @@ public static class Game
                 player.Pitch = Math.Clamp(player.Pitch - (float)dy * player.Look - (float)stickY * StickSpeed * time.Dt, -1.5f, 1.5f);
                 row.Value = player;
                 if (!cameras.TryGet(player.Camera, out var camera, out _)) continue;
-                camera.Value = camera.Value with { Rotation = Quaternion.CreateFromYawPitchRoll(player.Yaw, player.Pitch, 0f) };
+                camera.Value = camera.Value with { Rotation = SimMath.YawPitchRoll(player.Yaw, player.Pitch, 0f) };
             }
             if (time.Frame == 0)
                 screen.Print("WASD: walk | Space: jump | Click: look around | Esc: free the mouse", key: "game.keys", seconds: 8);
@@ -74,7 +74,7 @@ public static class Game
             foreach (var (player, state, move) in players)
             {
                 var jump = input.JustPressed("jump") && state.GroundState == CharacterGroundState.OnGround;
-                var velocity = Vector3.Transform(new Vector3((float)x, 0f, (float)z) * player.Speed, Quaternion.CreateFromAxisAngle(Vector3.UnitY, player.Yaw));
+                var velocity = Vector3.Transform(new Vector3((float)x, 0f, (float)z) * player.Speed, SimMath.AxisAngle(Vector3.UnitY, player.Yaw));
                 move.Value = new CharacterMove
                 {
                     Velocity = velocity with { Y = jump ? player.Jump : 0f },

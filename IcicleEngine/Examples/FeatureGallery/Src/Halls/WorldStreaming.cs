@@ -29,7 +29,7 @@ public static class WorldStreaming
                 var span = MathF.Max(1f, carrier.EndX - carrier.StartX);
                 var travel = time.Elapsed * carrier.Speed % (2f * span);
                 var x = travel <= span ? carrier.StartX + travel : carrier.EndX - (travel - span);
-                at.Value = at.Value with { Translation = new Vector3(x, 0.75f + 0.08f * MathF.Sin(time.Elapsed * 3f), at.Value.Translation.Z) };
+                at.Value = at.Value with { Translation = new Vector3(x, 0.75f + 0.08f * SimMath.Sin(time.Elapsed * 3f), at.Value.Translation.Z) };
             }
         });
 

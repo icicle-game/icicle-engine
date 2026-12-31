@@ -259,6 +259,13 @@ public sealed class Query
         if (!_hasRun) _tick = _world.Tick;
     }
 
+    /// <summary>When the System that has it ran last and the time before, which <c>Changed</c> goes by.</summary>
+    internal (bool HasRun, uint Tick, uint? LastRun) Runs
+    {
+        get => (_hasRun, _tick, _lastRun);
+        set => (_hasRun, _tick, _lastRun) = value;
+    }
+
     /// <summary>Forgets the last run, so everything there counts as changed in the next one.</summary>
     internal void StartOver() => (_hasRun, _lastRun) = (false, null);
 

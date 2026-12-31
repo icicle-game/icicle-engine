@@ -16,9 +16,10 @@ public static class PublishedWebGame
 
     /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, then starts.</summary>
     /// <param name="textWasmUrl"><c>icicle-text.wasm</c>, or <see langword="null"/> when the bundle links no text.</param>
+    /// <param name="game">Makes the Plugin of the Game, once for each start.</param>
     /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     [SupportedOSPlatform("browser")]
-    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, IPlugin game, EnginePlugins engine)
+    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, Func<IPlugin> game, EnginePlugins engine)
     {
         var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
         if (textWasmUrl is not null)
@@ -29,9 +30,9 @@ public static class PublishedWebGame
         s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
     }
 
-    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game, paused until its start Scene is loaded.</summary>
-    /// <param name="onFailure">Receives the safe failure code of a failed Step.</param>
-    public static async Task<BrowserAppHost> StartAsync(IBrowserBridge bridge, string rootUrl, IPlugin game,
+    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene.</summary>
+    /// <param name="onFailure">Receives the safe failure code of a failed Step or of a second start that failed.</param>
+    public static async Task<BrowserAppHost> StartAsync(IBrowserBridge bridge, string rootUrl, Func<IPlugin> game,
         EnginePlugins engine, Action<string>? onFailure)
     {
         ArgumentNullException.ThrowIfNull(bridge);
@@ -47,40 +48,38 @@ public static class PublishedWebGame
             ReadAsync);
         var manifest = project.Manifest;
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
-        var chosen = (engine with { Published = true }).Choose(game, manifest,
-            StoragePlugin.ForProject(manifest.StorageId), content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir));
-
-        var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
-            browserHost => App.Create(new AppOptions(
-            chosen.Plugins,
-            Configure: chosen.Options,
-            Host: new BrowserRenderHostAdapter(browserHost),
-            Mode: AppMode.Play,
-            // A Web Game reads no saved settings: it starts with the browser's fixed ones.
-            ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
-            Profile: false,
-            Echo: EngineLog.ToConsole)),
-            CanvasSelector: "#icicle-canvas",
-            Paused: startScene is not null,
-            Files: content.CreateHostFiles(),
-            OnFailure: onFailure)).ConfigureAwait(false);
-        if (startScene is null) return host;
-        try
+        App Create(BrowserHost browserHost)
         {
-            var bytes = await host.App.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
+            var chosen = (engine with { Published = true }).Choose(game(), manifest,
+                StoragePlugin.ForProject(manifest.StorageId), content.CreatePlugin(manifest.AssetsDir, manifest.CodeDir));
+            return App.Create(new AppOptions(
+                chosen.Plugins,
+                Configure: chosen.Options,
+                Host: new BrowserRenderHostAdapter(browserHost),
+                Mode: AppMode.Play,
+                // A Web Game reads no saved settings: it starts with the browser's fixed ones.
+                ExecutorMode: (EcsSettings.PlatformFixed ?? new EcsSettings()).Mode,
+                Profile: false,
+                Echo: EngineLog.ToConsole,
+                Start: browserHost.Start));
+        }
+
+        async Task LoadStartSceneAsync(App app)
+        {
+            if (startScene is null) return;
+            var bytes = await app.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
             var raw = await ProjectManifestCodec.ReadSceneRawAsync(
                 startScene,
                 () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
-            try { SceneCodec.LoadScene(host.App.World, raw, SceneLoadMode.Replace); }
+            try { SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace); }
             catch (SceneError ex) { throw ex.InScene(startScene); }
-            host.Resume();
-            return host;
         }
-        catch
-        {
-            // Without its start Scene the Game would stay paused with nothing on the page.
-            await host.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
+
+        return await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+            Create,
+            CanvasSelector: "#icicle-canvas",
+            Files: content.CreateHostFiles(),
+            OnFailure: onFailure,
+            Begin: LoadStartSceneAsync)).ConfigureAwait(false);
     }
 }

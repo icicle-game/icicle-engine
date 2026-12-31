@@ -31,6 +31,8 @@ public sealed record NativeHostOptions
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
+    /// <summary>Backs <see cref="IHost.StartAgainAsync"/>; null when the App runs only once.</summary>
+    public Func<StartData, Task>? StartAgain { get; init; }
 }
 
 /// <summary>Native .NET <see cref="IRenderHost"/> backed by Vulkan WebGPU and shared-memory threads.</summary>
@@ -41,6 +43,7 @@ public sealed class NativeHost : IRenderHost
     private readonly string? _root;
     private readonly bool _customFiles;
     private readonly Func<string, RgbaImage, Task>? _renderWriteImageAsync;
+    private readonly Func<StartData, Task> _startAgain;
 
     public NativeHost(NativeHostOptions? options = null)
     {
@@ -64,6 +67,7 @@ public sealed class NativeHost : IRenderHost
         PresentationTargets = opts.PresentationTargets;
         FontFallback = opts.FontFallback;
         Upscaler = opts.Upscaler;
+        _startAgain = opts.StartAgain ?? ((IHost)NoHost.Instance).StartAgainAsync;
         _renderWriteImageAsync = Files is null
             ? null
             : (path, image) => WriteImageAsync(path, image);
@@ -98,6 +102,8 @@ public sealed class NativeHost : IRenderHost
         _clock is not null
             ? _clock()
             : Stopwatch.GetElapsedTime(_startTicks).TotalMilliseconds;
+
+    public Task StartAgainAsync(StartData start) => _startAgain(start);
 
     /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically (local host allows external output paths like <c>--out</c>).</summary>
     public Task WriteImageAsync(string path, RgbaImage image, CancellationToken cancellationToken = default)

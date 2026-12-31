@@ -12,6 +12,7 @@ public sealed class GameplayRecordingFile
     private readonly FileStream _file;
     private readonly bool _packed;
     private readonly RecordedMachine? _machine;
+    private readonly App _app;
     private readonly GameplayRecorder _recorder;
     private Task _written;
     private long _next;
@@ -20,7 +21,7 @@ public sealed class GameplayRecordingFile
     /// <param name="recorder">Nobody else takes from it.</param>
     public GameplayRecordingFile(FileStream file, App app, GameplayRecorder recorder, RecordedMachine? machine = null)
     {
-        (_file, _recorder, _machine, _packed) = (file, recorder, machine, file.Name.EndsWith(".gz", StringComparison.Ordinal));
+        (_file, _app, _recorder, _machine, _packed) = (file, app, recorder, machine, file.Name.EndsWith(".gz", StringComparison.Ordinal));
         _written = AppendAsync(Task.CompletedTask, recorder.Take(), continues: false, failure: null);
         app.OnStep(() =>
         {
@@ -77,10 +78,18 @@ public sealed class GameplayRecordingFile
     /// <summary>The error for a file that is something else than the recording of a published game.</summary>
     public static IcicleError NotPublished(string path) => new(IcicleErrorCodes.InvalidScript, $"\"{path}\" is not a recording of a published game.");
 
-    /// <summary>Writes the rest and closes the file. Throws what kept any of it from being written.</summary>
+    /// <summary>Writes the rest and closes the file; an App that goes on is no longer recorded. Throws what kept any of it from being written.</summary>
     public async Task EndAsync(RecordedFailure? failure = null)
     {
-        try { await AppendAsync(_written, _recorder.Take(), continues: true, failure).ConfigureAwait(false); }
+        void Last()
+        {
+            _next = long.MaxValue;
+            _written = AppendAsync(_written, _recorder.Take(), continues: true, failure);
+        }
+        try { _app.BetweenSteps(Last); }
+        // Nothing steps any more.
+        catch (ObjectDisposedException) { Last(); }
+        try { await _written.ConfigureAwait(false); }
         finally { await _file.DisposeAsync().ConfigureAwait(false); }
     }
 
@@ -121,7 +130,7 @@ public sealed class GameplayRecordingFile
         if (scene.Length > 0) scene = AssetPath.Normalize(scene);
         return options with
         {
-            Launch = launch with { Seed = recording.Seed, ScenePath = scene.Length == 0 ? launch.ScenePath : scene },
+            Launch = launch with { Start = recording.Start, ScenePath = scene.Length == 0 ? launch.ScenePath : scene },
             Frames = options.Frames ?? recording.Deltas.Count,
         };
     }

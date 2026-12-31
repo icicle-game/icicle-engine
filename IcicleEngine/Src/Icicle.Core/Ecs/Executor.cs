@@ -239,6 +239,23 @@ public sealed class ScheduleRuns
         if (recording is not null) state.RecordCriticalPath(recording);
     }
 
+    /// <summary>For every Query of every System when it last ran, and for every reader how far it has read, for <see cref="Put"/>.</summary>
+    internal sealed record Image((bool HasRun, uint Tick, uint? LastRun)[] Queries, long[] Readers);
+
+    private IEnumerable<SystemRunState> Systems => _schedules.Values.SelectMany(static schedule => schedule.All);
+
+    internal Image Capture() => new(
+        [.. Systems.SelectMany(static system => system.Queries).Select(static query => query.Runs)],
+        [.. Systems.SelectMany(static system => system.Readers).Select(static reader => reader.Cursor)]);
+
+    internal void Put(Image image)
+    {
+        var at = 0;
+        foreach (var query in Systems.SelectMany(static system => system.Queries)) query.Runs = image.Queries[at++];
+        at = 0;
+        foreach (var reader in Systems.SelectMany(static system => system.Readers)) reader.Cursor = image.Readers[at++];
+    }
+
     /// <summary>The Systems of <paramref name="schedules"/> run next as if for the first time: whatever is there counts as changed.</summary>
     internal void StartOver(params ReadOnlySpan<string> schedules)
     {
@@ -440,6 +457,9 @@ public sealed class ScheduleRuns
         public int ActiveIndex => Owner.EditOnly ? IndexEdit : IndexAll;
         internal int[] After => Owner.EditOnly ? AfterEdit : AfterAll;
         IReadOnlyList<int> ISystemRun.After => After;
+
+        internal IEnumerable<Query> Queries => _queries.Values;
+        internal IEnumerable<MessageReader> Readers => _readers.Values;
 
         internal void StartOver()
         {

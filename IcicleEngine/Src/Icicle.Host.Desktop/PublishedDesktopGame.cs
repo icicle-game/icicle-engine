@@ -117,7 +117,7 @@ public static class PublishedDesktopGame
             using var published = await PublishedGame.OpenAsync(new PublishedGameOptions
             {
                 BundleDir = bundleDir,
-                Game = game?.Invoke(),
+                Game = game,
                 Engine = engine,
                 Flags = flags,
                 Baked = baked,
@@ -126,7 +126,7 @@ public static class PublishedDesktopGame
             }, cts.Token).ConfigureAwait(false);
             var host = new DesktopAppHostOptions
             {
-                App = published.Launch with { Seed = replay?.Recording!.Seed },
+                App = published.Launch with { Start = replay?.Recording!.Start },
                 FixedDt = window.FixedDt,
                 Upscaler = window.Upscaler ?? "auto",
                 WatchCode = false,
@@ -152,7 +152,7 @@ public static class PublishedDesktopGame
                     MaxFrames = window.MaxFrames,
                     UpscaleQuality = window.UpscaleQuality,
                     UpscaleSharpness = window.UpscaleSharpness,
-                    OnStarted = (running, app) => crash?.Begin(running, app),
+                    OnStarted = crash is null ? null : crash.BeginAsync,
                     Host = host,
                 }, cts.Token).ConfigureAwait(false);
                 if (result.Ok)

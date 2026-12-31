@@ -34,7 +34,8 @@ public sealed record AppOptions(
     WorldOptions? WorldOptions = null,
     bool EcsPreference = false,
     Func<string, IReadOnlyList<string>>? OffPluginsOf = null,
-    Action<LogRecord>? Echo = null);
+    Action<LogRecord>? Echo = null,
+    StartData? Start = null);
 
 public sealed record AssembledApp(
     PluginResolution Resolution,
@@ -78,6 +79,8 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.FixedTime);
         items.Add(CoreResources.Rng);
         items.Add(CoreResources.FramePacing);
+        items.Add(CoreResources.StepSource);
+        items.Add(StartData.Definition);
         items.Add(CoreResources.StepNumber);
         items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
@@ -212,7 +215,8 @@ public sealed class App : IAsyncDisposable
 
     private Protocol.InspectionServer? _inspection;
     public EngineLog Log { get; }
-    public uint Seed { get; private init; }
+    public uint Seed => Start.Seed;
+    internal StartData Start { get; private init; } = null!;
     public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
@@ -230,6 +234,30 @@ public sealed class App : IAsyncDisposable
 
     /// <summary>Begins a turn on the World; see <see cref="WorldTurns"/>.</summary>
     internal WorldTurns.Turn BeginTurn() => _turns.Begin();
+
+    /// <summary>
+    /// An image of all that the next Step goes by, to go back to. What is equal in <paramref name="previous"/> is shared with it.
+    /// </summary>
+    public StepImage Capture(StepImage? previous = null)
+    {
+        using var turn = _turns.Begin();
+        ObjectDisposedException.ThrowIf(!turn.Open, this);
+        return new(World.Capture(previous?.World), World.Messages.Capture(), _runs.Capture(),
+            [.. World.ObjectResources.OfType<IGoesBack>().Select(static resource => (resource, resource.Capture()))], _ranStartup);
+    }
+
+    /// <summary>Makes the App as it was at <paramref name="image"/>: the next Step is the one that followed then, with the same Entities.</summary>
+    public void GoBack(StepImage image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        using var turn = _turns.Begin();
+        ObjectDisposedException.ThrowIf(!turn.Open, this);
+        World.GoBack(image.World);
+        World.Messages.Put(image.Messages);
+        _runs.Put(image.Systems);
+        foreach (var (resource, was) in image.Objects) resource.GoBack(was);
+        _ranStartup = image.RanStartup;
+    }
 
     /// <summary>Runs <paramref name="action"/> on the calling thread as a turn on the World, which nothing else touches meanwhile; throws once the App is disposed.</summary>
     public void BetweenSteps(Action action) => ObjectDisposedException.ThrowIf(!TryBetweenSteps(action), this);
@@ -349,10 +377,11 @@ public sealed class App : IAsyncDisposable
         try
         {
             var config = new JsonFields(assembled.Resolution.Plugins[0].Config);
-            var seed = (uint)config.Long("seed");
+            var start = options.Start ?? new StartData((uint)config.Long("seed"));
+            world.InsertObjectResource(StartData.Definition, start);
 
             world.InsertResource(CoreResources.FixedTime, ("step", config.Float("fixedStep")), ("maxSteps", (uint)config.Long("maxFixedSteps")));
-            Xoshiro256StarStar.SeedWorld(world, seed);
+            Xoshiro256StarStar.SeedWorld(world, start.Seed);
             var stepNumber = new StepNumber { Value = -1 };
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);
 
@@ -420,7 +449,7 @@ public sealed class App : IAsyncDisposable
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
                 assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
-                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles) { Seed = seed };
+                registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles) { Start = start };
             return created;
         }
         catch

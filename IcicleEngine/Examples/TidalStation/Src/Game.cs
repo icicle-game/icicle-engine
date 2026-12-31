@@ -33,12 +33,46 @@ public partial struct Rotor
     public Vector3 Axis;
 }
 
+/// <summary>Where the visitor is, what the machines do and whether the menu is open: all that the next Step goes by.</summary>
+[IcicleResource("tide.Visit")]
+public partial struct Visit
+{
+    /// <summary>Seconds since the visit began, those in the menu included.</summary>
+    [IcicleField(Unit = "s")] public double Time;
+    [IcicleField(Unit = "m")] public Vector3 Eye = new(0, 1.68f, 32);
+    [IcicleField(Unit = "rad")] public float Yaw;
+    [IcicleField(Unit = "rad")] public float Pitch = .11f;
+
+    /// <summary>How far through a stride the visitor is, which sways the eyes up and down.</summary>
+    [IcicleField(Unit = "rad")] public float Stride;
+
+    /// <summary>The height of the eyes without the sway and a jump, lower in a crouch.</summary>
+    [IcicleField(Unit = "m")] public float Height = 1.68f;
+
+    /// <summary>How far a jump has taken the feet off the ground, and how fast it goes on.</summary>
+    [IcicleField(Unit = "m")] public float Lift;
+    [IcicleField(Unit = "m/s")] public float Rise;
+
+    /// <summary>Whether the mouse turns the view.</summary>
+    public bool Looking;
+    public bool Touring;
+    [IcicleField(Unit = "s")] public double TourTime;
+    public bool InMenu;
+
+    /// <summary>One bit for each machine that is switched on.</summary>
+    public uint Running = 63;
+
+    /// <summary>How fast each machine turns, from 0 to 1, and how far it has turned.</summary>
+    public InlineArray6<float> Speeds;
+    [IcicleField(Unit = "rad")] public InlineArray6<float> Angles;
+}
+
 public static class Game
 {
     public static IPlugin CreatePlugin() => new PluginDefinition("tide",
         register:
         [
-            Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
+            Visit.Definition, Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
             new RenderFeatureEntry("tide.render", ctx => new StationView(ctx.World, ctx.Session.Device)),
             new RenderPathEntry(new RenderPath("tide.station", ["tide.render"],
                 new System.Collections.Generic.Dictionary<string, object?>
@@ -51,13 +85,14 @@ public static class Game
             SystemDefinition.Define("tide.walk", on: CoreSchedules.Update, pinned: true,
                 run: static (World _, Visitor visitor, Query<Rotor, Mut<Transform>> rotors, Query<Mut<Transform>, With<Camera>, With<Footsteps>> eyes) =>
                 {
-                    var eye = visitor.Step();
+                    var visit = visitor.Step();
+                    ReadOnlySpan<float> angles = visit.Angles;
                     foreach (var (rotor, transform) in rotors)
                     {
-                        if (rotor.Unit >= visitor.Angles.Length) continue;
-                        transform.Value = transform.Value with { Rotation = Quaternion.CreateFromAxisAngle(rotor.Axis, visitor.Angles[rotor.Unit]) };
+                        if (rotor.Unit >= angles.Length) continue;
+                        transform.Value = transform.Value with { Rotation = SimMath.AxisAngle(rotor.Axis, angles[(int)rotor.Unit]) };
                     }
-                    foreach (var (transform, _, _) in eyes) transform.Value = eye;
+                    foreach (var (transform, _, _) in eyes) transform.Value = new(visit.Eye, SimMath.YawPitchRoll(visit.Yaw, visit.Pitch, 0));
                 }),
             InspectionMethodDefinition.DefineSync("tide.status", "Inspect the visitor and the station.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
@@ -67,11 +102,15 @@ public static class Game
         {
             var visitor = new Visitor(ctx.World);
             ctx.World.SetResource(visitor);
+            var visit = new Visit();
+            ((Span<float>)visit.Speeds).Fill(1);
+            ctx.World.SetResource(visit);
             await visitor.Graphics.LoadAsync();
         },
         dispose: (ctx, _) => ctx.World.Resource<Visitor>().DisposeAsync());
 }
 
+/// <summary>Moves the <see cref="Visit"/> on, and has what is only seen and heard of it.</summary>
 internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposable
 {
     public static ResourceDefinition<Visitor> Definition { get; } = ResourceDefinition.DefineObject<Visitor>("tide.Visitor", state: false);
@@ -81,52 +120,49 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
     private readonly GameClock _clock = world.Resource<GameClock>();
     private readonly InputStateStore _input = world.Resource<InputStateStore>();
     private readonly InputFrameStore _frame = world.Resource<InputFrameStore>();
-    private Vector3 _eye = Entrance;
-    private float _yaw, _pitch = 0.11f, _stride, _height = Entrance.Y, _lift, _speed;
+    // The Visit of the Step that runs.
+    private Visit _now;
     private static readonly string[] Bookmarks =
         ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"];
-    private bool _locked, _tour;
-    private double _time, _tourTime;
     public GraphicsMenu Graphics { get; } = new(world);
     public bool Indirect => Graphics.Enabled(Effect.Indirect);
-    internal readonly float[] Angles = new float[6];
-    internal readonly float[] Speeds = [1, 1, 1, 1, 1, 1];
     // A minute of load history at two samples per second, one row per machine.
     internal readonly float[] History = new float[6 * 124];
     private int _coasting, _sample = -1;
-    private static float Load(int unit, float t) => .67f + .08f * MathF.Sin(.33f*t + unit*2.6f)
-        + .056f * MathF.Sin(1.7f*t + unit) + .032f * MathF.Sin(4.1f*t + unit*1.8f);
-    public uint Running { get; private set; } = 63;
+    private static float Load(int unit, float t) => .67f + .08f * SimMath.Sin(.33f*t + unit*2.6f)
+        + .056f * SimMath.Sin(1.7f*t + unit) + .032f * SimMath.Sin(4.1f*t + unit*1.8f);
     public bool ShowFps => Graphics.Enabled(Effect.Fps);
 
-    public float Time => (float)_time;
-
-    public JsonObject Status() => new()
+    public JsonObject Status()
     {
-        ["gi"] = Indirect,
-        ["menu"] = Graphics.Open,
-        ["ecsPreference"] = Graphics.ThreadPreference,
-        ["aa"] = Graphics.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
-        ["ao"] = Graphics.Enabled(Effect.Occlusion),
-        ["reflections"] = Graphics.Enabled(Effect.Reflections),
-        ["waterReflections"] = Graphics.Enabled(Effect.Water),
-        ["shafts"] = Graphics.Enabled(Effect.Shafts),
-        ["bloom"] = Graphics.Enabled(Effect.Bloom),
-        ["coasting"] = _coasting,
-        ["tourClear"] = Tour.Clear(),
-        ["fpsVisible"] = ShowFps,
-        ["footfalls"] = _sounds.Footfalls,
-        ["surface"] = _sounds.Surface,
-        ["ambience"] = _sounds.Layers,
-        ["running"] = BitOperations.PopCount(Running),
-        ["zone"] = Layout.Zone(_eye), ["tour"] = _tour, ["atStart"] = Vector3.Distance(_eye, Entrance) < .001f,
-        ["x"] = _eye.X, ["y"] = _eye.Y, ["z"] = _eye.Z,
-    };
+        var now = world.Resource<Visit>();
+        return new()
+        {
+            ["gi"] = Indirect,
+            ["menu"] = Graphics.Open,
+            ["ecsPreference"] = Graphics.ThreadPreference,
+            ["aa"] = Graphics.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
+            ["ao"] = Graphics.Enabled(Effect.Occlusion),
+            ["reflections"] = Graphics.Enabled(Effect.Reflections),
+            ["waterReflections"] = Graphics.Enabled(Effect.Water),
+            ["shafts"] = Graphics.Enabled(Effect.Shafts),
+            ["bloom"] = Graphics.Enabled(Effect.Bloom),
+            ["coasting"] = _coasting,
+            ["tourClear"] = Tour.Clear(),
+            ["fpsVisible"] = ShowFps,
+            ["footfalls"] = _sounds.Footfalls,
+            ["surface"] = _sounds.Surface,
+            ["ambience"] = _sounds.Layers,
+            ["running"] = BitOperations.PopCount(now.Running),
+            ["zone"] = Layout.Zone(now.Eye), ["tour"] = now.Touring, ["atStart"] = Vector3.Distance(now.Eye, Entrance) < .001f,
+            ["x"] = now.Eye.X, ["y"] = now.Eye.Y, ["z"] = now.Eye.Z,
+        };
+    }
 
     private void Lock(bool value)
     {
-        if (value == _locked) return;
-        _locked = value;
+        if (value == _now.Looking) return;
+        _now.Looking = value;
         _frame.HostInput?.SetPointerLock("main", value);
     }
 
@@ -139,7 +175,7 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
 
     private bool Move(float dt)
     {
-        if (Graphics.HandleInput(_input, _frame, dt))
+        if (Graphics.HandleInput(_input, _frame, dt, ref _now.InMenu))
         {
             Lock(false);
             return false;
@@ -149,28 +185,28 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         for (int i = 0; i < Bookmarks.Length; i++)
         {
             if (touch.Bookmark != i && !_input.IsKeyJustPressed(Bookmarks[i]) && !(i == 0 && _input.IsKeyJustPressed("KeyR"))) continue;
-            _tour = false;
+            _now.Touring = false;
             reset = true;
-            (_eye, _yaw, _pitch) = Layout.Views[i];
-            _height = Entrance.Y;
-            _speed = _lift = _stride = 0;
+            (_now.Eye, _now.Yaw, _now.Pitch) = Layout.Views[i];
+            _now.Height = Entrance.Y;
+            _now.Rise = _now.Lift = _now.Stride = 0;
         }
         if (_input.IsKeyJustPressed("KeyT") || touch.Tour)
         {
             reset = true;
-            _tour = !_tour;
-            _tourTime = 0;
-            _speed = _lift = _stride = 0;
-            _height = Entrance.Y;
-            if (!_tour && !Layout.Walkable(_eye)) _eye = Entrance;
+            _now.Touring = !_now.Touring;
+            _now.TourTime = 0;
+            _now.Rise = _now.Lift = _now.Stride = 0;
+            _now.Height = Entrance.Y;
+            if (!_now.Touring && !Layout.Walkable(_now.Eye)) _now.Eye = Entrance;
             Lock(false);
         }
         if (!_frame.Focus().Focused) Lock(false);
-        if (_tour)
+        if (_now.Touring)
         {
-            (_eye, _yaw, _pitch) = Tour.Sample((float)_tourTime);
-            _tourTime += dt;
-            if (_tourTime >= Tour.Duration) _tour = false;
+            (_now.Eye, _now.Yaw, _now.Pitch) = Tour.Sample((float)_now.TourTime);
+            _now.TourTime += dt;
+            if (_now.TourTime >= Tour.Duration) _now.Touring = false;
         }
         else
         {
@@ -179,54 +215,57 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         bool use = _input.IsKeyJustPressed("KeyE") || touch.Use;
         if (touch.Active || use)
         {
-            int unit = _tour ? -1 : NearbyUnit();
-            if (unit >= 0 && use) Running ^= 1u << unit;
-            if (touch.Active) touch.Sync(_tour, unit, unit >= 0 && (Running & (1u << unit)) != 0);
+            int unit = _now.Touring ? -1 : NearbyUnit();
+            if (unit >= 0 && use) _now.Running ^= 1u << unit;
+            if (touch.Active) touch.Sync(_now.Touring, unit, unit >= 0 && (_now.Running & (1u << unit)) != 0);
         }
         return reset;
     }
 
-    public Transform Step()
+    public Visit Step()
     {
+        _now = world.Resource<Visit>();
         float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
-        _time += dt;
+        _now.Time += dt;
         bool reset = Move(dt);
         _coasting = 0;
-        for (int i = 0; i < Speeds.Length; i++)
+        Span<float> speeds = _now.Speeds, angles = _now.Angles;
+        for (int i = 0; i < speeds.Length; i++)
         {
-            bool on = (Running & (1u << i)) != 0;
-            Speeds[i] = Math.Clamp(Speeds[i] + (on ? .55f : -.32f) * dt, 0, 1);
-            if (!on && Speeds[i] > 0) _coasting++;
-            Angles[i] = (Angles[i] + dt * Speeds[i] * MathF.Tau * (1.6f + i * .09f)) % MathF.Tau;
+            bool on = (_now.Running & (1u << i)) != 0;
+            speeds[i] = Math.Clamp(speeds[i] + (on ? .55f : -.32f) * dt, 0, 1);
+            if (!on && speeds[i] > 0) _coasting++;
+            angles[i] = (angles[i] + dt * speeds[i] * MathF.Tau * (1.6f + i * .09f)) % MathF.Tau;
         }
-        int sample = (int)(_time * 2);
-        if (sample != _sample)
+        int sample = (int)(_now.Time * 2);
+        if (sample > _sample)
         {
-            for (int i = 0; i < Speeds.Length; i++)
+            for (int i = 0; i < speeds.Length; i++)
             {
                 var row = History.AsSpan(i * 124, 121);
                 if (_sample < 0)
                     for (int k = 0; k < 120; k++) row[k] = Load(i, (k - 120) * .5f);
                 else row[1..].CopyTo(row);
-                row[120] = Speeds[i] * Load(i, Time);
+                row[120] = speeds[i] * Load(i, (float)_now.Time);
             }
             _sample = sample;
         }
-        _sounds.Update(_eye, dt, Running, Speeds, _lift > 0, reset);
-        return new Transform(_eye, Quaternion.CreateFromYawPitchRoll(_yaw, _pitch, 0));
+        _sounds.Update(_now.Eye, dt, _now.Running, speeds, _now.Lift > 0, reset);
+        world.SetResource(_now);
+        return _now;
     }
 
     private int NearbyUnit()
     {
         int index = -1;
-        if (_eye.Z is < -71 and > -81 && MathF.Abs(_eye.X) < 6.6f)
-            index = Math.Clamp((int)((_eye.X + 6) * .5f), 0, 5);
-        else if (_eye.Z is < 0 and > -54)
+        if (_now.Eye.Z is < -71 and > -81 && MathF.Abs(_now.Eye.X) < 6.6f)
+            index = Math.Clamp((int)((_now.Eye.X + 6) * .5f), 0, 5);
+        else if (_now.Eye.Z is < 0 and > -54)
         {
             float distance = 6.3f;
             for (int i = 0; i < 6; i++)
             {
-                float d = new Vector2(_eye.X - (i % 2 == 0 ? -6.4f : 6.4f), _eye.Z - Layout.Units[i / 2]).Length();
+                float d = new Vector2(_now.Eye.X - (i % 2 == 0 ? -6.4f : 6.4f), _now.Eye.Z - Layout.Units[i / 2]).Length();
                 if (d < distance)
                 {
                     index = i;
@@ -244,14 +283,14 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
     {
         var touch = Graphics.Touch;
         if (touch.Active) Lock(false);
-        else if (_locked || _input.IsMouseDown(2))
+        else if (_now.Looking || _input.IsMouseDown(2))
         {
-            _yaw -= (float)_input.MouseDelta.Dx * .0024f;
-            _pitch -= (float)_input.MouseDelta.Dy * .0024f;
+            _now.Yaw -= (float)_input.MouseDelta.Dx * .0024f;
+            _now.Pitch -= (float)_input.MouseDelta.Dy * .0024f;
         }
         if (!touch.Active && _input.IsMouseJustPressed(0)) Lock(true);
-        _yaw += Axis("ArrowLeft", "ArrowRight") * 1.6f * dt - touch.Look.X;
-        _pitch = Math.Clamp(_pitch + Axis("ArrowUp", "ArrowDown") * 1.4f * dt - touch.Look.Y, -1.46f, 1.46f);
+        _now.Yaw += Axis("ArrowLeft", "ArrowRight") * 1.6f * dt - touch.Look.X;
+        _now.Pitch = Math.Clamp(_now.Pitch + Axis("ArrowUp", "ArrowDown") * 1.4f * dt - touch.Look.Y, -1.46f, 1.46f);
         bool crouch = _input.IsKeyDown("ControlLeft") || touch.Crouch;
         float pace = crouch ? 1.65f : _input.IsKeyDown("ShiftLeft") || touch.Stick.LengthSquared() > 1.5f ? 6.4f : 3.45f;
         var direction = new Vector3(Axis("KeyD", "KeyA"), 0, Axis("KeyS", "KeyW"));
@@ -259,22 +298,22 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         if (direction != Vector3.Zero)
         {
             if (direction.LengthSquared() > 1) direction = Vector3.Normalize(direction);
-            Vector3 step = Vector3.Transform(direction, Quaternion.CreateFromAxisAngle(Vector3.UnitY, _yaw)) * pace * dt;
-            var previous = _eye;
+            Vector3 step = Vector3.Transform(direction, SimMath.AxisAngle(Vector3.UnitY, _now.Yaw)) * pace * dt;
+            var previous = _now.Eye;
             int count = (int)(step.Length() / .11f) + 1;
             step /= count;
             for (int i = 0; i < count; i++)
             {
-                if (Layout.Walkable(_eye + Vector3.UnitX * step.X)) _eye.X += step.X;
-                if (Layout.Walkable(_eye + Vector3.UnitZ * step.Z)) _eye.Z += step.Z;
+                if (Layout.Walkable(_now.Eye + Vector3.UnitX * step.X)) _now.Eye.X += step.X;
+                if (Layout.Walkable(_now.Eye + Vector3.UnitZ * step.Z)) _now.Eye.Z += step.Z;
             }
-            _stride += Vector3.Distance(previous, _eye) * 3.8f;
+            _now.Stride += Vector3.Distance(previous, _now.Eye) * 3.8f;
         }
-        if ((_input.IsKeyJustPressed("Space") || touch.Jump) && _lift == 0 && !crouch) _speed = 4.2f;
-        _speed -= dt * 12;
-        _lift = Math.Max(0, _lift + _speed * dt);
-        if (_lift == 0) _speed = 0;
-        _height += ((crouch ? 1.14f : Entrance.Y) - _height) * (1 - MathF.Exp(-12 * dt));
-        _eye.Y = _height + _lift + MathF.Sin(_stride) * .026f;
+        if ((_input.IsKeyJustPressed("Space") || touch.Jump) && _now.Lift == 0 && !crouch) _now.Rise = 4.2f;
+        _now.Rise -= dt * 12;
+        _now.Lift = Math.Max(0, _now.Lift + _now.Rise * dt);
+        if (_now.Lift == 0) _now.Rise = 0;
+        _now.Height += ((crouch ? 1.14f : Entrance.Y) - _now.Height) * (1 - SimMath.Exp(-12 * dt));
+        _now.Eye.Y = _now.Height + _now.Lift + SimMath.Sin(_now.Stride) * .026f;
     }
 }

@@ -23,6 +23,8 @@ public static class IcicleErrorCodes
     public const string Busy = "icicle.busy";
     public const string NoEntity = "icicle.no_entity";
     public const string Conflict = "icicle.conflict";
+    /// <summary>The same Steps played twice came out different.</summary>
+    public const string NotTheSame = "icicle.not_the_same";
 
     public static int GetJsonRpcCode(string code) => code switch
     {

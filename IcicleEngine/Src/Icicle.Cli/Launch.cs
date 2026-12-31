@@ -121,6 +121,8 @@ public static partial class Launch
         new("tolerance", "How far a shot may be from its Golden Image", "<threshold>,<ratio>"),
         new("expect-hash", "The World Hash the run must end with", "<hash>"),
         new("hash-every", "Records the World Hash of every n-th frame, for icicle diff", "<n>"),
+        new("draw-every", "Draws only every n-th frame and those that an input or a call needs; the World comes out the same", "<n>"),
+        new("sync-test", "Goes back n Steps after every Step, plays them again and fails when the World comes out different: it finds what a game keeps outside of it", "<n>"),
         new("save", "Where to write the end Scene", "<file>"),
         new("read-only", "Refuses write and control methods during the Run Script", IsBoolean: true),
         new("log", "Where to write the log; stderr by default", "<file>"),
@@ -362,6 +364,12 @@ public static partial class Launch
         var hashEvery = CliFlagParser.WholeInt32("hash-every", bag.GetString("hash-every"));
         if (hashEvery == 0)
             throw CliFlagParser.UsageError("--hash-every must be at least 1.");
+        var drawEvery = CliFlagParser.WholeInt32("draw-every", bag.GetString("draw-every")) ?? 1;
+        if (drawEvery == 0)
+            throw CliFlagParser.UsageError("--draw-every must be at least 1.");
+        var syncTest = CliFlagParser.WholeInt32("sync-test", bag.GetString("sync-test"));
+        if (syncTest == 0)
+            throw CliFlagParser.UsageError("--sync-test must be at least 1.");
 
         var shotTexts = bag.GetList("shot");
         var shots = shotTexts?.Select(ParseShot).ToArray();
@@ -380,6 +388,8 @@ public static partial class Launch
             Tolerance = tolText is null ? null : ParseTolerance(tolText),
             ExpectHash = bag.GetString("expect-hash"),
             HashEvery = hashEvery,
+            DrawEvery = drawEvery,
+            SyncTest = syncTest,
             SavePath = bag.GetString("save"),
             ReadOnly = bag.GetBool("read-only"),
         };

@@ -661,7 +661,7 @@ public static class VrmPlugin
     {
         var y = yawDeg * Math.PI / 360.0;
         var p = pitchDeg * Math.PI / 360.0;
-        double sy = Math.Sin(y), cy = Math.Cos(y), sp = Math.Sin(p), cp = Math.Cos(p);
+        double sy = SimMath.Sin(y), cy = SimMath.Cos(y), sp = SimMath.Sin(p), cp = SimMath.Cos(p);
         return new Quaternion((float)(cy * sp), (float)(sy * cp), (float)(-sy * sp), (float)(cy * cp));
     }
 
@@ -917,8 +917,8 @@ public static class VrmPlugin
                     var lx = (ca * dx + (c * h - b * i) * dy + (b * f - c * e) * dz) / det;
                     var ly = (cb * dx + (a * i - c * g) * dy + (c * d - a * f) * dz) / det;
                     var lz = (cc * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) / det;
-                    var yaw = Math.Atan2(lx, lz) * 180.0 / Math.PI;
-                    var pitch = Math.Atan2(-ly, Math.Sqrt(lx * lx + lz * lz)) * 180.0 / Math.PI;
+                    var yaw = SimMath.Atan2(lx, lz) * 180.0 / Math.PI;
+                    var pitch = SimMath.Atan2(-ly, Math.Sqrt(lx * lx + lz * lz)) * 180.0 / Math.PI;
 
                     if (data.LookAt.Type == "expression")
                     {
