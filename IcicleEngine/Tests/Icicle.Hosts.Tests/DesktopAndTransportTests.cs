@@ -47,11 +47,11 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
-    public void DesktopNativeAddon_ExportsAll39SymbolsAndRemovesLegacyExports()
+    public void DesktopNativeAddon_ExportsAll42SymbolsAndRemovesLegacyExports()
     {
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(42, DesktopNativeBindings.ExportedSymbols.Count);
         Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
 
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -65,6 +65,15 @@ public sealed class DesktopAndTransportTests : IDisposable
         ];
         foreach (var legacy in removed)
             Assert.False(NativeLibrary.TryGetExport(handle, legacy, out _), $"Legacy export still present: {legacy}");
+    }
+
+    /// <summary>Its functions would take the parameters of this engine for something else.</summary>
+    [Fact]
+    public void ALibraryOfAnotherVersionIsRefused()
+    {
+        var other = NativeLibrary.GetMainProgramHandle();
+        var error = Assert.Throws<InvalidOperationException>(() => { DesktopNativeBindings.RefuseOtherVersion(other); });
+        Assert.StartsWith("The native library icicle_desktop has version 0, and this engine needs ", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

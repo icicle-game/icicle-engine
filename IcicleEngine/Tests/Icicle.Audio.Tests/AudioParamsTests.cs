@@ -9,11 +9,12 @@ namespace Icicle.Audio.Tests;
 public sealed class AudioParamsTests
 {
     /// <summary>An App with one loaded clip and an Entity 0 that plays it.</summary>
-    private static async Task<App> NewAppAsync()
+    private static async Task<App> NewAppAsync(AppMode mode = AppMode.Play)
     {
         var files = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
         var app = App.Create(new AppOptions([InspectionPlugin.Instance, new PluginDefinition("test.files", register: [files]), AudioPlugin.Instance],
-            ExecutorMode: ExecutorMode.Single));
+            ExecutorMode: ExecutorMode.Single,
+            Mode: mode));
         await app.StartAsync();
         var clip = app.Assets.Load("icicle.audio:a.wav");
         await app.Assets.SettledAsync();
@@ -25,10 +26,11 @@ public sealed class AudioParamsTests
     private static JsonObject Json(string text) => JsonNode.Parse(text)!.AsObject();
 
     [Fact]
-    public Task EveryMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(NewAppAsync, new Dictionary<string, JsonObject>
+    public Task EveryMethodGivesOneAnswerForEveryFormOfANumber() => ParamForms.AssertOneAnswerAsync(static () => NewAppAsync(AppMode.Edit), new Dictionary<string, JsonObject>
     {
         ["audio.set_bus"] = Json("""{"bus":"sfx","gain":2}"""),
         ["audio.play"] = Json("""{"entity":0,"gain":2,"pitch":2,"offset":1}"""),
+        ["audio.listen"] = Json("""{"position":[1,2,3],"rotation":[0,0,0,1]}"""),
         ["audio.pause"] = Json("""{"entity":0}"""),
         ["audio.resume"] = Json("""{"entity":0}"""),
         ["audio.stop"] = Json("""{"voiceId":1}"""),
@@ -50,9 +52,11 @@ public sealed class AudioParamsTests
     [InlineData("audio.play", """{"entity":0,"pitch":1e300}""", "pitch")]
     [InlineData("audio.play", """{"clip":"icicle.scene:foo.scene"}""", "clip")]
     [InlineData("audio.play", """{"clip":"../a.wav"}""", "clip")]
+    [InlineData("audio.listen", """{"position":[0,0],"rotation":[0,0,0,1]}""", "position")]
+    [InlineData("audio.listen", """{"position":[0,0,0]}""", "rotation")]
     public async Task AValueAMethodCannotHoldIsRefusedByItsKey(string method, string parameters, string path)
     {
-        await using var app = await NewAppAsync();
+        await using var app = await NewAppAsync(AppMode.Edit);
         var error = await Assert.ThrowsAsync<IcicleError>(() => new ProtocolClient(app.Inspection.CreateHandler()).CallAsync(method, Json(parameters)));
         Assert.Equal((IcicleErrorCodes.InvalidParams, path), (error.Code, error.Path));
     }

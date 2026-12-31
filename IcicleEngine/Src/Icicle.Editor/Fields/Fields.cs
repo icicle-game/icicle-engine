@@ -146,7 +146,11 @@ public sealed record AssetFieldSpec(
     bool HasDefault = false,
     string? Disabled = null,
     UiTooltip? LabelTooltip = null,
-    bool LabelVerbatim = false);
+    bool LabelVerbatim = false,
+    AssetPlay? Play = null);
+
+/// <summary>The button in an Asset field that plays a sound, or stops the one that plays.</summary>
+public sealed record AssetPlay(bool Playing, Action OnClick);
 
 public sealed record EntityFieldSpec(
     string Key,
@@ -1005,6 +1009,18 @@ public sealed class EditorFields
                     : t.Color.Text.Primary,
             },
         });
+        if (!missing && spec.Play is { } play)
+        {
+            kids.Add(EditorControls.IconButton(t, new IconButtonSpec(
+                play.Playing ? "stop" : "play", play.Playing ? IconName.Stop : IconName.Play,
+                new UiTooltip(ctx.Messages.Get(play.Playing ? I18nKeys.InspectorStopSound : I18nKeys.InspectorPlaySound)),
+                Size: 16, Glyph: t.Size.IconXs,
+                OnClick: e =>
+                {
+                    e.Stop();
+                    play.OnClick();
+                })));
+        }
         if (!disabled && !spec.Value.IsMixed && spec.Value.Value is not null)
         {
             kids.Add(EditorControls.IconButton(t, new IconButtonSpec(

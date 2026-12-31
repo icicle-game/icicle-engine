@@ -48,11 +48,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- run Station --scr
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- run Station --script Station/touch.run --adapter software --config 'icicle.render={"width":320,"height":180}'
 ```
 
-The 96-second tour uses the same camera and sounds as free movement. The visitor starts on foot. Hold W to follow the center lane through the hall and cable gallery to the consoles. Each powered machine has an animated cooling fan. Cutting power changes the indicators, lets the fan coast down and changes the local sound mix. The six displays show simulated power, fan speed, flow and one minute of load history.
+The 96-second tour uses the same camera and sounds as free movement. The visitor starts on foot. Hold W to follow the center lane through the hall and cable gallery to the consoles. Each powered machine has an animated cooling fan. Cutting power changes the indicators, and lets the fan coast down, and its hum sinks with it. The six displays show simulated power, fan speed, flow and one minute of load history.
 
 ## Scene and artwork
 
-Expand the eight groups in `Assets/Station.scene` to edit the 192 mesh objects. The game and editor load eight Blender exports from `Assets/Models`. The full scene needs a GPU for interactive use. On first open, allow time for mesh imports.
+Expand the first eight groups in `Assets/Station.scene` to edit the 192 mesh objects. The ninth, **Rooms**, holds the Volumes that give the hall, the gallery and the control room their echo and keep the sounds of the others out. The game and editor load eight Blender exports from `Assets/Models`. The full scene needs a GPU for interactive use. On first open, allow time for mesh imports.
 
 Use **Perspective → Lit** in Scene to preview the same indirect light, sky, water, shadows and instruments as Game. Moving a mesh refreshes its vertices and shadow maps. The indirect probes are static. Reopen the saved project to rebake them after structural edits. Orthographic views, hiding or isolating objects, wireframe, normals and depth use the standard inspection renderer.
 
@@ -69,7 +69,7 @@ The exporter writes the model files, their import settings and the scene. Keep t
 - `Src/Layout.cs` defines the walking boundaries, collision areas, bookmarks and tour in metres. Update these when moving walls or equipment. Run `checks.run` to check the tour, controls, visibility and inspection paths.
 - `Src/Geometry.cs` reads the scene meshes. `Src/Irradiance.cs` traces a static 21 × 12 × 65 probe grid from the structural geometry. The sun maps and bounced lighting stay fixed during play.
 - `Src/StationView.cs`, `Src/StationShader.cs` and `Src/Film.cs` render the site, instrumentation, shadows and reflections. `Src/Weathering.cs` supplies surface noise. `Src/Water.cs` animates waves, absorption, foam and the spillway.
-- `Src/Game.cs` handles walking, generator controls and telemetry. `Src/Soundscape.cs` mixes the environmental loops and switch sounds with alternating boot recordings. Footfall cadence follows actual distance and speed. The game suppresses steps while airborne and plays one impact on landing.
+- `Src/Game.cs` handles walking, generator controls and telemetry. `Src/Soundscape.cs` makes the sounds of the machines, the water and the wind, puts them in their places, and plays the switches and the alternating boot recordings. Footfall cadence follows actual distance and speed. The game suppresses steps while airborne and plays one impact on landing.
 
 ## Artwork and recordings
 

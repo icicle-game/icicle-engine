@@ -102,6 +102,15 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ## audio
 
+### audio.listen
+
+*read* Lets a World in Edit Mode be heard from a place, facing the -Z axis of the rotation: every AudioSource that plays or has Autoplay. Call it again as the place or the World changes, and without a place to end it. Does not change the World.
+
+| Parameter | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `position` | 3 × number |  |  |
+| `rotation` | 4 × number |  |  |
+
 ### audio.pause
 
 *write* Pauses an Entity's AudioSource, preserving its playback position.
@@ -144,7 +153,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### audio.status
 
-*read* Returns the Host audio backend status, mixer bus gains, active listener and active voices.
+*read* Returns the Host audio backend status, mixer bus gains, active listener, the rooms whose echo is heard, and the active voices with what the ears hear of each.
 
 ### audio.stop
 

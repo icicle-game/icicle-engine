@@ -1255,6 +1255,18 @@ _Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
 引擎写在 Volume Target 上的记录（`icicle.VolumeVisits`）：它在哪些 Trigger Volume 里、哪些暂时不再理它。随 Scene 保存。
 _Avoid_: Overlap list
 
+**Ears**:
+带位置的声音按它的位置和朝向算出左右耳各听到多响。是启用的 `icicle.AudioListener` 里优先级最高的那个，没有就是窗口的 Camera；在编辑器里试听时是视口相机。
+_Avoid_: Mic, Receiver
+
+**Room**:
+设了 `echo` 或 `walls` 的 Audio Volume：给里面的声音加回声，把里外的声音隔开。它不需要物理。
+_Avoid_: Reverb zone, Acoustic volume
+
+**Sound Occlusion**:
+Collider 挡在声源和 Ears 之间，让声音变轻变闷。由可选插件 `icicle.soundOcclusion` 提供；Room 的墙不算。
+_Avoid_: Audio raycast
+
 **Lightmap GI**:
 面向静态几何体的预计算全局光照方案：在烘焙阶段通过确定性多弹射光线追踪算出表面漫反射辐照度图集，运行期按静态网格的第二套纹理坐标采样，并可与实时 DDGI 混合或回退。烘焙与屏幕用同一份规则读出灯光、材质与天空：屏幕上看不到或不挡光的东西，烘焙里也一样。
 _Avoid_: Baked shadow map, Static lighting only

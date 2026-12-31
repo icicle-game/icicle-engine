@@ -4,7 +4,7 @@
 
 **A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `233` commands, `1,906` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `1,922` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.webp)
 
@@ -93,7 +93,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 
 ### Choose the Plugins of a Project
 
-`project.icicle` lists the optional Plugins of a Project: animation, audio, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
+`project.icicle` lists the optional Plugins of a Project: animation, audio, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, sound occlusion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
 
 ```toml
 [plugins."icicle.animation"]
@@ -170,7 +170,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Text` | `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
 | `Icicle.Text.Fonts` | Optional embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`) |
 | `Icicle.Animation` | Animation Players, Animation Graphs, IK, sprite frame animation; the skeleton itself is in `Icicle.Core` |
-| `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, spatial attenuation, `AudioVolume`, `audio.*` RPCs |
+| `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, what the ears hear of each sound (side, distance, walls, echo of rooms, headphones), `AudioVolume`, `audio.*` RPCs |
 | `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
@@ -178,7 +178,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, and materials that expressions drive |
 | `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `233` commands, `1,906` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `234` commands, `1,922` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.Host.Native` | Root-confined `RootFs`, atomic file writes, preference store, template copier, headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |

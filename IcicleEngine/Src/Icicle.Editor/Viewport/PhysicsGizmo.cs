@@ -19,18 +19,13 @@ internal static class PhysicsGizmo
     private const string Part = "icicle.RagdollPart";
     private const string Place = "icicle.GlobalTransform";
 
-    private static readonly string[] Drawn = [Collider, Collider2D, Character, Character2D, Joint, Ragdoll, Part];
-    private static readonly string[] Read = [.. Drawn, Hull, Place];
+    private static readonly string[] Read = [Collider, Collider2D, Character, Character2D, Joint, Ragdoll, Part, Hull, Place];
 
     private static readonly double[] ColliderColor = [0.55, 0.95, 0.45, 0.9];
     private static readonly double[] CharacterColor = [0.35, 0.90, 0.95, 0.9];
     private static readonly double[] PartColor = [0.98, 0.72, 0.25, 0.9];
     private static readonly double[] LimitColor = [0.45, 0.72, 1.0, 0.9];
     private static readonly double[] TwistColor = [0.95, 0.50, 0.92, 0.9];
-
-    /// <summary>Whether physics knows one of <paramref name="entities"/>.</summary>
-    public static bool Shows(EntityIndex index, IEnumerable<ulong> entities) =>
-        entities.Any(e => index.ComponentsOf(e).Any(static c => Drawn.Contains(c, StringComparer.Ordinal)));
 
     /// <summary>What <see cref="ShapesJson"/> needs: a row for each Entity it draws, and for those that their joints hang on.</summary>
     public static async Task<JsonArray> ReadAsync(AppSession app, EntityIndex index, IEnumerable<ulong> entities)

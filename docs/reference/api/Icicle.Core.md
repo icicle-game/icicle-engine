@@ -183,7 +183,7 @@ Used in: CliffGate, LanternTrail, TidalStation.
 
 Runtime handle for an Asset within one App (0 represents no asset).
 
-Used in: Benchmark, Crowd, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, TidalStation.
+Used in: Benchmark, Crowd, FirstPerson, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `AssetHandle(uint Value)`: Runtime handle for an Asset within one App (0 represents no asset).
 - `uint Value`: The number of the Asset while the game runs, another one in the next run; 0 for none.
@@ -939,7 +939,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LanternTra
 
 What the Inspector and the schema know of a field beside its type and initial value.
 
-Used in: Benchmark, Crowd, DawnCloister, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FirstPerson, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
@@ -1278,7 +1278,7 @@ Used in: Benchmark, FeatureGallery, PhysicsPile.
 
 Sends Messages of type `T`.
 
-Used in: NightWatch, PhysicsPile, StarCatch.
+Used in: FirstPerson, NightWatch, PhysicsPile, StarCatch, ThirdPerson.
 
 - `void Write(in T message)`: Sends the Message: Systems that run later read it in this Step, the others in the next. One with a value out of its bounds, or without an Asset it needs, throws.
 
@@ -1572,7 +1572,7 @@ Used in: LanternTrail.
 
 The random numbers of the game, as a parameter of a System. The seed that the game starts with decides them, so a recording plays the same way again. Systems that take it run one after the other.
 
-Used in: StarCatch.
+Used in: FirstPerson, StarCatch, ThirdPerson.
 
 - `float Next()`: A number from 0 up to 1, and never 1 itself.
 - `float Range(float min, float max)`: A number from `min` up to `max`, and never `max` itself when it is the greater one.

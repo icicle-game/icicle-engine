@@ -50,6 +50,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private const string SceneInstanceComponent = "icicle.SceneInstance";
     private const string SubSceneComponent = "icicle.SubScene";
     private const string SceneOverridesComponent = "icicle.SceneOverrides";
+    private const string SoundKind = "icicle.audio";
 
     private static readonly FrozenSet<string> HiddenComponents =
         new[] { "icicle.SceneId", "icicle.ChildOf", VisibilityComponent }.ToFrozenSet(StringComparer.Ordinal);
@@ -180,7 +181,9 @@ public sealed partial class InspectorPanel : IEditorPanel
     private readonly MaterialFiles _materials;
     private readonly AssetThumbnails _thumbnails;
     // The size of the shown Texture, read again with each new picture of it.
-    private (ThumbnailImage? Of, string? Text) _textureSize;
+    /// <summary>What the App knows of a file, by the path or the picture of it.</summary>
+    private (object? Of, JsonNode? Details) _facts;
+    private readonly SoundPreview _sound;
     private readonly FieldGestures _gestures;
     private readonly HashSet<string> _collapsed = new(StringComparer.Ordinal);
     private readonly HashSet<string> _openGroups = new(StringComparer.Ordinal);
@@ -239,8 +242,10 @@ public sealed partial class InspectorPanel : IEditorPanel
             _logic.Changed(paths);
             _stateTrees.Changed(paths);
             _materials.Changed(paths);
+            _facts = default;
             Invalidate();
         });
+        _sound = new SoundPreview(options.Main, Invalidate);
         _thumbnails = new AssetThumbnails(options.Main, options.Assets, Invalidate, sharedTexture: options.ThumbnailTexture);
     }
 
@@ -1016,6 +1021,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             (ReferenceEquals(sel, lastSel) || sel.SequenceEquals(lastSel, StringComparer.Ordinal)))
             return;
         _options.Fields.EndEdit(PanelIds.Inspector);
+        _sound.Stop();
         _frameTarget = (asset, sel, locked);
         Invalidate();
     }
@@ -1670,7 +1676,8 @@ public sealed partial class InspectorPanel : IEditorPanel
                     HasDefault: true,
                     Disabled: disabled,
                     LabelTooltip: labelTooltip,
-                    LabelVerbatim: labelVerbatim));
+                    LabelVerbatim: labelVerbatim,
+                    Play: af.AssetKind == SoundKind && refStr is not null ? new AssetPlay(_sound.Plays(refStr), () => _sound.Toggle(refStr)) : null));
             }
             case EntityFieldShape:
             {
@@ -2319,8 +2326,18 @@ public sealed partial class InspectorPanel : IEditorPanel
         return list;
     }
 
-    // The picture is a small one, so its size says nothing about the Texture.
-    private async Task ReadTextureSizeAsync(string reference, ThumbnailImage shown)
+    /// <summary>What the App knows of a file; null until it answered.</summary>
+    private JsonNode? FactsOf(string reference, object of)
+    {
+        if (!Equals(_facts.Of, of))
+        {
+            _facts = (of, null);
+            EditorAsync.Track(ReadFactsAsync(reference, of), "inspector.asset_facts");
+        }
+        return _facts.Details;
+    }
+
+    private async Task ReadFactsAsync(string reference, object of)
     {
         JsonNode? info;
         try
@@ -2330,12 +2347,35 @@ public sealed partial class InspectorPanel : IEditorPanel
         catch
         {
             // The next build asks again.
-            if (ReferenceEquals(_textureSize.Of, shown)) _textureSize = default;
+            if (Equals(_facts.Of, of)) _facts = default;
             throw;
         }
-        if (info?["details"] is not { } details || !ReferenceEquals(_textureSize.Of, shown)) return;
-        _textureSize.Text = $"{details["width"]} × {details["height"]}";
+        if (!Equals(_facts.Of, of)) return;
+        _facts.Details = info?["details"];
         Invalidate();
+    }
+
+    private UiNode BuildSound(BuildContext ctx, string path)
+    {
+        var msg = ctx.Messages;
+        var clip = $"{SoundKind}:{path}";
+        var plays = _sound.Plays(clip);
+        var facts = FactsOf(clip, path) is not { } details ? null : string.Join(" · ",
+            ctx.Formatters.Clock(details["duration"]!.GetValue<double>()),
+            string.Create(CultureInfo.InvariantCulture, $"{details["sampleRate"]!.GetValue<int>() / 1000.0:0.###} kHz"),
+            details["channels"]!.GetValue<int>() switch { 1 => msg.Get(I18nKeys.InspectorMono), 2 => msg.Get(I18nKeys.InspectorStereo), var many => $"{many} ch" });
+        return new UiNode
+        {
+            Key = "sound",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = 8.0, Margin = Edges.Symmetric(4.0, 0.0) },
+            Children =
+            [
+                EditorControls.Button(ctx.Tokens, new ButtonSpec(
+                    plays ? "stop" : "play", msg.Get(plays ? I18nKeys.InspectorStopSound : I18nKeys.InspectorPlaySound),
+                    _ => _sound.Toggle(clip), Icon: plays ? IconName.Stop : IconName.Play)),
+                .. facts is null ? [] : new[] { Caption(ctx, "facts", facts, verbatim: true) },
+            ],
+        };
     }
 
     private UiNode BuildAssetView(BuildContext ctx, string path)
@@ -2397,18 +2437,19 @@ public sealed partial class InspectorPanel : IEditorPanel
                         },
                     ],
                 });
-                if (!ReferenceEquals(_textureSize.Of, thumb))
-                {
-                    _textureSize = (thumb, null);
-                    EditorAsync.Track(ReadTextureSizeAsync($"{shownKind}:{path}", thumb), "inspector.texture_size");
-                }
-                if (_textureSize.Text is { } size) list.Add(Row(Caption(ctx, "texture-size", size, verbatim: true)));
+                // The picture is a small one, so its size says nothing about the Texture.
+                if (FactsOf($"{shownKind}:{path}", thumb) is { } details)
+                    list.Add(Row(Caption(ctx, "texture-size", $"{details["width"]} × {details["height"]}", verbatim: true)));
             }
             else
             {
                 list.Add(Row(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit))));
             }
             children = list;
+        }
+        else if (kind == SoundKind)
+        {
+            children = [BuildSound(ctx, path)];
         }
         else
         {

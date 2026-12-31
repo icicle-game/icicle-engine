@@ -7,6 +7,7 @@
     <Compile Include="Src/**/*.cs" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../../Src/Icicle.Audio/Icicle.Audio.csproj" />
     <ProjectReference Include="../../Src/Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics/Icicle.Physics.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />

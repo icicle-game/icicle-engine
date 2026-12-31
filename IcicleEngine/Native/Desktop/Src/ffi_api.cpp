@@ -264,6 +264,11 @@ ICICLE_API const char* icicle_desktop_last_reason() {
   }
 }
 
+// Goes up with every change of a function or struct that both sides share, together with DesktopNativeBindings.AbiVersion.
+constexpr int32_t kAbiVersion = 2;
+
+ICICLE_API int32_t icicle_desktop_abi_version() { return kAbiVersion; }
+
 ICICLE_API const char* icicle_desktop_get_version() {
   try {
     std::string glfwVer;
@@ -276,7 +281,7 @@ ICICLE_API const char* icicle_desktop_get_version() {
     os.imbue(std::locale::classic());
     os << "{"
        << "\"addonVersion\":\"0.3.0\","
-       << "\"ffiAbiVersion\":2,"
+       << "\"ffiAbiVersion\":" << kAbiVersion << ","
        << "\"platform\":" << jsonEscape(platformName()) << ","
        << "\"arch\":" << jsonEscape(archName()) << ","
        << "\"glfwLoaded\":" << (glfwOk ? "true" : "false") << ","

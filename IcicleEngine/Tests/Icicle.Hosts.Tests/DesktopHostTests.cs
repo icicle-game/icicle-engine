@@ -118,12 +118,12 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
-    public void NativeAddon_ExportsAll39Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_ExportsAll42Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(42, DesktopNativeBindings.ExportedSymbols.Count);
         Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
 
         var missing = new List<string>();

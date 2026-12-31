@@ -13,6 +13,13 @@ call = "input.send"
 events = [{ kind = "key", code = "KeyW", phase = "down" }]
 
 [[steps]]
+frame = 60
+call = "audio.status"
+[steps.expect]
+rooms = [{ loudness = { "$gte" = 0.2 } }]
+activeVoices = [{ spatial = true, heard = { left = { "$gte" = 0.3 }, right = { "$gte" = 0.3 }, echo = { "$gte" = 0.5 } } }]
+
+[[steps]]
 frame = 65
 call = "input.send"
 [steps.params]

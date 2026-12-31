@@ -169,6 +169,7 @@ How loud each audio bus is, for the whole game.
 | `voice` | number, at least 0 | `1` | Gain of the sources on the Voice bus, multiplied by Master. |
 | `ui` | number, at least 0 | `1` | Gain of the sources on the Ui bus, multiplied by Master. |
 | `muted` | whole number, at least 0 |  | The buses that are silent whatever their gain; Master silences all of them. |
+| `headphones` | true or false |  | Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong. |
 
 #### icicle.AudioRuntime
 
@@ -213,6 +214,16 @@ How exactly the physics is worked out.
 ### With `[plugins."icicle.ragdoll"]`
 
 #### icicle.ragdoll.figures
+
+### With `[plugins."icicle.soundOcclusion"]`
+
+#### icicle.SoundOcclusion
+
+Which Colliders muffle the Spatial sounds behind them.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `layerMask` | whole number, at least 0 | `4294967295` | Bits of the Layers of the Colliders that muffle a sound. Without the Layer of the characters, one that walks past does not. Sensors never do. |
 
 ### With `[plugins."icicle.stateTree"]`
 
@@ -317,7 +328,7 @@ A non-looping icicle.AudioSource reached the end of its clip.
 
 #### icicle.PlaySound
 
-Send it to play a sound once: a click, a coin, a hit. It is heard at the same loudness everywhere, and nothing is left to stop. An Entity with an AudioSource plays one from a place, in a loop, or until it is told to stop.
+Send it to play a sound once: a click, a coin, a hit. With a Position it is heard from there, and without one it is as loud everywhere. Nothing is left to stop. An Entity with an AudioSource plays a sound that moves with it, in a loop, or until it is told to stop.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -325,6 +336,10 @@ Send it to play a sound once: a click, a coin, a hit. It is heard at the same lo
 | `bus` | `master`, `music`, `sfx`, `voice`, `ui` | `"sfx"` | The bus of the mixer it goes through. |
 | `gain` | number, at least 0 | `1` | How loud: 1 is as recorded. |
 | `pitch` | number, 0.01 to 16 | `1` | How fast and how high: 2 is an octave up. |
+| `spatial` | true or false |  | Whether it is heard from Position: panned, and quieter with distance. |
+| `position` | 3 × number, in m |  | Where a Spatial sound is. It stays there. |
+| `refDistance` | number, at least 0.001, in m | `1` | Up to this distance from the ears a Spatial sound is at full loudness. |
+| `maxDistance` | number, at least 0.001, in m | `50` | From this distance on a Spatial sound is silent. |
 
 ### With `[plugins."icicle.physics.jolt"]`
 

@@ -8,11 +8,11 @@ The types of `Icicle.Audio` that a Game uses. Written by a test from the comment
 - [AudioMixer](#audiomixer): How loud each audio bus is, for the whole game.
 - [AudioPlayState](#audioplaystate): What an `AudioSource` does now.
 - [AudioPlugin](#audioplugin): Registers `icicle.audio` asset kind/importer, ECS components, mixer, runtime step system, and `audio.*` RPCs.
-- [AudioRuntime](#audioruntime): Deep audio runtime encapsulating `IHostAudio` clip residency, entity and transient voice lifecycles, deterministic listener selection, and single-application gain mixing.
+- [AudioRuntime](#audioruntime): Decides which clips and voices the `IHostAudio` has, and works out what each voice sounds like to the ears.
 - [AudioSource](#audiosource): Plays one audio clip, either the same everywhere or from the position of its Entity.
 - [AudioSourceFlags](#audiosourceflags): How an `AudioSource` plays; several can be combined.
 - [PlaySound](#playsound): Send it to play a sound once: a click, a coin, a hit.
-- [TransientPlayOptions](#transientplayoptions): What `AudioRuntime.PlayTransient` plays: a sound without an Entity, the same everywhere in the world.
+- [TransientPlayOptions](#transientplayoptions): What `AudioRuntime.PlayTransient` plays: a sound without an Entity.
 
 ## AudioAssets
 
@@ -20,7 +20,7 @@ The types of `Icicle.Audio` that a Game uses. Written by a test from the comment
 
 Asset Kind (`icicle.audio`) and source file Importer (`.wav`, `.ogg`, `.mp3`).
 
-Used in: PhysicsPile, TidalStation.
+Used in: FirstPerson, PhysicsPile, ThirdPerson, TidalStation.
 
 - `string AssetKindId = "icicle.audio"`: The kind of audio clips, for `IcicleFieldAttribute.AssetKind` on a field that names one.
 - `string ImporterId = "icicle.audio"`
@@ -73,6 +73,7 @@ Used in: TidalStation.
 - `float Voice`: Gain of the sources on the Voice bus, multiplied by Master.
 - `float Ui`: Gain of the sources on the Ui bus, multiplied by Master.
 - `AudioBusMask Muted`: The buses that are silent whatever their gain; Master silences all of them.
+- `bool Headphones`: Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong.
 - `readonly float GainOf(AudioBus bus)`
 - `readonly AudioMixer WithBusGain(AudioBus bus, float gain)`
 
@@ -107,14 +108,15 @@ Used in: PhysicsPile.
 
 `class AudioRuntime : IDisposable, IResource<AudioRuntime>`
 
-Deep audio runtime encapsulating `IHostAudio` clip residency, entity and transient voice lifecycles, deterministic listener selection, and single-application gain mixing.
+Decides which clips and voices the `IHostAudio` has, and works out what each voice sounds like to the ears.
 
 Used in: TidalStation.
 
 - `AudioRuntime(IHostAudio? backend = null)`
 - `IHostAudio Backend`
+- `ISoundObstacles? Obstacles`: Asked for each Spatial voice in every Step; without any, only the walls of Volumes muffle.
 - `int VoiceIdForEntity(Entity entity)`: Allocates or returns the backend voice id associated with `entity`.
-- `TransientPlayResult PlayTransient(in TransientPlayOptions options)`: Starts a transient one-shot audition voice on the Host backend.
+- `TransientPlayResult PlayTransient(in TransientPlayOptions options)`: Starts a sound without an Entity: at once when its clip is loaded, and otherwise in the Step that finds it loaded.
 - `int StopMatching(World world, in AudioStopFilter filter)`: Stops Entity AudioSources and/or transient voices matching `filter` (Entity 0 never matches transients).
 - `AudioBackendState ResumeBackend()`: Resumes the underlying Host audio backend and returns its current state.
 - `void PauseEntityVoice(Entity entity)`: Stops the backend voice for `entity` immediately when paused via Inspection Protocol.
@@ -137,8 +139,9 @@ Used in: TidalStation.
 - `float Pitch`: Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower.
 - `AudioSourceFlags Flags`: Options: Loop, Spatial, Autoplay and Muted.
 - `float RefDistance`: Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff.
-- `float MaxDistance`: Beyond this distance from the listener a Spatial source gets no quieter. It does not fall silent there.
-- `float Rolloff`: How fast a Spatial source fades beyond RefDistance: its gain is RefDistance / (RefDistance + Rolloff \* (distance - RefDistance)). 0 keeps full gain at any distance.
+- `float MaxDistance`: From this distance on a Spatial source is silent.
+- `float Rolloff`: How fast a Spatial source fades beyond RefDistance: at 1 it is about half as loud at twice the distance, and 0 keeps full gain up to MaxDistance.
+- `float Doppler`: How far movement bends the pitch of a Spatial source, higher as it comes closer and lower as it goes away: 1 as in air, 0 not at all.
 
 ## AudioSourceFlags
 
@@ -158,25 +161,30 @@ Used in: TidalStation.
 
 `struct PlaySound`
 
-Send it to play a sound once: a click, a coin, a hit. It is heard at the same loudness everywhere, and nothing is left to stop. An Entity with an `AudioSource` plays one from a place, in a loop, or until it is told to stop.
+Send it to play a sound once: a click, a coin, a hit. With a Position it is heard from there, and without one it is as loud everywhere. Nothing is left to stop. An Entity with an `AudioSource` plays a sound that moves with it, in a loop, or until it is told to stop.
 
-Used in: PhysicsPile, StarCatch.
+Used in: FirstPerson, PhysicsPile, StarCatch, ThirdPerson.
 
 - `AssetHandle Clip`: The sound.
 - `AudioBus Bus`: The bus of the mixer it goes through.
 - `float Gain`: How loud: 1 is as recorded.
 - `float Pitch`: How fast and how high: 2 is an octave up.
-- `PlaySound(AssetHandle clip)`
+- `bool Spatial`: Whether it is heard from Position: panned, and quieter with distance.
+- `Vector3 Position`: Where a Spatial sound is. It stays there.
+- `float RefDistance`: Up to this distance from the ears a Spatial sound is at full loudness.
+- `float MaxDistance`: From this distance on a Spatial sound is silent.
+- `PlaySound(AssetHandle clip)`: The same loudness everywhere.
+- `PlaySound(AssetHandle clip, Vector3 position)`: Heard from `position`, where it stays.
 
 ## TransientPlayOptions
 
 `record struct TransientPlayOptions : IEquatable<TransientPlayOptions>`
 
-What `AudioRuntime.PlayTransient` plays: a sound without an Entity, the same everywhere in the world.
+What `AudioRuntime.PlayTransient` plays: a sound without an Entity.
 
 Used in: TidalStation.
 
-- `TransientPlayOptions(AssetStore Store, AudioMixer Mixer, AssetHandle ClipHandle, AudioBus Bus, float Gain, float Pitch, bool Loop, float Offset)`: What `AudioRuntime.PlayTransient` plays: a sound without an Entity, the same everywhere in the world.
+- `TransientPlayOptions(AssetStore Store, AudioMixer Mixer, AssetHandle ClipHandle, AudioBus Bus, float Gain, float Pitch, bool Loop, float Offset, Vector3? Position = null, float RefDistance = 1, float MaxDistance = 50)`: What `AudioRuntime.PlayTransient` plays: a sound without an Entity.
 - `AssetStore Store`: The Assets of the game, which hold the clip.
 - `AudioMixer Mixer`: How loud the groups of sounds are when it starts.
 - `AssetHandle ClipHandle`: The clip.
@@ -185,3 +193,6 @@ Used in: TidalStation.
 - `float Pitch`: How fast it plays, and with that how high: 1 as recorded.
 - `bool Loop`: Whether it starts over at its end.
 - `float Offset`: Seconds of the clip that are skipped.
+- `Vector3? Position`: Where it is heard from, or null for the same loudness everywhere.
+- `float RefDistance`: Meters up to which it is at full loudness.
+- `float MaxDistance`: Meters from which on it is silent.

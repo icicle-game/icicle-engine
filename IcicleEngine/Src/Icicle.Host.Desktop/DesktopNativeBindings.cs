@@ -307,19 +307,23 @@ public struct IcicleDesktopEvent
     public double Dy;
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 39 <c>icicle_desktop_*</c> C ABI exports.</summary>
+/// <summary><c>[LibraryImport]</c> bindings for all 42 <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
+
+    /// <summary>Goes up with every change of a function or struct that both sides share, together with <c>kAbiVersion</c> in the library.</summary>
+    internal const int AbiVersion = 2;
     public const string EnvVarName = "ICICLE_DESKTOP_ADDON";
 
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
 
-    /// <summary>All 39 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
+    /// <summary>All 42 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
     public static IReadOnlyList<string> ExportedSymbols { get; } =
     [
-        // General / Probe (7)
+        // General / Probe (8)
+        "icicle_desktop_abi_version",
         "icicle_desktop_offer_restart",
         "icicle_desktop_set_env",
         "icicle_desktop_last_error",
@@ -395,9 +399,18 @@ public static unsafe partial class DesktopNativeBindings
         lock (LoadGate)
         {
             if (_loadedHandle == 0)
-                _loadedHandle = NativeLibSearch.Load(LibraryName, EnvVarName);
+                _loadedHandle = RefuseOtherVersion(NativeLibSearch.Load(LibraryName, EnvVarName));
             return _loadedHandle;
         }
+    }
+
+    /// <summary>The library, or an error when it is not the one this engine was written for: its functions would read their parameters wrongly.</summary>
+    internal static nint RefuseOtherVersion(nint library)
+    {
+        var version = NativeLibrary.TryGetExport(library, "icicle_desktop_abi_version", out var ask) ? ((delegate* unmanaged<int>)ask)() : 0;
+        return version == AbiVersion
+            ? library
+            : throw new InvalidOperationException($"The native library {LibraryName} has version {version}, and this engine needs {AbiVersion}: build it again with Scripts/BuildNative.sh desktop.");
     }
 
     private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath) =>
@@ -426,7 +439,7 @@ public static unsafe partial class DesktopNativeBindings
         }
     }
 
-    // --- General / Probe (7) ---
+    // --- General / Probe (8) ---
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int icicle_desktop_offer_restart(string message);

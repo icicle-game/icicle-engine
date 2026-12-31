@@ -1,5 +1,6 @@
 using System;
 using System.Numerics;
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Render;
@@ -20,12 +21,22 @@ public partial struct Player
     public float Yaw;
     public float Pitch;
     public bool Looking;
+
+    /// <summary>The sound of a foot that meets the ground.</summary>
+    [IcicleField(AssetKind = AudioAssets.AssetKindId)]
+    public AssetHandle Step;
+
+    /// <summary>Meters since the last step.</summary>
+    public float Walked;
 }
 
 public static class Game
 {
     /// <summary>Radians per second of a stick pushed all the way.</summary>
     private const float StickSpeed = 2.6f;
+
+    /// <summary>Meters from one step to the next.</summary>
+    private const float StepLength = 1.6f;
 
     private static readonly SystemDefinition LookSystem = SystemDefinition.Define(
         "game.look",
@@ -72,9 +83,30 @@ public static class Game
             }
         });
 
+    private static readonly SystemDefinition StepSystem = SystemDefinition.Define(
+        "game.step",
+        on: CoreSchedules.Update,
+        after: ["game.look"],
+        run: static (TimeData time, Rng random, MessageWriter<PlaySound> sounds, Query<Mut<Player>, CharacterState, Transform> players) =>
+        {
+            foreach (var (row, state, at) in players)
+            {
+                var player = row.Value;
+                var onGround = state.GroundState == CharacterGroundState.OnGround;
+                // A step is due in the air, so that the feet are heard as they come down.
+                player.Walked = onGround ? player.Walked + (state.Velocity with { Y = 0f }).Length() * time.Dt : StepLength;
+                if (onGround && player.Walked >= StepLength)
+                {
+                    player.Walked = 0f;
+                    sounds.Write(new PlaySound(player.Step, at.Translation - 0.9f * Vector3.UnitY) { Gain = 0.6f, Pitch = random.Range(0.9f, 1.1f), RefDistance = 2f });
+                }
+                row.Value = player;
+            }
+        });
+
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "game",
-        register: [Player.Definition, LookSystem, WalkSystem],
+        register: [Player.Definition, LookSystem, WalkSystem, StepSystem],
         startSync: static (ctx, _) =>
         {
             var actions = ctx.World.Resource<InputActionsStore>();

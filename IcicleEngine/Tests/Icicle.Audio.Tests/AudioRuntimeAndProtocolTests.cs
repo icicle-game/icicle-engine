@@ -113,7 +113,7 @@ public sealed class AudioRuntimeAndProtocolTests
     {
         const ulong raw = 9_007_199_254_740_993UL;
         var listener = new AudioListenerStatus(raw, default, default, default, 0, 1).ToJson();
-        var voice = new AudioVoiceInfo(7, raw, "clip", "music", "playing", 0, 1, 1, false, false).ToJson();
+        var voice = new AudioVoiceInfo(7, raw, "clip", "music", "playing", 0, 1, 1, false, false, Heard: null).ToJson();
         Assert.Equal("9007199254740993", listener["entity"]!.GetValue<string>());
         Assert.Equal("9007199254740993", voice["entity"]!.GetValue<string>());
         var result = new JsonObject { ["entity"] = "9007199254740993", ["state"] = "paused" };
@@ -917,14 +917,14 @@ public sealed class AudioRuntimeAndProtocolTests
         var client = new ProtocolClient(server.CreateHandler());
         var roClient = new ProtocolClient(server.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
 
-        // All 6 audio.* RPC methods registered with expected effects.
+        // All 7 audio.* RPC methods registered with expected effects.
         var discover = (await client.CallAsync("rpc.discover"))!.AsObject();
         var names = discover["methods"]!.AsArray()
             .Select(static m => m!["name"]!.GetValue<string>())
             .Where(static n => n.StartsWith("audio.", StringComparison.Ordinal))
             .OrderBy(static n => n, StringComparer.Ordinal)
             .ToArray();
-        Assert.Equal(["audio.pause", "audio.play", "audio.resume", "audio.set_bus", "audio.status", "audio.stop"], names);
+        Assert.Equal(["audio.listen", "audio.pause", "audio.play", "audio.resume", "audio.set_bus", "audio.status", "audio.stop"], names);
 
         // Negative gain rejected.
         var negErr = await Assert.ThrowsAsync<IcicleError>(() =>

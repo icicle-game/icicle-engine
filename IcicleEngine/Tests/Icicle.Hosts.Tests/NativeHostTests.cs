@@ -784,6 +784,35 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal((new MissedChange(1, "save", "slot"), 1u), (history.Missing, history.ContinuesTo));
     }
 
+    // The Editor makes the Scene heard while its game starts: both number their clips and voices from the same start.
+    [Fact]
+    public void AppsThatShareAnOutputDoNotTouchEachOthersSounds()
+    {
+        var output = new CountingAudio();
+        IHostAudio Lent() => new PlayerSide(open: true).Of(new LentHostOptions { Audio = output }).Audio!;
+        var (editor, game) = (Lent(), Lent());
+        var mix = new AudioVoiceMix(1f, 1f, 0f, 20_000f, 1f, Loop: true, Spatial: false);
+        foreach (var app in new[] { editor, game })
+        {
+            app.LoadClip(1, [1], AudioFormat.Wav);
+            app.PlayVoice(1, 1, 0f, in mix);
+        }
+        Assert.Equal((2, 2), (output.Clips.Count, output.Voices.Count));
+
+        game.UpdateVoices([new AudioVoiceChange(1, mix with { Left = 0.5f }), new AudioVoiceChange(9, mix)]);
+        Assert.Equal([1f, 0.5f], output.Voices.Values.Select(static voice => voice.Mix.Left));
+
+        // Nobody else gets rid of what an App leaves behind.
+        editor.StopVoice(1);
+        editor.UnloadClip(1);
+        Assert.Equal(0.5f, Assert.Single(output.Voices).Value.Mix.Left);
+        Assert.Equal(Assert.Single(output.Clips), Assert.Single(output.Voices).Value.Clip);
+        game.Dispose();
+        Assert.Empty(output.Voices);
+        Assert.Empty(output.Clips);
+        Assert.False(output.Disposed);
+    }
+
     private sealed class QueuedInput : IHostInput
     {
         public List<bool> Locks { get; } = [];
@@ -800,16 +829,21 @@ public sealed class NativeHostTests : IDisposable
     private sealed class CountingAudio : IHostAudio
     {
         public bool Disposed { get; private set; }
+        public HashSet<int> Clips { get; } = [];
+        public Dictionary<int, (int Clip, AudioVoiceMix Mix)> Voices { get; } = [];
         public string Backend => "counting";
         public AudioBackendState State => AudioBackendState.Running;
         public int SampleRate => 48000;
-        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) { }
-        public void UnloadClip(int clipId) { }
-        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) { }
-        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes) { }
+        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) => Clips.Add(clipId);
+        public void UnloadClip(int clipId) => Clips.Remove(clipId);
+        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) => Voices[voiceId] = (clipId, mix);
+        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes)
+        {
+            foreach (var (voice, mix) in changes) Voices[voice] = Voices[voice] with { Mix = mix };
+        }
         public void SetRoom(int room, float[] left, float[] right) { }
         public void SetOutput(in AudioOutput output) { }
-        public void StopVoice(int voiceId) { }
+        public void StopVoice(int voiceId) => Voices.Remove(voiceId);
         public void Dispose() => Disposed = true;
     }
 

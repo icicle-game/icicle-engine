@@ -590,7 +590,7 @@ Bends the middle joint of three so that the end joint reaches a target: an arm o
 
 ### icicle.AudioListener
 
-The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the world origin. Brings `icicle.Transform`.
+The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the Camera of the window. Brings `icicle.Transform`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -612,12 +612,13 @@ Plays one audio clip, either the same everywhere or from the position of its Ent
 | `pitch` | number, 0.01 to 16 | `1` | Playback rate: 2 plays twice as fast and an octave higher, 0.5 half as fast and an octave lower. |
 | `flags` | whole number, at least 0 |  | Options: Loop, Spatial, Autoplay and Muted. |
 | `refDistance` | number, at least 0.001, in m | `1` | Up to this distance from the listener a Spatial source is at full gain; beyond it, the source fades by Rolloff. |
-| `maxDistance` | number, at least 0.001, in m | `50` | Beyond this distance from the listener a Spatial source gets no quieter. It does not fall silent there. |
-| `rolloff` | number, at least 0 | `1` | How fast a Spatial source fades beyond RefDistance: its gain is RefDistance / (RefDistance + Rolloff * (distance - RefDistance)). 0 keeps full gain at any distance. |
+| `maxDistance` | number, at least 0.001, in m | `50` | From this distance on a Spatial source is silent. |
+| `rolloff` | number, at least 0 | `1` | How fast a Spatial source fades beyond RefDistance: at 1 it is about half as loud at twice the distance, and 0 keeps full gain up to MaxDistance. |
+| `doppler` | number, at least 0 |  | How far movement bends the pitch of a Spatial source, higher as it comes closer and lower as it goes away: 1 as in air, 0 not at all. |
 
 ### icicle.AudioVolume
 
-Changes the gain of the buses while the listener is in the Volume of its Entity, by the weight of that Volume. Where Volumes overlap, the one with the higher Priority goes over the others. Brings `icicle.Volume`.
+Gives the Volume of its Entity a sound of its own while the ears are in it: an echo, walls that keep other sounds out, and other gains of the buses. Where Volumes overlap, the one with the higher Priority goes over the others. Brings `icicle.Volume`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -626,6 +627,10 @@ Changes the gain of the buses while the listener is in the Volume of its Entity,
 | `sfx` | number, 0 to 4 | `1` | Factor on the Sfx gain: 0 silences, 1 changes nothing. |
 | `voice` | number, 0 to 4 | `1` | Factor on the Voice gain: 0 silences, 1 changes nothing. |
 | `ui` | number, 0 to 4 | `1` | Factor on the Ui gain: 0 silences, 1 changes nothing. |
+| `echo` | number, at least 0 |  | Loudness of the echo of Spatial sounds: at 1 it is as loud as the source from its RefDistance, and 0 is none. |
+| `echoTime` | number, 0 to 10, in s |  | Time in which the echo loses 60 dB, which is until nobody hears it any more. 0 takes it from the size of the Volume. |
+| `echoBrightness` | number, 0 to 1 | `0.5` | How long high tones ring compared with low ones: little in a room with carpets, 1 for as long. |
+| `walls` | number, 0 to 1 |  | How much of a Spatial sound the surface of the Volume keeps out, and in: 0 nothing, 1 as much as a closed wall. |
 
 ## With `[plugins."icicle.footIk"]`
 

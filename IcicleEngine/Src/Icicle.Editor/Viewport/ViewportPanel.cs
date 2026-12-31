@@ -121,10 +121,11 @@ public sealed class ViewportPanel : IEditorPanel
     private const double TopLeftPeekTop = 2.0;
     private const int VolumePollStride = 4;
 
-    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals, JsonArray physics) : IEquatable<VolumesKey>
+    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals, JsonArray physics, JsonArray sounds) : IEquatable<VolumesKey>
     {
         /// <summary>What was read of the selected bodies, joints and Ragdolls; the same array as long as none of it changes.</summary>
         public JsonArray Physics { get; } = physics;
+        public JsonArray Sounds { get; } = sounds;
         public double[] Decals { get; } = decals;
         public ImmutableArray<VolumeGizmoInfo> Volumes { get; } = volumes;
         public ulong[] Selected { get; } = selected;
@@ -132,6 +133,7 @@ public sealed class ViewportPanel : IEditorPanel
         public bool Equals(VolumesKey other) =>
             Volumes == other.Volumes &&
             Physics == other.Physics &&
+            Sounds == other.Sounds &&
             Decals.AsSpan().SequenceEqual(other.Decals) &&
             (ReferenceEquals(Selected, other.Selected) || Selected.AsSpan().SequenceEqual(other.Selected));
 
@@ -285,6 +287,7 @@ public sealed class ViewportPanel : IEditorPanel
     private ImmutableArray<VolumeGizmoInfo> _volumes = [];
     private JsonNode? _volumesRead;
     private JsonArray _physics = [];
+    private JsonArray _sounds = [];
     private bool _volumesDisabled;
     private bool _readingVolumes;
     private int _volumeFrameCounter;
@@ -295,6 +298,11 @@ public sealed class ViewportPanel : IEditorPanel
 
     // Whether the cameras were read from a View that draws no 3D.
     private bool _flat;
+
+    private readonly SceneSound _sound;
+    private Task<JsonNode?>? _schemaRead;
+    /// <summary>Whether the Project has a Plugin that plays sounds.</summary>
+    private bool _hasSound;
 
     private DesignTokens? _theme;
     private EditorCommandRegistry? _registry;
@@ -327,6 +335,7 @@ public sealed class ViewportPanel : IEditorPanel
         _mainStats = new FrameStatsOverlay(main, "viewport.stats", _stats, Bump);
         _gameStats = new FrameStatsOverlay(game, "viewport.stats", _stats, Bump);
         _lastFeedSignature = FeedSignature(options.Feed);
+        _sound = new SceneSound(main, () => IsPlaying ? null : FocusedCamera(), Bump);
 
         main.OnReplaced(() =>
         {
@@ -389,6 +398,7 @@ public sealed class ViewportPanel : IEditorPanel
     public Task OpenedAsync()
     {
         _gesture = null;
+        _sound.Turn(false);
         ForgetShownWorld();
         _requestedUpscaling = null;
         _upscalingError = null;
@@ -631,6 +641,13 @@ public sealed class ViewportPanel : IEditorPanel
                     FrameStatsOverlay.ChromeInset + theme.Size.Toolbar + FrameStatsOverlay.ChromeInset,
                     bottom: compass > 0.0 ? compass + 2.0 * FrameStatsOverlay.ChromeInset : null);
             }
+        }
+
+        var schema = _options.Play.Main.OnceAsync("registry.schema");
+        if (!ReferenceEquals(schema, _schemaRead))
+        {
+            _schemaRead = schema;
+            EditorAsync.Track(ObserveSchemaAsync(schema), "viewport.schema");
         }
 
         LeaveInstance();
@@ -1080,6 +1097,25 @@ public sealed class ViewportPanel : IEditorPanel
                     ActiveId: _count.ToString(CultureInfo.InvariantCulture)));
                 return (picked, value);
             },
+        });
+
+        commands.Register(new EditorCommand(
+            "viewport.listen",
+            m => m.Get(I18nKeys.ViewportListen),
+            (_, args) =>
+            {
+                _sound.Turn(args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["on"], out var on) ? on : !_sound.On);
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Icon = IconName.Audio,
+            Enabled = _ => !_hasSound ? static m => m.Get(I18nKeys.ViewportRequiresAudio)
+                : IsPlaying ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null,
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["on"] = JsonSchemaValidator.BoolSchema(),
+            }),
+            Checked = _ => _sound.On,
         });
 
         commands.Register(new EditorCommand(
@@ -1686,6 +1722,7 @@ public sealed class ViewportPanel : IEditorPanel
             CommandButton(ctx, "viewport.cells", "cells",
                 icon: IconName.ViewportCells,
                 chevron: true),
+            .. _hasSound && !IsPlaying ? new[] { CommandButton(ctx, "viewport.listen", "listen", icon: IconName.Audio, on: _sound.On) } : [],
         ]);
     }
 
@@ -2479,6 +2516,14 @@ public sealed class ViewportPanel : IEditorPanel
         return new GizmoTargets(entitiesBuilder.ToImmutable(), targetsBuilder.ToImmutable(), nestedBuilder.ToImmutable());
     }
 
+    private async Task ObserveSchemaAsync(Task<JsonNode?> read)
+    {
+        var hasSound = (await read)?["components"]?[SoundGizmo.Source] is not null;
+        if (!ReferenceEquals(read, _schemaRead) || hasSound == _hasSound) return;
+        _hasSound = hasSound;
+        Bump();
+    }
+
     private void LeaseVolumeLayers()
     {
         var selected = Selected(_options.Selection.Current).Entities;
@@ -2499,8 +2544,8 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         var decals = _show.Gizmos ? SelectedDecals() : [];
-        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0 || _physics.Count > 0);
-        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, selected, decals, _physics) : default;
+        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0 || _physics.Count > 0 || _sounds.Count > 0);
+        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, selected, decals, _physics, _sounds) : default;
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
@@ -2510,6 +2555,7 @@ public sealed class ViewportPanel : IEditorPanel
                     var shapes = VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected));
                     foreach (var shape in VolumeGizmo.DecalShapesJson(k.Decals)) shapes.Add(shape!.DeepClone());
                     foreach (var shape in PhysicsGizmo.ShapesJson(k.Physics)) shapes.Add(shape!.DeepClone());
+                    foreach (var shape in SoundGizmo.ShapesJson(k.Sounds)) shapes.Add(shape!.DeepClone());
                     return shapes;
                 });
             else
@@ -2542,9 +2588,11 @@ public sealed class ViewportPanel : IEditorPanel
             if (!ReferenceEquals(targetApp, App)) return;
             // Drawing makes the App step, after which the Volumes are read again: only other Volumes may draw again.
             if (!JsonNode.DeepEquals(res, _volumesRead)) (_volumesRead, _volumes) = (res, VolumeGizmo.ParseList(res));
-            var physics = await ReadPhysicsAsync(targetApp, selected);
+            var physics = await ReadSelectedAsync(targetApp, selected, PhysicsGizmo.ReadAsync);
+            var sounds = await ReadSelectedAsync(targetApp, selected, SoundGizmo.ReadAsync);
             if (!ReferenceEquals(targetApp, App)) return;
             if (!JsonNode.DeepEquals(physics, _physics)) _physics = physics;
+            if (!JsonNode.DeepEquals(sounds, _sounds)) _sounds = sounds;
             if (versionBefore.HasValue)
                 _lastVolumesStamp = (targetApp, versionBefore.Value, selected);
         }
@@ -2561,17 +2609,17 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
-    private static async Task<JsonArray> ReadPhysicsAsync(AppSession app, ulong[] selected)
+    private static async Task<JsonArray> ReadSelectedAsync(AppSession app, ulong[] selected, Func<AppSession, EntityIndex, IEnumerable<ulong>, Task<JsonArray>> read)
     {
-        if (app.LastIndex is not { } index || !PhysicsGizmo.Shows(index, selected)) return [];
+        if (app.LastIndex is not { } index) return [];
         try
         {
-            return await PhysicsGizmo.ReadAsync(app, index, selected);
+            return await read(app, index, selected);
         }
         catch (Exception ex)
         {
             // An Entity that is gone by now leaves the Selection with the next index.
-            EditorAsync.ReportIfUnexpected("viewport.poll_physics", ex);
+            EditorAsync.ReportIfUnexpected("viewport.poll_selected", ex);
             return [];
         }
     }
@@ -2801,7 +2849,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void ForgetShownWorld()
     {
-        (_volumesRead, _volumes, _physics) = (null, [], []);
+        (_volumesRead, _volumes, _physics, _sounds) = (null, [], [], []);
         _volumesDisabled = false;
         _lastVolumesStamp = null;
         _hovered = [];

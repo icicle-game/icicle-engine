@@ -20,7 +20,13 @@ call = "tide.status"
 [steps.expect]
 tour = false
 atStart = false
-ambience = 4
+ambience = 13
+
+[[steps]]
+frame = 4
+call = "audio.status"
+[steps.expect]
+rooms = []
 
 [[steps]]
 frame = 4
@@ -59,6 +65,12 @@ frame = 12
 call = "tide.status"
 [steps.expect]
 zone = "hall"
+
+[[steps]]
+frame = 12
+call = "audio.status"
+[steps.expect]
+rooms = [{ echoTime = 2.5 }]
 
 [[steps]]
 frame = 13

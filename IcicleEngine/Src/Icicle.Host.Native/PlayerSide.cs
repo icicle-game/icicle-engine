@@ -47,24 +47,61 @@ internal sealed class PlayerSide(bool open)
         }
     }
 
+    // All Apps have the one output of the Host, and each numbers its clips and voices by itself. The outputs of devices decode at
+    // once, so there is no failure to pass on later.
     private sealed class Audio(PlayerSide side, IHostAudio host) : IHostAudio
     {
+        private static int s_lastId;
+        private readonly Dictionary<int, int> _clips = [], _voices = [];
+        private AudioVoiceChange[] _changes = [];
+
+        private static int IdIn(Dictionary<int, int> own, int id)
+        {
+            if (!own.TryGetValue(id, out var shared)) own[id] = shared = Interlocked.Increment(ref s_lastId);
+            return shared;
+        }
+
         public string Backend => host.Backend;
         public AudioBackendState State => host.State;
         public int SampleRate => host.SampleRate;
         public bool Heard => side._open;
-        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) => host.LoadClip(clipId, bytes, format);
-        public AudioClipFailure? TakeClipFailure() => host.TakeClipFailure();
-        public void UnloadClip(int clipId) => host.UnloadClip(clipId);
-        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) => host.PlayVoice(voiceId, clipId, offset, in mix);
-        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes) => host.UpdateVoices(changes);
-        public void StopVoice(int voiceId) => host.StopVoice(voiceId);
+        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) => host.LoadClip(IdIn(_clips, clipId), bytes, format);
+
+        public void UnloadClip(int clipId)
+        {
+            if (_clips.Remove(clipId, out var clip)) host.UnloadClip(clip);
+        }
+
+        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) => host.PlayVoice(IdIn(_voices, voiceId), IdIn(_clips, clipId), offset, in mix);
+
+        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes)
+        {
+            if (_changes.Length < changes.Length) _changes = new AudioVoiceChange[changes.Length * 2];
+            var count = 0;
+            foreach (var (voiceId, mix) in changes)
+            {
+                if (_voices.TryGetValue(voiceId, out var voice)) _changes[count++] = new AudioVoiceChange(voice, mix);
+            }
+            host.UpdateVoices(_changes.AsSpan(0, count));
+        }
+
+        public void StopVoice(int voiceId)
+        {
+            if (_voices.Remove(voiceId, out var voice)) host.StopVoice(voice);
+        }
+
         public void SetRoom(int room, float[] left, float[] right) => host.SetRoom(room, left, right);
         public void SetOutput(in AudioOutput output) => host.SetOutput(in output);
         public void Resume() => host.Resume();
 
         // The output is the Host's, and other Apps go on with it.
-        public void Dispose() { }
+        public void Dispose()
+        {
+            foreach (var voice in _voices.Values) host.StopVoice(voice);
+            foreach (var clip in _clips.Values) host.UnloadClip(clip);
+            _voices.Clear();
+            _clips.Clear();
+        }
     }
 
     internal sealed class Storage(PlayerSide side, HostStorage host) : HostStorage

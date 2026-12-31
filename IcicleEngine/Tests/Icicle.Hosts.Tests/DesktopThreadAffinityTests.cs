@@ -696,6 +696,7 @@ public sealed class DesktopThreadAffinityTests
             start: (ctx, _, _) =>
             {
                 lentAudio = ((NativeHost)ctx.Host).Audio;
+                lentAudio!.PlayVoice(7, 1, 0f, default);
                 return ValueTask.CompletedTask;
             },
             dispose: async (_, _) =>

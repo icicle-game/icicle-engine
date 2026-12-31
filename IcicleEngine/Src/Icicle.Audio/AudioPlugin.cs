@@ -98,12 +98,17 @@ public static class AudioPlugin
             AudioInspectionMethods.Status,
             AudioInspectionMethods.SetBus,
             AudioInspectionMethods.Play,
+            AudioInspectionMethods.Listen,
             AudioInspectionMethods.Pause,
             AudioInspectionMethods.Resume,
             AudioInspectionMethods.Stop,
         ],
         startSync: static (ctx, _) =>
-            ctx.World.InsertObjectResource(AudioResources.AudioRuntime, new AudioRuntime(ctx.Host.Audio ?? new NullAudioBackend())),
+        {
+            var runtime = new AudioRuntime(ctx.Host.Audio ?? new NullAudioBackend());
+            ctx.World.InsertObjectResource(AudioResources.AudioRuntime, runtime);
+            ctx.OnStep(runtime.StepPreviews);
+        },
         disposeSync: static (ctx, _) =>
             ctx.World.GetObjectResource<AudioRuntime>(AudioResources.AudioRuntime)?.Dispose());
 }

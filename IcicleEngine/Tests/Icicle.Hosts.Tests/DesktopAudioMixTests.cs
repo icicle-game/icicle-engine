@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Host.Desktop;
 
@@ -300,5 +301,65 @@ public sealed class DesktopAudioMixTests : IDisposable
         _audio.UpdateVoices([new AudioVoiceChange(1, At(0f, 1f))]);
         Read(480);
         Assert.Equal((-300.0, 0.0), (Math.Max(-300, Decibels(Read(4800).Left)), Math.Round(Decibels(Read(4800).Right), 1)));
+    }
+
+    /// <summary>Two seconds of a noise that has as much power in every octave, as most sounds of a game have.</summary>
+    private static float[] Pink()
+    {
+        var pink = new float[2 * Rate];
+        var (low, mid, high) = (0f, 0f, 0f);
+        var white = Noise(pink.Length, seed: 5);
+        for (var i = 0; i < pink.Length; i++)
+        {
+            (low, mid, high) = (0.99765f * low + white[i] * 0.0990460f, 0.96300f * mid + white[i] * 0.2965164f, 0.57000f * high + white[i] * 1.0526913f);
+            pink[i] = 0.05f * (low + mid + high + white[i] * 0.1848f);
+        }
+        return pink;
+    }
+
+    /// <summary>What a game with one source and ears at the origin lets the player hear, and the World Hash after its last Step.</summary>
+    private static async Task<(float[] Left, float[] Right, string Hash)> PlayAsync(Vector3 source, bool headphones, bool aloud = true)
+    {
+        using var output = DesktopAudio.Create(headlessNull: true)!;
+        var files = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = Wav(1, Pink()) });
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [files]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: aloud ? output : new NullAudioBackend())));
+        await app.StartAsync();
+        app.World.SetResource(new AudioMixer { Headphones = headphones });
+        app.World.Spawn(new Transform(), new AudioListener());
+        app.World.Spawn(new Transform(source), new AudioSource
+        {
+            Clip = app.Assets.Load("icicle.audio:a.wav"), State = AudioPlayState.Playing, Flags = AudioSourceFlags.Spatial | AudioSourceFlags.Loop, MaxDistance = 1e6f,
+        });
+        await app.Assets.SettledAsync();
+        var both = new List<float>();
+        for (var step = 0; step < 150; step++)
+        {
+            app.Step(0.02);
+            var mixed = new float[960 * 2];
+            if (aloud) Assert.True(output.Read(mixed));
+            // The first Steps load the clip and fade in.
+            if (step >= 50) both.AddRange(mixed);
+        }
+        return ([.. both.Where(static (_, i) => i % 2 == 0)], [.. both.Where(static (_, i) => i % 2 == 1)], WorldHasher.Compute(app.World, handle => app.Assets.GetInfo(handle)?.Ref ?? string.Empty).Hash);
+    }
+
+    [Fact]
+    public async Task AGameIsHeardFromWhereItsSoundsAreAndItsWorldStaysAsItIs()
+    {
+        var (left, right, hash) = await PlayAsync(new Vector3(2f, 0f, -2f * MathF.Sqrt(3f)), headphones: false);
+
+        // Of the length 1 the way goes 0.5 to the right, which an equal-power panner turns into 60 of 90 degrees.
+        Assert.Equal(20 * Math.Log10(Math.Tan(Math.PI / 3)), Decibels(right) - Decibels(left), 0.1);
+        Assert.Equal((await PlayAsync(new Vector3(2f, 0f, -2f * MathF.Sqrt(3f)), headphones: false, aloud: false)).Hash, hash);
+    }
+
+    [Fact]
+    public async Task PuttingOnHeadphonesDoesNotMakeAGameLouder()
+    {
+        static double Loudness((float[] Left, float[] Right, string) heard) => Decibels([.. heard.Left, .. heard.Right]);
+        var ahead = new Vector3(0f, 0f, -4f);
+        Assert.Equal(Loudness(await PlayAsync(ahead, headphones: false)), Loudness(await PlayAsync(ahead, headphones: true)), 1.0);
     }
 }

@@ -63,6 +63,10 @@ Lets figures fall limp and get up again.
 
 Lets the clips of a figure move its character, so that the feet do not slide.
 
+### icicle.soundOcclusion
+
+Muffles the sounds behind walls and other Colliders.
+
 ### icicle.stateTree
 
 Decides what a character does next, from State Tree files.

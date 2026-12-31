@@ -16,8 +16,9 @@ public sealed record AudioBusStatus(string Bus, float Gain, bool Muted, float Ef
     };
 }
 
+/// <summary>The ears; without an Entity they are those of the Editor.</summary>
 public sealed record AudioListenerStatus(
-    ulong Entity,
+    ulong? Entity,
     Vector3 Position,
     Vector3 Forward,
     Vector3 Up,
@@ -29,7 +30,7 @@ public sealed record AudioListenerStatus(
 
     public JsonObject ToJson() => new()
     {
-        ["entity"] = ValueCodec.EncodeEntityId(new Entity(Entity)),
+        ["entity"] = Entity is { } entity ? ValueCodec.EncodeEntityId(new Entity(entity)) : null,
         ["position"] = Vec3(Position),
         ["forward"] = Vec3(Forward),
         ["up"] = Vec3(Up),
@@ -38,6 +39,39 @@ public sealed record AudioListenerStatus(
     };
 }
 
+/// <summary>What the ears hear of one voice.</summary>
+/// <param name="Left">Loudness in the left ear: 1 is as recorded.</param>
+/// <param name="Right">Loudness in the right ear.</param>
+/// <param name="Echo">Loudness in the rooms around the ears, before that of the room itself.</param>
+/// <param name="Cutoff">The frequency in Hz above which it is dull.</param>
+/// <param name="Blocked">How much walls and other obstacles keep from the ears, from 0 to 1.</param>
+public sealed record AudioHeardStatus(float Left, float Right, float Echo, float Cutoff, float Blocked)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["left"] = (double)Left,
+        ["right"] = (double)Right,
+        ["echo"] = (double)Echo,
+        ["cutoff"] = (double)Cutoff,
+        ["blocked"] = (double)Blocked,
+    };
+}
+
+/// <summary>A room whose echo is heard.</summary>
+/// <param name="EchoTime">Seconds in which it loses 60 dB.</param>
+/// <param name="EchoBrightness">In which share of that its high tones do.</param>
+/// <param name="Loudness">How loud it is for the ears: its Echo times how far they are inside.</param>
+public sealed record AudioRoomStatus(float EchoTime, float EchoBrightness, float Loudness)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["echoTime"] = (double)EchoTime,
+        ["echoBrightness"] = (double)EchoBrightness,
+        ["loudness"] = (double)Loudness,
+    };
+}
+
+/// <summary>One sound that plays or is paused. Heard is null for one that is paused, too far away or still loading.</summary>
 public sealed record AudioVoiceInfo(
     int VoiceId,
     ulong? Entity,
@@ -48,7 +82,8 @@ public sealed record AudioVoiceInfo(
     float Gain,
     float Pitch,
     bool Loop,
-    bool Spatial)
+    bool Spatial,
+    AudioHeardStatus? Heard)
 {
     public JsonObject ToJson() => new()
     {
@@ -62,6 +97,7 @@ public sealed record AudioVoiceInfo(
         ["pitch"] = (double)Pitch,
         ["loop"] = Loop,
         ["spatial"] = Spatial,
+        ["heard"] = Heard?.ToJson(),
     };
 }
 
@@ -71,6 +107,7 @@ public sealed record AudioStatusResult(
     int SampleRate,
     IReadOnlyList<AudioBusStatus> Buses,
     AudioListenerStatus? Listener,
+    IReadOnlyList<AudioRoomStatus> Rooms,
     IReadOnlyList<AudioVoiceInfo> ActiveVoices,
     int LoadedClips)
 {
@@ -89,6 +126,7 @@ public sealed record AudioStatusResult(
             ["sampleRate"] = SampleRate,
             ["buses"] = busArr,
             ["listener"] = Listener?.ToJson(),
+            ["rooms"] = new JsonArray([.. Rooms.Select(static room => room.ToJson())]),
             ["activeVoices"] = voiceArr,
             ["loadedClips"] = LoadedClips,
         };
@@ -120,7 +158,7 @@ public static class AudioInspectionMethods
 
     public static InspectionMethodDefinition Status { get; } = InspectionMethodDefinition.DefineSync(
         "audio.status",
-        "Returns the Host audio backend status, mixer bus gains, active listener and active voices.",
+        "Returns the Host audio backend status, mixer bus gains, active listener, the rooms whose echo is heard, and the active voices with what the ears hear of each.",
         InspectionEffect.Read,
         JsonSchemaValidator.EmptyObjectSchema(),
         JsonSchemaValidator.OpenObjectSchema(),
@@ -225,7 +263,7 @@ public static class AudioInspectionMethods
                 };
             }
 
-            var playOpts = new TransientPlayOptions(
+            var playOptions = new TransientPlayOptions(
                 store,
                 mixer,
                 clip!.Value,
@@ -234,7 +272,7 @@ public static class AudioInspectionMethods
                 pitch ?? 1f,
                 loop ?? false,
                 offset);
-            var played = runtime.PlayTransient(in playOpts);
+            var played = ctx.App.Mode == AppMode.Edit ? runtime.Preview(in playOptions) : runtime.PlayTransient(in playOptions);
 
             return new JsonObject
             {
@@ -244,6 +282,32 @@ public static class AudioInspectionMethods
                 ["state"] = "playing",
             };
         });
+
+    public static InspectionMethodDefinition Listen { get; } = InspectionMethodDefinition.DefineSync(
+        "audio.listen",
+        "Lets a World in Edit Mode be heard from a place, facing the -Z axis of the rotation: every AudioSource that plays or has Autoplay. Call it again as the place or the World changes, and without a place to end it. Does not change the World.",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["position"] = NumbersSchema(3),
+            ["rotation"] = NumbersSchema(4),
+        }),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            if (ctx.App.Mode != AppMode.Edit) throw new IcicleError(IcicleErrorCodes.BadState, "A World that plays is heard by its own AudioListener.");
+            if (p.Has("position") != p.Has("rotation")) throw p.Invalid("rotation", "comes together with position");
+            var world = ctx.App.World;
+            var mixer = world.Resource<AudioMixer>();
+            AudioEars? ears = p.FloatsOrNull("position", 3) is { } at && p.FloatsOrNull("rotation", 4) is { } turned
+                ? AudioEars.At(TransformMath.GlobalMatrix(new Transform(new Vector3(at), new Quaternion(turned[0], turned[1], turned[2], turned[3]))))
+                : null;
+            RequireRuntime(world).Listen(world, ctx.App.Assets, in mixer, ears);
+            return new JsonObject();
+        });
+
+    private static JsonObject NumbersSchema(int count) =>
+        new() { ["type"] = "array", ["items"] = JsonSchemaValidator.NumberSchema(), ["minItems"] = count, ["maxItems"] = count };
 
     public static InspectionMethodDefinition Pause { get; } = InspectionMethodDefinition.DefineSync(
         "audio.pause",

@@ -6,6 +6,7 @@ What the command line behind the ` key can change, in the Editor, in a Game star
 | --- | --- | --- | --- |
 | `app.paused` | true or false |  | Stops the game; its menus still run. |
 | `app.timeScale` | number, at least 0 | `1` | How fast the game runs. |
+| `audio.headphones` | true or false |  | Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong. |
 | `audio.master` | number, at least 0 | `1` | Gain of all sound, multiplied into every other bus: 0 is silent, 1 changes nothing. |
 | `audio.music` | number, at least 0 | `1` | Gain of the sources on the Music bus, multiplied by Master. |
 | `audio.muted` | whole number, at least 0 |  | The buses that are silent whatever their gain; Master silences all of them. |

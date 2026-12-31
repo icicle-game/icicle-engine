@@ -297,9 +297,9 @@ public sealed class ExamplesAndTemplatesTests
 
     /// <summary>What a player does and has to see happen is in <c>Templates/*.run</c> beside this file.</summary>
     [Theory]
-    [InlineData("first-person", "WalkLookClimbAndJump", 5)]
+    [InlineData("first-person", "WalkLookClimbAndJump", 6)]
     [InlineData("first-person", "PushTheCrates", 1)]
-    [InlineData("third-person", "WalkTurnAndJump", 6)]
+    [InlineData("third-person", "WalkTurnAndJump", 7)]
     [InlineData("platformer", "RunJumpAndFall", 3)]
     public async Task NewProjectFromATemplatePlays(string template, string script, int checks)
     {

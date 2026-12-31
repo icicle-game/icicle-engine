@@ -14,6 +14,7 @@
 | [根运动](guides/root-motion.md) | 让动画带着角色走 |
 | [布娃娃](guides/ragdolls.md) | 让人物瘫倒，再站起来 |
 | [烘焙光照](guides/baked-lighting.md) | 提前算好不会动的光照 |
+| [声音](guides/sound.md) | 声音从哪里来，房间的回声、墙和耳机 |
 | [玩法零件](guides/building-blocks.md) | 瓦片地图、逐帧动画、跟随相机、多语言、回滚 |
 | [命令行](guides/dev-console.md) | 在运行的游戏里改设置 |
 | [回看与继续](guides/rewind.md) | 在编辑器里回到过去的一步，从那里重新玩 |

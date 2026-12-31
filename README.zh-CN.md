@@ -4,7 +4,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`233` 条命令、`1,906` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`234` 条命令、`1,922` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.webp)
 
@@ -92,7 +92,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 
 ### 选择项目的插件
 
-`project.icicle` 列出项目启用的可选插件：动画、音频、脚部 IK、逻辑图、导航、粒子、物理、布娃娃、根运动、状态树、UI 和 VRM 材质。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
+`project.icicle` 列出项目启用的可选插件：动画、音频、脚部 IK、逻辑图、导航、粒子、物理、布娃娃、根运动、声音遮挡、状态树、UI 和 VRM 材质。有这张表就启用，表里的键是选项。编辑器、命令行和发布的游戏都按这份清单，发布版只带清单要用的模块。
 
 ```toml
 [plugins."icicle.animation"]
@@ -169,7 +169,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Text` | `SfntInspector`、断行、排布、FreeType/HarfBuzz 文本塑形 |
 | `Icicle.Text.Fonts` | 可选内置字体（`Inter`、`JetBrainsMono`、`NotoSansSC`、`icicle-icons`） |
 | `Icicle.Animation` | 动画播放器、动画图、IK、精灵逐帧动画；骨骼本身在 `Icicle.Core` |
-| `Icicle.Audio` | 纯 C# WAV/OGG/MP3 文件头解析器、混音总线、空间衰减、`AudioVolume`、`audio.*` RPC |
+| `Icicle.Audio` | 纯 C# WAV/OGG/MP3 文件头解析器、混音总线、每个声音在双耳中的效果（左右、远近、墙、房间回声、耳机）、`AudioVolume`、`audio.*` RPC |
 | `Icicle.Physics` | 2D/3D 刚体、形状、关节、角色控制器、确定性物理查询、Volume、纯 C# 2.5D NavMesh、`physics.*` 与 `nav.*` RPC |
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
@@ -177,7 +177,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
-| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`233` 条命令、`1,906` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
+| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`234` 条命令、`1,922` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
 | `Icicle.Host.Native` | 根目录隔离的 `RootFs`、原子文件写入、偏好存储、模板复制器、无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |

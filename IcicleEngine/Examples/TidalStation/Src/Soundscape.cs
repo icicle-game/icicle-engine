@@ -1,14 +1,31 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Numerics;
 using Icicle.Audio;
 using Icicle.Core;
 using static System.MathF;
 
+/// <summary>Everything that sounds in the station has a place. The rooms of the Scene, under Rooms, give it their echo and keep it in.</summary>
 internal sealed class Soundscape(World world) : IDisposable
 {
     private const int Rate = 24000;
     private const int Wind = 0, Water = 1, Dynamo = 2, Fans = 3, Switch = 4, Chirp = 5;
+
+    /// <summary>What sounds all the time: its clip, its place, up to how far it is at full loudness, and that loudness.</summary>
+    private static readonly (int Clip, Vector3 At, float Near, float Gain)[] Places =
+    [
+        // The generators come first, in the order of their units.
+        .. Enumerable.Range(0, 6).Select(static unit => (Dynamo, UnitAt(unit), 4f, .7f)),
+        (Wind, new(-35, 10, 10), 45, .36f),
+        (Wind, new(35, 10, 10), 45, .36f),
+        (Water, new(-32, 0, -46), 12, 1),
+        (Water, new(0, -4, 22), 14, .2f),
+        (Fans, new(0, 13, -27), 25, .3f),
+        (Fans, new(0, 4.5f, -61), 5, .42f),
+        (Fans, new(0, 5.4f, -76), 8, .42f),
+    ];
+
     private readonly AssetStore _assets = world.Resource<AssetStore>();
     private readonly AudioRuntime _audio = world.Resource<AudioRuntime>();
     private readonly uint[] _clips = new uint[6];
@@ -17,8 +34,7 @@ internal sealed class Soundscape(World world) : IDisposable
     private bool _airborne;
     public int Footfalls { get; private set; }
     public string Surface { get; private set; } = "";
-    private readonly Entity[] _loops = [Entity.None,Entity.None,Entity.None,Entity.None];
-    private readonly float[] _levels = new float[4];
+    private readonly Entity[] _loops = [.. Places.Select(static _ => Entity.None)];
     private readonly Random _random = new(307);
     private float _walk, _timer;
     private Vector3 _previous;
@@ -35,6 +51,8 @@ internal sealed class Soundscape(World world) : IDisposable
         }
     }
 
+    private static Vector3 UnitAt(int unit) => new(unit % 2 == 0 ? -6.4f : 6.4f, 2, Layout.Units[unit / 2]);
+
     private static byte[] Synthesize(int track)
     {
         int seconds = track < Switch ? 6 : track == Chirp ? 3 : 1;
@@ -42,57 +60,53 @@ internal sealed class Soundscape(World world) : IDisposable
         using var stream = new MemoryStream();
         using var writer = new BinaryWriter(stream);
         writer.Write("RIFF"u8);
-        writer.Write(36 + length*4);
+        writer.Write(36 + length*2);
         writer.Write("WAVEfmt "u8);
         writer.Write(16);
         writer.Write((short)1);
-        writer.Write((short)2);
+        writer.Write((short)1);
         writer.Write(Rate);
-        writer.Write(Rate*4);
-        writer.Write((short)4);
+        writer.Write(Rate*2);
+        writer.Write((short)2);
         writer.Write((short)16);
         writer.Write("data"u8);
-        writer.Write(length*4);
+        writer.Write(length*2);
         int overlap = track < Switch ? Rate/2 : 0;
         var samples = new float[length + overlap];
-        for (int channel=0; channel<2; channel++)
+        var random = new Random(7919*track+54);
+        float low = 0, mid = 0, high = 0, air = 0;
+        for (int i=0; i<samples.Length; i++)
         {
-            var random = new Random(7919*track+37*channel+54);
-            float low = 0, mid = 0, high = 0, air = 0;
-            for (int i=0; i<samples.Length; i++)
+            float t=i/(float)Rate, w=Tau*t;
+            float noise = 2*random.NextSingle()-1;
+            low += .014f*(noise-low);
+            mid += .094f*(noise-mid);
+            high += .52f*(noise-high);
+            air += .0017f*(noise-air);
+            float gust = .74f+.12f*Sin(.36f*w)+.13f*Sin(.74f*w);
+            float mod = Sin(w*2.3f);
+            samples[i] = track switch
             {
-                float t=i/(float)Rate, w=Tau*t;
-                float noise = 2*random.NextSingle()-1;
-                low += .014f*(noise-low);
-                mid += .094f*(noise-mid);
-                high += .52f*(noise-high);
-                air += .0017f*(noise-air);
-                float gust = .74f+.12f*Sin(.36f*w+channel*.47f)+.13f*Sin(.74f*w);
-                float mod = Sin(w*2.3f + channel*.31f);
-                samples[i] = track switch
-                {
-                    Wind => gust * (1.85f*low + 1.72f*air + .25f*mid + .018f*noise),
-                    Water => (1.22f*low + .52f*mid + .15f*high + .037f*noise) * (1.08f+.1f*mod),
-                    Dynamo => .187f*Sin(49*w+.26f*mod) + .083f*Sin(98*w+channel*.38f)
-                        + .031f*Sin(147*w+.32f*mod) + .023f*Sin(296*w+channel*.73f)
-                        + (.52f+.11f*mod)*low + .15f*mid + .028f*high,
-                    Fans => .075f*Sin(75*w+.22f*mod) + .034f*Sin(150*w) + mid*.25f + (high-low)*.066f,
-                    Switch => .39f*Sin(880*w)*Exp(-16*t) + (mid+high)*Exp(-68*t)*.58f
-                        + (t>.09f?.23f*Sin(1320*w)*Exp(-12*(t-.09f)):0),
-                    _ => .12f*Sin(w*(633+77*t)+.7f*Sin(w*2.9f))*Sin(PI*t/seconds)*Exp(-2*t),
-                };
-            }
-            for (int i=0; i<length; i++)
+                Wind => gust * (1.85f*low + 1.72f*air + .25f*mid + .018f*noise),
+                Water => (1.22f*low + .52f*mid + .15f*high + .037f*noise) * (1.08f+.1f*mod),
+                Dynamo => .187f*Sin(49*w+.26f*mod) + .083f*Sin(98*w)
+                    + .031f*Sin(147*w+.32f*mod) + .023f*Sin(296*w)
+                    + (.52f+.11f*mod)*low + .15f*mid + .028f*high,
+                Fans => .075f*Sin(75*w+.22f*mod) + .034f*Sin(150*w) + mid*.25f + (high-low)*.066f,
+                Switch => .39f*Sin(880*w)*Exp(-16*t) + (mid+high)*Exp(-68*t)*.58f
+                    + (t>.09f?.23f*Sin(1320*w)*Exp(-12*(t-.09f)):0),
+                _ => .12f*Sin(w*(633+77*t)+.7f*Sin(w*2.9f))*Sin(PI*t/seconds)*Exp(-2*t),
+            };
+        }
+        for (int i=0; i<length; i++)
+        {
+            float value = samples[i];
+            if (i < overlap)
             {
-                float value = samples[i];
-                if (i < overlap)
-                {
-                    float f = (float)i / overlap;
-                    value = float.Lerp(samples[length+i],value,f*f*(3-2*f));
-                }
-                stream.Position = 44 + 4*i + 2*channel;
-                writer.Write((short)(Tanh(value)*32767));
+                float f = (float)i / overlap;
+                value = float.Lerp(samples[length+i],value,f*f*(3-2*f));
             }
+            writer.Write((short)(Tanh(value)*32767));
         }
         return stream.ToArray();
     }
@@ -108,47 +122,35 @@ internal sealed class Soundscape(World world) : IDisposable
         }
         for (int i=0;i<_loops.Length;i++)
             if (!world.Alive(_loops[i]))
-                _loops[i] = world.Spawn(new Generated(),
-                    new AudioSource { Clip = _clips[i], State = AudioPlayState.Playing, Gain = .001f, Flags = AudioSourceFlags.Loop });
+            {
+                var (clip, at, near, gain) = Places[i];
+                // Two that play the same clip start apart, or they would sound like one.
+                _loops[i] = world.Spawn(new Generated(), new Transform(at), new AudioSource
+                {
+                    Clip = _clips[clip], State = AudioPlayState.Playing, Time = i * 1.7f % 6, Gain = gain, RefDistance = near, MaxDistance = 200,
+                    Flags = AudioSourceFlags.Loop | AudioSourceFlags.Spatial,
+                });
+            }
     }
 
-    private void Cue(uint clip, float gain, float pitch)
+    private void Cue(uint clip, Vector3 at, float near, float gain, float pitch)
     {
-        _audio.PlayTransient(new TransientPlayOptions(_assets,world.Resource<AudioMixer>(),clip,AudioBus.Sfx,gain,pitch,false,0));
+        _audio.PlayTransient(new TransientPlayOptions(_assets,world.Resource<AudioMixer>(),clip,AudioBus.Sfx,gain,pitch,false,0,at,near,200));
     }
 
     public void Update(Vector3 p, float dt, uint running, ReadOnlySpan<float> speeds, bool airborne, bool reset)
     {
         Initialize();
-        float outside = Math.Clamp((p.Z+3)*.135f,0,1);
-        float west = Math.Clamp((-p.X-11)*.195f,0,1);
-        float distance = new Vector2(p.X+32,p.Z+45).Length();
-        float hall = Math.Clamp((4-p.Z)*.125f,0,1) * Math.Clamp((60+p.Z)*.125f,0,1) * (1-west*.88f);
-        float indoors = 1-Max(outside,west);
-        float power = 0, weight = 0;
-        for (int i = 0; i < speeds.Length; i++)
+        for (int i=0;i<speeds.Length;i++)
         {
-            var delta = new Vector2(p.X - (i % 2 == 0 ? -6.4f : 6.4f), p.Z - Layout.Units[i / 2]);
-            float w = 1 / (1 + delta.LengthSquared());
-            power += speeds[i] * w;
-            weight += w;
-        }
-        power /= weight;
-        Span<float> levels = stackalloc float[]
-        {
-            .034f+.33f*outside+.24f*west,
-            .046f+.14f*outside+west*(.19f+.53f*Exp(-distance*.048f)),
-            (.036f+.5f*hall)*power,
-            .062f+indoors*(.31f-.16f*hall),
-        };
-        for (int i=0;i<_loops.Length;i++)
-        {
-            _levels[i] += (levels[i]-_levels[i])*(1-Exp(-5*dt));
-            world.Set(_loops[i], world.Get<AudioSource>(_loops[i]) with { Gain = _levels[i] });
+            // A generator that coasts to a stop sinks in pitch as it falls silent.
+            var source = world.Get<AudioSource>(_loops[i]);
+            var gain = Places[i].Gain * speeds[i];
+            if (source.Gain != gain) world.Set(_loops[i], source with { Gain = gain, Pitch = .5f + .5f * speeds[i] });
         }
         if (running != _running)
         {
-            Cue(_clips[Switch],.34f,running>_running ? 1 : .77f);
+            Cue(_clips[Switch],p,2,.48f,running>_running ? 1 : .77f);
             _running=running;
         }
         float moved = new Vector2(p.X-_previous.X,p.Z-_previous.Z).Length();
@@ -166,10 +168,10 @@ internal sealed class Soundscape(World world) : IDisposable
                 int take = (_last[foot] + 1 + _random.Next(3)) % 4;
                 _last[foot] = take;
                 var clip = (steel ? _steps.Steel : _steps.Concrete)[take * 2 + foot];
-                float gain = _airborne ? .72f : Math.Clamp(.105f * pace + .08f, .18f, .63f);
+                float gain = _airborne ? 1 : Math.Clamp(.15f * pace + .11f, .25f, .9f);
                 if (!clip.IsNone && _assets.GetState(clip) == AssetState.Ready)
                 {
-                    Cue(clip, gain, .965f + .07f * _random.NextSingle());
+                    Cue(clip, p with { Y = p.Y - 1.6f }, 2, gain, .965f + .07f * _random.NextSingle());
                     Footfalls++;
                     Surface = steel ? "steel" : "concrete";
                 }
@@ -180,7 +182,8 @@ internal sealed class Soundscape(World world) : IDisposable
         _timer += dt;
         if (_timer > 9)
         {
-            if (outside > .65f || west>.7f) Cue(_clips[Chirp],.14f,.82f+.32f*_random.NextSingle());
+            var tree = new Vector3(_random.Next(2) == 0 ? -20 : 20, 7, _random.Next(-50, 35));
+            Cue(_clips[Chirp],tree,15,.25f,.82f+.32f*_random.NextSingle());
             _timer = 0;
         }
     }

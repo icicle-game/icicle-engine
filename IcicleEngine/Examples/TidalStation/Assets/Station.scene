@@ -11,6 +11,8 @@ format = "icicle.scene@1"
 "icicle.DirectionalLight" = 1
 "icicle.Projection" = 1
 "icicle.Transform" = 1
+"icicle.Volume" = 1
+"icicle.AudioVolume" = 1
 
 [[entities]]
 id = "visitor"
@@ -2415,3 +2417,66 @@ mesh = "icicle.mesh:tdstat1n08#mesh/Woodland69"
 
 [entities.components."icicle.Transform"]
 translation = [104.52243, 80.795609, -322.221466]
+
+[[entities]]
+id = "Rooms"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "RoomHall"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 7.3, -27.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [13.1, 7.3, 27.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.35
+echoTime = 2.5
+echoBrightness = 0.4
+walls = 1.0
+
+[[entities]]
+id = "RoomGallery"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.6, -61.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [2.6, 2.6, 7.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.3
+walls = 0.8
+
+[[entities]]
+id = "RoomControl"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.0, -76.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [10.3, 3.0, 8.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.15
+echoTime = 0.4
+echoBrightness = 0.3
+walls = 0.9
