@@ -10,6 +10,7 @@
     <Project Path="Src/Icicle.Render/Icicle.Render.csproj" />
     <Project Path="Src/Icicle.Particles/Icicle.Particles.csproj" />
     <Project Path="Src/Icicle.Vrm/Icicle.Vrm.csproj" />
+    <Project Path="Src/Icicle.Cutscenes/Icicle.Cutscenes.csproj" />
     <Project Path="Src/Icicle.UI/Icicle.UI.csproj" />
     <Project Path="Src/Icicle.Editor/Icicle.Editor.csproj" />
     <Project Path="Src/Icicle.Physics/Icicle.Physics.csproj" />
@@ -25,6 +26,7 @@
     <Project Path="Tests/Icicle.Architecture.Tests/Icicle.Architecture.Tests.csproj" />
     <Project Path="Tests/Icicle.Core.Tests/Icicle.Core.Tests.csproj" />
     <Project Path="Tests/Icicle.Animation.Tests/Icicle.Animation.Tests.csproj" />
+    <Project Path="Tests/Icicle.Cutscenes.Tests/Icicle.Cutscenes.Tests.csproj" />
     <Project Path="Tests/Icicle.Gpu.Tests/Icicle.Gpu.Tests.csproj" />
     <Project Path="Tests/Icicle.Text.Tests/Icicle.Text.Tests.csproj" />
     <Project Path="Tests/Icicle.Audio.Tests/Icicle.Audio.Tests.csproj" />

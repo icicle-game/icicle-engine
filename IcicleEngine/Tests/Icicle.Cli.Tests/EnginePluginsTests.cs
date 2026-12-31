@@ -90,7 +90,7 @@ public sealed class EnginePluginsTests : IDisposable
         }).Select(static m => (m.Id, m.ParamsSchema));
         string[] tested =
         [
-            "ai", "animation", "app", "asset", "audio", "editor", "host", "lightmap", "log", "nav", "particles",
+            "ai", "animation", "app", "asset", "audio", "cutscene", "editor", "host", "lightmap", "log", "nav", "particles",
             "perf", "physics", "play", "render", "scene", "screen", "ui", "volume", "vrm", "world",
         ];
         var taken = methods.Concat(host).Where(static m => ParamForms.TakesNumber(m.ParamsSchema)).Select(static m => m.Id.Split('.')[0]).ToHashSet();

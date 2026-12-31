@@ -82,10 +82,12 @@ public static class ProjectTemplateCopier
         "*.vfx text eol=lf linguist-language=TOML\n" +
         "*.anim text eol=lf linguist-language=TOML\n" +
         "*.animgraph text eol=lf linguist-language=TOML\n" +
+        "*.cutscene text eol=lf linguist-language=TOML\n" +
         "*.tilemap text eol=lf linguist-language=TOML\n" +
         "*.tileset text eol=lf linguist-language=TOML\n" +
         "*.locale text eol=lf linguist-language=TOML\n" +
         "*.logic text eol=lf linguist-language=TOML\n" +
+        "*.statetree text eol=lf linguist-language=TOML\n" +
         "*.terrain text eol=lf linguist-language=TOML\n" +
         "*.run text eol=lf linguist-language=TOML\n" +
         "*.import text eol=lf linguist-language=TOML -merge\n" +
@@ -107,10 +109,12 @@ public static class ProjectTemplateCopier
         "    \"*.vfx\": \"toml\",\n" +
         "    \"*.anim\": \"toml\",\n" +
         "    \"*.animgraph\": \"toml\",\n" +
+        "    \"*.cutscene\": \"toml\",\n" +
         "    \"*.tilemap\": \"toml\",\n" +
         "    \"*.tileset\": \"toml\",\n" +
         "    \"*.locale\": \"toml\",\n" +
         "    \"*.logic\": \"toml\",\n" +
+        "    \"*.statetree\": \"toml\",\n" +
         "    \"*.terrain\": \"toml\",\n" +
         "    \"*.run\": \"toml\",\n" +
         "    \"*.import\": \"toml\",\n" +
@@ -121,7 +125,7 @@ public static class ProjectTemplateCopier
     /// <summary>The modules a Game writes against.</summary>
     private static readonly string[] GameModules =
     [
-        "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Audio", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Text",
+        "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Audio", "Icicle.Cutscenes", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Text",
         "Icicle.UI", "Icicle.Vrm",
     ];
 

@@ -115,7 +115,7 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [TouchPhase](#touchphase): What a finger on the screen did.
 - [Transform](#transform): Where an Entity is, how it is turned and how large it is, relative to its parent.
 - [TransformMath](#transformmath): Double-precision affine transform math, SIMD 4-wide root propagation, Shepperd quaternion decomposition, and local subtree recomputation.
-- [TransformPlugin](#transformplugin): Registers Transform, GlobalTransform, the `icicle.transform` and `icicle.pose` sets, and sliced propagation.
+- [TransformPlugin](#transformplugin): Registers Transform, GlobalTransform, the `icicle.transform`, `icicle.pose` and `icicle.view` sets, and sliced propagation.
 - [UpscaleQuality](#upscalequality): How much smaller than the window the 3D picture is drawn before it is scaled up; most ways of scaling use the shares given here.
 - [Volume](#volume): A region of space around the Entity, in which the other Components on it that need one act, such as a `TriggerVolume` or fog.
 - [WindowFocus](#windowfocus): Whether the player is at a window, and what changed about that in this Step.
@@ -1987,16 +1987,18 @@ Used in: TidalStation.
 
 `static class TransformPlugin`
 
-Registers Transform, GlobalTransform, the `icicle.transform` and `icicle.pose` sets, and sliced propagation.
+Registers Transform, GlobalTransform, the `icicle.transform`, `icicle.pose` and `icicle.view` sets, and sliced propagation.
 
 Used in: FeatureGallery.
 
 - `string TransformSetId = "icicle.transform"`: The Systems of `CoreSchedules.PostUpdate` that work out `GlobalTransform`: a System that sets a `Transform` runs before it, one that reads places in the world after it.
 - `string PoseSetId = "icicle.pose"`: The Systems of `CoreSchedules.PostUpdate` that bend Joints once the places in the world are known, such as IK and springs: a System that reads the final pose runs after it.
+- `string ViewSetId = "icicle.view"`: The Systems of `CoreSchedules.PostUpdate` that lay something over the place of a Camera in the world, such as a shot of a cutscene: a System that asks where the picture is taken from runs after it.
 - `string EndPreviewSetId = "icicle.endPreview"`
 - `string PropagateSystemId = "icicle.transform.propagate"`
 - `SystemSetDefinition TransformSet`
 - `SystemSetDefinition PoseSet`
+- `SystemSetDefinition ViewSet`
 - `SystemSetDefinition EndPreviewSet`: Systems of First that take a preview off the World, before others read what it had written.
 - `SystemDefinition PropagateSystem`
 - `PluginDefinition Instance`

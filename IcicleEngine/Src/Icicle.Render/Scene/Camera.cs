@@ -71,6 +71,8 @@ public sealed record CameraView
     public float[]? PrevTransform { get; init; }
     public float[]? PrevProjection { get; init; }
     public bool ResetHistory { get; init; }
+    /// <summary>What the Camera shows for now in place of what its own Components say; <see cref="Projection"/> has the angle already. Null when it never did.</summary>
+    public CameraShown? Shown { get; init; }
     public ResolvedUpscaling? Upscaling { get; init; }
 
     /// <summary>Whether the rays of the View are parallel, instead of parting from the eye.</summary>
@@ -391,6 +393,8 @@ public static class CameraComponents
             var clearMode = (string)cam["clear"]!;
             var clearColor = clearMode == "color" ? (float[])cam["clearColor"]! : null;
             var order = (int)cam["order"]!;
+            CameraShown? shown = world.TryGet(e, out CameraShown now) ? now : null;
+            if (now.FovY > 0f) proj = proj with { FovY = now.FovY };
 
             items.Add((
                 isImage ? $"image {imageId}" : $"window:{window}",
@@ -406,6 +410,7 @@ public static class CameraComponents
                     ClearColor = clearColor,
                     Projection = ProjectionMatrix(proj, w, h),
                     Transform = TransformMath.CurrentGlobalMatrix(world, e, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray(),
+                    Shown = shown,
                 }));
         });
 

@@ -173,6 +173,20 @@ How loud each audio bus is, for the whole game.
 
 #### icicle.AudioRuntime
 
+### With `[plugins."icicle.cutscene"]`
+
+#### icicle.CutsceneNow
+
+What the Cutscenes show now, for the Systems of the game that stand back for them and for the one that draws the text.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `playing` | true or false |  | Whether a Cutscene is on, playing or paused. |
+| `text` | text |  | The line that is said now, as written in the file: often a key of the game's .locale. Empty when nobody speaks. |
+| `speaker` | text |  | Who says it, as written in the file; empty when the file does not tell. |
+
+#### icicle.Cutscenes
+
 ### With `[plugins."icicle.nav"]`
 
 #### icicle.NavMesh
@@ -300,7 +314,7 @@ Playback passed an event placed in an Animation Clip. A slot or layer at weight 
 | `player` | Entity |  | The Entity with the AnimationPlayer or AnimationLayers that plays the clip. |
 | `clip` | `icicle.animationClip` Asset |  | The Animation Clip that holds the event. |
 | `slot` | whole number, at least 0 |  | Index of the slot that plays the clip, from 0 to 3 within its Layer. |
-| `layer` | whole number, at least 0 |  | 0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers. |
+| `layer` | whole number, at least 0 |  | 0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers, 4 for a clip that a Cutscene plays. |
 | `time` | number |  | Where the event is in the clip, in seconds. |
 | `name` | text |  | Name of the event, as written in the clip. |
 | `payload` | text |  | Free text of the event, as written in the clip; empty when it has none. |
@@ -340,6 +354,45 @@ Send it to play a sound once: a click, a coin, a hit. With a Position it is hear
 | `position` | 3 × number, in m |  | Where a Spatial sound is. It stays there. |
 | `refDistance` | number, at least 0.001, in m | `1` | Up to this distance from the ears a Spatial sound is at full loudness. |
 | `maxDistance` | number, at least 0.001, in m | `50` | From this distance on a Spatial sound is silent. |
+
+### With `[plugins."icicle.cutscene"]`
+
+#### icicle.CutsceneEvent
+
+A Cutscene came to an event of its file. Each is sent once, also when it was skipped.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `cutscene` | Entity |  | The Entity with the Cutscene. |
+| `name` | text |  | Name of the event, as written in the file. |
+| `payload` | text |  | Free text of the event; empty when it has none. |
+| `value` | number |  | Number of the event; 0 when it has none. |
+| `skipped` | true or false |  | Whether the player never saw that second. What the event changes has to happen all the same; what is only for show can be left out. |
+
+#### icicle.CutsceneFinished
+
+A Cutscene is over. One that is given up sends none.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `cutscene` | Entity |  | The Entity with the Cutscene. |
+| `skipped` | true or false |  | Whether it jumped to the end. |
+
+#### icicle.PlayCutscene
+
+Starts a Cutscene from its beginning, also one that is on.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `cutscene` | Entity |  | The Entity with the Cutscene. |
+
+#### icicle.SkipCutscene
+
+Jumps to the end of a Cutscene: every event that has not come yet is sent, and keys and marks are as at its last second.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `cutscene` | Entity |  | The Entity with the Cutscene; without one, all that are on are skipped. |
 
 ### With `[plugins."icicle.physics.jolt"]`
 

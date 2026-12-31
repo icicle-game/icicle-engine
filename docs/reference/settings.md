@@ -21,6 +21,10 @@ Plays Animation Clips, blends them in Animation Graphs, and moves skeletons.
 
 Plays sounds and music, in 3D space and through a mixer.
 
+### icicle.cutscene
+
+Plays story scenes: shots, what figures do, sounds, texts and events.
+
 ### icicle.footIk
 
 Plants a walking character's feet on slopes and steps.

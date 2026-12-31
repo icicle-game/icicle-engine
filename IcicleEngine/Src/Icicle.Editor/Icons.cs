@@ -9,6 +9,8 @@ public static class Icons
     private static readonly ImmutableArray<(string Component, IconName Icon)> EntityIconOrder =
     [
         ("icicle.Camera", IconName.Camera),
+        ("icicle.Cutscene", IconName.Keyframe),
+        ("icicle.Shot", IconName.LookAt),
         ("icicle.DirectionalLight", IconName.LightDirectional),
         ("icicle.PointLight", IconName.LightPoint),
         ("icicle.SpotLight", IconName.LightSpot),
@@ -74,6 +76,7 @@ public static class Icons
         "icicle.particles" => IconName.Vfx,
         "icicle.vrm.materials" => IconName.Avatar,
         "icicle.audio" => IconName.Audio,
+        "icicle.cutscene" => IconName.Keyframe,
         "icicle.logic" => IconName.Link,
         "icicle.stateTree" => IconName.Hierarchy,
         "icicle.nav" => IconName.Agent,

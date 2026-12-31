@@ -15,6 +15,7 @@ public static class AssetSuffixes
     public const string Anim = ".anim";
     public const string Logic = ".logic";
     public const string StateTree = ".statetree";
+    public const string Cutscene = ".cutscene";
     public const string Locale = ".locale";
     public const string Terrain = ".terrain";
     public const string TileMap = ".tilemap";

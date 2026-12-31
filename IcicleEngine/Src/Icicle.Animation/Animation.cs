@@ -355,6 +355,22 @@ public partial struct AnimationLayers
     public PerLayerSlot<AnimationWrap> Mode;
 }
 
+/// <summary>Up to two Animation Clips over everything that the <see cref="AnimationPlayer"/> of the Entity plays, which goes on beneath. A Cutscene writes it in every Step and takes it away again.</summary>
+[IcicleComponent("icicle.AnimationOverride", Derived = true)]
+public partial struct AnimationOverride
+{
+    /// <summary>The Animation Clips. An empty place plays nothing.</summary>
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public InlineArray2<AssetHandle> Clip;
+    /// <summary>Position in each clip.</summary>
+    [IcicleField(Unit = "s")]
+    public InlineArray2<float> Time;
+    /// <summary>Share of each clip, relative to the other.</summary>
+    public InlineArray2<float> Share;
+    /// <summary>How much of the pose is theirs, from 0 to 1. What they do not drive stays as it is beneath.</summary>
+    public float Weight;
+}
+
 /// <summary>A slot of an <see cref="AnimationPlayer"/> in Once mode reached the end of its clip, or its beginning when it plays backwards. Slots of <see cref="AnimationLayers"/> send none.</summary>
 [IcicleMessage("icicle.AnimationFinished")]
 public partial struct AnimationFinished
@@ -378,7 +394,7 @@ public partial struct AnimationEvent
 
     /// <summary>Index of the slot that plays the clip, from 0 to 3 within its Layer.</summary>
     public uint Slot;
-    /// <summary>0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers.</summary>
+    /// <summary>0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers, 4 for a clip that a Cutscene plays.</summary>
     public uint Layer;
     /// <summary>Where the event is in the clip, in seconds.</summary>
     public float Time;
@@ -758,7 +774,7 @@ public static partial class AnimationCodec
         var start = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) : 0;
 
         var c = registry.GetEntry(ComponentDefinition.Kind, compId)?.Value
-            ?? throw Fail($"names no registered Component \"{compId}\"");
+            ?? throw Fail($"names no registered Component \"{compId}\"{(registry.HowToRegister(compId) is { } how ? $": {how.TrimEnd('.')}" : "")}");
         if (c.IsObject || !c.Schema.TryGetField(fieldName, out var sf))
             throw Fail($"names no field \"{fieldName}\" of \"{compId}\"");
         var f = sf.Field;
@@ -779,6 +795,37 @@ public static partial class AnimationCodec
             throw Fail("drives integers, which only step interpolation can");
 
         return (c.Id, fieldName, start, width, isRotation, isInteger);
+    }
+
+    /// <summary>Fails for keyframe times that cannot be searched; <paramref name="at"/> is what the message begins with.</summary>
+    internal static void CheckTimes(ReadOnlySpan<float> times, string at)
+    {
+        var prev = float.NegativeInfinity;
+        foreach (var t in times)
+        {
+            if (!float.IsFinite(t) || t <= prev) throw new FormatException($"{at} must have finite, strictly increasing keyframe times.");
+            prev = t;
+        }
+    }
+
+    /// <summary>How many numbers a keyframe has.</summary>
+    internal static int WidthOf(float[] times, float[] values, AnimationInterpolation interpolation, string at)
+    {
+        var perWidth = times.Length * (interpolation == AnimationInterpolation.CubicSpline ? 3 : 1);
+        return values.Length > 0 && values.Length % perWidth == 0
+            ? values.Length / perWidth
+            : throw new FormatException($"{at} value count {values.Length} is not divisible by {perWidth}.");
+    }
+
+    internal static AnimationChannel ChannelOf(
+        IRegistry registry, uint target, string path, AnimationInterpolation interpolation, float[] times, float[] values, string at)
+    {
+        CheckTimes(times, at);
+        var resolved = ResolvePropertyPath(registry, path, WidthOf(times, values, interpolation, at), interpolation);
+        return new AnimationChannel(
+            target, path, interpolation, times, values,
+            resolved.Component, resolved.Field, resolved.Start, resolved.Stride,
+            resolved.IsRotation, resolved.IsInteger);
     }
 
     public static AnimationClip DecodeBinary(ReadOnlySpan<byte> bytes, IRegistry registry, string path = "<anim>")
@@ -812,23 +859,7 @@ public static partial class AnimationCodec
             var values = floats.Slice(at + keys, valCount).ToArray();
             at += keys + valCount;
 
-            var prev = float.NegativeInfinity;
-            foreach (var t in times)
-            {
-                if (!float.IsFinite(t) || t <= prev)
-                    throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") must have finite, strictly increasing keyframe times.");
-                prev = t;
-            }
-
-            var factor = interp == AnimationInterpolation.CubicSpline ? 3 : 1;
-            if (valCount % (keys * factor) != 0)
-                throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") value count {valCount} is not divisible by {keys * factor}.");
-            var width = valCount / (keys * factor);
-            var resolved = ResolvePropertyPath(registry, cPath, width, interp);
-            channels.Add(new AnimationChannel(
-                tgt, cPath, interp, times, values,
-                resolved.Component, resolved.Field, resolved.Start, resolved.Stride,
-                resolved.IsRotation, resolved.IsInteger));
+            channels.Add(ChannelOf(registry, tgt, cPath, interp, times, values, $"\"{path}\" Channel {ci} (\"{cPath}\")"));
         }
 
         AnimationRootTrack? root = null;
@@ -939,6 +970,14 @@ public static partial class AnimationCodec
             output[i] = h00 * vk + h10 * dt * bk + h01 * vk1 + h11 * dt * ak1;
         }
         if (channel.IsRotation) NormalizeQuat(output);
+    }
+
+    /// <summary>Writes what <paramref name="channel"/> says at <paramref name="time"/> into the words of a row of its Component.</summary>
+    internal static void SampleInto(Span<uint> words, ComponentDefinition component, AnimationChannel channel, float time)
+    {
+        Span<float> values = channel.Stride <= 16 ? stackalloc float[channel.Stride] : new float[channel.Stride];
+        SampleChannel(channel, time, values);
+        AnimationPlugin.WriteAnimatedField(words, 0, component.Schema.GetField(channel.Field), channel.Start, values);
     }
 
     public static void Slerp(ReadOnlySpan<float> a, ReadOnlySpan<float> b, float t, Span<float> dst)
@@ -1724,7 +1763,7 @@ public static class AnimationPlugin
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void WriteAnimatedField(Span<uint> words, int rowBase, SchemaField sf, int start, Span<float> values)
+    internal static void WriteAnimatedField(Span<uint> words, int rowBase, SchemaField sf, int start, Span<float> values)
     {
         var field = sf.Field;
         field.ClampToBounds(values);
@@ -2756,6 +2795,62 @@ public static class AnimationPlugin
         }
     }
 
+    /// <summary>
+    /// Works out the pose that <paramref name="over"/> gives the figure of <paramref name="player"/> when nothing else moves it, as in
+    /// Edit Mode, and hands <paramref name="write"/> the new words of each Component it drives.
+    /// </summary>
+    internal static void PoseStanding(World world, Entity player, AnimationOverride over, Action<Entity, ComponentDefinition, uint[]> write)
+    {
+        var clips = Enumerable.Range(0, 2).Where(s => over.Share[s] > 0f)
+            .Select(s => (Data: AssetStore.Of(world)!.GetData<AnimationClip>(over.Clip[s]), Time: over.Time[s], Share: over.Share[s])).Where(static c => c.Data is not null).ToArray();
+        if (clips.Length == 0 || !(over.Weight > 0f)) return;
+        float[] times = [.. clips.Select(static c => c.Time)], shares = [.. clips.Select(static c => c.Share)];
+        var targets = PosePreview.IndexTargets(world, player);
+        var (own, pose, unused) = (new BlendScratch(), new BlendScratch(), new ComponentRestPoseStore());
+        Span<float> small = stackalloc float[4], medium = stackalloc float[RigComponents.MaxMorphWeights];
+        Span<float> a = stackalloc float[4], b = stackalloc float[4], c = stackalloc float[4];
+        foreach (var id in clips.SelectMany(static clip => clip.Data!.Channels).Select(static channel => channel.Component).Distinct())
+        {
+            var component = world.Registry.GetEntry(ComponentDefinition.Kind, id)!.Value;
+            Dictionary<uint, ResolvedChannel[]>?[] maps = [.. clips.Select(clip => clip.Data!.GetResolvedChannels(component))];
+            foreach (var (target, entity) in targets)
+            {
+                if (!world.Has(entity, component)) continue;
+                AccumulateSlotsIntoScratch(pose, target, clips.Length, maps, times, shares, forceTimeZero: false, small, medium);
+                if (pose.Entries.Count == 0) continue;
+                own.Reset();
+                var words = world.GetRawWords(entity, component).ToArray();
+                EntityRestPose? rest = null;
+                ApplyOverlayScratchIntoBase(
+                    own, pose, null, over.Weight, isAdditive: false, words, 0, words.Length, entity, unused, ref rest, 0UL, new ulong[words.Length >> 6], a, b, c);
+                FlushScratchToColumns(own, words, 0, small);
+                write(entity, component, words);
+            }
+        }
+    }
+
+    /// <summary>Reads the <see cref="AnimationOverride"/> of <paramref name="player"/> into the slots of a layer, and returns how many of its clips drive <paramref name="component"/>.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int ReadOverride(
+        Query overrides, Entity player, AssetStore assets, ComponentDefinition component,
+        ref float weight, Span<Dictionary<uint, ResolvedChannel[]>?> maps, Span<float> times, Span<float> shares)
+    {
+        var at = new RowLocation();
+        if (!overrides.Locate(player, ref at) || at.Chunk is null || !at.Chunk.TryGetColumn(AnimationOverride.Definition, out var col)) return 0;
+        var over = col.Get<AnimationOverride>(at.Row);
+        weight = over.Weight;
+        var count = 0;
+        for (var s = 0; s < 2 && over.Weight > 0f; s++)
+        {
+            if (!(over.Share[s] > 0f) || assets.GetData<AnimationClip>(over.Clip[s]) is not { } clip) continue;
+            var map = clip.GetResolvedChannels(component);
+            if (map.Count == 0) continue;
+            (maps[count], times[count], shares[count]) = (map, over.Time[s], over.Share[s]);
+            count++;
+        }
+        return count;
+    }
+
     private static SystemDefinition CreateApplySystem(ComponentDefinition component)
     {
         return SystemDefinition.Define(
@@ -2769,6 +2864,7 @@ public static class AnimationPlugin
                 ["targets"] = SystemParam.ParallelQuery([QueryTerm.Read(RigComponents.AnimationTarget), QueryTerm.Write(component)]),
                 ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer), QueryTerm.Opt(RootMotion.Definition)]),
                 ["layers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationLayers)]),
+                ["overrides"] = SystemParam.Query([QueryTerm.Read(AnimationOverride.Definition)]),
                 ["controllers"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationController)]),
                 ["assets"] = SystemParam.Res(AssetStore.Resource),
                 ["fixed"] = SystemParam.Res(FixedAnimation.Definition),
@@ -2779,6 +2875,8 @@ public static class AnimationPlugin
                 var players = ctx.Query("players");
                 var layersQuery = ctx.Query("layers");
                 var controllersQuery = ctx.Query("controllers");
+                var overrides = ctx.Query("overrides");
+                var hasOverrides = overrides.Any();
                 var assets = ctx.Resource<AssetStore>("assets");
                 var compStore = RestPoseCaches.GetOrCreateValue(ctx.UndeclaredWorld).GetStore(component);
                 var fixedTime = ctx.Resource<FixedTimeData>("fixedTime");
@@ -2816,12 +2914,14 @@ public static class AnimationPlugin
                     Span<float> slotWeights = stackalloc float[AnimationComponents.PlayerSlots];
                     var baseMaps = t_baseMaps ??= new Dictionary<uint, ResolvedChannel[]>?[AnimationComponents.PlayerSlots];
 
-                    Span<float> layerWeights = stackalloc float[AnimationComponents.MaxOverlayLayers];
-                    Span<uint> layerBlendModes = stackalloc uint[AnimationComponents.MaxOverlayLayers];
-                    Span<int> layerActiveCounts = stackalloc int[AnimationComponents.MaxOverlayLayers];
-                    Span<float> layerSlotTimes = stackalloc float[AnimationComponents.TotalOverlaySlots];
-                    Span<float> layerSlotWeights = stackalloc float[AnimationComponents.TotalOverlaySlots];
-                    var layerMaps = t_layerMaps ??= new Dictionary<uint, ResolvedChannel[]>?[AnimationComponents.TotalOverlaySlots];
+                    // The layers of the graph, and an AnimationOverride as the last one.
+                    const int Layers = AnimationComponents.MaxOverlayLayers + 1;
+                    Span<float> layerWeights = stackalloc float[Layers];
+                    Span<uint> layerBlendModes = stackalloc uint[Layers];
+                    Span<int> layerActiveCounts = stackalloc int[Layers];
+                    Span<float> layerSlotTimes = stackalloc float[Layers * AnimationComponents.OverlaySlotsPerLayer];
+                    Span<float> layerSlotWeights = stackalloc float[Layers * AnimationComponents.OverlaySlotsPerLayer];
+                    var layerMaps = t_layerMaps ??= new Dictionary<uint, ResolvedChannel[]>?[Layers * AnimationComponents.OverlaySlotsPerLayer];
 
                     var lastPlayer = Entity.None;
                     var activeCount = 0;
@@ -2847,6 +2947,7 @@ public static class AnimationPlugin
                             lastPlayer = playerEntity;
                             activeCount = 0;
                             hasActiveLayers = false;
+                            layerActiveCounts.Clear();
                             baseMaps[0] = baseMaps[1] = baseMaps[2] = baseMaps[3] = null;
                             // The character is drawn between two physics steps, and so is its pose: this long and this part of a step before the latest.
                             var (late, part) = (0f, 0f);
@@ -2919,6 +3020,13 @@ public static class AnimationPlugin
                                     layerActiveCounts[l] = count;
                                     if (count > 0) hasActiveLayers = true;
                                 }
+                            }
+
+                            const int Top = Layers - 1, TopSlots = Top * AnimationComponents.OverlaySlotsPerLayer;
+                            if (hasOverrides && ReadOverride(
+                                overrides, playerEntity, assets, component, ref layerWeights[Top], layerMaps.AsSpan(TopSlots), layerSlotTimes[TopSlots..], layerSlotWeights[TopSlots..]) is > 0 and var clips)
+                            {
+                                (layerBlendModes[Top], layerActiveCounts[Top], hasActiveLayers) = ((uint)AnimationLayerBlendMode.Override, clips, true);
                             }
                         }
 
@@ -3020,7 +3128,7 @@ public static class AnimationPlugin
 
                             var layerScratch = t_layerScratch ??= new BlendScratch();
                             BlendScratch? refScratch = null;
-                            for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
+                            for (var l = 0; l < Layers; l++)
                             {
                                 var lCount = layerActiveCounts[l];
                                 var lw = layerWeights[l];
@@ -3311,6 +3419,7 @@ public static class AnimationPlugin
             AnimationComponents.AnimationPlayer,
             AnimationComponents.AnimationController,
             AnimationComponents.AnimationLayers,
+            AnimationOverride.Definition,
             RootMotion.Definition,
             RootMotionStep.Definition,
             FixedAnimation.Definition,

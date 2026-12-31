@@ -45,7 +45,7 @@ Used in: FeatureGallery.
 - `Entity Player`: The Entity with the AnimationPlayer or AnimationLayers that plays the clip.
 - `AssetHandle Clip`: The Animation Clip that holds the event.
 - `uint Slot`: Index of the slot that plays the clip, from 0 to 3 within its Layer.
-- `uint Layer`: 0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers.
+- `uint Layer`: 0 for a slot of the AnimationPlayer, 1 to 3 for the layers of AnimationLayers, 4 for a clip that a Cutscene plays.
 - `float Time`: Where the event is in the clip, in seconds.
 - `FixedString64 Name`: Name of the event, as written in the clip.
 - `FixedString64 Payload`: Free text of the event, as written in the clip; empty when it has none.

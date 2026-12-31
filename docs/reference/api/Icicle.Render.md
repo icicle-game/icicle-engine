@@ -129,6 +129,7 @@ Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 - `float[]? PrevTransform`
 - `float[]? PrevProjection`
 - `bool ResetHistory`
+- `CameraShown? Shown`: What the Camera shows for now in place of what its own Components say; `CameraView.Projection` has the angle already. Null when it never did.
 - `ResolvedUpscaling? Upscaling`
 - `bool IsOrthographic`: Whether the rays of the View are parallel, instead of parting from the eye.
 - `Vector3 Forward`: The direction in the world the View looks along.

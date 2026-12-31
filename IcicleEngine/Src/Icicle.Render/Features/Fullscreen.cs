@@ -36,20 +36,24 @@ struct Fullscreen { @builtin(position) position: vec4f, @location(0) uv: vec2f }
     public static bool IsSrgbFormat(GpuTextureFormat format) =>
         format is GpuTextureFormat.Rgba8UnormSrgb or GpuTextureFormat.Bgra8UnormSrgb;
 
+    /// <summary>Has the pipeline of a pass compiled, which <see cref="Add"/> does too, but then only when the pass is needed.</summary>
+    internal static CachedPipeline<IGpuRenderPipeline> Prepare(GpuSession session, string key, Func<ShaderSource> shader, FragmentStageState fragment) =>
+        session.Pipelines.Render(
+            key,
+            new RenderPipelineRequest(
+                shader,
+                new RenderPipelineState
+                {
+                    Label = key,
+                    Layout = null,
+                    Vertex = new VertexStageState { EntryPoint = "vs" },
+                    Fragment = fragment,
+                }));
+
     /// <summary>Adds a raster pass that runs a fragment shader over a viewport; draws nothing while its pipeline compiles.</summary>
     public static void Add(IGraphBuilder graph, GpuSession session, FullscreenPassSpec spec)
     {
-        var cached = session.Pipelines.Render(
-            spec.Key,
-            new RenderPipelineRequest(
-                spec.Shader,
-                new RenderPipelineState
-                {
-                    Label = spec.Key,
-                    Layout = null,
-                    Vertex = new VertexStageState { EntryPoint = "vs" },
-                    Fragment = spec.Fragment,
-                }));
+        var cached = Prepare(session, spec.Key, spec.Shader, spec.Fragment);
 
         var reads = new List<GraphAccess>();
         foreach (var bound in spec.Bindings.Values)

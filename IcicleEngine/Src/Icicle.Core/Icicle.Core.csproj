@@ -9,5 +9,6 @@
     <InternalsVisibleTo Include="Icicle.Cli.Tests" />
     <InternalsVisibleTo Include="Icicle.Animation" />
     <InternalsVisibleTo Include="Icicle.Vrm" />
+    <InternalsVisibleTo Include="Icicle.Cutscenes" />
   </ItemGroup>
 </Project>

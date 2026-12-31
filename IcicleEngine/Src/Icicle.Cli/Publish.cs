@@ -323,6 +323,7 @@ public static partial class Publish
         "Icicle.Audio.dll",
         "Icicle.Core.dll",
         "Icicle.Editor.dll",
+        "Icicle.Cutscenes.dll",
         "Icicle.Generators.dll",
         "Icicle.Gpu.dll",
         "Icicle.Host.Browser.dll",

@@ -39,6 +39,7 @@ public sealed class FollowCamera
         _exclude[1] = target;
     }
 
+    /// <summary>Jumps to its place in the next Step, for a target that was put somewhere else.</summary>
     public void Teleport() => _snap = true;
 
     /// <summary>
@@ -66,6 +67,7 @@ public sealed class FollowCamera
             HasTarget = true;
             var dt = w.GetResource(CoreResources.Time).Dt;
             if (dt <= 0) return;
+            if (_snap) CameraShown.Jumped(w, _camera);
             Update(new(matrix[3], matrix[7], matrix[11]), _orbit, dt, w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries));
             w.Set(_camera, CoreComponents.Transform, Pose);
             var nodes = w.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]));

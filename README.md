@@ -4,7 +4,7 @@
 
 **A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `1,922` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `1,935` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.webp)
 
@@ -93,7 +93,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 
 ### Choose the Plugins of a Project
 
-`project.icicle` lists the optional Plugins of a Project: animation, audio, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, sound occlusion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
+`project.icicle` lists the optional Plugins of a Project: animation, audio, cutscenes, foot IK, logic graphs, navigation, particles, physics, ragdolls, Root Motion, sound occlusion, State Trees, UI, and VRM materials. A Plugin is on when it has a table, and the keys of the table are its options. The Editor, the CLI, and the published game all follow this list, and a release carries only what the list needs.
 
 ```toml
 [plugins."icicle.animation"]
@@ -169,7 +169,8 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` direct P/Invoke backend for `libwgpu_native` (`wgpu-native`) |
 | `Icicle.Text` | `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
 | `Icicle.Text.Fonts` | Optional embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`) |
-| `Icicle.Animation` | Animation Players, Animation Graphs, IK, sprite frame animation; the skeleton itself is in `Icicle.Core` |
+| `Icicle.Animation` | Animation Players, Animation Graphs, IK, sprite frame animation, the `.cutscene` file; the skeleton itself is in `Icicle.Core` |
+| `Icicle.Cutscenes` | Plays `.cutscene` files: shots, clips of figures, sounds, texts, events, keys, fades; `cutscene.*` RPCs |
 | `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, what the ears hear of each sound (side, distance, walls, echo of rooms, headphones), `AudioVolume`, `audio.*` RPCs |
 | `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |

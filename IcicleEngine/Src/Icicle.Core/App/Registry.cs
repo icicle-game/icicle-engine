@@ -257,6 +257,7 @@ public static partial class RegistryRules
         "storage",
         "asset",
         "animation",
+        "cutscene",
         "vrm",
         "editor",
         "ui",

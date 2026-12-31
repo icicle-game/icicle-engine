@@ -200,7 +200,7 @@ Used in: ThirdPerson.
 - `bool HasTarget`
 - `Transform Pose`
 - `void Follow(Entity camera, Entity target, CameraOrbit orbit)`: Sets whom the Camera follows, and from where: call it again in every Step in which the player turns the view. Another Camera jumps to its place, the same one glides there.
-- `void Teleport()`
+- `void Teleport()`: Jumps to its place in the next Step, for a target that was put somewhere else.
 - `SystemDefinition System(string id)`: The System that moves the Camera after physics has moved the target, for the game to register under `id`; it throws when the Camera has a parent.
 - `Transform Update(Vector3 target, CameraOrbit orbit, double delta, PhysicsQueries? queries = null)`: Moves towards the requested pose and then constrains the full path from the actual pivot.
 

@@ -187,6 +187,30 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 *read* Tells the window in which the Dev Console is open, or null while it is closed.
 
+## cutscene
+
+### cutscene.clear_preview
+
+*write* Ends cutscene.preview: from the next Step on the picture shows the World as authored.
+
+### cutscene.preview
+
+*write* In Edit Mode, shows the Cutscene of an Entity as it is at a time in seconds, clamped to its length: shots, places, poses, keys, fade and bars. It is there only for the picture; between Steps the World is as authored, and sounds and events stay away.
+
+| Parameter | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `entity` (needed) | Entity |  |  |
+| `time` (needed) | number |  |  |
+
+### cutscene.state
+
+*read* Reads the Cutscene of an Entity, null when it has none: state, whether it is previewed, time and duration in seconds, the index of the shot it shows (null for the Camera of the game before the first), the indices of the clips, sounds and texts that are on, and problem, which tells why it cannot be played (null when it can). With the cursor of an earlier read as since, only when it changed (subscribable via since).
+
+| Parameter | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `entity` (needed) | Entity |  |  |
+| `since` | text |  |  |
+
 ## gi
 
 ### gi.stats

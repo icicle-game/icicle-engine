@@ -1096,6 +1096,8 @@ public static partial class RenderPlugin
                     }
                     list.Add(CaptureService.CreatePickFeature(session));
                     list.Add(Gi.ReflectionProbeBaker.CreateProbeCopyFeature());
+                    // Behind those of the game too: of features that say nothing about each other, the one added last runs last.
+                    list.Add(CoverFeature.Create(session));
                     return new RenderGraph(session, new RenderGraphOptions { Features = list, Disable = disabled });
                 }
 

@@ -132,6 +132,7 @@ public sealed class App : IAsyncDisposable
     private readonly bool _collectProfile;
     private readonly List<Action> _stepListeners = [];
     private readonly List<Action<Exception>> _failureListeners = [];
+    private readonly List<Action> _systemsRunListeners = [];
     private readonly List<ResolvedPlugin> _started = [];
     private readonly Dictionary<ResourceDefinition, uint[]> _startedWith = [];
     private readonly PluginContext _pluginContext;
@@ -185,7 +186,7 @@ public sealed class App : IAsyncDisposable
         _stepNumber = stepNumber;
         world.InsertObjectResource(CoreResources.Clock, Clock);
         _collectProfile = collectProfile;
-        _pluginContext = new PluginContext(registry, world, host, log, OnStep);
+        _pluginContext = new PluginContext(registry, world, host, log, OnStep, OnSystemsRun);
     }
 
     public GameClock Clock { get; } = new();
@@ -249,6 +250,12 @@ public sealed class App : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(listener);
         _stepListeners.Add(listener);
     }
+
+    /// <summary>
+    /// Runs <paramref name="listener"/> when the Systems of a Step or Redraw have run, also when one of them failed, and before those of
+    /// <see cref="OnStep"/>: to take off the World what was there for the picture alone.
+    /// </summary>
+    internal void OnSystemsRun(Action listener) => _systemsRunListeners.Add(listener);
 
     /// <summary>Runs <paramref name="listener"/> with what ended a Step before its end, in the turn of that Step. The World is as the failure left it.</summary>
     internal void OnStepFailed(Action<Exception> listener) => _failureListeners.Add(listener);
@@ -659,6 +666,7 @@ public sealed class App : IAsyncDisposable
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
             _turns.SystemsRun = false;
+            for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();
         }
 
         History?.Record();
@@ -693,6 +701,7 @@ public sealed class App : IAsyncDisposable
         {
             _systemMs = savedSystemMs;
             _turns.SystemsRun = false;
+            for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();
         }
 
         for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();

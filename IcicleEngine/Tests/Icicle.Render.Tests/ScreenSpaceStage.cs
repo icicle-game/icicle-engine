@@ -101,12 +101,16 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
             ["icicle.assetResidency"] = new() { ["budgets"] = new JsonObject { ["textures"] = bytes } },
         });
 
-    private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null)
+    /// <summary>An empty stage that a Render Path of the plugin <paramref name="game"/> draws.</summary>
+    public static Task<ScreenSpaceStage> DrawnByAsync(string path, PluginDefinition game) => StartAsync(path, orthographic: false, game: game);
+
+    private static async Task<ScreenSpaceStage> StartAsync(
+        string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null, PluginDefinition? game = null)
     {
         var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, .. game is null ? [] : (PluginRef[])[game]],
             Host: host,
             Configure: configure));
         await app.StartAsync();

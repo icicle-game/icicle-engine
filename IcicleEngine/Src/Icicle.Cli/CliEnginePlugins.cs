@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Icicle.Animation;
 using Icicle.Audio;
 using Icicle.Core;
+using Icicle.Cutscenes;
 using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Particles;
@@ -40,6 +41,7 @@ public static class CliEnginePlugins
         new(typeof(ParticlePlugin), ParticlePlugin.Plugin),
         new(typeof(VrmMaterialsPlugin), VrmMaterialsPlugin.Plugin),
         new(typeof(AudioPlugin), AudioPlugin.Instance),
+        new(typeof(CutscenePlugin), CutscenePlugin.Instance),
         new(typeof(LogicPlugin), LogicPlugin.Instance),
         new(typeof(StateTreePlugin), StateTreePlugin.Instance),
         new(typeof(NavPlugin), NavPlugin.Instance),

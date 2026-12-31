@@ -81,6 +81,32 @@ public sealed class FollowCameraTests
         Assert.Equal(5f, rig.Pose.Translation.Z, .001f);
     }
 
+    [Fact]
+    public async Task TheCameraSaysThatItJumpedOnlyWhenItDid()
+    {
+        var rig = new FollowCamera();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
+                new PluginDefinition("game.view", register: [rig.System("game.follow")])]));
+        await app.StartAsync();
+        var w = app.World;
+        var (camera, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
+        uint Cuts() => w.TryGet(camera, out CameraShown shown) ? shown.Cut : 0;
+        void Steps(int n) { for (var i = 0; i < n; i++) app.Step(1d / 60); }
+
+        rig.Follow(camera, first, new CameraOrbit(5));
+        Steps(3);
+        Assert.Equal(1u, Cuts());
+        rig.Follow(camera, second, new CameraOrbit(5));
+        Steps(3);
+        Assert.Equal(1u, Cuts());
+        rig.Teleport();
+        Assert.Equal(1u, Cuts());
+        Steps(3);
+        Assert.Equal(2u, Cuts());
+        Assert.Equal(50f, w.Get<GlobalTransform>(camera).Translation.X, .001f);
+    }
+
     [Theory]
     [InlineData(30)]
     [InlineData(60)]

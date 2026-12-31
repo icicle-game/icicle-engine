@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Upscale;
 using Icicle.Render.VisibilityBuffer;
@@ -27,7 +28,8 @@ public sealed class RenderViews : IResource<RenderViews>
         (uint Width, uint Height) DisplaySize,
         UpscaleKind? Backend,
         Entity Camera,
-        bool Overridden);
+        bool Overridden,
+        uint Cut);
 
     private ViewTargets _targets;
     private List<CameraView> _extracted = [];
@@ -295,7 +297,8 @@ public sealed class RenderViews : IResource<RenderViews>
                 display,
                 v.Upscaling?.Backend,
                 v.Camera,
-                _overriddenIds.Contains(v.Id));
+                _overriddenIds.Contains(v.Id),
+                v.Shown?.Cut ?? 0);
         }
         if (!changed && _convergeFrames > 0) changed = ComponentsWrittenSince(world, _tickAfterFrame);
         _tickAfterFrame = world.Tick;
@@ -440,7 +443,9 @@ public sealed class RenderViews : IResource<RenderViews>
             var prev = _rendered.GetValueOrDefault(v.Id);
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
             var effRender = resolved?.RenderSize ?? display;
+            var jumped = prev is not null && prev.Cut != (v.Shown?.Cut ?? 0);
             var reset = prev is null ||
+                        jumped ||
                         prev.DisplaySize != display ||
                         prev.RenderSize != effRender ||
                         prev.Backend != resolved?.Upscaling.Backend ||
@@ -459,14 +464,17 @@ public sealed class RenderViews : IResource<RenderViews>
                     ((int)res.RenderSize.Width, (int)res.RenderSize.Height));
             }
 
+            // Last, and whatever the Render Path, also one of the game's own.
+            if (v.Shown is not null) path = path with { Features = [.. path.Features, CoverFeature.FeatureId] };
             next[i] = v with
             {
+                Path = path,
                 RenderSize = resolved?.RenderSize,
                 Upscaling = resolved?.Upscaling,
                 JitterPx = jitterPx,
                 JitteredProjection = jitteredProj,
-                PrevTransform = prev?.Transform ?? v.Transform,
-                PrevProjection = prev?.Projection ?? v.Projection,
+                PrevTransform = jumped ? v.Transform : prev?.Transform ?? v.Transform,
+                PrevProjection = jumped ? v.Projection : prev?.Projection ?? v.Projection,
                 ResetHistory = reset,
             };
         }
@@ -510,7 +518,7 @@ public sealed class RenderViews : IResource<RenderViews>
             new Vector3(tr.Translation[0], tr.Translation[1], tr.Translation[2]),
             new Quaternion(tr.Rotation[0], tr.Rotation[1], tr.Rotation[2], tr.Rotation[3]),
             Vector3.One));
-        return view with { Transform = world, Projection = proj };
+        return view with { Transform = world, Projection = proj, Shown = null };
     }
 }
 

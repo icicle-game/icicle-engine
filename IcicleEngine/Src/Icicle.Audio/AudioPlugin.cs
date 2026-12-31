@@ -28,7 +28,7 @@ public static class AudioPlugin
         StepSystemId,
         on: CoreSchedules.PostUpdate,
         @in: [AudioSetId],
-        after: [TransformPlugin.TransformSetId],
+        after: [TransformPlugin.TransformSetId, TransformPlugin.ViewSetId],
         edit: EditPolicy.Skip,
         pinned: true,
         paramsMap: new()

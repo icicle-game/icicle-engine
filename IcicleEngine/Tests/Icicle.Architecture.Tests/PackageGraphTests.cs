@@ -17,6 +17,7 @@ public sealed class PackageGraphTests
         ["Icicle.Render"] = ["Icicle.Core", "Icicle.Generators", "Icicle.Gpu", "Icicle.Text"],
         ["Icicle.Particles"] = ["Icicle.Core", "Icicle.Generators", "Icicle.Gpu", "Icicle.Render"],
         ["Icicle.Vrm"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Render"],
+        ["Icicle.Cutscenes"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Audio", "Icicle.Generators", "Icicle.Render"],
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
         ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Gpu", "Icicle.Text", "Icicle.UI"],
         ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Audio", "Icicle.Generators"],
@@ -28,14 +29,14 @@ public sealed class PackageGraphTests
         ["Icicle.Host.Browser"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
         ["Icicle.Cli"] =
         [
-            "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio",
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio", "Icicle.Cutscenes",
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text", "Icicle.Text.Fonts",
             "Icicle.UI", "Icicle.Editor", "Icicle.Host.Native", "Icicle.Host.Desktop",
         ],
         ["Icicle.WebRunner"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Animation", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
+            "Icicle.Importers", "Icicle.Animation", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio", "Icicle.Cutscenes", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
         ],
     };
 
@@ -266,6 +267,7 @@ public sealed class PackageGraphTests
     [InlineData("Icicle.Particles")]
     [InlineData("Icicle.Vrm")]
     [InlineData("Icicle.Audio")]
+    [InlineData("Icicle.Cutscenes")]
     [InlineData("Icicle.Text")]
     [InlineData("Icicle.Text.Fonts")]
     [InlineData("Icicle.Render")]

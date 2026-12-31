@@ -40,14 +40,14 @@ public sealed class I18nTests
         ("inspector", 98),
         ("timeline", 16),
         ("assets", 61),
-        ("assetTypes", 21),
+        ("assetTypes", 22),
         ("vfx", 33),
         ("vfxNodes", 5),
         ("vfxPins", 5),
         ("vfxParams", 54),
         ("animGraph", 72),
-        ("components", 86),
-        ("inspectorFields", 415),
+        ("components", 88),
+        ("inspectorFields", 423),
     ];
 
     [Fact]

@@ -52,6 +52,18 @@ Draws the World as its Entity sees it, looking along -Z with +Y up. Brings `icic
 | `clearColor` | 4 × number, a color | `[0, 0, 0, 1]` | The color behind everything, with the Clear Color. Where its alpha is below 1, earlier Cameras show through. |
 | `path` | text | `"icicle.forwardPlus"` | The Render Path that draws the picture: icicle.forwardPlus or icicle.visibilityBuffer for 3D, icicle.2d for Sprites. An unknown one is an error. |
 
+### icicle.CameraShown
+
+What a Camera shows for now in place of what its own Components say. A Cutscene and a FollowCamera write it, and none of it is kept in a Scene. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `fovY` | number, in rad |  | Angle that a perspective Camera sees from bottom to top in place of its own; 0 leaves its own. |
+| `cut` | whole number, at least 0 |  | Another number than in the frame before says that the Camera jumped: nothing smears over the way, and the exposure fits at once. |
+| `cover` | 4 × number, a color |  | A color over the picture, with how much of it as alpha: 1 shows nothing but the color. What later Cameras draw, such as the UI, is over it. |
+| `bars` | number |  | Width to height of the picture between two black bars; 0 for none. |
+| `barsIn` | number |  | How much of the Bars has come in, from 0 to 1. |
+
 ### icicle.ChildOf
 
 Makes an Entity a child of Parent: it moves with it, and despawns with it. Spawn or insert it to attach, remove it to detach.
@@ -523,6 +535,17 @@ Plays up to three layers of Animation Clips over the AnimationPlayer of its Enti
 | `weight` | 12 × number |  | Share of each slot in the blend of its own layer, relative to the other slots of that layer. At 0 the slot has no effect. |
 | `mode` | 12 × `loop`, `once` |  | What each slot does when its clip ends. |
 
+### icicle.AnimationOverride
+
+Up to two Animation Clips over everything that the AnimationPlayer of the Entity plays, which goes on beneath. A Cutscene writes it in every Step and takes it away again. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `clip` | 2 × `icicle.animationClip` Asset |  | The Animation Clips. An empty place plays nothing. |
+| `time` | 2 × number, in s |  | Position in each clip. |
+| `share` | 2 × number |  | Share of each clip, relative to the other. |
+| `weight` | number |  | How much of the pose is theirs, from 0 to 1. What they do not drive stays as it is beneath. |
+
 ### icicle.AnimationPlayer
 
 Plays up to four Animation Clips at once, each at a weight.
@@ -631,6 +654,42 @@ Gives the Volume of its Entity a sound of its own while the ears are in it: an e
 | `echoTime` | number, 0 to 10, in s |  | Time in which the echo loses 60 dB, which is until nobody hears it any more. 0 takes it from the size of the Volume. |
 | `echoBrightness` | number, 0 to 1 | `0.5` | How long high tones ring compared with low ones: little in a room with carpets, 1 for as long. |
 | `walls` | number, 0 to 1 |  | How much of a Spatial sound the surface of the Volume keeps out, and in: 0 nothing, 1 as much as a closed wall. |
+
+## With `[plugins."icicle.cutscene"]`
+
+### icicle.Cutscene
+
+Plays a Cutscene when it is sent PlayCutscene, or at once when its State is Playing. Only one that is not inside a Scene Instance is kept in a save.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `asset` | `icicle.cutscene` Asset |  | The Cutscene to play. |
+| `state` | `stopped`, `playing`, `paused` |  | Whether it is on. The engine sets Stopped at the end. |
+| `time` | number, at least 0, in s |  | The second it is at, which the engine moves on. Write it to jump: events on the way are still sent, as skipped ones. |
+| `camera` | Entity |  | The Camera that shows the shots; without one, the Camera of the window that draws first. A Camera shows one Cutscene at a time. |
+| `cast` | 8 × Entity |  | Who plays the parts that the Cutscene lists under cast, in that order. A part without an Entity is played by the one with that name as its Scene Id. |
+| `told` | number, in s | `-1` | The second up to which its events were sent, or -1 before it starts. The engine writes it, and a Scene keeps it. |
+
+### icicle.CutsceneSound
+
+Marks an Entity with an AudioSource that a Cutscene plays. The engine spawns it when the sound begins and takes it away when it is over. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `cutscene` | Entity |  | The Entity with the Cutscene. |
+| `index` | whole number |  | Index of the sound in its file. |
+
+### icicle.Shot
+
+A place that a Cutscene shows the World from, looking along -Z. It draws nothing by itself. As a child of what it films it moves along, and keys on its Transform make it travel. Brings `icicle.Transform`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `fovY` | number, 0 to 3.1, in rad |  | Angle seen from bottom to top; 0 takes that of the Camera of the game. |
+| `lookAt` | Entity |  | Whom it turns to, wherever that goes; without one it looks as its Transform is turned. |
+| `lookOffset` | 3 × number, in m |  | The point that LookAt means, seen from the place of that Entity along the axes of the world: 1.6 upwards is the face of a standing person. |
+| `shake` | number, at least 0, in rad |  | How far it sways to each side at most; 0 for a still picture. |
+| `shakeSpeed` | number, at least 0 | `1` | About how often it sways in a second: 1 for a camera held in the hand, 10 for an explosion. |
 
 ## With `[plugins."icicle.footIk"]`
 

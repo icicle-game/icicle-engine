@@ -683,7 +683,7 @@ public static unsafe class TransformMath
     }
 }
 
-/// <summary>Registers Transform, GlobalTransform, the <c>icicle.transform</c> and <c>icicle.pose</c> sets, and sliced propagation.</summary>
+/// <summary>Registers Transform, GlobalTransform, the <c>icicle.transform</c>, <c>icicle.pose</c> and <c>icicle.view</c> sets, and sliced propagation.</summary>
 public static unsafe class TransformPlugin
 {
     /// <summary>
@@ -696,11 +696,17 @@ public static unsafe class TransformPlugin
     /// and springs: a System that reads the final pose runs after it.
     /// </summary>
     public const string PoseSetId = "icicle.pose";
+    /// <summary>
+    /// The Systems of <see cref="CoreSchedules.PostUpdate"/> that lay something over the place of a Camera in the world, such as a
+    /// shot of a cutscene: a System that asks where the picture is taken from runs after it.
+    /// </summary>
+    public const string ViewSetId = "icicle.view";
     public const string EndPreviewSetId = "icicle.endPreview";
     public const string PropagateSystemId = "icicle.transform.propagate";
 
     public static SystemSetDefinition TransformSet { get; } = new(TransformSetId);
     public static SystemSetDefinition PoseSet { get; } = new(PoseSetId);
+    public static SystemSetDefinition ViewSet { get; } = new(ViewSetId, new Anchors(After: [TransformSetId, PoseSetId]));
 
     /// <summary>Systems of First that take a preview off the World, before others read what it had written.</summary>
     public static SystemSetDefinition EndPreviewSet { get; } = new(EndPreviewSetId);
@@ -887,8 +893,10 @@ public static unsafe class TransformPlugin
         [
             CoreComponents.GlobalTransform,
             CoreComponents.Transform,
+            CameraShown.Definition,
             TransformSet,
             PoseSet,
+            ViewSet,
             EndPreviewSet,
             PropagateSystem,
         ]);

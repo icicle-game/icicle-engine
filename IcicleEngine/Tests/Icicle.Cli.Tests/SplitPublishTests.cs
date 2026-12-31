@@ -93,6 +93,7 @@ public sealed class SplitPublishTests : IDisposable
     [Theory]
     [InlineData("", "", "")]
     [InlineData("icicle.animation", "AnimationPlugin", "Icicle.Animation")]
+    [InlineData("icicle.animation icicle.cutscene", "AnimationPlugin CutscenePlugin", "Icicle.Animation Icicle.Cutscenes")]
     [InlineData("icicle.logic icicle.stateTree", "LogicPlugin StateTreePlugin", "")]
     [InlineData("icicle.nav", "NavPlugin", "Icicle.Physics")]
     [InlineData("icicle.physics.jolt", "JoltPhysicsPlugin", "Icicle.Physics.Jolt")]

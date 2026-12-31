@@ -1,0 +1,266 @@
+using System.Numerics;
+using Icicle.Animation;
+using Icicle.Core;
+using Icicle.Physics;
+using Icicle.Physics.Jolt;
+
+namespace Icicle.Cutscenes.Tests;
+
+/// <summary>Animation Clips that figures play in a Cutscene, over what they do otherwise, and the marks they stand at.</summary>
+public sealed class ClipTests
+{
+    /// <summary>What the figure does by itself: its Bone goes along X, a unit in a second.</summary>
+    private static readonly string Idle = Clip(20f, Track([0f, 20f], [0f, 0f, 0f, 20f, 0f, 0f]));
+
+    /// <summary>What the figure is to do: its Bone is at (10, 0, 0), and 1 unit bigger.</summary>
+    private static readonly string Look = Clip(2f, Track([0f], [10f, 0f, 0f]), new AnimationChannelData(Bone, "scale", [0f], [2f, 2f, 2f]));
+    private static readonly string Point = Clip(4f, Track([0f], [20f, 0f, 0f]));
+
+    /// <summary>Goes 4 m ahead in 2 seconds, and says so with every step.</summary>
+    private static readonly string Walk = AnimationCodec.ToToml(new AnimationClipData(
+        [Track([0f], [0f, 1f, 0f])], 2f, Events: [new AnimationEventData(0f, "left"), new AnimationEventData(1f, "right")],
+        Root: new AnimationRootTrack(Bone, [0f, 2f], [0f, 0f, 0f, 0f, 0f, -4f], [0f, 0f])));
+
+    private static uint Bone => AnimationCodec.TargetId("Rig/Bone");
+    private static AnimationChannelData Track(float[] times, float[] values) => new(Bone, "translation", times, values);
+    private static string Clip(float duration, params AnimationChannelData[] tracks) => AnimationCodec.ToToml(new AnimationClipData(tracks, duration));
+
+    private static readonly Dictionary<string, string> Files = new() { ["Idle.anim"] = Idle, ["Look.anim"] = Look, ["Point.anim"] = Point, ["Walk.anim"] = Walk };
+
+    private static string Block(string text) => $"[[clips]]\nwho = \"guard\"\n{text.ReplaceLineEndings("\n").Replace("clip = \"", "clip = \"icicle.animationClip:")}\n";
+
+    private static void Guard(World world)
+    {
+        var player = new AnimationPlayer();
+        (player.Clip[0], player.Weight[0]) = (AssetStore.Of(world)!.Load("icicle.animationClip:Idle.anim"), 1f);
+        var guard = world.Spawn(Stage.Named("guard", new Transform(new(1f, 0f, 0f))));
+        var body = world.Spawn(Stage.Named("body", player, new Transform(), new ChildOf(guard)));
+        world.Spawn(Stage.Named("bone", new AnimationTarget { Id = Bone }, new Transform(), new ChildOf(body)));
+    }
+
+    private static Task<Stage> StartAsync(string cutscene, Action<World>? more = null, IReadOnlyList<PluginRef>? plugins = null) => Stage.StartAsync(
+        cutscene,
+        world =>
+        {
+            Guard(world);
+            more?.Invoke(world);
+        },
+        Files, plugins);
+
+    private static Transform At(Stage stage, string id) => stage.World.Get<Transform>(stage.Find(id));
+
+    private static void Near(float expected, float actual) => Assert.InRange(actual, expected - 1e-3f, expected + 1e-3f);
+    private static void Near(Vector3 expected, Vector3 actual) => Assert.True(Vector3.Distance(expected, actual) <= 1e-3f, $"Expected {expected}, not {actual}.");
+
+    [Fact]
+    public async Task AClipFadesInOverTheFigureAndOutIntoWhateverItIsDoingByThen()
+    {
+        const string look = "duration = 6.0\n";
+        await using var plain = await StartAsync(look);
+        await using var stage = await StartAsync(look + Block("at = 1.0\nclip = \"Look.anim\"\nfadeIn = 0.5\nfadeOut = 1.0"));
+        plain.Play();
+        stage.Play();
+        for (var step = 1; step <= 40; step++)
+        {
+            plain.Steps(1);
+            stage.Steps(1);
+            var time = stage.Now.State == CutsceneState.Stopped ? 6f : stage.Now.Time;
+            var weight = Math.Clamp(MathF.Min((time - 1f) / 0.5f, 3f - time), 0f, 1f);
+            var (own, seen) = (At(plain, "bone"), At(stage, "bone"));
+            Near(own.Translation.X + (10f - own.Translation.X) * weight, seen.Translation.X);
+            Near(1f + weight, seen.Scale.X);
+            Assert.Equal(weight > 0f, stage.World.Has<AnimationOverride>(stage.Find("body")));
+        }
+        Assert.Equal(At(plain, "bone"), At(stage, "bone"));
+    }
+
+    [Fact]
+    public async Task OneClipGoesOverIntoTheNextWithoutTheFigureInBetween()
+    {
+        await using var stage = await StartAsync(
+            "duration = 6.0\n" + Block("at = 0.0\nclip = \"Look.anim\"\nfadeIn = 0.0\nfadeOut = 1.0") + Block("at = 1.0\nclip = \"Point.anim\"\nfadeIn = 1.0"));
+        stage.Play();
+        stage.Steps(8);
+        Near(10f, At(stage, "bone").Translation.X);
+        for (var step = 1; step <= 8; step++)
+        {
+            stage.Steps(1);
+            Near(10f + 10f * step / 8f, At(stage, "bone").Translation.X);
+        }
+        stage.Steps(8);
+        Near(20f, At(stage, "bone").Translation.X);
+    }
+
+    [Theory]
+    [InlineData("skip")]
+    [InlineData("stop")]
+    [InlineData("despawn")]
+    public async Task TheFigureIsItselfAgainHoweverItEnds(string how)
+    {
+        await using var plain = await StartAsync("duration = 6.0");
+        await using var stage = await StartAsync("duration = 6.0\n" + Block("at = 0.0\nclip = \"Look.anim\"\nfadeIn = 0.0"));
+        stage.Play();
+        stage.Steps(4);
+        Near(10f, At(stage, "bone").Translation.X);
+        if (how == "skip") stage.World.Send(new SkipCutscene());
+        if (how == "stop") stage.World.Set(stage.Alarm, stage.Now with { State = CutsceneState.Stopped });
+        if (how == "despawn") stage.World.Despawn(stage.Alarm);
+        stage.Steps(1);
+        plain.Steps(5);
+        Assert.Equal(At(plain, "bone"), At(stage, "bone"));
+        Assert.False(stage.World.Has<AnimationOverride>(stage.Find("body")));
+    }
+
+    [Fact]
+    public async Task AFigureStandsAtItsMarkAndWalksOnFromThere_AndStaysWhereItGot()
+    {
+        await using var stage = await StartAsync(
+            "duration = 8.0\n" + Block("at = 1.0\nclip = \"Walk.anim\"\nlength = 5.0\nloop = true\nmark = \"door\""),
+            static world =>
+            {
+                var left = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
+                world.Spawn(Stage.Named("door", new Transform(new(0f, 0f, 9f), left)));
+                var cart = world.Spawn(Stage.Named("cart", new Transform(new(0f, 5f, 0f), left)));
+                world.Set(world.FindBySceneId("guard")!.Value, new ChildOf(cart));
+            });
+        stage.Play();
+        Vector3 World() => stage.World.Get<GlobalTransform>(stage.Find("guard")).Translation;
+        stage.Steps(7);
+        var before = World();
+        Assert.NotEqual(0f, before.Y);
+        stage.Steps(1);
+        Near(new(0f, 0f, 9f), World());
+
+        // Three quarters of the clip, then two and a half times all of it.
+        stage.Steps(12);
+        Near(new(-3f, 0f, 9f), World());
+        stage.Steps(28);
+        Near(new(-10f, 0f, 9f), World());
+        var guard = stage.Find("guard");
+        stage.World.Set(guard, new Transform(new(7f, 7f, 7f)));
+        stage.Steps(1);
+        Assert.Equal(new Vector3(7f, 7f, 7f), At(stage, "guard").Translation);
+
+        // Skipping leaves it at the last place too.
+        stage.Play();
+        stage.Steps(2);
+        stage.World.Send(new SkipCutscene());
+        stage.Steps(1);
+        Near(new(-10f, 0f, 9f), World());
+    }
+
+    [Fact]
+    public async Task ACharacterStaysAtItsMarkWhilePhysicsGoesOn()
+    {
+        await using var stage = await StartAsync(
+            "duration = 3.0\n" + Block("at = 1.0\nclip = \"Look.anim\"\nmark = \"door\""),
+            static world =>
+            {
+                world.Spawn(Stage.Named("door", new Transform(new(0f, 6f, 0f))));
+                world.Spawn(new Transform(new(0f, -0.5f, 0f)), new RigidBody { Kind = RigidBodyKind.Static }, PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", new[] { 9f, 0.5f, 9f })));
+                var guard = world.FindBySceneId("guard")!.Value;
+                world.Set(guard, new CharacterController());
+                world.Set(guard, new Transform(new(1f, 1f, 0f)));
+            },
+            [JoltPhysicsPlugin.Instance]);
+        stage.Play();
+        for (var i = 0; i < 260; i++)
+        {
+            stage.App.Step(1.0 / 144.0);
+            if (stage.Now.Time is > 1.02f and < 2.99f) Near(new(0f, 6f, 0f), stage.World.Get<GlobalTransform>(stage.Find("guard")).Translation);
+        }
+        for (var i = 0; i < 400; i++) stage.App.Step(1.0 / 144.0);
+        Assert.Equal(CutsceneState.Stopped, stage.Now.State);
+        Assert.InRange(At(stage, "guard").Translation.Y, 0f, 2f);
+    }
+
+    [Fact]
+    public async Task TheEventsOfAClipComeOnceEachButNotWhenSkipped()
+    {
+        var heard = "";
+        await using var stage = await StartAsync(
+            "duration = 9.0\n" + Block("at = 0.5\nclip = \"Walk.anim\"\nfrom = 0.5\nlength = 4.0\nloop = true"),
+            plugins:
+            [
+                new PluginDefinition("steps", register:
+                [
+                    SystemDefinition.Define("steps.heard", on: CoreSchedules.Update, after: [CutscenePlugin.StepSystemId], run: (MessageReader<AnimationEvent> events) =>
+                    {
+                        foreach (var e in events) heard += $"{e.Name} {e.Time} {e.Layer}, ";
+                    }),
+                ]),
+            ]);
+        stage.Play();
+        stage.Steps(20);
+        Assert.Equal("right 1 4, left 0 4, ", heard);
+        stage.World.Set(stage.Alarm, stage.Now with { Time = 0.75f });
+        stage.Steps(12);
+        Assert.Equal("right 1 4, left 0 4, ", heard);
+        stage.Steps(24);
+        Assert.Equal("right 1 4, left 0 4, right 1 4, left 0 4, ", heard);
+
+        stage.Play();
+        stage.Steps(2);
+        stage.World.Send(new SkipCutscene());
+        stage.Steps(4);
+        Assert.Equal("right 1 4, left 0 4, right 1 4, left 0 4, ", heard);
+    }
+
+    [Theory]
+    [InlineData("clip = \"Look.anim\"", "none", "has no Animation Player, nor has anything below it")]
+    [InlineData("clip = \"Look.anim\"", "two", "has 2 Animation Players at or below it")]
+    [InlineData("clip = \"Look.anim\"\nfrom = 2.5", "", "clip 1 begins after the end of its Animation Clip")]
+    [InlineData("clip = \"Look.anim\"\nmark = \"bone\"", "", "its mark is a part of it")]
+    [InlineData("clip = \"Look.anim\"\nmark = \"nowhere\"", "", "its mark has no Transform")]
+    [InlineData("clip = \"Look.anim\"\n[[clips]]\nat = 0.5\nwho = \"guard\"\nclip = \"Look.anim\"\n[[clips]]\nat = 1.5\nwho = \"guard\"\nclip = \"Look.anim\"", "", "clip 3: \"guard\" plays 2 others already")]
+    public async Task AClipThatCannotBePlayedIsToldOf(string block, string players, string says)
+    {
+        await using var stage = await StartAsync("duration = 6.0\n" + Block("at = 0.0\n" + block), world =>
+        {
+            var body = world.FindBySceneId("body")!.Value;
+            world.Spawn(Stage.Named("nowhere"));
+            if (players == "none") world.Remove<AnimationPlayer>(body);
+            if (players == "two") world.Spawn(new AnimationPlayer(), new ChildOf(body));
+        });
+        stage.Play();
+        Assert.Contains(says, Assert.Throws<InvalidOperationException>(() => stage.Steps(1)).Message);
+        Assert.Equal(CutsceneState.Stopped, stage.Now.State);
+        stage.Steps(1);
+    }
+
+    [Fact]
+    public async Task ItWaitsForTheSceneThatItsFigureIsIn()
+    {
+        var files = new Dictionary<string, string>(Files)
+        {
+            ["Figure.scene"] = """
+                format = "icicle.scene@1"
+                [components]
+                "icicle.AnimationPlayer" = 1
+                [[entities]]
+                id = "body"
+                [entities.components."icicle.AnimationPlayer"]
+                """,
+            ["Room.scene"] = """
+                format = "icicle.scene@1"
+                [components]
+                "icicle.SceneInstance" = 1
+                [[entities]]
+                id = "guard"
+                [entities.components."icicle.SceneInstance"]
+                scene = "icicle.scene:Figure.scene"
+                """,
+        };
+        await using var stage = await Stage.StartAsync("duration = 6.0\n" + Block("at = 0.0\nclip = \"Look.anim\"\nfadeIn = 0.0"), files: files);
+        stage.World.Spawn(Stage.Named("guard", new Transform(), new SceneInstance { Scene = stage.App.Assets.Load("icicle.scene:Room.scene") }));
+        await stage.App.Assets.SettledAsync();
+        stage.Play();
+
+        // A Scene in a Scene comes one Step later.
+        stage.Steps(1);
+        Assert.Equal((0f, CutsceneState.Playing), (stage.Now.Time, stage.Now.State));
+        stage.Steps(1);
+        Assert.Equal(0.125f, stage.Now.Time);
+        Assert.True(stage.World.Has<AnimationOverride>(stage.Find("guard/guard/body")));
+    }
+}

@@ -555,7 +555,7 @@ public static class WorldStreamingPlugin
     public static SystemDefinition UpdateSystem { get; } = SystemDefinition.Define(
         UpdateSystemId,
         on: CoreSchedules.PostUpdate,
-        after: [TransformPlugin.TransformSetId],
+        after: [TransformPlugin.TransformSetId, TransformPlugin.ViewSetId],
         edit: EditPolicy.Run,
         paramsMap: new()
         {
