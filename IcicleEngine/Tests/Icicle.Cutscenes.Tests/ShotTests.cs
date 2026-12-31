@@ -66,8 +66,10 @@ public sealed class ShotTests
         Near(new(100f, 0f, 0f), See(stage).Place);
         Assert.Equal((1f, 2u), (Shown(stage).FovY, Shown(stage).Cut));
 
-        // Half of a blend that starts and ends gently is half of the way.
-        stage.Steps(12);
+        // Half of a blend that starts and ends gently is half of the way, and a quarter is less than that.
+        stage.Steps(10);
+        Near(Vector3.Lerp(new(100f, 0f, 0f), Home, 0.15625f), See(stage).Place, 1e-3f);
+        stage.Steps(2);
         Near((new Vector3(100f, 0f, 0f) + Home) / 2f, See(stage).Place, 1e-3f);
         stage.Steps(4);
         Assert.Equal((Home, 0f, 2u), (See(stage).Place, Shown(stage).FovY, Shown(stage).Cut));
@@ -243,6 +245,9 @@ public sealed class ShotTests
             values = [1.0, 0.0]
             """;
         await using var stage = await Stage.StartAsync(text, Place);
+        stage.Steps(1);
+        // What covers it takes a moment to prepare, and the first picture is to be covered already.
+        Assert.True(stage.World.Has<CameraShown>(stage.Find("eye")));
         stage.Play();
         stage.Steps(2);
         Assert.Equal((new Vector4(1f, 0.5f, 0f, 1f), 2f, 0.5f), (Shown(stage).Cover, Shown(stage).Bars, Shown(stage).BarsIn));
@@ -255,6 +260,16 @@ public sealed class ShotTests
     }
 
     [Fact]
+    public async Task AShotThatBlendsFromTheGameIsNoCut()
+    {
+        await using var stage = await Stage.StartAsync("duration = 4.0\n[[shots]]\nat = 0.0\nview = \"far\"\nblend = 1.0", Place);
+        stage.Play();
+        stage.Steps(4);
+        Near((new Vector3(100f, 0f, 0f) + Home) / 2f, See(stage).Place, 1e-3f);
+        Assert.Equal(0u, Shown(stage).Cut);
+    }
+
+    [Fact]
     public async Task APausedGameKeepsTheShot()
     {
         await using var stage = await Stage.StartAsync(Tour, Place);
@@ -264,6 +279,18 @@ public sealed class ShotTests
         stage.App.Clock.Paused = true;
         stage.Steps(3);
         Assert.Equal((seen, 1u), (stage.World.Get<GlobalTransform>(stage.Find("eye")), Shown(stage).Cut));
+    }
+
+    [Fact]
+    public async Task ACameraThatIsNoneIsToldOf()
+    {
+        await using var stage = await Stage.StartAsync(Tour, Place);
+        stage.World.Set(stage.Alarm, stage.Now with { Camera = stage.Find("near") });
+        stage.Play();
+        var told = Assert.ThrowsAny<Exception>(() => stage.Steps(1));
+        Assert.Contains("The Cutscene of \"alarm\" cannot be played: \"near\", which is to be its Camera, has no icicle.Camera.", told.Message, StringComparison.Ordinal);
+        Assert.Equal(CutsceneState.Stopped, stage.Now.State);
+        stage.Steps(2);
     }
 
     [Fact]

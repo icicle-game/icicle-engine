@@ -702,7 +702,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
   let a = saturate(c.a);
   var rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   if (mode == mode_lighting) { rgb = lit * a; }
-  var hides = a;
+  var hides = vec3f(a);
   @if(icicle_see_through) var through = vec3f(0.0);
   @if(icicle_see_through && !icicle_through) if (mode != mode_lighting) {
     let world = instances[in.slot].world;
@@ -710,7 +710,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     let t = model::transmission(s, v, pow(volume, 1.0 / 3.0));
     through = seen_through(in, t);
     // The picture behind has its fog already.
-    hides *= 1.0 - max(t.tint.r, max(t.tint.g, t.tint.b));
+    hides *= 1.0 - t.tint;
   }@if(icicle_through) if (mode != mode_lighting) {
     let met = met_at(in.world) - in.world;
     let aside = model::transmission(s, v, 1.0).path * min(abs(dot(met, input.normal)), 2.0);
@@ -728,7 +728,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
     let body = model::through(s, input, v, seen, mirrored);
     through = body.left * textureSampleLevel(behind, behind_sampler, uv, 0.0).rgb;
     rgb += body.light;
-    hides *= 1.0 - max(body.left.r, max(body.left.g, body.left.b));
+    hides *= 1.0 - body.left;
   }
   rgb = in_fog(view, fog_volume_before(view, fog_volume, fog_sampler, in.world), max(rgb, vec3f(0.0)), hides, in.world, h.additive);
   @if(icicle_see_through) rgb += through;

@@ -84,6 +84,7 @@ internal sealed class LimpPart
     /// <summary>The body in the space of the Joint: the middle of the capsule in meters of the world, and the rotation that lays Y along it.</summary>
     public Vector3 Center;
     public Quaternion Along;
+    public QueryShape Shape;
 
     /// <summary>Where the Joint is shown.</summary>
     public Vector3 Position;
@@ -226,6 +227,7 @@ internal static class RagdollSteps
             (part.Position, part.Rotation) = (place.Position, place.Rotation);
             part.Along = AlongY(Direction(data));
             part.Center = (data.From + data.To) * (0.5f * place.Scale);
+            part.Shape = QueryShape.Capsule(data.Radius * place.Scale, Placement.Length(data.To - data.From) * 0.5f * place.Scale);
 
             // A Joint without an animation keeps its own pose while the Ragdoll is on it, also when it falls again on its way up.
             part.Own = part.Written = world.Get<Transform>(part.Joint);
@@ -244,7 +246,7 @@ internal static class RagdollSteps
                 RigidBodyFlags.CanSleep,
                 BodyDynamicProperties.Default,
                 surface,
-                QueryShape.Capsule(data.Radius * place.Scale, Placement.Length(data.To - data.From) * 0.5f * place.Scale)));
+                part.Shape));
             if (handle == PhysicsConstants.NoBodyHandle)
                 throw new InvalidOperationException($"The Physics World has no room for the RagdollPart of {part.Joint}.");
         }

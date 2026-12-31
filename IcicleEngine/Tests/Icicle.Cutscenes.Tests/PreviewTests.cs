@@ -243,6 +243,7 @@ public sealed class PreviewTests
         Assert.Equal(hash, WorldHasher.Compute(set.World).Hash);
 
         // What is edited after a Step that came only halfway is not lost to what that one had lent.
+        await set.Preview(1.5);
         set.FailsIn = "pose";
         Assert.Throws<InvalidOperationException>(() => set.Stage.App.Step(0));
         Assert.Equal(hash, WorldHasher.Compute(set.World).Hash);

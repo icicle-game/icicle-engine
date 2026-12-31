@@ -8,9 +8,9 @@ namespace Icicle.Physics.Tests;
 
 public sealed class WaterFloatTests
 {
-    private static async Task<App> StartAsync()
+    private static async Task<App> StartAsync(params PluginRef[] more)
     {
-        var app = App.Create(new AppOptions([RenderPlugins.Default, JoltPhysicsPlugin.Instance, WaterPlugin.Instance], ExecutorMode: ExecutorMode.Single));
+        var app = App.Create(new AppOptions([RenderPlugins.Default, JoltPhysicsPlugin.Instance, WaterPlugin.Instance, .. more], ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
         return app;
     }
@@ -138,6 +138,97 @@ public sealed class WaterFloatTests
         Assert.True(liesFlat ? up > 0.999f : up < 0.95f, $"up is {up}");
     }
 
+    // Weight and what the water pushes grow alike, so on the Moon a boat lies as deep as on Earth.
+    [Fact]
+    public async Task ABodyFloatsAsHighWhereAVolumeOfPhysicsHasAGravityOfItsOwn()
+    {
+        await using var app = await StartAsync();
+        Lake(app, Still);
+        app.World.Spawn(new Transform(), new Volume { HalfExtents = new(50f) }, new PhysicsVolume { Flags = PhysicsVolumeFlags.OverrideGravity, Gravity = new(0f, -1.62f, 0f) });
+        var crate = Body(app, new(0f, 0.2f, 0f), Box(new(0.5f), 750f));
+        Run(app, 40f);
+        Assert.Equal(-0.25f, Place(app, crate).Y, 0.01f);
+    }
+
+    [Fact]
+    public async Task ABodyFloatsAsHighWhenItIsScaledOrFallsSlowlyOrIsNotBuiltAroundItsMiddle()
+    {
+        await using var app = await StartAsync();
+        Lake(app, Still);
+        var big = Body(app, new(0f, 0.5f, 0f), Box(new(0.4f), 250f));
+        app.World.Set(big, new Transform(new(0f, 0.5f, 0f)) with { Scale = new(2f) });
+        var slow = app.World.Spawn(new Transform(new(5f, 0.5f, 0f)), new RigidBody { Kind = RigidBodyKind.Dynamic, GravityScale = 0.25f }, Box(new(0.4f), 250f));
+        var corners = from x in new[] { 2f, 4f } from y in new[] { 1f, 2f } from z in new[] { -1f, 1f } select new Vector3(x, y, z);
+        var aside = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+            PhysicsComponents.Collider.Init(("shape", "convexHull"), ("density", 250f)),
+            PhysicsComponents.ConvexHull.Init(corners.ToArray()));
+        Run(app, 30f);
+        Assert.Equal(0.4f, Place(app, big).Y, 0.01f);
+        Assert.Equal(0.2f, Place(app, slow).Y, 0.01f);
+        // Its middle is 1.5 m above its place, and 0.25 m above the water.
+        Assert.Equal(-1.25f, Place(app, aside).Y, 0.01f);
+        Assert.True(Vector3.Transform(Vector3.UnitY, app.World.Get<Transform>(aside).Rotation).Y > 0.999f);
+    }
+
+    [Fact]
+    public async Task ABallStaysOnTheHighestWaves()
+    {
+        await using var app = await StartAsync();
+        Lake(app, new Water { WaveHeight = 1.5f, WaveLength = 25f });
+        var ball = Body(app, new(0f, 0.2f, 0f), new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.15f, Density = 500f });
+        var (high, off) = (0f, 0f);
+        for (var i = 0; i < 1800; i++)
+        {
+            app.Step(1.0 / 60);
+            if (i < 300) continue;
+            var at = Place(app, ball);
+            high = MathF.Max(high, at.Y);
+            off = MathF.Max(off, MathF.Abs(at.Y - (Water.DepthAt(app.World, at with { Y = -3f }) - 3f)));
+        }
+        Assert.True(high > 0.5f, $"rides up to {high}");
+        Assert.True(off < 0.25f, $"{off} m off the surface");
+    }
+
+    [Fact]
+    public async Task WithoutItsVolumeThereIsNoWater()
+    {
+        await using var app = await StartAsync();
+        var lake = Lake(app, Still);
+        var crate = Body(app, new(0f, 0.5f, 0f), Box(new(0.4f), 100f));
+        Run(app, 15f);
+        Assert.Equal(0.32f, Place(app, crate).Y, 0.01f);
+        var volume = app.World.Get<Volume>(lake);
+        app.World.Set(lake, volume with { Flags = VolumeFlags.None });
+        Run(app, 1f);
+        Assert.InRange(app.World.Get<Velocity>(crate).Linear.Y, -10.5f, -9f);
+        app.World.Set(lake, volume);
+        Run(app, 20f);
+        Assert.Equal(0.32f, Place(app, crate).Y, 0.01f);
+    }
+
+    // Its capsules push 91 liters aside and weigh 70 kg.
+    [Fact]
+    public async Task ALimpFigureFloats()
+    {
+        await using var app = await StartAsync(RagdollPlugin.Plugin);
+        Lake(app, Still);
+        var person = RagdollFigure.Stand(app.World, new(0f, 1f, 0f));
+        app.Step(1.0 / 60);
+        person.GoLimp();
+        Run(app, 20f);
+        Assert.InRange(person.Shown("hips").Y, -0.4f, 0f);
+        Assert.InRange(person.Shown("torso").Y, -0.4f, 0.1f);
+        Assert.True(RagdollFigure.Parts.All(part => app.World.Get<Velocity>(person.Joints[part.Name]).Linear.Length() < 0.1f), "It does not come to rest.");
+        Assert.True(person.Stretch < 0.01f && person.BeyondLimits < 3f);
+
+        // One that gets up again is moved by its animation.
+        person.Recover();
+        Run(app, 1f);
+        Assert.Equal(0f, app.World.Get<RagdollState>(person.Figure).Weight);
+    }
+
     [Fact]
     public async Task ABoatRidesTheWaves()
     {
@@ -247,6 +338,16 @@ public sealed class WaterFloatTests
         Assert.InRange(at.Y + 0.9f, 0.25f, 0.45f);
         Assert.InRange(app.World.Get<CharacterState>(person).Velocity.Y, -0.02f, 0.02f);
         Assert.Equal(0f, at.X, 0.1f);
+    }
+
+    [Fact]
+    public async Task ACharacterWithoutWeightStaysAtItsDepth()
+    {
+        await using var app = await StartAsync();
+        Lake(app, Still);
+        var diver = app.World.Spawn(new Transform(new(0f, -5f, 0f)), new CharacterController { GravityScale = 0f }, new CharacterMove());
+        Run(app, 5f);
+        Assert.Equal(-5f, Place(app, diver).Y, 0.01f);
     }
 
     [Fact]

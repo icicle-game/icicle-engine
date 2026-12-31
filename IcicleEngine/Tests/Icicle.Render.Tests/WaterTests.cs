@@ -115,6 +115,20 @@ public sealed class WaterTests
     }
 
     [Theory]
+    [InlineData(0f)]
+    [InlineData(-1f)]
+    [InlineData(float.NaN)]
+    public async Task WavesWithoutALengthAreNoWaterAndTheLogSaysSo(float length)
+    {
+        await using var app = await StartAsync();
+        Pond(app, default, new(5f), new Water { WaveLength = length });
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(0f, Water.DepthAt(app.World, new(0f, 2f, 0f)));
+        Assert.Single(app.Log.Read().Records, static entry => entry.Message.Contains("waveLength", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task TheLookUnderWaterBeginsAtTheWavesInFrontOfTheCamera(bool isSea)

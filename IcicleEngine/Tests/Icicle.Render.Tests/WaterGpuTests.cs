@@ -2,6 +2,7 @@ using System.Numerics;
 using Icicle.Core;
 using Icicle.Nature;
 using Icicle.Render.Materials;
+using Icicle.Render.Pools;
 
 namespace Icicle.Render.Tests;
 
@@ -131,7 +132,6 @@ public sealed class WaterGpuTests
         Assert.True(on.X > off.X + 60f && on.X > 3f * on.Y, $"on: {on}, off: {off}");
     }
 
-    /// <summary>The squares that one camera needs are not those of another, and would lie in its way.</summary>
     /// <summary>From a shore that goes down evenly the water gets darker evenly, also where one looks along it and the bent view meets the ground in front.</summary>
     [Fact]
     public async Task OverAnEvenSlopeTheWaterGetsDarkerWithoutAJump()
@@ -175,6 +175,81 @@ public sealed class WaterGpuTests
         }
     }
 
+    /// <summary>A swimmer looks up at the next wave: behind it is the sky or a wall far off.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-40f)]
+    public async Task AWaveHigherThanTheEyeLooksLikeWater(float? wall)
+    {
+        await using var stage = await StageAsync();
+        stage.LightEvenly(new(0.5f));
+        stage.App.World.Set(stage.Sun, new DirectionalLight { Intensity = 0f });
+        if (wall is { } z) stage.Box("wall", new(0f, 0f, z), new(200f, 60f, 0.1f), BuiltInShadingModels.Unlit, Red);
+        // Of a red wall far behind it hardly anything comes through, nor is the water there so shallow that it foams.
+        var water = new Water { WaveHeight = 3f, WaveLength = 15f, WaveHeading = 0f, Clarity = 1f, Color = new(0.2f) };
+        Fill(stage, new(0f, -5f, 0f), new(5f), water, VolumeFlags.Enabled | VolumeFlags.Unbound);
+        stage.App.World.Resource<GameClock>().Paused = true;
+        var waves = new WaterWaves(water);
+        var trough = Enumerable.Range(0, 400).Select(i => new Vector3(i % 20 - 10f, 0f, i / 20 - 10f)).MinBy(at => waves.HeightAt(at.X, at.Z, 0f));
+        var eye = trough with { Y = waves.HeightAt(trough.X, trough.Z, 0f) + 0.3f };
+        stage.LookFrom(eye, eye - Vector3.UnitZ);
+        var image = await stage.ShootAsync();
+        var (higher, light) = (0, 0f);
+        for (var x = 0; x < ScreenSpaceStage.Size; x += 4)
+        {
+            // From below the horizon, which is at 128, up to the crest.
+            for (var y = 145; y > 0 && !IsBehind(ScreenSpaceStage.Pixel(image, (x, y))); y--)
+            {
+                var seen = ScreenSpaceStage.Pixel(image, (x, y));
+                (higher, light) = (higher + 1, light + seen.Y);
+                Assert.True(seen.Y > 60f && MathF.Abs(seen.X - seen.Y) < 40f, $"{seen} at {x}, {y}");
+            }
+        }
+        Assert.True(higher > 3000, $"only {higher} pixels are water");
+        // Foam would be a grey of 170.
+        Assert.InRange(light / higher, 80f, 130f);
+
+        // The light from every side is a grey of 188.
+        bool IsBehind(Vector3 seen) => wall is null ? MathF.Abs(seen.X - 188f) < 2f : seen.X > 250f && seen.Y < 5f;
+    }
+
+    /// <summary>So much fog that one sees nothing else.</summary>
+    [Theory]
+    [InlineData("icicle.forwardPlus")]
+    [InlineData("icicle.visibilityBuffer")]
+    public async Task FogBeforeWaterDoesNotTakeItsColor(string path)
+    {
+        await using var stage = await StageAsync(path);
+        stage.Box("ground", new(0f, -1.1f, 0f), new(30f, 0.1f, 30f), BuiltInShadingModels.Unlit, Vector3.One);
+        Fill(stage, new(0f, -0.5f, 0f), new(30f, 0.5f, 30f), new Water { WaveHeight = 0f, Clarity = 2f, Foam = 0f });
+        stage.LookFrom(new(0f, 8f, 0f), new(0f, 0f, -4f));
+        var seen = ScreenSpaceStage.Pixel(await stage.ShootAsync(("fogMode", "exp2"), ("fogDensity", 1f), ("fogColor", new[] { 0.5f, 0.5f, 0.5f })), (128, 128));
+        Assert.Equal(188f, seen.X, 3f);
+        Assert.Equal(188f, seen.Y, 3f);
+    }
+
+    [Theory]
+    [InlineData("icicle.forwardPlus")]
+    [InlineData("icicle.visibilityBuffer")]
+    public async Task ThroughGlassOneSeesTheWaterBehindIt(string path)
+    {
+        await using var stage = await StageAsync(path);
+        stage.LightEvenly(new(0.1f));
+        stage.Box("ground", new(0f, -1.1f, 0f), new(30f, 0.1f, 30f), BuiltInShadingModels.Unlit, Red);
+        // Nothing comes through this water but at its very edge.
+        Fill(stage, new(0f, -0.5f, 0f), new(30f, 0.5f, 30f), new Water { WaveHeight = 0f, Clarity = 0.01f, Foam = 0f, Color = new(0f, 0.5f, 0f) });
+        stage.LookFrom(new(0f, 3f, 3f), new(0f, 0f, 0f));
+        var pane = stage.Place(
+            BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.01f)), new(0f, 1.2f, 1.2f), Quaternion.Identity, BuiltInShadingModels.Pbr, Vector3.One, roughness: 0f,
+            state: new RenderState { AlphaMode = AlphaMode.Blend }, more: [("transmissionFactor", 1.0)]);
+        var at = stage.At(new(0f, 1.2f, 1.2f));
+        var through = ScreenSpaceStage.Pixel(await stage.ShootAsync(), at);
+        stage.App.World.Despawn(pane);
+        var without = ScreenSpaceStage.Pixel(await stage.ShootAsync(), at);
+        Assert.True(without.X < 60f && without.Y > 40f, $"without the pane: {without}");
+        Assert.True(through.X < 90f && through.Y > without.Y - 20f, $"through the pane: {through}, without it: {without}");
+    }
+
     /// <summary>Light that meets the surface from below at more than 48.6 degrees off the vertical does not get out, so nothing above is seen there.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
@@ -210,22 +285,83 @@ public sealed class WaterGpuTests
     }
 
     [Fact]
+    public async Task ItFoamsOnlyWhereItIsShallow()
+    {
+        await using var stage = await StageAsync();
+        stage.LightEvenly(new(1f));
+        stage.Box("bank", new(-2f, -0.55f, 0f), new(2f, 0.5f, 4f), BuiltInShadingModels.Unlit, Vector3.Zero);
+        stage.Box("bed", new(2f, -1.5f, 0f), new(2f, 0.5f, 4f), BuiltInShadingModels.Unlit, Vector3.Zero);
+        var pond = Fill(stage, new(0f, -5f, 0f), new(4f, 5f, 4f), new Water { WaveHeight = 0f, Foam = 0.5f });
+        async Task<(float Bank, float Bed)> LightAsync()
+        {
+            stage.LookFrom(new(0f, 4f, 2f), default);
+            var image = await stage.ShootAsync();
+            float Around(float x) => Enumerable.Range(0, 100).Average(i => ScreenSpaceStage.Pixel(image, stage.At(new(x + i % 10 * 0.08f, 0f, i / 10 * 0.08f))).X);
+            return (Around(-1.2f), Around(0.6f));
+        }
+        var foams = await LightAsync();
+        stage.App.World.Set(pond, new Water { WaveHeight = 0f, Foam = 0f });
+        var clear = await LightAsync();
+        Assert.True(foams.Bank > clear.Bank + 60f, $"on the bank {foams.Bank}, and {clear.Bank} without foam");
+        Assert.Equal(clear.Bed, foams.Bed, 1f);
+    }
+
+    /// <summary>Whoever drifts with the current sees the ripples that are seen without one.</summary>
+    [Fact]
+    public async Task TheCurrentTakesTheRipplesAlong()
+    {
+        await using var stage = await StageAsync();
+        stage.LightEvenly(Vector3.Zero);
+        var sea = Fill(stage, new(0f, -5f, 0f), new(5f), new Water { WaveHeight = 0f, Foam = 0f }, VolumeFlags.Enabled | VolumeFlags.Unbound);
+        for (var i = 0; i < 30; i++) stage.App.Step(1.0 / 60.0);
+        stage.App.World.Resource<GameClock>().Paused = true;
+        async Task<RgbaImage> SeeAsync(Vector3 from)
+        {
+            // Where the sun is mirrored.
+            stage.LookFrom(from + new Vector3(-0.6f, 2f, -0.4f), from);
+            return await stage.ShootAsync();
+        }
+        var calm = await SeeAsync(default);
+        var time = stage.App.World.Resource<TimeData>().Elapsed;
+        stage.App.World.Set(sea, new Water { WaveHeight = 0f, Foam = 0f, Flow = new(2f, 1f) });
+        var ahead = await SeeAsync(new Vector3(2f, 0f, 1f) * time);
+        var stays = await SeeAsync(default);
+        Assert.Equal(time, stage.App.World.Resource<TimeData>().Elapsed);
+        static float Apart(RgbaImage a, RgbaImage b) => (float)a.Pixels.Zip(b.Pixels, static (one, other) => Math.Abs(one - other)).Average();
+        Assert.True(Apart(calm, ahead) < 0.1f && Apart(calm, stays) > 0.5f, $"{Apart(calm, ahead)} going along, {Apart(calm, stays)} standing still");
+    }
+
+    /// <summary>The squares that one camera needs are not those of another, and would lie in its way.</summary>
+    [Fact]
     public async Task ACameraIsNotShownTheSquaresOfAnother()
     {
         await using var stage = await StageAsync();
         stage.LightEvenly(new(0.4f));
-        Fill(stage, new(0f, -5f, 0f), new(80f, 5f, 80f), new Water { WaveHeight = 1.5f });
+        var lake = Fill(stage, new(0f, -5f, 0f), new(80f, 5f, 80f), new Water { WaveHeight = 1.5f });
         stage.LookFrom(new(0f, 3f, 0f), new(10f, 0f, 10f));
         var alone = await stage.ShootAsync();
         var time = stage.App.World.Resource<TimeData>();
         var surface = stage.App.World.Resource<WaterSurface>();
         var squares = surface.Squares;
-        stage.App.World.Spawn(new Transform(new Vector3(40f, 80f, 40f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -1.5f)), new Projection(), new Camera { Order = -1 });
+        var other = stage.App.World.Spawn(new Transform(new Vector3(40f, 80f, 40f), Quaternion.CreateFromAxisAngle(Vector3.UnitX, -1.5f)), new Projection(), new Camera { Order = -1 });
         stage.App.World.Resource<GameClock>().Paused = true;
         var both = await stage.ShootAsync();
         Assert.True(surface.Squares > squares);
         Assert.Equal(time.Elapsed, stage.App.World.Resource<TimeData>().Elapsed);
         Assert.Equal(alone.Pixels, both.Pixels);
+
+        // They go with the camera, are there again after a rewind, and go with the water.
+        stage.App.World.Despawn(other);
+        await stage.ShootAsync();
+        Assert.Equal(squares, surface.Squares);
+        stage.App.World.Show(stage.App.World.Capture());
+        stage.App.World.Return();
+        Assert.Equal(alone.Pixels, (await stage.ShootAsync()).Pixels);
+        stage.App.World.Despawn(lake);
+        var dry = await stage.ShootAsync();
+        Assert.Equal(0, surface.Squares);
+        // Nothing but light that is the same from every side.
+        Assert.Single(dry.Pixels.Chunk(4).Select(static pixel => BitConverter.ToUInt32(pixel)).Distinct());
     }
 
     [Fact]

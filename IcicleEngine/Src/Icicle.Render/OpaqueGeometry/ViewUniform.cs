@@ -45,12 +45,12 @@ struct View {
   fog: Fog,
 }
 
-// The fog in front of a premultiplied color. Additive light has nothing behind it to take the light of the fog, so it fades to black.
-fn in_fog(view: View, in_volume: vec4f, rgb: vec3f, alpha: f32, world: vec3f, additive: bool) -> vec3f {
+// The fog in front of a premultiplied color, which hides that much of each color of what is behind it. Additive light has nothing behind it to take the light of the fog, so it fades to black.
+fn in_fog(view: View, in_volume: vec4f, rgb: vec3f, hides: vec3f, world: vec3f, additive: bool) -> vec3f {
   if (!has_fog(view.fog)) { return rgb; }
   let ray = fog_ray(view.fog, view.camera.y, world - view.camera.xyz);
   let fog = fog_before(view.fog, in_volume, ray, view.sun_direction.xyz, view.sun_color.rgb);
-  return rgb * (1.0 - fog.a) + select(fog.rgb * alpha, vec3f(0.0), additive);
+  return rgb * (1.0 - fog.a) + select(fog.rgb * hides, vec3f(0.0), additive);
 }
 
 // What the View's froxels hold in front of a point: the `in_volume` of `in_fog`.

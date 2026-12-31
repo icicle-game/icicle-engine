@@ -116,6 +116,12 @@ internal sealed class ClipFigures
                 if (TransformMath.TransformUnder(TransformMath.GlobalMatrix(place), above) is not { HasValue: true } local) continue;
                 var placed = own with { Translation = local.Value.Translation, Rotation = local.Value.Rotation };
                 if (placed != own) values.Set(world, who, placed);
+                // A body would gather speed for as long as it is held.
+                foreach (var id in (ReadOnlySpan<string>)["icicle.Velocity", "icicle.Velocity2D"])
+                {
+                    if (world.Registry.GetEntry(ComponentDefinition.Kind, id)?.Value is { } velocity && world.Has(who, velocity))
+                        values.SetWords(world, who, velocity, new uint[velocity.Schema.StrideWords]);
+                }
             }
         }
     }

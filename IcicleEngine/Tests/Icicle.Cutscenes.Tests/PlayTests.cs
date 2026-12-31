@@ -175,6 +175,14 @@ public sealed class PlayTests
         later.Steps(28);
         Assert.Equal("door last end", later.Told);
         Assert.Equal((stage.World.Get<Cutscene>(stage.Alarm).Time, Power(stage)), (later.World.Get<Cutscene>(alarm).Time, Power(later)));
+
+        // Also when somebody of it had gone before the save was made.
+        await using var alone = await Stage.StartAsync(Alarm);
+        alone.World.Despawn(alone.Alarm);
+        SceneCodec.LoadScene(alone.World, saved.Scene);
+        alone.World.Despawn(alone.Find("lamp"));
+        alone.Steps(28);
+        Assert.Equal("door last end", alone.Told);
     }
 
     [Fact]

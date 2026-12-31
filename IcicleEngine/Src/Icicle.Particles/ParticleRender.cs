@@ -289,7 +289,7 @@ public sealed class ParticleRenderer : IDisposable
         fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
           let c = particle_color(in, is_mesh);
           let additive = (u32(configs[in.emitter_index].render_params.w) & 3u) == 2u;
-          return vec4f(in_fog(scene_view, in.fog_in_volume, c.rgb, c.a, in.world, additive), c.a);
+          return vec4f(in_fog(scene_view, in.fog_in_volume, c.rgb, vec3f(c.a), in.world, additive), c.a);
         }
 
         struct ParticleReactiveOut {

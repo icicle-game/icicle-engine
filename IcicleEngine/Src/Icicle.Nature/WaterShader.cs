@@ -133,7 +133,10 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     + 0.5 * ripples(drift, 13.0, vec2f(-0.8, 0.6), vec2f(0.7, 0.9), pixel);
   let slope = waves.slope + ruffled * small;
   var n = normalize(vec3f(-slope.x, 1.0, -slope.y));
-  if (!i.front_facing) { n = -n; }
+  // Over the water every side counts as the upper one: of a triangle thinner than a pixel one cannot say which it is.
+  let over = eye().y - p.box_center.y;
+  let from_above = i.front_facing || over > p.reach || (over > -p.reach && over > waves_at(p, eye().xz, 0.0, vec2f(6.0, 9.0)).height);
+  if (!from_above) { n = -n; }
   // A slope that would show its back where the mesh is flat enough to be seen is bent up to the eye.
   n = normalize(n + v * max(0.04 - dot(n, v), 0.0));
   let unseen = waves.unseen + ruffled * ruffled * smoothstep(0.05, 0.4, pixel);
@@ -147,7 +150,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     mix(vec3f(2.9), vec3f(0.7), p.color / max(max(p.color.r, max(p.color.g, p.color.b)), 1e-4)) / p.clarity,
     p.foam,
     p.flow,
-    i.front_facing,
+    from_above,
   );
 }
 
@@ -199,12 +202,14 @@ fn through(s: Surface, i: SurfaceInput, v: vec3f, seen: vec3f, mirrored: vec4f) 
   let deep = s.color * light;
   // Overhead one sees out through the surface, and further off it mirrors the water and what is in it.
   if (!s.from_above) { return Through(vec3f(1.0 - f), mix(deep, mirrored.rgb, 0.6 * mirrored.a) * f); }
+  // How deep the water is under what one sees through it. What lies level behind the top of a wave, or higher, does not tell: the further it is, the deeper.
+  let depth = max(-seen.y, 0.05 * length(seen));
   // Light goes steeper in water than one looks at it.
-  let left = exp(-s.absorbed * seen.y / refract(-v, vec3f(0.0, 1.0, 0.0), 0.75).y);
+  let left = exp(s.absorbed * depth / refract(-v, vec3f(0.0, 1.0, 0.0), 0.75).y);
   let toward = mirror(s, v);
   let sky = mix(reflection(normalize(toward + v), v, clamp(sqrt(s.unseen), 0.05, 0.5), vec3f(f)), mirrored.rgb * f, mirrored.a);
   // Foam lies where it is shallow, in patches that thin out and in lines that run up to the shore.
-  let shallow = 1.0 + seen.y / max(s.foam, 1e-4);
+  let shallow = 1.0 - depth / max(s.foam, 1e-4);
   var foam = 0.0;
   if (shallow > 0.0) {
     let drift = s.position.xz - s.flow * time();

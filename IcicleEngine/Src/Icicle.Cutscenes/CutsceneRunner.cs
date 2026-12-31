@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
+using Icicle.Render;
 
 namespace Icicle.Cutscenes;
 
@@ -96,6 +97,9 @@ internal sealed class CutsceneRunner
     private void Move(World world, Entity entity, float dt)
     {
         var cutscene = world.Get<Cutscene>(entity);
+        var skip = _skipped.Contains(entity) || _skipped.Contains(Entity.None);
+        // While it waits for its Assets nobody knows its end yet. This is past any.
+        if (skip) world.Set(entity, cutscene = cutscene with { State = CutsceneState.Playing, Time = float.MaxValue });
         if (PlanOf(world, cutscene, out var missing) is not { } plan)
         {
             if (missing is not null) throw GivenUp(world, entity, missing);
@@ -113,10 +117,10 @@ internal sealed class CutsceneRunner
             _checked[entity] = plan;
         }
 
-        var skip = _skipped.Contains(entity) || _skipped.Contains(Entity.None);
-        if (cutscene.State == CutsceneState.Paused && !skip) return;
+        if (cutscene.State == CutsceneState.Paused) return;
         var end = plan.Data.Duration;
-        var from = skip ? end : cutscene.Time;
+        skip = cutscene.Time >= end;
+        var from = MathF.Min(cutscene.Time, end);
         cutscene.Time = MathF.Min(from + dt, end);
         foreach (var e in plan.EventsInOrder)
         {
@@ -167,6 +171,11 @@ internal sealed class CutsceneRunner
     private bool CanPlay(World world, in Shown shown, out string? why)
     {
         var plan = shown.Plan;
+        if (shown.Now.Camera is { IsNone: false } camera && !world.Has<Camera>(camera))
+        {
+            why = $"{NameOf(world, camera)}, which is to be its Camera, has no {Camera.Definition.Id}";
+            return false;
+        }
         for (var i = 0; i < plan.Names.Count; i++)
         {
             why = $"nobody is called \"{plan.Names[i]}\"{(plan.CastOf[i] >= 0 ? ", and its Cast gives no Entity for it" : "")}";

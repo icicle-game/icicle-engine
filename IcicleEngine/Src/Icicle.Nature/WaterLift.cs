@@ -4,7 +4,7 @@ using Icicle.Physics;
 
 namespace Icicle.Nature;
 
-/// <summary>Lets rigid bodies float in the <see cref="Water"/> they are in, and characters swim.</summary>
+/// <summary>Lets rigid bodies and limp figures float in the <see cref="Water"/> they are in, and characters swim.</summary>
 internal static class WaterLift
 {
     /// <summary>Kilograms of a cubic meter of water.</summary>
@@ -43,8 +43,17 @@ internal static class WaterLift
             foreach (var (entity, body, collider, place, velocity) in bodies)
             {
                 if (body.Kind != RigidBodyKind.Dynamic || HullOf(world, entity, body, collider, place, highest) is not { } hull) continue;
-                var (force, torque) = Lift(waters, hull, velocity, gravity * body.GravityScale, now, fixedTime.Step);
-                if (force != Vector3.Zero || torque != Vector3.Zero) physics.WaterForces.Add((entity, force, torque));
+                Push(entity, hull, velocity, physics.VolumeOverrides.TryGetValue(entity, out var over) ? over.CustomGravity : gravity * body.GravityScale);
+            }
+            foreach (var figure in world.FindObjectResource<LimpFigures>(LimpFigures.Definition)?.All.Values ?? Enumerable.Empty<LimpFigure>())
+            {
+                if (figure.IsReleased) continue;
+                foreach (var part in figure.Parts)
+                {
+                    if (world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!.GetBody(part.Joint) is not { } limb || limb.Translation.Y - part.Shape.HalfHeight - part.Shape.Radius > highest) continue;
+                    var (half, volume) = SizeOf(part.Shape);
+                    Push(part.Joint, Lying(part.Shape.Kind, limb.Translation, limb.Rotation, half, volume, limb.Mass), new Velocity { Linear = limb.Linear, Angular = limb.Angular }, gravity);
+                }
             }
             foreach (var (entity, character, place) in characters)
             {
@@ -58,6 +67,12 @@ internal static class WaterLift
                 physics.CharacterVolumeForces[entity] = (
                     pushed.Acceleration - gravity * character.GravityScale * (under / Swims) + new Vector3(flow.X, 0f, flow.Y) * (Hold * under * carried),
                     pushed.Drag + Hold * under);
+            }
+
+            void Push(Entity body, in Hull hull, in Velocity velocity, Vector3 pull)
+            {
+                var (force, torque) = Lift(waters, hull, velocity, pull, now, fixedTime.Step);
+                if (force != Vector3.Zero || torque != Vector3.Zero) physics.WaterForces.Add((body, force, torque));
             }
         });
 
@@ -104,15 +119,8 @@ internal static class WaterLift
     private static Hull? HullOf(World world, Entity entity, in RigidBody body, in Collider collider, in Transform place, float highest)
     {
         var shape = new QueryShape(collider.Shape, collider.HalfExtents, collider.Radius, collider.HalfHeight).Scaled(place.Scale);
-        var (r, h, middle) = (shape.Radius, shape.HalfHeight, Vector3.Zero);
-        var (half, volume) = collider.Shape switch
-        {
-            ColliderShapeKind.Box => (shape.HalfExtents, 8f * shape.HalfExtents.X * shape.HalfExtents.Y * shape.HalfExtents.Z),
-            ColliderShapeKind.Sphere => (new Vector3(r), 4f / 3f * MathF.PI * r * r * r),
-            ColliderShapeKind.Capsule => (new Vector3(r, h + r, r), MathF.PI * r * r * (2f * h + 4f / 3f * r)),
-            ColliderShapeKind.Cylinder => (new Vector3(r, h, r), MathF.PI * r * r * 2f * h),
-            _ => (Vector3.Zero, 0f),
-        };
+        var middle = Vector3.Zero;
+        var (half, volume) = SizeOf(shape);
         if (collider.Shape == ColliderShapeKind.ConvexHull)
         {
             if (world.GetObject<Vector3[]>(entity, PhysicsComponents.ConvexHull) is not { Length: > 0 } points) return null;
@@ -133,12 +141,29 @@ internal static class WaterLift
             mass = made.Mass;
             volume = body.Mass > 0f ? 8f * half.X * half.Y * half.Z * HullShare : mass / density;
         }
-        if (!(volume > 0f && mass > 0f)) return null;
+        return volume > 0f && mass > 0f ? Lying(collider.Shape, at, rotation, half, volume, mass) : null;
+    }
 
+    /// <summary>Half the sides of the box around a shape, and its volume; 0 for a hull, which only the physics knows.</summary>
+    private static (Vector3 Half, float Volume) SizeOf(in QueryShape shape)
+    {
+        var (r, h) = (shape.Radius, shape.HalfHeight);
+        return shape.Kind switch
+        {
+            ColliderShapeKind.Box => (shape.HalfExtents, 8f * shape.HalfExtents.X * shape.HalfExtents.Y * shape.HalfExtents.Z),
+            ColliderShapeKind.Sphere => (new Vector3(r), 4f / 3f * MathF.PI * r * r * r),
+            ColliderShapeKind.Capsule => (new Vector3(r, h + r, r), MathF.PI * r * r * (2f * h + 4f / 3f * r)),
+            ColliderShapeKind.Cylinder => (new Vector3(r, h, r), MathF.PI * r * r * 2f * h),
+            _ => (Vector3.Zero, 0f),
+        };
+    }
+
+    private static Hull Lying(ColliderShapeKind kind, Vector3 at, Quaternion rotation, Vector3 half, float volume, float mass)
+    {
         var (x, y, z) = (Vector3.Transform(Vector3.UnitX, rotation), Vector3.Transform(Vector3.UnitY, rotation), Vector3.Transform(Vector3.UnitZ, rotation));
         // A round body has no corners that turn with it.
-        if (collider.Shape == ColliderShapeKind.Sphere) (x, y, z) = (Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ);
-        if (collider.Shape is ColliderShapeKind.Capsule or ColliderShapeKind.Cylinder && Vector3.Cross(y, Vector3.UnitY) is var level && level.LengthSquared() > 1e-6f)
+        if (kind == ColliderShapeKind.Sphere) (x, y, z) = (Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ);
+        if (kind is ColliderShapeKind.Capsule or ColliderShapeKind.Cylinder && Vector3.Cross(y, Vector3.UnitY) is var level && level.LengthSquared() > 1e-6f)
         {
             x = Vector3.Normalize(level);
             z = Vector3.Cross(x, y);

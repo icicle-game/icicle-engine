@@ -151,6 +151,7 @@ internal readonly struct WaterBody
         if (y.Y / scale.Y < 0.99999f) return "it is tilted, and water lies level";
         var half = Vector3.Max(placed.Volume.HalfExtents, Vector3.Zero) * scale;
         var water = placed.Data.Water;
+        if (!(water.WaveLength > 0f)) return "its waveLength is not above 0";
         body = new WaterBody
         {
             Entity = placed.Entity,

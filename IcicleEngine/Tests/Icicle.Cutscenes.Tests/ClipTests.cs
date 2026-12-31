@@ -74,11 +74,13 @@ public sealed class ClipTests
         Assert.Equal(At(plain, "bone"), At(stage, "bone"));
     }
 
-    [Fact]
-    public async Task OneClipGoesOverIntoTheNextWithoutTheFigureInBetween()
+    [Theory]
+    [InlineData("1.0")]
+    [InlineData("0.0")]
+    public async Task OneClipGoesOverIntoTheNextWithoutTheFigureInBetween(string fadeOut)
     {
         await using var stage = await StartAsync(
-            "duration = 6.0\n" + Block("at = 0.0\nclip = \"Look.anim\"\nfadeIn = 0.0\nfadeOut = 1.0") + Block("at = 1.0\nclip = \"Point.anim\"\nfadeIn = 1.0"));
+            "duration = 6.0\n" + Block($"at = 0.0\nclip = \"Look.anim\"\nfadeIn = 0.0\nfadeOut = {fadeOut}") + Block("at = 1.0\nclip = \"Point.anim\"\nfadeIn = 1.0"));
         stage.Play();
         stage.Steps(8);
         Near(10f, At(stage, "bone").Translation.X);
@@ -119,7 +121,7 @@ public sealed class ClipTests
             static world =>
             {
                 var left = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f);
-                world.Spawn(Stage.Named("door", new Transform(new(0f, 0f, 9f), left)));
+                world.Spawn(Stage.Named("door", new Transform(new(0f, 0f, 9f), left) with { Scale = new(3f) }));
                 var cart = world.Spawn(Stage.Named("cart", new Transform(new(0f, 5f, 0f), left)));
                 world.Set(world.FindBySceneId("guard")!.Value, new ChildOf(cart));
             });
@@ -130,6 +132,8 @@ public sealed class ClipTests
         Assert.NotEqual(0f, before.Y);
         stage.Steps(1);
         Near(new(0f, 0f, 9f), World());
+
+        Assert.Equal(Vector3.One, At(stage, "guard").Scale);
 
         // Three quarters of the clip, then two and a half times all of it.
         stage.Steps(12);
@@ -175,6 +179,31 @@ public sealed class ClipTests
     }
 
     [Fact]
+    public async Task ABodyFallsFromItsMarkAsFromRest()
+    {
+        await using var stage = await StartAsync(
+            "duration = 4.0\n" + Block("at = 0.0\nclip = \"Point.anim\"\nlength = 3.0\nmark = \"door\""),
+            static world =>
+            {
+                world.Spawn(Stage.Named("door", new Transform(new(0f, 60f, 0f))));
+                var guard = world.FindBySceneId("guard")!.Value;
+                world.Set(guard, new RigidBody { Kind = RigidBodyKind.Dynamic });
+                world.Set(guard, new Collider());
+            },
+            [JoltPhysicsPlugin.Instance]);
+        void Run(int steps)
+        {
+            for (var i = 0; i < steps; i++) stage.App.Step(1.0 / 60.0);
+        }
+        stage.Play();
+        Run(178);
+        Near(new(0f, 60f, 0f), stage.World.Get<GlobalTransform>(stage.Find("guard")).Translation);
+        // Three seconds of the cutscene, and then one at 9.81 m/s².
+        Run(62);
+        Assert.InRange(stage.World.Get<Velocity>(stage.Find("guard")).Linear.Y, -10.2f, -9.4f);
+    }
+
+    [Fact]
     public async Task TheEventsOfAClipComeOnceEachButNotWhenSkipped()
     {
         var heard = "";
@@ -199,11 +228,16 @@ public sealed class ClipTests
         stage.Steps(24);
         Assert.Equal("right 1 4, left 0 4, right 1 4, left 0 4, ", heard);
 
+        // Over the first two, to just before the third.
+        heard = "";
         stage.Play();
         stage.Steps(2);
+        stage.World.Set(stage.Alarm, stage.Now with { Time = 2.5f });
+        stage.Steps(6);
+        Assert.Equal("right 1 4, ", heard);
         stage.World.Send(new SkipCutscene());
         stage.Steps(4);
-        Assert.Equal("right 1 4, left 0 4, right 1 4, left 0 4, ", heard);
+        Assert.Equal("right 1 4, ", heard);
     }
 
     [Theory]
@@ -226,6 +260,62 @@ public sealed class ClipTests
         Assert.Contains(says, Assert.Throws<InvalidOperationException>(() => stage.Steps(1)).Message);
         Assert.Equal(CutsceneState.Stopped, stage.Now.State);
         stage.Steps(1);
+    }
+
+    /// <summary>A file that takes its time.</summary>
+    private sealed class FarAway(Task<byte[]> file) : IAssetSource
+    {
+        public string Id => "far.files";
+        public string Prefix => "far/";
+        public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default) => file;
+    }
+
+    [Fact]
+    public async Task ItBeginsOnceItsFilesAreLoaded()
+    {
+        var file = new TaskCompletionSource<byte[]>();
+        var files = new Dictionary<string, string>(Files) { ["Late.cutscene"] = Stage.Head + "duration = 6.0\n" + Block("at = 0.0\nclip = \"far/Look.anim\"\nfadeIn = 0.0") };
+        await using var stage = await Stage.StartAsync("duration = 1.0", Guard, files, [new PluginDefinition("far", register: [new FarAway(file.Task)])]);
+        var late = stage.App.Assets.Load("icicle.cutscene:Late.cutscene");
+        stage.World.Set(stage.Alarm, new Cutscene { Asset = late });
+        stage.Play();
+        for (var i = 0; stage.App.Assets.GetState(late) != AssetState.Ready && i < 5000; i++)
+        {
+            stage.Steps(1);
+            await Task.Delay(1);
+        }
+        Assert.Equal(AssetState.Ready, stage.App.Assets.GetState(late));
+        stage.Steps(3);
+        Assert.Equal((0f, CutsceneState.Playing), (stage.Now.Time, stage.Now.State));
+
+        file.SetResult(System.Text.Encoding.UTF8.GetBytes(Look));
+        await stage.App.Assets.SettledAsync();
+        stage.Steps(1);
+        Assert.Equal(0.125f, stage.Now.Time);
+        Near(10f, At(stage, "bone").Translation.X);
+    }
+
+    [Fact]
+    public async Task ASkipThatComesBeforeItsFilesIsNotForgotten()
+    {
+        var file = new TaskCompletionSource<byte[]>();
+        var files = new Dictionary<string, string>(Files) { ["Late.cutscene"] = Stage.Head + "duration = 6.0\n" + Block("at = 0.0\nclip = \"far/Look.anim\"") + "\n[[events]]\nat = 5.0\nname = \"door\"\n" };
+        await using var stage = await Stage.StartAsync("duration = 1.0", Guard, files, [new PluginDefinition("far", register: [new FarAway(file.Task)])]);
+        stage.World.Set(stage.Alarm, new Cutscene { Asset = stage.App.Assets.Load("icicle.cutscene:Late.cutscene") });
+        stage.Play();
+        stage.Steps(1);
+        stage.World.Send(new SkipCutscene());
+        stage.Steps(3);
+        Assert.Equal(("", CutsceneState.Playing), (stage.Told, stage.Now.State));
+
+        file.SetResult(System.Text.Encoding.UTF8.GetBytes(Look));
+        for (var i = 0; stage.Now.State == CutsceneState.Playing && i < 5000; i++)
+        {
+            await stage.App.Assets.SettledAsync();
+            stage.Steps(1);
+        }
+        stage.Steps(1);
+        Assert.Equal(("(door) (end)", 6f), (stage.Told, stage.Now.Time));
     }
 
     [Fact]

@@ -226,6 +226,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly List<LocalShadowAtlas.Tile> _localShadowTiles = [];
     private readonly PickedDraws _picked = new();
     private readonly PickedDraws _pickedGlass = new();
+    private readonly PickedDraws _pickedWater = new();
     private IGpuBindGroupLayout? _localShadowDrawLayout;
     private IGpuPipelineLayout? _localShadowRasterLayout;
     private readonly byte[] _decalBlock = new byte[DecalTiles.Bytes];
@@ -1456,29 +1457,37 @@ public sealed class OpaqueGeometry : IDisposable
 
         _picked.Clear();
         _pickedGlass.Clear();
+        _pickedWater.Clear();
         var images = new List<int>();
         foreach (var (pick, bucket, _) in _sortedTransparent)
         {
             if (PipelineOf(specs[bucket], withReactive) is not { } pipe) continue;
-            (IsGlass(specs[bucket]) ? _pickedGlass : _picked).Add(pick, pipe, specs[bucket].Key);
+            var picked = !IsGlass(specs[bucket]) ? _picked : _models[specs[bucket].ModelId].HasFunction(ShadingModelDefinition.Through) ? _pickedWater : _pickedGlass;
+            picked.Add(pick, pipe, specs[bucket].Key);
             if (Materials.Images.TryGetValue(pick.Material, out var sampled)) images.AddRange(sampled);
         }
 
         var name = ShortPassName(_path.Features.Transparent);
         // Of glass only the nearest counts, so it hides by depth, but only other glass: what blends stays in view behind it.
-        if (_pickedGlass.ToRuns() is { Length: > 0 } glass)
+        // Water is drawn before the rest, which then shows it in the picture behind.
+        GraphTexture? glassDepth = null;
+        foreach (var glass in (ReadOnlySpan<PickedDraws>)[_pickedWater, _pickedGlass])
         {
+            if (glass.ToRuns() is not { Length: > 0 } panes) continue;
             var (width, height) = ViewSizeOf(CameraView.FromContext(context));
             var behind = PictureBehind.Add(graph, _session, sceneColor, sceneDepth, width, height);
-            var glassDepth = graph.CreateTexture("icicle.glassDepth", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float, Size = [width, height] });
-            graph.CopyPass(
-                $"{name}Depth",
-                new PassDeclaration { Reads = [GraphAccess.Read(sceneDepth, GraphTextureUsage.CopySrc)], Writes = [GraphAccess.Write(glassDepth, GraphTextureUsage.CopyDst)] },
-                (encoder, r) => encoder.CopyTextureToTexture(
-                    new GpuTexelCopyTextureInfo { Texture = r.Texture(sceneDepth) },
-                    new GpuTexelCopyTextureInfo { Texture = r.Texture(glassDepth) },
-                    new GpuExtent3D(width, height, 1)));
-            DrawPicked($"{name}Glass", _pickedGlass, glass, glassDepth, behind);
+            if (glassDepth is not { } depth)
+            {
+                glassDepth = depth = graph.CreateTexture("icicle.glassDepth", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float, Size = [width, height] });
+                graph.CopyPass(
+                    $"{name}Depth",
+                    new PassDeclaration { Reads = [GraphAccess.Read(sceneDepth, GraphTextureUsage.CopySrc)], Writes = [GraphAccess.Write(depth, GraphTextureUsage.CopyDst)] },
+                    (encoder, r) => encoder.CopyTextureToTexture(
+                        new GpuTexelCopyTextureInfo { Texture = r.Texture(sceneDepth) },
+                        new GpuTexelCopyTextureInfo { Texture = r.Texture(depth) },
+                        new GpuExtent3D(width, height, 1)));
+            }
+            DrawPicked($"{name}Glass", glass, panes, depth, behind);
         }
         if (_picked.ToRuns() is { Length: > 0 } runs) DrawPicked(name, _picked, runs, sceneDepth, behind: null);
 
