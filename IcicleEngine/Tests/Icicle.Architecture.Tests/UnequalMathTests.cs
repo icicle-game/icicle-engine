@@ -22,6 +22,7 @@ public sealed class UnequalMathTests
     private static readonly string[] AlsoWriteTheWorld =
     [
         "Src/Icicle.Importers/RootTrackExtractor.cs", // the way a clip walks, which moves the character
+        "Src/Icicle.Render/Scene/Camera.cs", // the lens, by which a game finds what is under the pointer
     ];
 
     private static readonly string[] OnlyShown =
@@ -38,6 +39,12 @@ public sealed class UnequalMathTests
 
     /// <summary>These would hide a function behind its bare name or another one.</summary>
     private static readonly Regex Hidden = new(@"using (static|\w+ =) System\.(Math|MathF|Single|Double|Numerics\.\w+);", RegexOptions.CultureInvariant);
+
+    /// <summary>Two of them are multiplied by *, and a point by one of them with Transform, neither of which shows that it is a matrix.</summary>
+    private static readonly Regex Matrix = new(@"\bMatrix(4x4|3x2)\b", RegexOptions.CultureInvariant);
+
+    /// <summary>A matrix is only what these are given or give away.</summary>
+    private static readonly string[] MayNameAMatrix = ["Src/Icicle.Core/Spatial/SimMath.cs", "Src/Icicle.Render/Scene/Camera.cs"];
 
     [Fact]
     public void EveryProjectSaysWhetherItWritesTheWorld()
@@ -62,6 +69,8 @@ public sealed class UnequalMathTests
         var shown = OnlyShown.Select(file => Path.GetFullPath(Path.Combine(root, file))).ToHashSet(StringComparer.Ordinal);
         Assert.All(shown, static file => Assert.True(File.Exists(file), file));
 
+        var mayNameAMatrix = MayNameAMatrix.Select(file => Path.Combine(root, file)).ToHashSet(StringComparer.Ordinal);
+
         var problems = new List<string>();
         foreach (var file in files.Where(file => !shown.Contains(Path.GetFullPath(file))))
         {
@@ -70,6 +79,7 @@ public sealed class UnequalMathTests
             {
                 var place = $"{Path.GetRelativePath(root, file)}({i + 1})";
                 if (Hidden.Match(lines[i]) is { Success: true } hidden) problems.Add($"{place}: \"{hidden.Value}\" hides where a function comes from");
+                if (Matrix.Match(lines[i]) is { Success: true } matrix && !mayNameAMatrix.Contains(file)) problems.Add($"{place}: {matrix.Value} -> Transform or a Quaternion");
                 foreach (Match call in Call.Matches(lines[i]))
                 {
                     var type = call.Groups[1].Value switch { "float" => "Single", "double" => "Double", var name => name };

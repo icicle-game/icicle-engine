@@ -1243,7 +1243,7 @@
   },
   "timeline": {
     "noClip": "No Animation Clip selected.",
-    "selectHint": "Select an entity with an Animation Player",
+    "selectHint": "Select an entity with an Animation Player or a Cutscene",
     "noPlayer": "No Animation Player on this entity.",
     "noClips": "No clips on this Animation Player.",
     "loading": "Loading the clip…",

@@ -104,6 +104,13 @@ public sealed class TimelineAndVfxPanelTests
         Assert.NotEmpty(ticks);
         Assert.Contains(ticks, static tk => tk.Frame == 0 && tk.Major);
 
+        // Two hours fit as well, with numbers that do not touch.
+        var whole = TimelineTime.FrameAll(7200.0, 432.0);
+        Assert.Equal(416.0, TimelineTime.TimeToX(whole, 7200.0), 6);
+        var numbers = TimelineTime.RulerTicks(whole, 432.0).Where(static tick => tick.Major).Select(tick => TimelineTime.TimeToX(whole, tick.Frame / 30.0)).ToArray();
+        Assert.InRange(numbers.Length, 3, 9);
+        Assert.All(numbers.Skip(1).Zip(numbers), static pair => Assert.True(pair.First - pair.Second >= 48.0));
+
         var clip = new ClipData(
             Duration: 1.0,
             TargetPaths: new Dictionary<string, string> { ["0"] = "Root/Arm" },

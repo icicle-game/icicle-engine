@@ -219,7 +219,7 @@ Viewport image 1004 x 572 (Viewport group 1004 x 604 minus the 32 tab strip)
 | Game，没在运行 | 居中："Not playing." · 主按钮 `▶ Play  F5` |
 | Assets，空文件夹 | "This folder is empty." · Import… · Reveal in File Manager |
 | Console，无消息 | "No messages." |
-| Timeline，没有 Clip | "No Animation Clip selected." · Select an entity with an Animation Player |
+| Timeline，没有 Clip | "No Animation Clip selected." · Select an entity with an Animation Player or a Cutscene |
 | VFX Graph，没有打开 | "No VFX asset open." · Open from Assets… |
 
 New Scene 清空 Edit App 的 World（`world.apply` 销毁全部根 Entity），Scene 按钮显示 `Untitled ●`；第一次保存时问路径，写入用 `scene.save {path}`。

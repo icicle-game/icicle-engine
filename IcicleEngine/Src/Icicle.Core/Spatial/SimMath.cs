@@ -171,9 +171,12 @@ public static class SimMath
                 if ((left & 1) != 0) product *= x;
             return y < 0.0 ? 1.0 / product : product;
         }
-        if (!(x < 0.0) || y != Math.Floor(y)) return Exp(y * Log(x));
-        var size = Exp(y * Log(-x));
+        if (!(x < 0.0) || y != Math.Floor(y)) return OfPositive(x, y);
+        var size = OfPositive(-x, y);
         return y % 2.0 is 1.0 or -1.0 ? -size : size;
+
+        // Its logarithm is 0, which times infinity is no number.
+        static double OfPositive(double x, double y) => x == 1.0 ? 1.0 : Exp(y * Log(x));
     }
 
     /// <inheritdoc cref="Sin(double)"/>
@@ -269,11 +272,17 @@ public static class SimMath
         return new Quaternion(cy * sp * cr + sy * cp * sr, sy * cp * cr - cy * sp * sr, cy * cp * sr - sy * sp * cr, cy * cp * cr + sy * sp * sr);
     }
 
-    /// <summary>The turn of something at <paramref name="from"/> whose front, -Z, looks at <paramref name="to"/>.</summary>
+    /// <summary>
+    /// The turn of something at <paramref name="from"/> whose front, -Z, looks at <paramref name="to"/>. Not a number where the two
+    /// are one point.
+    /// </summary>
     public static Quaternion LookAt(Vector3 from, Vector3 to, Vector3 up)
     {
         var z = Vector3.Normalize(from - to);
-        var x = Vector3.Normalize(Vector3.Cross(up, z));
+        var side = Vector3.Cross(up, z);
+        // Straight up or down any side would do. This one is what is reached by bowing or looking up from -Z.
+        if (side.LengthSquared() < 1e-12f) side = Vector3.Cross(up, up is { X: 0f, Y: 0f } ? -Vector3.UnitY : Vector3.UnitZ);
+        var x = Vector3.Normalize(side);
         var y = Vector3.Cross(z, x);
         return Quaternion.CreateFromRotationMatrix(new Matrix4x4(x.X, x.Y, x.Z, 0f, y.X, y.Y, y.Z, 0f, z.X, z.Y, z.Z, 0f, 0f, 0f, 0f, 1f));
     }

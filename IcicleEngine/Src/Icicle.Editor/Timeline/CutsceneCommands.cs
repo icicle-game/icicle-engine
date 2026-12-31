@@ -347,7 +347,8 @@ public sealed partial class TimelinePanel
             ["at"] = TimelineTime.Snap(TimelineTime.XToTime(v, Math.Max(point.X - lane.X, 0.0))),
         };
         var rows = CutsceneRows;
-        if (RowAt(point.Y) is >= 0 and var row && row < rows.Length && rows[row].Who is { } who) args["who"] = who;
+        // Whom a row is of may have nothing to play a clip with: then it is asked for.
+        if (RowAt(point.Y) is >= 0 and var row && row < rows.Length && rows[row].Who is { } who && (kind != ClipKind || Cutscenes.Names(CutsceneSession.PlayerComponent).Contains(who))) args["who"] = who;
         EditorAsync.Track(_registry.RunAsync(kind == ClipKind ? "timeline.add-clip" : "timeline.add-sound", args, CommandSource.Drop, interactive: true), "timeline.drop");
     }
 }

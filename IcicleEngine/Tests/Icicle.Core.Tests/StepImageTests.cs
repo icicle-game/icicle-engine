@@ -58,6 +58,9 @@ public sealed class StepImageTests
                 if (input.JustPressed("jump")) score.Value = new Score { Points = score.Value.Points * 31 + 7 };
                 if (input.IsPressed("jump")) score.Value = new Score { Points = score.Value.Points * 31 + 5 };
             }),
+            // The mouse and the real time, for a menu say.
+            SystemDefinition.Define("typed.menu", on: CoreSchedules.Update, run: static (InputStateStore input, GameClock clock, ResMut<Score> score) =>
+                score.Value = new Score { Points = score.Value.Points * 31 + (input.IsMouseDown(0) ? 3 : 0) + (int)(clock.UnscaledElapsed * 1000) }),
             SystemDefinition.Define("typed.rush", on: CoreSchedules.Update, run: static (GameClock clock, TimeData time) => clock.Scale = time.Frame is > 10 and < 20 ? 2 : 1),
             .. more,
         ];
@@ -77,6 +80,7 @@ public sealed class StepImageTests
     {
         // At 144 Steps a second most have no FixedUpdate, so a press waits for the next one.
         if (step % 7 == 3) app.World.Resource<InputFrameStore>().Queue([step % 2 == 1 ? Down : Up]);
+        if (step % 7 == 5) app.World.Resource<InputFrameStore>().Queue([new PointerInputEvent("main", step % 2 == 1 ? PointerPhase.Down : PointerPhase.Up, 1, step, 0, 0, step % 2)]);
         app.Step(1.0 / 144);
     }
 
@@ -195,5 +199,65 @@ public sealed class StepImageTests
             Assert.Null(test.AfterStep());
         }
         Assert.Equal((20, 2), (test.Compared, test.Restarts));
+    }
+
+    /// <summary>It does not come again when its Step is played again, and what the game made of it would look like a difference.</summary>
+    [Fact]
+    public async Task AnAssetThatComesBeginsThePastAnew()
+    {
+        var comes = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var note = AssetKindDefinition.DefineAsync<string>("typed.note", async (_, _) =>
+        {
+            await comes.Task;
+            return "ok";
+        });
+        App? made = null;
+        AssetHandle handle = default;
+        await using var app = made = App.Create(new AppOptions([new PluginDefinition("typed", register:
+        [
+            MemoryAssetSource.FromText("typed.files", new Dictionary<string, string> { ["a.note"] = "" }), note, Score.Definition,
+            SystemDefinition.Define("typed.look", on: CoreSchedules.Update, run: (ResMut<Score> score) =>
+                score.Value = new Score { Points = score.Value.Points * 31 + (made!.Assets.GetState(handle) == AssetState.Ready ? 1 : 2) }),
+        ])]));
+        await app.StartAsync();
+        handle = app.Assets.Load("typed.note:a.note");
+        var test = new SyncTest(app, 3);
+        for (var step = 0; step < 12; step++)
+        {
+            if (step == 6)
+            {
+                comes.SetResult();
+                await app.Assets.SettledAsync();
+            }
+            test.BeforeStep();
+            app.Step(1.0 / 60);
+            Assert.Null(test.AfterStep());
+        }
+        Assert.Equal((11, 1), (test.Compared, test.Restarts));
+    }
+
+    private sealed class Tally
+    {
+        public static readonly ResourceDefinition<Tally> Definition = ResourceDefinition.DefineObject<Tally>(
+            "typed.Tally", serializer: new ValueSerializer<Tally>(static tally => tally.Count, static json => new Tally { Count = json!.GetValue<int>() }));
+
+        public int Count;
+    }
+
+    /// <summary>An image has the same object, so only the World Hash tells that there is something else in it.</summary>
+    [Fact]
+    public async Task AnObjectThatIsChangedInItsPlaceIsFound()
+    {
+        await using var app = App.Create(new AppOptions([new PluginDefinition("typed", register:
+        [
+            Tally.Definition, SystemDefinition.Define("typed.tally", on: CoreSchedules.Update, pinned: true, run: static (World world) => world.GetObjectResource<Tally>(Tally.Definition)!.Count++),
+        ])]));
+        await app.StartAsync();
+        app.World.InsertObjectResource(Tally.Definition, new Tally());
+        var test = new SyncTest(app, 2);
+        test.BeforeStep();
+        app.Step(1.0 / 60);
+        Assert.NotNull(test.AfterStep());
+        Assert.Equal(1, test.DiffersAt);
     }
 }

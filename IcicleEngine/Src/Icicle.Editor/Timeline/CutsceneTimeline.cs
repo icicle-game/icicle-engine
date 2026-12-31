@@ -43,8 +43,8 @@ public sealed partial class TimelinePanel
     // Who is previewed in the App, and how often a preview was ended: an answer from before that is late.
     private string? _previewed;
     private int _ended;
-    private string? _shownPath;
-    private double _shownWidth;
+    private int _shownTurn;
+    private (double Width, double Duration) _shown;
     // Whoever was selected when a file was opened by hand does not take the Panel back.
     private string? _openedOver;
 
@@ -81,19 +81,19 @@ public sealed partial class TimelinePanel
     private void FrameCutscene(in PanelFrame frame)
     {
         Cutscenes.Frame(frame.Now);
-        if (Cutscenes.Open?.Path is var path && path != _shownPath)
+        if (Cutscenes.Turns != _shownTurn)
         {
-            _shownPath = path;
+            _shownTurn = Cutscenes.Turns;
             if (_gesture is BlocksGesture) CancelBlocks();
             (_view, _time, _playing) = (null, 0.0, false);
             Bump();
         }
         if (Cutscenes.Data is not null && _time > Duration) Seek(Duration);
-        // All of it stays in view with the size of the Panel, until the author looks at a part of it.
-        if (Cutscenes.Data is not null && LaneOrigin() is { Width: > 0.0 } lane && lane.Width != _shownWidth)
+        // All of it stays in view with the size of the Panel and with its own length, until the author looks at a part of it.
+        if (Cutscenes.Data is not null && _gesture is null && LaneOrigin() is { Width: > 0.0 } lane && (lane.Width, Duration) != _shown)
         {
-            if (_view == TimelineTime.FrameAll(Duration, _shownWidth)) _view = null;
-            _shownWidth = lane.Width;
+            if (_view == TimelineTime.FrameAll(_shown.Duration, _shown.Width)) _view = null;
+            _shown = (lane.Width, Duration);
         }
         if (_previewed is not null && (_previewed != Cutscenes.Player || Cutscenes.Data is null || !frame.Visible || _options.Play.Playing))
             EditorAsync.Track(EndCutscenePreviewAsync(), "timeline.end_preview");
@@ -321,8 +321,9 @@ public sealed partial class TimelinePanel
     private IReadOnlyList<UiNode> BuildCutscene(BuildContext ctx)
     {
         var msg = ctx.Messages;
+        if (Cutscenes.IsGone || Cutscenes.Open?.Error is not null)
+            return [EditorControls.EmptyState(ctx, "timeline-empty", msg.Get(I18nKeys.TimelineCutsceneFailed), detail: Cutscenes.Open?.Error ?? Cutscenes.Problem, detailVerbatim: true)];
         if (Cutscenes.Open is not { } open) return [BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoCutscene), command: "assets.new-cutscene")];
-        if (open.Error is { } error) return [EditorControls.EmptyState(ctx, "timeline-empty", msg.Get(I18nKeys.TimelineCutsceneFailed), detail: error, detailVerbatim: true)];
         if (open.Doc is not { } data) return [BuildEmpty(ctx, msg.Get(I18nKeys.TimelineLoadingCutscene))];
 
         var rows = CutsceneRows;
@@ -529,9 +530,13 @@ public sealed partial class TimelinePanel
             CutsceneList.Sounds => (data.Sounds[part.Index].FadeIn, data.Sounds[part.Index].FadeOut),
             _ => (0f, 0f),
         };
-        // A line along the foot of the block, where it does not run through the name.
+        // A line along the foot of the block, where it does not run through the name, and inside its round corners.
         var fades = new List<UiVectorStroke>(2);
-        void Fade(double from, double to) => fades.Add(new UiVectorStroke([(Math.Max(from, 0.0), height - 2.0), (Math.Min(to, length), height - 2.0)], Width: t.Stroke.Focus, Color: t.Color.Border.Strong));
+        void Fade(double from, double to)
+        {
+            (from, to) = (Math.Max(from, 3.0), Math.Min(to, length - 3.0));
+            if (from < to) fades.Add(new UiVectorStroke([(from, height - 2.0), (to, height - 2.0)], Width: t.Stroke.Focus, Color: t.Color.Border.Strong));
+        }
         if (fadeIn > 0f) Fade(0.0, fadeIn * v.Scale);
         if (fadeOut > 0f) Fade(length - fadeOut * v.Scale, length);
 
@@ -608,7 +613,8 @@ public sealed partial class TimelinePanel
             States = new UiStates { Selected = selected },
             Tooltip = new UiTooltip(label, Data: [ctx.Formatters.Quantity(at, LocaleUnits.Seconds, 2)]),
         };
-        if (part.List != CutsceneList.Events || EventRoom(data, part, v) is not (> 24.0 and var room)) yield break;
+        // Without room for more than a letter or two there is only the key, whose tooltip has the name.
+        if (part.List != CutsceneList.Events || EventRoom(data, part, v) is not (> 24.0 and var room) || width - x < 24.0) yield break;
         yield return new UiNode
         {
             Key = $"{key}-label",

@@ -1797,10 +1797,13 @@ public sealed class NativeHostTests : IDisposable
             Assert.Equal(320u, auxTarget.Width);
             Assert.Equal(240u, auxTarget.Height);
 
+            async Task HasBothWindowsAsync() => Assert.Equal(["main 640x360", "aux 320x240"],
+                (await rawClient.CallAsync("render.view_info"))!["windows"]!.AsArray().Select(static w => $"{w!["id"]} {w["width"]}x{w["height"]}"));
             await rwHost.RebuildAsync("main");
             Assert.True(rwTransport.ChangeVersion > v0);
-            var windows = (await rawClient.CallAsync("render.view_info"))!["windows"]!.AsArray();
-            Assert.Equal(["main 640x360", "aux 320x240"], windows.Select(static w => $"{w!["id"]} {w["width"]}x{w["height"]}"));
+            await HasBothWindowsAsync();
+            await rwHost.StartAgainAsync("main", new StartData(1));
+            await HasBothWindowsAsync();
             Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection.CreateHandler()).IsDirectInProcess);
         }
     }

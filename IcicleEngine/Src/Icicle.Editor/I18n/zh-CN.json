@@ -1243,7 +1243,7 @@
   },
   "timeline": {
     "noClip": "未选择 Animation Clip。",
-    "selectHint": "选择一个带 Animation Player 的实体",
+    "selectHint": "选择一个带 Animation Player 或过场动画的实体",
     "noPlayer": "此实体没有 Animation Player。",
     "noClips": "此 Animation Player 没有 Animation Clip。",
     "loading": "正在加载 Animation Clip…",

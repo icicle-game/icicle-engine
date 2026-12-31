@@ -267,7 +267,7 @@ public static class CameraComponents
         var f = (double)p.Far;
         if (p.Kind == "perspective")
         {
-            var y = 1.0 / Math.Tan(p.FovY * 0.5);
+            var y = 1.0 / SimMath.Tan(p.FovY * 0.5);
             return
             [
                 (float)(y * height / width), 0f, 0f, 0f,

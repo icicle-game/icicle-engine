@@ -4,6 +4,7 @@ using Icicle.Core;
 using Icicle.Cutscenes;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
+using Icicle.Editor.Dnd;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
 using Icicle.Editor.I18n;
@@ -119,9 +120,9 @@ public sealed class CutscenePanelTests
 
     private static JsonObject At(double x, double y, double z) => new() { ["translation"] = new JsonArray(x, y, z) };
 
-    private static async Task<Shown> ShowAsync(string? file = Alarm, string? asset = $"icicle.cutscene:{Path}", string? select = "alarm")
+    private static async Task<Shown> ShowAsync(string? file = Alarm, string? asset = $"icicle.cutscene:{Path}", string? select = "alarm", Dictionary<string, string>? more = null)
     {
-        var files = new Dictionary<string, string> { [Model] = TestFiles.WavingModel };
+        var files = new Dictionary<string, string>(more ?? []) { [Model] = TestFiles.WavingModel };
         if (file is not null) files[Path] = file;
         var rig = new RealAppRig(files, CutscenePlugin.Instance) { Window = (1600, 640) };
         rig.Faked["render.set_view_override"] = static _ => new JsonObject();
@@ -216,6 +217,69 @@ public sealed class CutscenePanelTests
     }
 
     [Fact]
+    public async Task APreviewThatIsStoppedWhileItsAnswerIsOnTheWayStaysOver()
+    {
+        await using var shown = await ShowAsync();
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Offers("timeline.look-through"));
+        await rig.RunAsync("timeline.seek", new JsonObject { ["time"] = 1.0 });
+        await rig.UntilAsync(() => rig.Cutscenes.IsPreviewed);
+        var comes = new TaskCompletionSource();
+        rig.Hold = ("cutscene.preview", comes.Task);
+        var asked = rig.Sent("cutscene.preview").Count;
+        await rig.RunAsync("timeline.seek", new JsonObject { ["time"] = 2.0 });
+        await rig.UntilAsync(() => rig.Sent("cutscene.preview").Count > asked);
+        await rig.RunAsync("timeline.stop");
+        comes.SetResult();
+        await rig.UntilAsync(() => rig.Late.Count > 0);
+        for (var i = 0; i < 5; i++) await rig.FrameAsync();
+        Assert.False(rig.Cutscenes.IsPreviewed);
+    }
+
+    /// <summary>Two rooms may stand in one Scene, and each plays the Cutscene with who is in it.</summary>
+    [Fact]
+    public async Task InASceneInstanceTheNamesAreOfThoseBesideWhoPlaysIt()
+    {
+        await using var shown = await ShowAsync(more: new()
+        {
+            ["room.scene"] = $$"""
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.Cutscene" = 1
+                "icicle.Shot" = 1
+                "icicle.Transform" = 1
+
+                [[entities]]
+                id = "bell"
+                [entities.components."icicle.Cutscene"]
+                asset = "icicle.cutscene:{{Path}}"
+
+                [[entities]]
+                id = "near"
+                [entities.components."icicle.Transform"]
+                [entities.components."icicle.Shot"]
+                """,
+        });
+        var rig = shown.Rig;
+        await rig.SpawnAsync("room", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:room.scene" } });
+        await rig.UntilAsync(() => rig.Main.LastIndex?.EntityOf("room/near") is not null);
+        rig.Selection.Set(["room/bell"], "room/bell");
+        await rig.UntilAsync(() => rig.Cutscenes.Player == "room/bell" && rig.Cutscenes.Find("near") is not null);
+
+        var index = rig.Main.LastIndex!;
+        Assert.Equal(index.EntityOf("room/near"), rig.Cutscenes.Find("near"));
+        // Who is not beside it is looked for in the whole Scene.
+        Assert.Equal(index.EntityOf("far"), rig.Cutscenes.Find("far"));
+        Assert.Equal("near", rig.Cutscenes.NameOf("room/near"));
+        Assert.Equal(1, rig.Cutscenes.Names(CutsceneSession.ShotComponent).Count(static name => name == "near"));
+        // Somebody who can be looked from since now is offered too.
+        Assert.DoesNotContain("lamp", rig.Cutscenes.Names(CutsceneSession.ShotComponent));
+        await rig.Main.CallAsync("world.apply", new JsonObject { ["ops"] = new JsonArray(new JsonObject { ["op"] = "insert", ["entity"] = "lamp", ["components"] = new JsonObject { ["icicle.Shot"] = new JsonObject() } }) });
+        await rig.UntilAsync(() => rig.Cutscenes.Names(CutsceneSession.ShotComponent).Contains("lamp"));
+    }
+
+    [Fact]
     public async Task LookingThroughAShotGivesTheOwnViewBackAsItWas()
     {
         await using var shown = await ShowAsync();
@@ -249,6 +313,13 @@ public sealed class CutscenePanelTests
         rig.Selection.Set(["alarm"], "alarm");
         // Each of the two is a picture, its four edges in two lines, and which side is up.
         await rig.UntilAsync(() => Lines() == 8);
+        // The picture is in front of the place that it is seen from.
+        double[] PictureOf(int shot) => [.. rig.Sent("render.debug_draw").Last(static sent => sent["layer"]!.GetValue<string>() == "editor.volumes:main")["shapes"]![shot * 4]!["points"]!.AsArray()
+            .Aggregate(new double[3], static (sum, point) => [.. sum.Select((of, axis) => of + point![axis]!.GetValue<double>() / 4.0)]).Select(static of => Math.Round(of, 4))];
+        Assert.Equal([0.0, 1.0, 2.4], PictureOf(0));
+        // Of one that looks at somebody it is on the way there.
+        await rig.Main.CallAsync("world.apply", new JsonObject { ["ops"] = new JsonArray(new JsonObject { ["op"] = "mutate", ["entity"] = "near", ["components"] = new JsonObject { ["icicle.Shot"] = new JsonObject { ["lookAt"] = "far", ["lookOffset"] = new JsonArray(0, -1, 0) } } }) });
+        await rig.UntilAsync(() => PictureOf(0) is [0.0, 1.0, 3.6]);
         rig.Selection.Set(["hero"], "hero");
         await rig.UntilAsync(() => !rig.Cutscenes.IsOpen);
         await rig.UntilAsync(() => rig.Sent("render.clear_debug_draw").Any(static sent => sent["layer"]?.GetValue<string>() == "editor.volumes:main") || Lines() == 0);
@@ -294,6 +365,18 @@ public sealed class CutscenePanelTests
         // The end of the last shot is that of the Cutscene.
         await shown.DragAsync("shot-1", from: -2.0, by: -second / 2.0);
         await rig.UntilAsync(() => shown.File.Duration == 3.5f);
+    }
+
+    [Fact]
+    public async Task AShortBlockCanStillBeTakenByItsMiddle()
+    {
+        await using var shown = await ShowAsync(Alarm.Replace("length = 1.0", "length = 0.1"));
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("text-0") is { Width: > 0 });
+        Assert.InRange(shown.Node("text-0").Width, 6.0, 16.0);
+        await shown.DragAsync("text-0", from: shown.Node("text-0").Width * 0.35, by: shown.Second);
+        await rig.UntilAsync(() => shown.File.Texts[0].At == 1.5f);
+        Assert.Equal(0.1f, shown.File.Texts[0].Length);
     }
 
     [Fact]
@@ -415,6 +498,56 @@ public sealed class CutscenePanelTests
     }
 
     [Fact]
+    public async Task WhatStandsAtTheRightEdgeIsNotCutOff()
+    {
+        // The end is at 120 frames, so the ruler has a number there, and something happens there.
+        await using var shown = await ShowAsync(Alarm.Replace("at = 3.0", "at = 4.0"));
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("label-120") is { Width: > 0.0 });
+        var (ruler, number) = (shown.Node("timeline-ruler"), shown.Node("label-120"));
+        Assert.InRange(number.X + number.Width, shown.Node("tick-120").X, ruler.X + ruler.Width);
+        // Not even one letter of its name would fit.
+        Assert.NotNull(rig.Tree.FindKey("event-0-0"));
+        Assert.Null(rig.Tree.FindKey("event-0-0-label"));
+
+        // With numbers this long there is no room for the last one beside the one before.
+        await using var hours = await ShowAsync(Alarm.Replace("duration = 4.0", "duration = 7200.0"));
+        await hours.Rig.UntilAsync(() => hours.Rig.Tree.FindKey("tick-216000") is not null);
+        var numbers = hours.Rig.Tree.PaintList.Where(static n => n.Node.Key?.StartsWith("label-", StringComparison.Ordinal) == true).OrderBy(static n => n.X).ToArray();
+        Assert.InRange(numbers.Length, 3, 6);
+        Assert.All(numbers.Skip(1).Zip(numbers), static pair => Assert.True(pair.Second.X + pair.Second.Width < pair.First.X));
+    }
+
+    [Theory]
+    [InlineData(1600)]
+    [InlineData(1100)]
+    [InlineData(900)]
+    public async Task InANarrowPanelTheToolbarDoesNotRunOverItself(double width)
+    {
+        await using var shown = await ShowAsync();
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("cutscene-picker") is not null);
+        rig.Window = (width, 640);
+        await rig.SettleAsync();
+        for (var i = 0; i < 3; i++) await rig.FrameAsync();
+        var toolbar = shown.Node("timeline-toolbar");
+        var inside = rig.Tree.PaintList.Where(n => n.Id.StartsWith(toolbar.Id + "/", StringComparison.Ordinal) && n.Width > 0.0 && (n.Node.Text is not null || n.Node.Key is "icon" or "chevron")).OrderBy(static n => n.X).ToArray();
+        Assert.True(inside.Length > 9);
+        Assert.All(inside.Skip(1).Zip(inside), static pair => Assert.True(pair.Second.X + pair.Second.Width <= pair.First.X + 1.0, $"{pair.Second.Id} runs over {pair.First.Id}"));
+        Assert.True(inside[^1].X + inside[^1].Width <= toolbar.X + toolbar.Width);
+    }
+
+    [Fact]
+    public async Task AFileThatIsGoneIsSaidToBeAndNoOtherIsOffered()
+    {
+        // The Editor writes the Asset Id, which nothing has any more.
+        await using var shown = await ShowAsync(file: null, asset: "icicle.cutscene:gone5c1p7x");
+        await shown.SaysAsync("The Cutscene cannot be read.");
+        await shown.SaysAsync("Missing Cutscene.");
+        Assert.DoesNotContain("This entity has no Cutscene yet.", shown.Texts());
+    }
+
+    [Fact]
     public async Task ANewCutsceneIsForTheEntityThatHasNoneYet()
     {
         await using var shown = await ShowAsync(file: null, asset: null);
@@ -447,6 +580,61 @@ public sealed class CutscenePanelTests
         await rig.SettleAsync();
         Assert.Equal(2, shown.File.Events.Count);
         await shown.SaysAsync("near");
+
+        // Until somebody else who has something for the Timeline is selected.
+        await rig.SpawnAsync("dancer", new JsonObject { ["icicle.AnimationPlayer"] = new JsonObject() });
+        rig.Selection.Set(["dancer"], "dancer");
+        await rig.UntilAsync(() => !rig.Cutscenes.IsOpen);
+    }
+
+    [Fact]
+    public async Task WhatIsDroppedComesWhereItIsDroppedAndIsForWhoCanPlayIt()
+    {
+        await using var shown = await ShowAsync();
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("shot-1") is { Width: > 0 });
+        var asked = 0;
+        rig.Services.OnQuickPick = spec =>
+        {
+            asked++;
+            return (true, ((QuickPickSpec<JsonObject>)spec).Items.Single(static i => i.Id == "hero").Value);
+        };
+        async Task DropAsync(string row, double second)
+        {
+            var (tracks, on, from) = (shown.Node("timeline-tracks"), shown.Node(row), shown.Node("shot-0").X);
+            rig.Run(() => tracks.Node.Drop!.OnDrop!(DragPayloads.Assets([$"{Model}#animation/Wave"], ["icicle.animationClip"], "Wave"), (from + second * shown.Second, on.Y + on.Height / 2.0), UiDropEffect.Link));
+            await rig.SettleAsync();
+        }
+
+        await DropAsync("track-1", 2.5);
+        await rig.UntilAsync(() => shown.File.Clips.Count == 2);
+        Assert.Equal((2.5f, "hero", 0), (shown.File.Clips[1].At, shown.File.Clips[1].Who, asked));
+        // The lamp of this row has nothing to play a clip with.
+        await DropAsync("track-2", 0.0);
+        await rig.UntilAsync(() => shown.File.Clips.Count == 3);
+        Assert.Equal((0f, "hero", 1), (shown.File.Clips[2].At, shown.File.Clips[2].Who, asked));
+    }
+
+    [Fact]
+    public async Task AFileThatIsRenamedStaysOpenWithWhatIsSelectedInIt()
+    {
+        await using var shown = await ShowAsync("id = \"ct5a1a1r1x\"\n" + Alarm, asset: "icicle.cutscene:ct5a1a1r1x");
+        var rig = shown.Rig;
+        new AssetsPanel(new AssetsPanelOptions(
+            rig.Main, rig.Assets, static () => MessageCatalog.EnUs, () => rig.Surface, rig.Menus, static () => { }, static () => { }, rig.Services.Toast)).Register(rig.Registry);
+        await rig.UntilAsync(() => rig.Tree.FindKey("text-0") is { Width: > 0 });
+        rig.Click("text-0");
+        await rig.RunAsync("timeline.seek", new JsonObject { ["time"] = 1.0 });
+        await rig.RunAsync("assets.rename", new JsonObject { ["path"] = Path, ["name"] = "bell" });
+        await rig.UntilAsync(() => rig.Cutscenes.Open?.Path == "cuts/bell.cutscene" && rig.Cutscenes.Data is not null);
+        await rig.SettleAsync();
+        Assert.Equal(new CutscenePart(CutsceneList.Texts, 0), Assert.Single(rig.Cutscenes.Selected));
+        // The Scene still shows that second.
+        Assert.Equal((1.0, true), (shown.Timeline.State().Time, rig.Cutscenes.IsPreviewed));
+
+        // What somebody else takes out of it is selected no more.
+        await rig.Main.CallAsync("asset.write", new JsonObject { ["path"] = "cuts/bell.cutscene", ["json"] = (Read(Alarm) with { Texts = [] }).ToJson() });
+        await rig.UntilAsync(() => rig.Cutscenes.Selected.IsEmpty);
     }
 
     [Fact]
@@ -458,6 +646,12 @@ public sealed class CutscenePanelTests
         var second = shown.Second;
         rig.Window = (1000, 640);
         await rig.UntilAsync(() => shown.Second < second * 0.6);
+
+        // A shot after its end makes it six seconds long, and they have the room that the four had.
+        second = shown.Second;
+        await rig.RunAsync("timeline.seek", new JsonObject { ["time"] = 4.0 });
+        await rig.RunAsync("timeline.add-shot", new JsonObject { ["view"] = "near" });
+        await rig.UntilAsync(() => shown.File.Duration == 6f && Math.Abs(shown.Second - second * 4.0 / 6.0) < 1.5);
 
         var closer = shown.Second * 1.25;
         var shot = shown.Node("shot-0");
@@ -509,6 +703,20 @@ public sealed class CutscenePanelTests
         Assert.Contains("Position", shown.Texts());
         await shown.TypeAsync("keys/0/times/1", "1.5");
         Assert.Equal([0f, 1.5f], shown.File.Keys[0].Times);
+    }
+
+    [Fact]
+    public async Task AKeyOfASplineIsShownWithoutItsTangents()
+    {
+        await using var shown = await ShowAsync(Alarm.Replace("\"linear\"", "\"cubicSpline\"")
+            .Replace("values = [0.0, 0.0, 0.0, 0.0, 3.0, 0.0]", "values = [0, 0, 0, 1.5, 0, 0, 0, 0, 0, 0, 77.0, 0, 0, 2.5, 0, 0, 88.0, 0]"));
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("keys-0-1") is not null);
+        rig.Click("keys-0-1");
+        await shown.SaysAsync("2.5");
+        Assert.DoesNotContain("77.0", shown.Texts());
+        Assert.DoesNotContain("88.0", shown.Texts());
+        Assert.Null(rig.Tree.PaintList.FirstOrDefault(static n => n.Id.Contains("/keys/0/interpolation/", StringComparison.Ordinal)));
     }
 
     [Fact]

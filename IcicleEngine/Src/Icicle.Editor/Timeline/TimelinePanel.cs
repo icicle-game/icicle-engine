@@ -830,6 +830,7 @@ public sealed partial class TimelinePanel : IEditorPanel
                     new UiNode
                     {
                         Key = "seconds",
+                        Visible = !IsNarrow,
                         Style = new UiStyle { Color = Faint(t) },
                         Text = new UiText($"{(end is null ? "" : $"{fmt.Decimal(_time, 2)} / ")}{end ?? fmt.Quantity(_time, LocaleUnits.Seconds, 2)}", readout, Verbatim: true),
                     },
@@ -873,10 +874,14 @@ public sealed partial class TimelinePanel : IEditorPanel
         return Chip(ctx, key, _options.Assets.LookOf(kind, ctx.Tokens).Icon, label, name, data is not null ? tip with { Data = data } : tip) with { OnClick = _ => RunCommand(command) };
     }
 
+    /// <summary>Whether the words in the toolbar would run over each other, so that only its icons are shown.</summary>
+    private bool IsNarrow => _laidOut.Lane is { Width: < 270.0 };
+
     /// <summary>A button with a name that opens a list below it.</summary>
-    private static UiNode Chip(BuildContext ctx, string key, IconName icon, string label, string name, UiTooltip tooltip, MenuButtonHandlers? menu = null)
+    private UiNode Chip(BuildContext ctx, string key, IconName look, string label, string name, UiTooltip tooltip, MenuButtonHandlers? menu = null)
     {
         var t = ctx.Tokens;
+        var icon = EditorControls.IconNode("icon", look, t.Size.IconSm, new UiStyle { FlexShrink = 0.0, Color = t.Color.Text.Secondary });
         return new UiNode
         {
             Key = key,
@@ -892,7 +897,7 @@ public sealed partial class TimelinePanel : IEditorPanel
                 FlexDirection = FlexDirection.Row,
                 AlignItems = AlignItems.Center,
                 Gap = 4.0,
-                Padding = new Edges(0.0, 6.0, 0.0, 8.0),
+                Padding = IsNarrow ? Edges.Symmetric(0.0, 6.0) : new Edges(0.0, 6.0, 0.0, 8.0),
                 Radius = t.Radius.Sm,
                 Background = t.Color.Surface.Control,
                 Color = t.Color.Text.Primary,
@@ -901,13 +906,9 @@ public sealed partial class TimelinePanel : IEditorPanel
             {
                 Hover = new UiPaintStyle { Background = ColorMath.Composite(t.Color.State.Hover, t.Color.Surface.Control) },
             },
-            Children =
+            Children = IsNarrow ? [icon] :
             [
-                EditorControls.IconNode("icon", icon, t.Size.IconSm, new UiStyle
-                {
-                    FlexShrink = 0.0,
-                    Color = t.Color.Text.Secondary,
-                }),
+                icon,
                 new UiNode
                 {
                     Key = "name",
@@ -969,6 +970,7 @@ public sealed partial class TimelinePanel : IEditorPanel
         var labelStyle = EditorControls.TextStyleOf(t.Type.Caption, TnumFeatures);
         var children = new List<UiNode>();
         var x = 0.0;
+        var numbersEnd = double.NegativeInfinity;
         if (_view is { } v)
         {
             x = TimelineTime.TimeToX(v, _time);
@@ -989,22 +991,27 @@ public sealed partial class TimelinePanel : IEditorPanel
                         Background = tick.Major ? t.Color.Border.Strong : t.Color.Border.Default,
                     },
                 });
-                if (tick.Major)
+                if (!tick.Major) continue;
+                var number = fmt.Integer(tick.Frame);
+                // One that would run over the edge ends there instead, above its tick, unless the one before is in its way.
+                var fits = tx + 4.0 + 7.0 * number.Length <= width;
+                var from = fits ? tx + 4.0 : width - 7.0 * number.Length;
+                if (from <= numbersEnd) continue;
+                numbersEnd = from + 7.0 * number.Length;
+                children.Add(new UiNode
                 {
-                    children.Add(new UiNode
+                    Key = string.Create(CultureInfo.InvariantCulture, $"label-{tick.Frame}"),
+                    PointerEvents = UiPointerEvents.None,
+                    Style = new UiStyle
                     {
-                        Key = string.Create(CultureInfo.InvariantCulture, $"label-{tick.Frame}"),
-                        PointerEvents = UiPointerEvents.None,
-                        Style = new UiStyle
-                        {
-                            Position = PositionMode.Absolute,
-                            Left = tx + 4.0,
-                            Top = 2.0,
-                            Color = Faint(t),
-                        },
-                        Text = new UiText(fmt.Integer(tick.Frame), labelStyle, Verbatim: true),
-                    });
-                }
+                        Position = PositionMode.Absolute,
+                        Left = fits ? tx + 4.0 : null,
+                        Right = fits ? null : 0.0,
+                        Top = 2.0,
+                        Color = Faint(t),
+                    },
+                    Text = new UiText(number, labelStyle, Verbatim: true),
+                });
             }
         }
         children.Add(new UiNode

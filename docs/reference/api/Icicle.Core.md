@@ -1767,7 +1767,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, NightWatch
 - `Quaternion Slerp(Quaternion a, Quaternion b, float t)`: The shorter way from one unit quaternion to the other, at an even speed.
 - `Quaternion AxisAngle(Vector3 axis, float angle)`: The turn by `angle` about `axis`, whose length is 1.
 - `Quaternion YawPitchRoll(float yaw, float pitch, float roll)`: First the turn by `roll` about Z, then by `pitch` about X, then by `yaw` about Y.
-- `Quaternion LookAt(Vector3 from, Vector3 to, Vector3 up)`: The turn of something at `from` whose front, -Z, looks at `to`.
+- `Quaternion LookAt(Vector3 from, Vector3 to, Vector3 up)`: The turn of something at `from` whose front, -Z, looks at `to`. Not a number where the two are one point.
 
 ## SkinnedMesh
 

@@ -176,6 +176,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         public Beginning? Beginning { get; } = beginning;
         public bool Paused = paused;
         public string? LastError;
+        /// <summary>Whether another App is being built to begin the game again in its place.</summary>
+        public bool StartsAgain;
     }
 
     /// <summary>What an App had before its first Step, to give the same to another.</summary>
@@ -434,7 +436,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     public Task<HostAppInfo> StartAgainAsync(string appId, StartData start, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(start);
-        return TrackBuildAsync(ct => StartAgainCoreAsync(appId, start, ct), cancellationToken);
+        return TrackBuildAsync(ct => StartAgainCoreAsync(appId, start, asks: null, ct), cancellationToken);
     }
 
     /// <summary>
@@ -656,13 +658,14 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
     }
 
-    private void ScheduleAppFrame(string appId, Action<double> callback)
+    private void ScheduleAppFrame(string appId, App app, Action<double> callback)
     {
         var shouldSchedule = false;
         AppDriver? editor;
         lock (_gate)
         {
-            if (_closed) return;
+            // An App may still end a Step after another has taken its place, whose frame it must not take.
+            if (_closed || !_table.TryGetValue(appId, out var entry) || entry.App != app) return;
             _pendingFrames[appId] = callback;
             if (!_frameScheduled)
             {
@@ -919,9 +922,18 @@ public sealed class NativeAppHost : IAsyncDisposable
         return ToInfo(next);
     }
 
-    private async Task<HostAppInfo> StartAgainCoreAsync(string appId, StartData start, CancellationToken ct)
+    /// <param name="asks">The App whose game asks for it; null for somebody outside.</param>
+    private async Task<HostAppInfo> StartAgainCoreAsync(string appId, StartData start, App? asks, CancellationToken ct)
     {
-        var (_, old) = GameApp(appId);
+        Entry old;
+        lock (_gate)
+        {
+            (_, old) = GameApp(appId);
+            // A game asks in every Step until it is over, and each time would build an App.
+            if (old.StartsAgain || (asks is not null && asks != old.App))
+                throw new IcicleError(IcicleErrorCodes.BadState, "This App has ended, or starts again already.");
+            old.StartsAgain = true;
+        }
         var launch = old.Beginning!.Launch;
         var revision = _revisions.NextRevision();
         App? started = null;
@@ -949,6 +961,10 @@ public sealed class NativeAppHost : IAsyncDisposable
             // Nobody may wait for the answer: the game asks in the middle of a Step.
             old.App.Log.Write(LogLevel.Error, "host", $"The game did not start again: {ex.Message}");
             throw;
+        }
+        finally
+        {
+            lock (_gate) old.StartsAgain = false;
         }
         launch.CurrentRevision = revision;
         await EndEarlierAsync(old, next).ConfigureAwait(false);
@@ -1044,7 +1060,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Lent = player.Of(lent) with { PresentationTargets = lent.PresentationTargets ?? hidden?.Windows ?? WindowTextures.PresentationTargets(request.AppId) },
                 Built = built,
                 Start = request.Start,
-                StartAgain = isEditor ? null : start => StartAgainAsync(request.AppId, start),
+                StartAgain = isEditor ? null : start =>
+                {
+                    ArgumentNullException.ThrowIfNull(start);
+                    return TrackBuildAsync(ct => StartAgainCoreAsync(request.AppId, start, app, ct), CancellationToken.None);
+                },
                 Adopt = async started =>
                 {
                     if (_options.OnStarting is { } onStarting) await onStarting(request.AppId, started).ConfigureAwait(false);
@@ -1059,6 +1079,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                     if (hidden is not null) await hidden.PlayAgain(started).ConfigureAwait(false);
                 },
             }, ct).ConfigureAwait(false);
+            // The App keeps what is captured above. These know the App before, which knows the one before it, and so on.
+            (begin, begun, hidden) = (null, null, null);
 
             var startPaused = request.Paused ?? false;
             string? firstStepFailed = null;
@@ -1093,7 +1115,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                             return;
                         }
                     }
-                    ScheduleAppFrame(request.AppId, cb);
+                    ScheduleAppFrame(request.AppId, app, cb);
                 },
                 new DriveOptions(
                     Paused: startPaused,
@@ -1134,8 +1156,10 @@ public sealed class NativeAppHost : IAsyncDisposable
                 pendingToSchedule = deferredFrame;
                 deferredFrame = null;
             }
+            // Before its first Step: who routes input drops with the App before also what the new one asks for, a locked pointer say.
+            _options.OnAppsChanged?.Invoke();
             if (pendingToSchedule is not null)
-                ScheduleAppFrame(request.AppId, pendingToSchedule);
+                ScheduleAppFrame(request.AppId, app, pendingToSchedule);
 
             return entry;
         }

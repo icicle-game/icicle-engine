@@ -35,6 +35,8 @@ public sealed partial class CutsceneSession
     private ImmutableArray<ulong?> _cast = [];
     private EntityIndex? _index;
     private string? _reference;
+    // What _reference was when Open was found by it.
+    private string? _openedAs;
     private string? _cursor;
     private bool _stale;
     private bool _reading;
@@ -67,6 +69,12 @@ public sealed partial class CutsceneSession
 
     /// <summary>Whether a Cutscene is looked at, also one of an Entity that has no file yet.</summary>
     public bool IsOpen => Player is not null || _reference is not null;
+
+    /// <summary>Goes up when another file or none is looked at. One that gets another name is the same as before.</summary>
+    public int Turns { get; private set; }
+
+    /// <summary>Whether the Entity names a file that is not there.</summary>
+    public bool IsGone => Open is null && _reference is not null;
 
     /// <summary>The Selection id of the Entity that plays it; null for a file that was opened and that nobody plays here.</summary>
     public string? Player { get; private set; }
@@ -134,6 +142,7 @@ public sealed partial class CutsceneSession
         if (!IsOpen) return;
         (Player, Open, _reference, _index, _cast, _cursor, _state) = (null, null, null, null, [], null, null);
         (Selected, IsPreviewed, Through, _stale) = ([], false, false, false);
+        Turns++;
         _stateRead.Forget();
         Bump();
     }
@@ -212,9 +221,13 @@ public sealed partial class CutsceneSession
     {
         var path = _reference is null ? null : _assets.PathOf(_reference);
         if (path == Open?.Path) return;
-        var renamed = Open is not null && path is not null && Open.Ref != _reference && _assets.AssetOf(Open.Path) is null;
-        Open = path is null ? null : Documents.At(path);
-        if (!renamed) Selected = [];
+        var renamed = Open is not null && path is not null && (_reference == _openedAs || _assets.AssetOf(Open.Path) is null);
+        (Open, _openedAs) = (path is null ? null : Documents.At(path), _reference);
+        if (!renamed)
+        {
+            Selected = [];
+            Turns++;
+        }
         Open?.Frame();
     }
 

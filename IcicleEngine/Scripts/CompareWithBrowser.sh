@@ -24,6 +24,7 @@ using System;
 using System.Linq;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Render;
 
 public static class Compare
 {
@@ -38,6 +39,8 @@ public static class Compare
             for (var i = 0; i < 10 && _done <= STEPS && assets.SettledAsync().IsCompleted; i++)
             {
                 if (_done % 30 == 0) Console.WriteLine($"HASH {_done} {WorldHasher.Compute(world, assets.ResolveCanonicalForHash).Hash}");
+                if (_done == STEPS)
+                    Console.WriteLine($"SIZE {(world.Resource<RenderViews>().Views is [var view, ..] ? $"--width {view.Viewport.Width} --height {view.Viewport.Height}" : "")}");
                 foreach (var input in _inputs.Where(input => input.Frame == _done))
                     world.Resource<InputFrameStore>().Queue([.. new JsonFields(input.Params!).Objects("events").Select(HostInputCodec.Decode)]);
                 _done++;
@@ -61,46 +64,53 @@ hashes() { { grep -oE 'HASH [0-9]+ [0-9a-f]{16}' || true; } | sort -u -k2,2n; }
 failed=0
 for project in "$@"; do
   name="$(basename "$project")"
-  copy="$work/$name"
+  # Of its own, so that nothing is read that the Project before has left.
+  dir="$work/$name"
+  copy="$dir/$name"
+  mkdir "$dir"
   cp -r "$project" "$copy"
-  compare | sed "s/STEPS/$steps/; s/GAME/Game.CreatePlugin()/" > "$copy/Src/Compare.cs"
+  compare | sed "s/STEPS/$steps/g; s/GAME/Game.CreatePlugin()/" > "$copy/Src/Compare.cs"
   mv "$copy/Src/Game.cs.uid" "$copy/Src/Compare.cs.uid"
   sed -i "s|\.\./\.\./|$engine/|g" "$copy"/*.csproj
   icicle ids "$copy" --fix > /dev/null
 
-  icicle desktop "$copy" --headless --adapter software --frames 400 2>&1 | hashes > "$work/project.txt"
-  icicle publish "$copy" --target desktop --profile aot --name compare --out "$work/desktop" > "$work/publish.txt" 2>&1 || { cat "$work/publish.txt"; exit 1; }
-  "$(find "$work/desktop" -type f -name compare | head -1)" --headless --adapter software --frames 400 2>&1 | hashes > "$work/aot.txt"
-  icicle publish "$copy" --target web --name compare --out "$work/web" > "$work/publish.txt" 2>&1 || { cat "$work/publish.txt"; exit 1; }
-  dotnet "$cli" preview "$(dirname "$(find "$work/web" -name index.html | head -1)")" --port 0 > "$work/preview.txt" 2>&1 &
+  icicle publish "$copy" --target web --name compare --out "$dir/web" > "$dir/publish.txt" 2>&1 || { cat "$dir/publish.txt"; exit 1; }
+  dotnet "$cli" preview "$(dirname "$(find "$dir/web" -name index.html | head -1)")" --port 0 > "$dir/preview.txt" 2>&1 &
   server=$!
-  until url="$(grep -oE 'http://[^"]+' "$work/preview.txt" 2> /dev/null | head -1)"; do
-    kill -0 "$server" || { cat "$work/preview.txt"; exit 1; }
+  until url="$(grep -oE 'http://[^"]+' "$dir/preview.txt" 2> /dev/null | head -1)"; do
+    kill -0 "$server" || { cat "$dir/preview.txt"; exit 1; }
     sleep 1
   done
-  "$CHROMIUM" --headless=new --user-data-dir="$work/browser" --no-first-run --enable-logging=stderr --enable-unsafe-webgpu \
-    --enable-features=Vulkan --use-angle=swiftshader --use-webgpu-adapter=swiftshader "$url" > "$work/console.txt" 2>&1 &
+  "$CHROMIUM" --headless=new --user-data-dir="$dir/browser" --no-first-run --enable-logging=stderr --enable-unsafe-webgpu \
+    --enable-features=Vulkan --use-angle=swiftshader --use-webgpu-adapter=swiftshader "$url" > "$dir/console.txt" 2>&1 &
   browser=$!
   for ((i = 0; i < 120; i++)); do
-    grep -q "HASH $steps " "$work/console.txt" && break
+    grep -q "SIZE " "$dir/console.txt" 2> /dev/null && break
     sleep 1
   done
   kill "$browser" 2> /dev/null || true
   wait "$browser" 2> /dev/null || true
-  hashes < "$work/console.txt" > "$work/web.txt"
+  hashes < "$dir/console.txt" > "$dir/web.txt"
   kill "$server"
   wait "$server" 2> /dev/null || true
 
+  # In a window of another size, the place of a pointer would mean something else.
+  size="$(grep -oE -m1 -e '--width [0-9]+ --height [0-9]+' "$dir/console.txt" || true)"
+  icicle desktop "$copy" --headless --adapter software --frames 400 $size 2>&1 | hashes > "$dir/project.txt"
+  icicle publish "$copy" --target desktop --profile aot --name compare --out "$dir/desktop" > "$dir/publish.txt" 2>&1 || { cat "$dir/publish.txt"; exit 1; }
+  "$(find "$dir/desktop" -type f -name compare | head -1)" --headless --adapter software --frames 400 $size 2>&1 | hashes > "$dir/aot.txt"
+
   expected=$((steps / 30 + 1))
   for other in aot web; do
-    if [[ $(wc -l < "$work/project.txt") -eq $expected ]] && cmp -s "$work/project.txt" "$work/$other.txt"; then
+    if [[ $(wc -l < "$dir/project.txt") -eq $expected ]] && cmp -s "$dir/project.txt" "$dir/$other.txt"; then
       echo "$name, $other: the same in $steps Steps"
     else
       echo "$name, $other: differs"
-      diff "$work/project.txt" "$work/$other.txt" | head -6 || true
+      diff "$dir/project.txt" "$dir/$other.txt" | head -6 || true
+      [[ $other != web || -s "$dir/web.txt" ]] || tail -20 "$dir/console.txt"
       failed=1
     fi
   done
-  rm -rf "$copy" "$work/desktop" "$work/web" "$work/browser"
+  rm -rf "$dir"
 done
 exit $failed

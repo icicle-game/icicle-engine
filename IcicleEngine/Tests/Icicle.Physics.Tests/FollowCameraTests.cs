@@ -108,6 +108,32 @@ public sealed class FollowCameraTests
     }
 
     [Fact]
+    public async Task EachMovesItsOwnCameraAndLetsGoOfTheOneBefore()
+    {
+        var (left, right) = (new FollowCamera(), new FollowCamera());
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
+                new PluginDefinition("game.view", register: [left.System("game.left"), right.System("game.right")])]));
+        await app.StartAsync();
+        var w = app.World;
+        var (one, two, three, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
+        Vector3 Of(Entity camera) => w.Get<Transform>(camera).Translation;
+        left.Follow(one, first, new CameraOrbit(5, HalfLife: 0));
+        right.Follow(two, second, new CameraOrbit(5, HalfLife: 0));
+        app.Step(1d / 60);
+        Assert.Equal((new Vector3(0, 0, 5), new Vector3(50, 0, 5)), (Of(one), Of(two)));
+
+        left.Follow(three, first, new CameraOrbit(7, HalfLife: 0));
+        app.Step(1d / 60);
+        w.Set(one, new Transform(new Vector3(9, 9, 9)));
+        w.Set(first, new Transform(new Vector3(1, 0, 0)));
+        w.Set(second, new Transform(new Vector3(52, 0, 0)));
+        app.Step(1d / 60);
+        Assert.Equal((new Vector3(9, 9, 9), new Vector3(1, 0, 7), new Vector3(52, 0, 5)), (Of(one), Of(three), Of(two)));
+        Assert.False(w.Has<FollowCameraState>(one));
+    }
+
+    [Fact]
     public async Task AWorldPutBackToAnEarlierStepHasEachCameraAsItWasThen()
     {
         var (left, right) = (new FollowCamera(), new FollowCamera());

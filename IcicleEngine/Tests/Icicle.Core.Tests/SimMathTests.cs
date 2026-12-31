@@ -75,6 +75,18 @@ public sealed class SimMathTests
         Assert.Equal(1.0, SimMath.Pow(-1.0, 1002.0));
     }
 
+    /// <summary>What fades by a share of 1 stays, however long or short the Step is.</summary>
+    [Fact]
+    public void EveryPowerOfOneIsOne()
+    {
+        foreach (var y in new[] { 0.3, -1e300, double.PositiveInfinity, double.NegativeInfinity, double.NaN })
+        {
+            Assert.Equal(1.0, SimMath.Pow(1.0, y));
+            Assert.Equal(1f, SimMath.Pow(1f, (float)y));
+        }
+        Assert.Equal(1.0, SimMath.Pow(-1.0, double.PositiveInfinity));
+    }
+
     [Theory]
     [InlineData(double.NaN)]
     [InlineData(double.PositiveInfinity)]
@@ -215,5 +227,22 @@ public sealed class SimMathTests
             Assert.Equal(0f, Vector3.Transform(Vector3.UnitX, turn).Y, 1e-6f);
             Assert.True(Vector3.Transform(Vector3.UnitY, turn).Y > 0f);
         }
+    }
+
+    [Fact]
+    public void LookAtLooksStraightDownAndUpToo()
+    {
+        foreach (var up in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, Vector3.Normalize(new(1f, 2f, -3f)) })
+        {
+            foreach (var front in new[] { up, -up })
+            {
+                var turn = SimMath.LookAt(new(4f, 5f, 6f), new Vector3(4f, 5f, 6f) + front * 8f, up);
+                Assert.Equal(1f, turn.Length(), 1e-6f);
+                Assert.True(Vector3.Distance(front, Vector3.Transform(-Vector3.UnitZ, turn)) < 1e-6f);
+            }
+        }
+        // As one that looks along -Z does when it bows or looks up.
+        Assert.True(Vector3.Distance(-Vector3.UnitZ, Vector3.Transform(Vector3.UnitY, SimMath.LookAt(new(0f, 9f, 0f), default, Vector3.UnitY))) < 1e-6f);
+        Assert.True(Vector3.Distance(Vector3.UnitZ, Vector3.Transform(Vector3.UnitY, SimMath.LookAt(default, new(0f, 9f, 0f), Vector3.UnitY))) < 1e-6f);
     }
 }

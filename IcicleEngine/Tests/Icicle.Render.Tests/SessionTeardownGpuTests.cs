@@ -139,6 +139,34 @@ public sealed class SessionTeardownGpuTests
         }
     }
 
+    [Fact]
+    public async Task ADeviceThatLivesOnHoldsNothingOfAnAppThatIsOver()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu) { IsShared = true };
+        WeakReference[] over = [await RunAsync(), await RunAsync()];
+        Assert.Equal(LoseableDevice.NothingLive, host.CurrentDevice!.Live);
+        for (var i = 0; i < 20 && over.Any(static app => app.IsAlive); i++)
+        {
+            await Task.Delay(20);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.DoesNotContain(over, static app => app.IsAlive);
+
+        async Task<WeakReference> RunAsync()
+        {
+            await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: host));
+            await app.StartAsync();
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            Populate(app, "icicle.forwardPlus");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            return new WeakReference(app);
+        }
+    }
+
     private sealed class CountingFeature(string id) : IFrameFeature, IDisposable
     {
         public int Disposed;

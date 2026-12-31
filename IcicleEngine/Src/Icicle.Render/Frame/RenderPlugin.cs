@@ -28,7 +28,8 @@ public static partial class RenderPlugin
 
     private sealed class WorldRuntime : IDisposable
     {
-        public bool Disposed;
+        // The device can be that of all Apps of the Host: what waits for it to be lost would hold this one for as long as it lives.
+        public readonly CancellationTokenSource Over = new();
         public RendererState Current = null!;
         public ScreenText? ScreenText;
         public Task<GpuSession>? NextSession;
@@ -39,7 +40,7 @@ public static partial class RenderPlugin
 
         public void Dispose()
         {
-            Disposed = true;
+            Over.Cancel();
             ScreenText?.Dispose();
             Current?.Dispose();
             _ = NextSession?.ContinueWith(static t => t.Result.Dispose(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
@@ -1128,10 +1129,10 @@ public static partial class RenderPlugin
                 // Advance swaps the render side from the frame thread.
                 _ = session.Device.Lost.ContinueWith(_ =>
                 {
-                    if (runtime.Disposed || state.Failed is not null) return;
+                    if (runtime.Over.IsCancellationRequested || state.Failed is not null) return;
                     state.Rebuilding = true;
                     RequestRedraw();
-                }, TaskScheduler.Default);
+                }, runtime.Over.Token, TaskContinuationOptions.None, TaskScheduler.Default);
 
                 return state;
             }

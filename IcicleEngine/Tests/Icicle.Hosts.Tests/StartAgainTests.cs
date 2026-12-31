@@ -1,5 +1,7 @@
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Host.Browser;
+using Icicle.Host.Desktop;
 using Icicle.Host.Native;
 
 namespace Icicle.Hosts.Tests;
@@ -87,6 +89,182 @@ public sealed class StartAgainTests : IDisposable
         Assert.True(host.TryGetApp("main")!.World.AliveEntityCount > 5);
         await host.StartAgainAsync("main", new StartData(7, new byte[] { 3 }));
         Assert.Equal(expected, FirstSteps(host));
+    }
+
+    /// <summary>The App before is in the middle of a Step when the new one takes its place, and asks for its next frame after that.</summary>
+    [Fact]
+    public async Task TheNewAppGetsItsFramesThoughTheOneBeforeStillEndsAStep()
+    {
+        NativeAppHost host = null!;
+        TaskCompletionSource isReady = new(TaskCreationOptions.RunContinuationsAsynchronously), isStepping = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var opened = host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("game", register: [SystemDefinition.Define("game.play", on: CoreSchedules.Update, run: (StartData start) =>
+                {
+                    if (start.Seed != 0) return;
+                    var before = host.TryGetApp("main");
+                    isStepping.SetResult();
+                    Assert.True(SpinWait.SpinUntil(() => host.TryGetApp("main") != before, 20_000));
+                })]),
+            },
+            FixedDt = 1.0 / 60,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            OnStartedAgain = (_, _) =>
+            {
+                isReady.SetResult();
+                return isStepping.Task;
+            },
+        });
+        var starts = host.TryGetApp("main")!.Host.StartAgainAsync(new StartData(1));
+        await isReady.Task;
+        host.Tick(0);
+        await starts;
+        host.Tick(0);
+        Assert.Equal(1u, StepsOf(host.TryGetApp("main")!));
+    }
+
+    /// <summary>The new App steps on while the one before it is still being disposed.</summary>
+    [Fact]
+    public async Task WhatTheNewAppAsksOfTheWindowInItsFirstStepStays()
+    {
+        NativeAppHost? host = null;
+        var native = new HostInputQueue();
+        var router = new InputFocusRouter("main", native, static (_, _) => null);
+        void Retain() => router.Retain(host!.Apps().Select(static app => (app.AppId, app.Instance)));
+        await using var opened = host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("game", requires: [InputPlugin.Instance],
+                    register: [SystemDefinition.Define("game.play", on: CoreSchedules.Update, run: (InputFrameStore input, TimeData time) =>
+                    {
+                        if (time.Frame == 0) input.HostInput!.SetPointerLock("main", true);
+                    })],
+                    disposeSync: (_, _) =>
+                    {
+                        host!.Tick(0);
+                        router.Route([new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w")]);
+                    }),
+            },
+            FixedDt = 1.0 / 60,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            Lend = appId => new LentHostOptions { Input = router.InputFor(appId) },
+            OnAppsChanged = () =>
+            {
+                if (host is not null) Retain();
+            },
+        });
+        Retain();
+        host.Tick(0);
+        Assert.True(native.PointerLocks["main"]);
+
+        await host.StartAgainAsync("main", new StartData(1));
+        Assert.True(native.PointerLocks["main"]);
+        host.Tick(0);
+        Assert.True(host.TryGetApp("main")!.World.Resource<InputStateStore>().IsKeyDown("KeyW"));
+    }
+
+    /// <summary>Keeps every write back until <see cref="Goes"/> is done.</summary>
+    private sealed class SlowStorage : HostStorage
+    {
+        private readonly MemoryStorage _disk = new();
+        public TaskCompletionSource Goes { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override string Backend => "slow";
+        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) => _disk.GetAsync(key, cancellationToken);
+        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) => _disk.RemoveAsync(key, cancellationToken);
+        public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => _disk.KeysAsync(prefix, cancellationToken);
+        public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+        {
+            await Goes.Task;
+            await _disk.SetAsync(key, value, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task TheNextRoundReadsWhatTheOneBeforeSavedLastAndStaysPaused()
+    {
+        var disk = new SlowStorage();
+        List<string?> read = [];
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("game", requires: [StoragePlugin.Instance], start: async (ctx, _, cancel) => read.Add(await ctx.World.Resource<HostStorage>().GetAsync("level", cancel))),
+            },
+            FixedDt = 1.0 / 60,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            Lend = _ => new LentHostOptions { Storage = disk },
+        });
+        await new ProtocolClient(host.Connect("main")).CallAsync("app.pause", []);
+        host.TryGetApp("main")!.World.Resource<HostStorage>().Write("level", "2");
+        var starts = host.StartAgainAsync("main", new StartData(1));
+        await Task.WhenAny(starts, Task.Delay(300));
+        var isEarly = read.Count > 1;
+        disk.Goes.SetResult();
+        await starts;
+        Assert.False(isEarly);
+        Assert.Equal([null, "2"], read);
+
+        host.Tick(0);
+        Assert.Equal(0u, StepsOf(host.TryGetApp("main")!));
+    }
+
+    /// <summary>A game asks in one Step after another until it is over.</summary>
+    [Fact]
+    public async Task AnAppIsPutInThePlaceOfAnotherOnce()
+    {
+        await using var host = await OpenAsync(new StartData(1, new byte[] { 1 }));
+        var before = host.TryGetApp("main")!;
+        var first = before.Host.StartAgainAsync(new StartData(2, new byte[] { 2 }));
+        await Assert.ThrowsAsync<IcicleError>(() => before.Host.StartAgainAsync(new StartData(3, new byte[] { 3 })));
+        await first;
+        var next = host.TryGetApp("main")!;
+        Assert.Equal(2u, next.World.Resource<StartData>().Seed);
+        // One that is over still ends its last Step.
+        await Assert.ThrowsAsync<IcicleError>(() => before.Host.StartAgainAsync(new StartData(4, new byte[] { 4 })));
+        Assert.Same(next, host.TryGetApp("main"));
+        Assert.DoesNotContain(before.Log.Read().Records, static line => line.Level == LogLevel.Error);
+
+        // After one that failed the game can ask again.
+        var game = Path.Combine(_root, "Game.cs");
+        await File.WriteAllTextAsync(game, "this is no game");
+        await Assert.ThrowsAnyAsync<Exception>(() => next.Host.StartAgainAsync(new StartData(5)));
+        await File.WriteAllTextAsync(game, Source);
+        await next.Host.StartAgainAsync(new StartData(6));
+        Assert.Equal(6u, host.TryGetApp("main")!.World.Resource<StartData>().Seed);
+    }
+
+    [Fact]
+    public async Task NothingHoldsAnAppThatIsOver()
+    {
+        await using var host = await OpenAsync(new StartData(1, new byte[] { 1 }));
+        List<WeakReference> over = [];
+        for (var round = 0; round < 6; round++) over.AddRange(await NextRoundAsync(host, isRebuilt: round % 2 != 0));
+        for (var i = 0; i < 20 && over.Any(static app => app.IsAlive); i++)
+        {
+            await Task.Delay(20);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.DoesNotContain(over, static app => app.IsAlive);
+
+        // The App, and the code of the game that was loaded for it.
+        static async Task<WeakReference[]> NextRoundAsync(NativeAppHost host, bool isRebuilt)
+        {
+            var app = host.TryGetApp("main")!;
+            var mark = app.Registry.GetEntry(ComponentDefinition.Kind, "game.Mark")!.Value.GetType().GenericTypeArguments[0];
+            WeakReference[] before = [new(app), new(System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(mark.Assembly))];
+            (app, mark) = (null!, null!);
+            host.Tick(0);
+            await (isRebuilt ? host.RebuildAsync("main") : host.StartAgainAsync("main", new StartData(1, new byte[] { 1 })));
+            host.Tick(0);
+            return before;
+        }
     }
 
     [Fact]

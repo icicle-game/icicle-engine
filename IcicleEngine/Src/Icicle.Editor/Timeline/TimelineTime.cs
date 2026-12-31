@@ -13,11 +13,11 @@ public static class TimelineTime
 {
     // shortcut: one rate for every clip, as clips record none; read it from the clip once they do.
     public const int Fps = 30;
-    public const double MinScale = 4.0;
+    public const double MinScale = 0.01;
     public const double MaxScale = 20_000.0;
 
     private static readonly ImmutableArray<int> Steps =
-        [1, 2, 5, 10, 15, 30, 60, 150, 300, 600, 1500, 3000, 6000];
+        [1, 2, 5, 10, 15, 30, 60, 150, 300, 600, 1500, 3000, 6000, 18_000, 54_000, 108_000, 324_000, 1_080_000];
 
     private const double MinorPx = 8.0;
     private const double MajorPx = 48.0;
