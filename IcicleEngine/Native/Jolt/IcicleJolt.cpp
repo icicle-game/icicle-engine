@@ -787,6 +787,17 @@ struct WorldContext : WorldState {
     bool     is_multithread = false;
     uint32_t worker_threads = 0;
     uint32_t max_bodies = 0;
+    uint32_t nodes_since_step = 0;  // that going back took for the trees of the broad phase
+
+    /// Jolt ends the process when those trees run out of nodes, of which it has more than one for each body. A body that leaves gives none
+    /// back before the trees are made anew, which a step does.
+    void SpareNodes() {
+        // Bodies that are added one by one take a node for every three.
+        if (nodes_since_step + bodies_added_since_opt / 3u <= max_bodies / 4u) return;
+        system.OptimizeBroadPhase();
+        nodes_since_step = 0;
+        bodies_added_since_opt = 0;
+    }
 
     BodyIDVector                 jolt_active_ids;
     OptionalMutex                contact_mutex;
@@ -1743,6 +1754,7 @@ void GoBackToBodies(WorldContext& w, const WorldImage& image) {
         for (BodyID id : back) bi.AssignBodyID(image.state.bodies[id.GetIndex()].body.get(), id);
         const int count = static_cast<int>(back.size());
         bi.AddBodiesFinalize(back.data(), count, bi.AddBodiesPrepare(back.data(), count), EActivation::DontActivate);
+        w.nodes_since_step += static_cast<uint32_t>(count) / 2u + 16u;
     }
 }
 
@@ -1753,6 +1765,7 @@ bool GoBackTo(WorldContext& w, WorldImage& image) {
         for (const Ref<Constraint>& constraint : constraints) w.system.RemoveConstraint(constraint.GetPtr());
     }
     GoBackToBodies(w, image);
+    w.nodes_since_step += (w.bodies_added_since_opt + 2u) / 3u;  // the count goes back, but not the nodes
     static_cast<WorldState&>(w) = image.state;
     if (!same_joints) {
         for (const Ref<Constraint>& constraint : image.constraints) w.system.AddConstraint(constraint.GetPtr());
@@ -1786,6 +1799,7 @@ bool GoBackTo(WorldContext& w, WorldImage& image) {
     for (const CharacterRecord& rec : w.characters) {
         if (rec.alive) rec.character->RestoreState(from);
     }
+    w.SpareNodes();
     return true;
 }
 
@@ -1839,7 +1853,10 @@ IJ_API uint32_t ij_world_create(
     const uint32_t mb = std::max(max_bodies, 16u);
     const uint32_t mbp = std::max(max_body_pairs, 64u);
     const uint32_t mcc = std::max(max_contact_constraints, 64u);
-    if (mb > kMaxBodies || mbp > kMaxBodyPairs || mcc > kMaxContactConstraints || !HasMemoryForWorld(mb, mbp, mcc)) return 0;
+    // By the number of bodies Jolt has just enough nodes for the trees of its broad phase, the old one and the new one of a step. When bodies
+    // come and go by the thousand in between, it needs more: so it hears of twice as many, and ij_body_create keeps to the limit.
+    const uint32_t jolt_bodies = std::min(mb, kMaxBodies / 2u) * 2u;
+    if (mb > kMaxBodies || mbp > kMaxBodyPairs || mcc > kMaxContactConstraints || !HasMemoryForWorld(jolt_bodies, mbp, mcc)) return 0;
 
     auto w = std::make_shared<WorldContext>();
     w->max_bodies = mb;
@@ -1867,7 +1884,7 @@ IJ_API uint32_t ij_world_create(
     w->temp_alloc = std::make_unique<TempAllocatorImplWithMallocFallback>(temp_bytes);
     w->contact_listener = std::make_unique<WorldContactListener>(w.get());
 
-    w->system.Init(mb, 0, mbp, mcc, w->bp_iface, w->obj_vs_bp, w->obj_pair);
+    w->system.Init(jolt_bodies, 0, mbp, mcc, w->bp_iface, w->obj_vs_bp, w->obj_pair);
     w->system.SetGravity(w->gravity);
     w->system.SetContactListener(w->contact_listener.get());
 
@@ -1996,10 +2013,12 @@ IJ_API uint32_t ij_body_create(
         }
     }
 
+    const bool reused = !w->free_bodies.empty();
+    if (!reused && w->bodies.size() >= w->max_bodies) return IJ_INVALID_HANDLE;
+
     BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
     std::shared_ptr<Body> body(bi.CreateBodyWithoutID(bcs), [&bi](Body* dead) { bi.DestroyBodyWithoutID(dead); });
 
-    const bool reused = !w->free_bodies.empty();
     const uint32_t handle = reused ? w->free_bodies.back() : static_cast<uint32_t>(w->bodies.size()) + 1u;
     // shortcut: Jolt walks its own list of free numbers when it is in another order than ours, which only going back brings
     // about. Hand over the bodies of many Colliders in one call when that shows.
@@ -2038,6 +2057,7 @@ IJ_API uint32_t ij_body_create(
 
     ++w->live_body_count;
     ++w->bodies_added_since_opt;
+    w->SpareNodes();
     return handle;
 }
 
@@ -2613,6 +2633,7 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
     }
 
     w->step_ops.clear();
+    w->nodes_since_step = 0;
     w->system.Update(dt, steps, w->temp_alloc.get(), w->job_system.get());
     ProcessStepContacts(*w);
 

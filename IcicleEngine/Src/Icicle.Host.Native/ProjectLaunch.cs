@@ -472,7 +472,7 @@ public sealed class OpenedLaunch : IDisposable
         try
         {
             var dev = await lent.ConfigureAwait(false);
-            dev.Destroy();
+            dev.Dispose();
         }
         catch
         {

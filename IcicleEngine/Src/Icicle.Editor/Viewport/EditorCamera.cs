@@ -160,10 +160,14 @@ public static class CameraMath
         ];
     }
 
-    public static EditorCameraProjectionState ProjectionStateOf(EditorCamera camera) =>
-        camera.Projection == CameraProjection.Perspective
-            ? new("perspective", camera.Near, camera.Far, FovY: camera.FovY)
-            : new("orthographic", camera.Near, camera.Far, Height: 2.0 * camera.Distance * Math.Tan(camera.FovY * 0.5));
+    public static EditorCameraProjectionState ProjectionStateOf(EditorCamera camera)
+    {
+        // It begins with what the camera of the Scene sees, and what it is moved away from stays in sight.
+        var far = Math.Max(camera.Far, 4.0 * camera.Distance);
+        return camera.Projection == CameraProjection.Perspective
+            ? new("perspective", camera.Near, far, FovY: camera.FovY)
+            : new("orthographic", camera.Near, far, Height: 2.0 * camera.Distance * Math.Tan(camera.FovY * 0.5));
+    }
 
     public static JsonObject ViewOverrideJson(EditorCamera camera) => new()
     {

@@ -82,6 +82,48 @@ public sealed class RenderGpuTests
         Assert.NotNull(inline["preview"]);
     }
 
+    /// <summary>A Material whose picture comes later than itself.</summary>
+    private sealed class LatePicture(Task<byte[]> picture) : IAssetSource
+    {
+        public string Id => "test.late";
+        public string Prefix => "late/";
+        public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default) => relativePath.EndsWith(".png", StringComparison.Ordinal)
+            ? picture
+            : Task.FromResult("""
+                shadingModel = "icicle.unlit@2"
+                [params]
+                baseColorTexture = "icicle.texture:late/Red.png"
+                """u8.ToArray());
+    }
+
+    // Whoever asks keeps the picture, so a white one would stay.
+    [Fact]
+    public async Task AThumbnailWaitsForThePicturesOfItsMaterial()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var picture = new TaskCompletionSource<byte[]>();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, new PluginDefinition("test.files", register: [new LatePicture(picture.Task)])], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        const string Red = "icicle.material:late/Red.material";
+        app.Assets.Load(Red);
+        for (var i = 0; i < 200 && app.Assets.GetInfo(app.Assets.Lookup(Red)!.Value)!.State != AssetState.Ready; i++)
+        {
+            await Task.Delay(5);
+            app.Step(1.0 / 60.0);
+        }
+        var request = new JsonObject { ["ref"] = Red, ["size"] = 32, ["file"] = false, ["inline"] = "preview" };
+        var early = await Assert.ThrowsAsync<IcicleError>(() => CallRpcAsync(app, "render.thumbnail", (JsonObject)request.DeepClone()));
+        Assert.True(early.Data!.ToJsonString().Contains("late/Red.png", StringComparison.Ordinal), early.Message);
+
+        picture.SetResult(BakedTextureCodec.Encode(new BakedTexture { ColorSpace = TextureColorSpace.Srgb, Usage = TextureUsage.Atlas, Sampler = SamplerKind.NearestClamp, SourceSize = (1, 1), Width = 1, Height = 1, Levels = [[255, 0, 0, 255]] }));
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var drawn = (await CallRpcAsync(app, "render.thumbnail", request))!["preview"]!["base64"]!.GetValue<string>();
+        var middle = ReadPixel(PngCodec.Decode(Convert.FromBase64String(drawn)), 16, 16);
+        Assert.True(middle[0] > 200 && middle[1] < 40 && middle[2] < 40, string.Join(' ', middle));
+    }
+
     [Fact]
     public async Task FrameStatsSayWhyThereIsNoGpuFrameTime()
     {

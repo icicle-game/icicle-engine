@@ -14,9 +14,11 @@ namespace Icicle.Physics.Tests;
 /// <summary>Bodies, characters and rays on the ground of a Terrain.</summary>
 public sealed class GroundTests
 {
-    private static async Task<App> StartAsync(params PluginRef[] more)
+    private static Task<App> StartAsync(params PluginRef[] more) => StartAsync(10240, more);
+
+    private static async Task<App> StartAsync(int maxBodies, params PluginRef[] more)
     {
-        var app = App.Create(new AppOptions([RenderPlugins.Default, JoltPhysicsPlugin.Instance, TerrainPlugin.Instance, .. more], ExecutorMode: ExecutorMode.Single));
+        var app = App.Create(new AppOptions([RenderPlugins.Default, (JoltPhysicsPlugin.Instance, new JsonObject { ["maxBodies"] = maxBodies }), TerrainPlugin.Instance, .. more], ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
         return app;
     }
@@ -43,7 +45,7 @@ public sealed class GroundTests
     public async Task ARayHitsTheGroundWhereItIsDrawn()
     {
         await using var app = await StartAsync();
-        var (hills, at) = (Hills, new Vector3(7f, 2f, -4f));
+        var (hills, at) = (Hills.Raise(new(64f, 40f), 12f, 4f).Raise(new(-20f, 64f), 12f, 4f), new Vector3(7f, 2f, -4f));
         var ground = Ground(app, hills, at);
         Run(app, 0.1f);
         var physics = app.World.Resource<PhysicsQueries>();
@@ -54,6 +56,11 @@ public sealed class GroundTests
             Assert.Equal(ground, hit?.Entity);
             Assert.Equal(hills.HeightAt(x, z), hit!.Value.Point.Y - at.Y, 0.002f);
             Assert.True(hit.Value.Normal.Y > 0.7f);
+        }
+        foreach (var (x, z) in new[] { (63.9f, 40f), (-20f, 63.9f) })
+        {
+            Assert.True(hills.HeightAt(x, z) > 3f);
+            Assert.Equal(hills.HeightAt(x, z), physics.Raycast(at + new Vector3(x, 50f, z), -Vector3.UnitY, 100f)!.Value.Point.Y - at.Y, 0.002f);
         }
         Assert.Null(physics.Raycast(at + new Vector3(64.2f, 50f, 0f), -Vector3.UnitY, 100f));
         // A sphere that is swept along meets the hill at its side.
@@ -164,6 +171,61 @@ public sealed class GroundTests
         Assert.InRange((Place(app, person) - trunk).X, -0.75f, -0.4f);
     }
 
+    [Fact]
+    public async Task ATreeThatAGameFelledStaysDownWhenItGoesBack()
+    {
+        await using var app = await StartAsync(PlantsPlugin.Instance);
+        var tree = new PlantKind { Name = "Trees", Shape = PlantShape.Tree, PerSquareMeter = 0.05f, Trunk = new(0.2f, 3f) };
+        app.World.Set(Ground(app, new TerrainField(64)), new Plants { Paint = app.Assets.Create("icicle.plants:#many", new PlantField(64, [tree]).Paint(0, Vector2.Zero, 30f, 1f)) });
+        Run(app, 0.2f);
+        List<Entity> Trees()
+        {
+            var trees = new List<Entity>();
+            foreach (var (entity, _) in Query<PlantTrunk>.In(app.World)) trees.Add(entity);
+            return trees;
+        }
+        var stood = Trees();
+        Assert.True(stood.Count > 10);
+        app.World.Despawn(stood[3]);
+        Run(app, 0.1f);
+        var left = Trees();
+        Assert.Equal(stood.Count - 1, left.Count);
+
+        var felled = app.Capture();
+        Run(app, 0.1f);
+        app.GoBack(felled);
+        Run(app, 0.1f);
+        Assert.Equal(left, Trees());
+    }
+
+    /// <summary>121 trees and their ground: the second World has no room for them, the third none for the new trees beside the old.</summary>
+    [Theory]
+    [InlineData(1000, null)]
+    [InlineData(64, "58 Entities get none")]
+    [InlineData(200, null)]
+    public async Task AForestThatHasNoRoomInPhysicsSaysSoOnceAndOneThatMovesHasIt(int maxBodies, string? said)
+    {
+        await using var app = await StartAsync(maxBodies, PlantsPlugin.Instance);
+        var tree = new PlantKind { Name = "Trees", Shape = PlantShape.Tree, PerSquareMeter = 0.03f, Trunk = new(0.2f, 3f) };
+        var paint = new PlantField(64, [tree]);
+        for (var i = 0; i < 4; i++) paint = paint.Paint(0, Vector2.Zero, 200f, 1f);
+        var ground = Ground(app, new TerrainField(64));
+        app.World.Set(ground, new Plants { Paint = app.Assets.Create("icicle.plants:#many", paint) });
+        string[] Said() => [.. app.Log.Read(0, LogLevel.Warn).Records.Select(static record => record.Message)];
+        Run(app, 0.1f);
+        Assert.Equal(121, Query<PlantTrunk>.In(app.World).Count());
+        Assert.Equal(said is null ? 0 : 1, Said().Length);
+        if (said is not null) Assert.Contains(said, Said()[0]);
+
+        for (var i = 1; i < 4; i++)
+        {
+            app.World.Set(ground, new Transform(new Vector3(i, 0f, 0f)));
+            app.Step(1.0 / 60);
+        }
+        if (said is null) Assert.Empty(Said());
+        else Assert.InRange(Said().Length, 1, 4);
+    }
+
     private sealed class LateFiles(Task<byte[]> file) : IAssetSource
     {
         public string Id => "test.late";
@@ -190,6 +252,58 @@ public sealed class GroundTests
         Run(app, 2f);
         Assert.Equal(new Vector3(0f, 0.5f, 0f), Place(app, ball), (a, b) => (a - b).Length() < 0.03f);
         Assert.Equal(0.9f, Place(app, person).Y, 0.05f);
+    }
+
+    [Fact]
+    public async Task TheOldGroundHoldsWhileAnotherIsOnItsWayAlsoWhenTheGameGoesBack()
+    {
+        var file = new TaskCompletionSource<byte[]>();
+        await using var app = await StartAsync(new PluginDefinition("test.files", register: [new LateFiles(file.Task)]));
+        var ground = Ground(app, new TerrainField(64));
+        var ball = Ball(app, new(0f, 3f, 0f));
+        Run(app, 0.1f);
+        app.World.Set(ground, new Terrain { Heights = app.Assets.Load("icicle.terrain:late/Hills.terrain") });
+        Run(app, 0.1f);
+        var before = app.Capture();
+        Run(app, 0.3f);
+        var fell = Place(app, ball);
+        Assert.True(fell.Y < 2.5f);
+        app.GoBack(before);
+        Run(app, 0.3f);
+        Assert.Equal(fell, Place(app, ball));
+        Run(app, 2f);
+        Assert.Equal(0.5f, Place(app, ball).Y, 0.03f);
+    }
+
+    [Fact]
+    public async Task TheTreesStandOnTheOldGroundWhileAnotherIsOnItsWay()
+    {
+        var file = new TaskCompletionSource<byte[]>();
+        await using var app = await StartAsync(PlantsPlugin.Instance, new PluginDefinition("test.files", register: [new LateFiles(file.Task)]));
+        var ground = Ground(app, new TerrainField(64));
+        var tree = new PlantKind { Name = "Trees", Shape = PlantShape.Tree, PerSquareMeter = 0.05f, Trunk = new(0.2f, 3f) };
+        app.World.Insert(ground, new Plants { Paint = app.Assets.Create("icicle.plants:#trees", new PlantField(64, [tree]).Paint(0, Vector2.Zero, 100f, 1f).Paint(0, Vector2.Zero, 100f, 1f)) });
+        Run(app, 0.1f);
+        Entity[] Trees()
+        {
+            var trees = new List<Entity>();
+            foreach (var (entity, _) in Query<PlantTrunk>.In(app.World)) trees.Add(entity);
+            return [.. trees];
+        }
+        app.World.Despawn(Trees()[0]);
+        var left = Trees();
+        Assert.True(left.Length > 20);
+
+        app.World.Set(ground, new Terrain { Heights = app.Assets.Load("icicle.terrain:late/Hills.terrain") });
+        Run(app, 0.1f);
+        Assert.Equal(left, Trees());
+
+        // Another hill in one corner: nobody has touched the trees of the others, nor the felled one.
+        file.SetResult(Encoding.UTF8.GetBytes(TomlCodec.Emit(new TerrainField(64).Raise(new(20f, 20f), 8f, 3f).ToJson())));
+        await app.Assets.SettledAsync();
+        Run(app, 0.1f);
+        Assert.InRange(Trees().Intersect(left).Count(), left.Length / 2, left.Length - 1);
+        Assert.Equal(left.Length, Trees().Length);
     }
 
     [Fact]

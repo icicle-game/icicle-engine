@@ -105,6 +105,12 @@ public sealed class ViewportAndGamePanelTests
         var framed = CameraMath.Frame(cam, new WorldBox(new Vec3D(-1, -1, -1), new Vec3D(1, 1, 1)));
         Assert.True(framed.Distance > 1.0);
         Assert.InRange(CameraMath.PivotOf(framed).Length, 0.0, 1e-6);
+
+        // The largest ground there is, with a camera made for a game, and looked at from ever farther away.
+        var wide = CameraMath.Frame(cam, new WorldBox(new Vec3D(-1024, 0, -1024), new Vec3D(1024, 100, 1024)));
+        foreach (var far in new[] { wide, CameraMath.Dolly(wide, -20_000.0), CameraMath.Preset(wide, PresetView.Top) })
+            Assert.True(CameraMath.ProjectionStateOf(far).Far > (far.Position - Vec3D.Zero).Length + 1500.0, $"{CameraMath.ProjectionStateOf(far)} at {far.Position}");
+        Assert.Equal(cam.Far, CameraMath.ProjectionStateOf(cam).Far);
     }
 
     [Fact]

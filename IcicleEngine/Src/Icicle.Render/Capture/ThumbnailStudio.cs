@@ -342,7 +342,7 @@ public static class ThumbnailStudio
             $"Asset \"{assetRef}\" is not resident on the GPU, or a Material it draws with is not.",
             hint: "render.thumbnail draws Assets the render side holds; the log says why one has no room.");
 
-    private static IcicleError Unready(App app, uint owner, IEnumerable<uint> missing)
+    internal static IcicleError Unready(App app, uint owner, IEnumerable<uint> missing)
     {
         var infos = missing.Distinct().Select(h => app.Assets.GetInfo(h)).ToArray();
         if (infos.Length == 0 || infos.Any(static i => i is null || i.State != AssetState.Loading))

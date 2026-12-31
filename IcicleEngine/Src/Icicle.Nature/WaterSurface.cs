@@ -79,8 +79,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
         var eye = new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
         var isNew = !_drawn.TryGetValue((view.Id, body.Entity), out var drawn);
         drawn ??= _drawn[(view.Id, body.Entity)] = new Drawn { Key = ++_keys, Look = look };
-        // Another Scene empties the pool.
-        var again = isNew || drawn.Look != look || instances.SlotsOf(drawn.Key) is null;
+        var again = isNew || drawn.Look != look;
         if (!again && drawn.Eye == eye) return;
         (drawn.Look, drawn.Eye) = (look, eye);
 

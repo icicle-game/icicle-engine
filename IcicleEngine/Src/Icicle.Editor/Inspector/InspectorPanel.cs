@@ -361,6 +361,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         EditorAsync.Track(RefreshAsync(), "inspector.refresh");
         _materials.Frame(ShownMaterial());
         if (ShownPlants() is { } plants) _ground.Plants.At(plants).Frame();
+        if (ShownTerrain() is { } terrain) _ground.Terrains.At(terrain).Frame();
         if (InspectedAsset() is { } path)
         {
             if (AssetId.EndsIn(path, AssetSuffixes.TileMap)) _tileMaps.At(path).Frame();
@@ -538,6 +539,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                             body.Add(BuildSceneOverridesActions(ctx));
                         if (id == StateTreeComponent) body.AddRange(StateTreeNow(ctx));
                         if (id == PlantsComponent && ShownPlants() is { } plants) body.AddRange(BuildPlants(ctx, plants));
+                        if (id == TerrainComponent && ShownTerrain() is { } terrain) body.AddRange(BuildTerrain(ctx, terrain));
                         return body;
                     },
                     menu: isReadOnly ? null : BuildCardMenu(id, isCompOverridden, hasOverrides),
@@ -2447,7 +2449,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         else if (AssetId.EndsIn(path, AssetSuffixes.Terrain))
         {
-            children = BuildTerrain(ctx, path);
+            children = [.. BuildTerrain(ctx, path), Row(Caption(ctx, "terrain-paint", ctx.Messages.Get(I18nKeys.InspectorTerrainPaintIt)))];
         }
         else if (AssetId.EndsIn(path, AssetSuffixes.Plants))
         {
@@ -2707,8 +2709,12 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetDouble(wire, out var flag) ? JsonValue.Create(flag != 0.0) : null;
         if (shape is NamesFieldShape) return string.Join(", ", (wire as JsonArray ?? []).Select(static name => name?.ToString()));
-        return wire?.DeepClone();
+        return shape is NumberFieldShape { Radians: true } or VectorFieldShape { Radians: true } ? EachNumber(wire, InspectorSchema.DegreesOf) : wire?.DeepClone();
     }
+
+    private static JsonNode? EachNumber(JsonNode? node, Func<double, double> change) => node is JsonArray array
+        ? new JsonArray([.. array.Select(one => EachNumber(one, change))])
+        : JsonNodeHelpers.TryGetDouble(node, out var number) ? JsonValue.Create(change(number)) : node?.DeepClone();
 
     private static JsonNode? ToWire(FieldShape shape, JsonNode? display)
     {
@@ -2729,7 +2735,12 @@ public sealed partial class InspectorPanel : IEditorPanel
         }
         if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetBool(display, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
         if (shape is NamesFieldShape) return JsonNodeHelpers.TryGetString(display, out var names) ? JsonUtil.StringArray(names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) : null;
-        return display?.DeepClone();
+        return shape switch
+        {
+            NumberFieldShape { Radians: true, Spec: var spec } => EachNumber(display, degrees => InspectorSchema.RadiansOf(degrees, spec)),
+            VectorFieldShape { Radians: true, Spec: var spec } => EachNumber(display, degrees => InspectorSchema.RadiansOf(degrees, spec)),
+            _ => display?.DeepClone(),
+        };
     }
 
     private static double ToSrgb(double c) =>

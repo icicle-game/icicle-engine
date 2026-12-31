@@ -146,6 +146,8 @@ public abstract class PhysicsWorld : PhysicsQueries, IGoesBack, IDisposable
 
     /// <summary>Creates a rigid body and returns its stable handle, or <see cref="PhysicsConstants.NoBodyHandle"/> if rejected.</summary>
     public abstract uint CreateBody(Entity entity, in RigidBodyDesc desc);
+    /// <summary>Whether it has as many bodies as there may be, so that <see cref="CreateBody"/> refuses every other.</summary>
+    public abstract bool IsFull { get; }
     public abstract void DestroyBody(Entity entity);
     public abstract bool HasBody(Entity entity, out uint handle);
 

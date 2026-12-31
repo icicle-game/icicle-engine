@@ -14,6 +14,7 @@ namespace Icicle.Editor.Inspector;
 /// <summary>The files of the ground: how large it is, and the kinds of plants on it. What is where is painted in the Viewport.</summary>
 public sealed partial class InspectorPanel
 {
+    private const string TerrainComponent = "icicle.Terrain";
     private const string PlantsComponent = "icicle.Plants";
     private const string PlantsKind = "icicle.plants";
 
@@ -27,28 +28,31 @@ public sealed partial class InspectorPanel
         var doc = _ground.Terrains.At(path);
         if (doc.Doc is not { } field)
             return doc.Error is null ? [] : [Row(Caption(ctx, "terrain-error", doc.Error, verbatim: true))];
-        var m = ctx.Messages;
         static string Name(int size) => size.ToString(CultureInfo.InvariantCulture);
         var sizes = new List<DropdownOption>();
         for (var size = TerrainField.SizeStep; size <= TerrainField.MaxSize; size *= 2) sizes.Add(new(Name(size), $"{size} × {size} m"));
         if (!sizes.Exists(option => option.Value == Name(field.Size))) sizes.Add(new(Name(field.Size), $"{field.Size} × {field.Size} m"));
         return
         [
-            _options.Fields.Dropdown(ctx, new DropdownFieldSpec(path + "/size", m.Get(I18nKeys.InspectorTerrainSize), FieldValue<string>.Of(Name(field.Size)), sizes, edit =>
+            _options.Fields.Dropdown(ctx, new DropdownFieldSpec(path + "/size", ctx.Messages.Get(I18nKeys.InspectorTerrainSize), FieldValue<string>.Of(Name(field.Size)), sizes, edit =>
             {
                 if (edit.Phase == FieldPhase.Cancel) return;
                 var size = int.Parse(edit.Apply(Name(field.Size)), CultureInfo.InvariantCulture);
                 if (size != field.Size)
                     EditorAsync.Track(_options.Main.Undo.GroupAsync(msg => msg.Get(I18nKeys.InspectorTerrainSize), group => doc.CommitAsync(field.WithSize(size), group)), "inspector.terrain");
             })),
-            Row(Caption(ctx, "terrain-paint", m.Get(I18nKeys.InspectorTerrainPaintIt))),
         ];
     }
 
-    /// <summary>The file that the Plants of the one selected Entity are painted in.</summary>
-    private string? ShownPlants() =>
-        Target() is { Ids.Length: 1 } target && _data.GetValueOrDefault(target.Ids[0])?.GetValueOrDefault(PlantsComponent) is JsonObject plants &&
-        JsonNodeHelpers.TryGetString(plants["paint"], out var reference) && reference.Length > 0 ? _options.Assets.PathOf(reference) : null;
+    /// <summary>The file that the ground of the one selected Entity is in.</summary>
+    private string? ShownTerrain() => ShownFile(TerrainComponent, "heights");
+
+    /// <summary>The file that its Plants are painted in.</summary>
+    private string? ShownPlants() => ShownFile(PlantsComponent, "paint");
+
+    private string? ShownFile(string component, string field) =>
+        Target() is { Ids.Length: 1 } target && _data.GetValueOrDefault(target.Ids[0])?.GetValueOrDefault(component) is JsonObject held &&
+        JsonNodeHelpers.TryGetString(held[field], out var reference) && reference.Length > 0 ? _options.Assets.PathOf(reference) : null;
 
     private JsonObject? PlantsJson(string path)
     {
@@ -116,7 +120,7 @@ public sealed partial class InspectorPanel
                 rows.Add(BuildFieldNode(ctx, field, owner, ["kinds", at, field.Key], readOnly: false));
                 continue;
             }
-            rows.Add(_options.Fields.Toggle(ctx, new FieldSpec<bool>($"{path}/kinds/{at}/solid", InspectorSchema.FieldLabel(PlantsKind, field, ctx.Messages, out _), kind.Trunk is not null, edit =>
+            rows.Add(_options.Fields.Checkbox(ctx, new FieldSpec<bool>($"{path}/kinds/{at}/solid", InspectorSchema.FieldLabel(PlantsKind, field, ctx.Messages, out _), kind.Trunk is not null, edit =>
             {
                 if (edit.Phase == FieldPhase.Cancel) return;
                 var solid = edit.Apply(kind.Trunk is not null);
@@ -153,6 +157,7 @@ public sealed partial class InspectorPanel
         var usual = new PlantKind();
         static SchemaField Of(string key, FieldShape shape, JsonNode? usual) => new(key, key, usual, shape);
         static NumberFieldShape Number(double min, double max, double step, string? unit = null, double? softMax = null) => new(new NumberSpec(Unit: unit, Min: min, Max: max, Step: step, SoftMax: softMax));
+        static NumberFieldShape Height(double noLimit) => new(new NumberSpec(Unit: "m", Min: -TerrainField.MaxHeight, Max: TerrainField.MaxHeight, Step: 0.1, NoLimit: noLimit));
         return
         [
             Of("name", new StringFieldShape(), ""),
@@ -165,9 +170,9 @@ public sealed partial class InspectorPanel
             Of("range", Number(1, 2000, 1, "m", softMax: 300), usual.Range),
             Of("shadow", new BoolFieldShape(), false),
             Of("align", Number(0, 1, 0.01), usual.Align),
-            Of("maxSlope", Number(0, 1.5708, 0.01, "rad"), usual.MaxSlope),
-            Of("minHeight", Number(-TerrainField.MaxHeight, TerrainField.MaxHeight, 0.1, "m"), usual.MinHeight),
-            Of("maxHeight", Number(-TerrainField.MaxHeight, TerrainField.MaxHeight, 0.1, "m"), usual.MaxHeight),
+            Of("maxSlope", InspectorSchema.NumberShape(new(Unit: "rad", Min: 0, Max: 1.5708)), usual.MaxSlope),
+            Of("minHeight", Height(noLimit: usual.MinHeight), usual.MinHeight),
+            Of("maxHeight", Height(noLimit: usual.MaxHeight), usual.MaxHeight),
             Of("trunk", new GroupFieldShape([Of("radius", Number(0.01, 100, 0.01, "m"), 0.2), Of("height", Number(0.01, 100, 0.01, "m"), 2.0)]), null),
         ];
     }

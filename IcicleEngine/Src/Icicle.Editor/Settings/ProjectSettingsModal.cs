@@ -495,7 +495,7 @@ public sealed class ProjectSettingsModal
 
         switch (field.Shape)
         {
-            case NumberFieldShape number when JsonNodeHelpers.TryGetDouble(usual, out var standard) && JsonNodeHelpers.TryGetDouble(value, out var from) && JsonNodeHelpers.TryGetDouble(shown, out var now):
+            case NumberFieldShape { Radians: false } number when JsonNodeHelpers.TryGetDouble(usual, out var standard) && JsonNodeHelpers.TryGetDouble(value, out var from) && JsonNodeHelpers.TryGetDouble(shown, out var now):
                 return _fields.Number(ctx, new NumberFieldSpec(option, label, now,
                     Edit(from, to => number.Spec.Integer ? JsonValue.Create((long)Math.Round(to)) : JsonValue.Create(to)), number.Spec, standard, disabled, tooltip, !localized));
             case BoolFieldShape { Number: false } when JsonNodeHelpers.TryGetBool(usual, out var standard) && JsonNodeHelpers.TryGetBool(value, out var from):

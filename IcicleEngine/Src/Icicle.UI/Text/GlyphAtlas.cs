@@ -84,6 +84,7 @@ public sealed class GlyphAtlas : IDisposable
         for (var i = 0; i < _retired.Count; i++)
         {
             _retired[i].Destroy();
+            _retired[i].Dispose();
         }
         _retired.Clear();
     }
@@ -222,9 +223,11 @@ public sealed class GlyphAtlas : IDisposable
     public void Destroy()
     {
         _texture?.Destroy();
+        _texture?.Dispose();
         for (var i = 0; i < _retired.Count; i++)
         {
             _retired[i].Destroy();
+            _retired[i].Dispose();
         }
         _retired.Clear();
         Reset();

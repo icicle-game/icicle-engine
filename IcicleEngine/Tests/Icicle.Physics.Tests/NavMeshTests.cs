@@ -1,4 +1,5 @@
 using System.Numerics;
+using Icicle.Core;
 using Icicle.Physics.Nav;
 
 namespace Icicle.Physics.Tests;
@@ -103,6 +104,55 @@ public sealed class NavMeshTests
         Assert.Equal(2, path.Length);
         Assert.Equal(new Vector3(-2f, 0f, -1f), path[0]);
         Assert.Equal(new Vector3(2f, 0f, 1.5f), path[1]);
+    }
+
+    [Fact]
+    public void AGroundOf256MetersIsWalkableInEveryCorner()
+    {
+        var tris = new List<float>();
+        AddBox(tris, 0f, -0.5f, 0f, 128f, 0.5f, 128f);
+        AddBox(tris, 0f, 1f, 0f, 1f, 1f, 1f);
+
+        var mesh = NavMeshBaker.Bake(tris.ToArray(), DefaultParams);
+
+        foreach (var (x, z) in new[] { (-126f, -126f), (126f, -126f), (-126f, 126f), (126f, 126f) })
+        {
+            var near = Assert.NotNull(mesh.NearestPoint(x, 0f, z));
+            Assert.Equal((x, z), (near.X, near.Z));
+        }
+        Assert.Equal(new Vector3(126f, 0f, 126f), mesh.FindPath(-126f, 0f, -126f, 126f, 0f, 126f)[^1]);
+    }
+
+    /// <summary>Cutting the rest off would leave agents standing where nobody can see why.</summary>
+    [Theory]
+    [InlineData(0.25f, "The ground is 1000 x 80 m, and a NavMesh has at most 2048 cells to a side, so its cells have to be at least 0.49 m. A NavBoundsVolume around the part that agents walk in allows smaller ones.")]
+    [InlineData(0.49f, null)]
+    public void AGroundWithTooManyCellsIsRefused(float cellSize, string? says)
+    {
+        var tris = new List<float>();
+        AddBox(tris, 0f, -0.5f, 0f, 500f, 0.5f, 40f);
+
+        var error = Record.Exception(() => NavMeshBaker.Bake(tris.ToArray(), DefaultParams with { CellSize = cellSize }));
+
+        Assert.Equal(says, error?.Message);
+    }
+
+    /// <summary>Counted when each polygon was still compared with every other.</summary>
+    [Fact]
+    public void ThePolygonsOfAHillHaveAllTheirNeighbours()
+    {
+        var hill = new TerrainField(128).Raise(Vector2.Zero, 30f, 9f);
+        var tris = new List<float>();
+        for (var z = -64; z < 64; z++)
+        for (var x = -64; x < 64; x++)
+        {
+            Vector3 At(int dx, int dz) => new(x + dx, hill[x + dx, z + dz], z + dz);
+            AddQuad(tris, At(0, 0), At(0, 1), At(1, 1), At(1, 0));
+        }
+
+        var mesh = NavMeshBaker.Bake(tris.ToArray(), DefaultParams);
+
+        Assert.Equal((3857, 10120), (mesh.Polys.Count, mesh.PortalCount));
     }
 
     private static float PathLengthXz(ReadOnlySpan<Vector3> path)
@@ -539,16 +589,11 @@ public sealed class NavMeshTests
     }
 
     [Fact]
-    public void Bake_HugeBounds_ClampsGridTo512WithoutOverflow()
+    public void Bake_HugeBounds_IsRefusedWithoutOverflow()
     {
         var tris = new List<float>();
-        // 1000m x 1000m plane with 0.25m cells would need 4002 x 4002 without the 512 clamp.
-        AddFlatQuad(tris, 0f, 1000f, 0f, 1000f, 0f);
-
-        var mesh = NavMeshBaker.Bake(tris.ToArray(), DefaultParams with { CellSize = 0.25f, AgentRadius = 0f });
-        var poly = Assert.Single(mesh.Polys);
-        // Column 0 is the 1-cell padding before x = 0, so columns 1..511 (511 cells) are covered.
-        Assert.Equal(511 * 0.25f, poly.MaxX - poly.MinX, precision: 2);
+        AddFlatQuad(tris, 0f, 1e30f, 0f, 1f, 0f);
+        Assert.Equal("cellSize", Assert.Throws<IcicleError>(() => NavMeshBaker.Bake(tris.ToArray(), DefaultParams)).Path);
     }
 
     [Fact]

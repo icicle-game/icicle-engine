@@ -31,7 +31,7 @@ public sealed record PlantKind
     public float MinSize { get; init; } = 0.8f;
     public float MaxSize { get; init; } = 1.2f;
     /// <summary>The steepest ground it stands on, in radians.</summary>
-    public float MaxSlope { get; init; } = 0.7f;
+    public float MaxSlope { get; init; } = 40f * MathF.PI / 180f;
     /// <summary>The lowest and the highest ground it stands on, in meters.</summary>
     public float MinHeight { get; init; } = -TerrainField.MaxHeight;
     public float MaxHeight { get; init; } = TerrainField.MaxHeight;

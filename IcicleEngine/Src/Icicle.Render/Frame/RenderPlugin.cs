@@ -1070,6 +1070,7 @@ public static partial class RenderPlugin
 
                 var now = () => Stopwatch.GetTimestamp() * 1000.0 / Stopwatch.Frequency;
                 var frameStats = new FrameStatsCollector(session, now, gpuProfiles);
+                session.OnDispose(frameStats.Dispose);
                 var featureIds = features.Select(static f => f.Id).ToArray();
                 var disabled = features.Where(static f => !f.Enabled).Select(static f => f.Id).ToArray();
 

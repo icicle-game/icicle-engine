@@ -821,6 +821,7 @@ public sealed class UiImageCache : IUiImageResolver, IDisposable
             if (_frame - entry.Drawn >= KeepFrames)
             {
                 entry.Texture.Destroy();
+                entry.Texture.Dispose();
                 expired ??= [];
                 expired.Add(key);
             }
@@ -840,6 +841,7 @@ public sealed class UiImageCache : IUiImageResolver, IDisposable
         foreach (var entry in _uploads.Values)
         {
             entry.Texture.Destroy();
+            entry.Texture.Dispose();
         }
         _uploads.Clear();
     }

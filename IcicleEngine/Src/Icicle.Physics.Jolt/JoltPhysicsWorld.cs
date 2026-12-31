@@ -147,11 +147,13 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         _bridge.WorldSetGravity(_world, gravity.X, gravity.Y, gravity.Z);
     }
 
+    public override bool IsFull => _bodies.Count >= _maxBodies;
+
     public override uint CreateBody(Entity entity, in RigidBodyDesc desc)
     {
         ThrowIfDisposed();
         if (_bodies.ContainsKey(entity)) DestroyBody(entity);
-        if (_bodies.Count >= _maxBodies || !IsFinite(desc.Position))
+        if (IsFull || !IsFinite(desc.Position))
             return PhysicsConstants.NoBodyHandle;
 
         ReadOnlySpan<float> hullVerts = default;

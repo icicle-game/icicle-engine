@@ -15,7 +15,7 @@ public partial struct Plants
 
 /// <summary>A tree or another plant with a trunk that a <see cref="Plants"/> has made. It stands in the world, not under its ground, since only such Entities are solid.</summary>
 [IcicleComponent("icicle.PlantTrunk", Derived = true)]
-public partial struct PlantTrunk
+public partial record struct PlantTrunk
 {
     /// <summary>The Entity with the <see cref="Plants"/>.</summary>
     public Entity Of;
@@ -36,7 +36,7 @@ public partial struct Wind
 {
     /// <summary>Where it blows, as an Entity that is turned that far around Y looks: 0 is along -Z.</summary>
     [IcicleField(Unit = "rad")]
-    public float Heading = 0.8f;
+    public float Heading = MathF.PI / 4f;
 
     /// <summary>How fast it blows. At 3 grass moves a little, at 12 and more it lies down as far as its Material lets it.</summary>
     [IcicleField(Min = 0, Unit = "m/s")]
@@ -57,7 +57,8 @@ public partial struct PlantPusher
 }
 
 /// <summary>A <see cref="Plants"/> on a ground that is there.</summary>
-internal readonly record struct PlantedGround(Entity Entity, PlantField Plants, TerrainField Ground, Vector3 At, bool IsShown)
+/// <param name="State">What the game says about whether it shows, for the Editor hides more.</param>
+internal readonly record struct PlantedGround(Entity Entity, PlantField Plants, TerrainField Ground, Vector3 At, VisibilityState State, bool IsShown)
 {
     /// <summary>Those whose files are loaded, on ground that is not left out.</summary>
     public static List<PlantedGround> Collect(World world)
@@ -65,21 +66,22 @@ internal readonly record struct PlantedGround(Entity Entity, PlantField Plants, 
         var found = new List<PlantedGround>();
         var assets = world.Resource<AssetStore>();
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
-        foreach (var (entity, plants, terrain, visibility) in Query<Plants, Terrain, InheritedVisibility>.In(world))
+        var grounds = world.Resource<TerrainGround>();
+        foreach (var (entity, plants, visibility) in Query<Plants, InheritedVisibility>.In(world))
         {
-            if (assets.GetData<PlantField>(plants.Paint) is not { } field || assets.GetData<TerrainField>(terrain.Heights) is not { } ground) continue;
+            if (assets.GetData<PlantField>(plants.Paint) is not { } field || grounds.Of(entity) is not { } ground) continue;
             var matrix = TransformMath.CurrentGlobalMatrix(world, entity);
-            if (TerrainGround.Refusal(matrix) is not null) continue;
-            found.Add(new(entity, field, ground, new(matrix[3], matrix[7], matrix[11]), VisibilityComponents.Drawn(visibility.State, hidden, entity)));
+            found.Add(new(entity, field, ground, new(matrix[3], matrix[7], matrix[11]), visibility.State, VisibilityComponents.Drawn(visibility.State, hidden, entity)));
         }
         return found;
     }
 
+    /// <summary>For a tree on it.</summary>
+    public Visibility Shown() => new() { Mode = State == VisibilityState.Hidden ? VisibilityMode.Hidden : VisibilityMode.Inherited };
+
     /// <summary>Whether a kind stands the same in both, in a square and as far around it as a plant looks.</summary>
     public bool StandsAsIn(in PlantedGround other, int kind, int left, int near, int meters)
     {
-        // A plant may stand a cell outside the square that its cell begins in.
-        var more = (int)MathF.Ceiling(1f / MathF.Sqrt(Plants.Kinds[kind].PerSquareMeter)) + 2;
-        return Plants.SameIn(other.Plants, kind, left - 1, near - 1, meters + more, meters + more) && Ground.SameIn(other.Ground, left - 2, near - 2, meters + more + 2, meters + more + 2);
+        return Plants.SameIn(other.Plants, kind, left - 1, near - 1, meters + 2, meters + 2) && Ground.SameIn(other.Ground, left - 2, near - 2, meters + 4, meters + 4);
     }
 }

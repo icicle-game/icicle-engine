@@ -1,3 +1,4 @@
+using System.Globalization;
 using Icicle.Core;
 
 namespace Icicle.Physics.Nav;
@@ -5,7 +6,7 @@ namespace Icicle.Physics.Nav;
 /// <summary>Pure managed 2.5D heightfield NavMesh baker.</summary>
 public static class NavMeshBaker
 {
-    private const int MaxGridDimension = 512;
+    private const int MaxCells = 2048;
 
     private struct Span
     {
@@ -39,7 +40,8 @@ public static class NavMeshBaker
 
     /// <summary>
     /// Bakes a 2.5D NavMesh from world-space triangles (<c>triCount * 9</c> floats).
-    /// Returns <see cref="NavMesh.Empty"/> for empty or invalid geometry or parameters.
+    /// Returns <see cref="NavMesh.Empty"/> for empty or invalid geometry or parameters, and throws when the ground has too many
+    /// cells to a side.
     /// </summary>
     public static NavMesh Bake(ReadOnlySpan<float> triangles, NavBakeParams parameters)
     {
@@ -84,19 +86,25 @@ public static class NavMeshBaker
             }
         }
 
-        float pad = cellSize;
-        minX -= pad;
-        minZ -= pad;
-        maxX += pad;
-        maxZ += pad;
-
-        float spanX = maxX - minX;
-        float spanZ = maxZ - minZ;
-        if (!float.IsFinite(spanX) || !float.IsFinite(spanZ))
+        float width = maxX - minX;
+        float depth = maxZ - minZ;
+        if (!float.IsFinite(width) || !float.IsFinite(depth))
             return NavMesh.Empty;
 
-        int nx = ClampGridSize(MathF.Ceiling(spanX / cellSize));
-        int nz = ClampGridSize(MathF.Ceiling(spanZ / cellSize));
+        if (MathF.Max(width, depth) / cellSize > MaxCells)
+        {
+            float least = MathF.Ceiling(MathF.Max(width, depth) / MaxCells * 100f) / 100f;
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidParams,
+                string.Create(CultureInfo.InvariantCulture, $"The ground is {width:0.#} x {depth:0.#} m, and a NavMesh has at most {MaxCells} cells to a side, so its cells have to be at least {least:0.##} m. A NavBoundsVolume around the part that agents walk in allows smaller ones."),
+                path: "cellSize");
+        }
+
+        // One cell around it that nobody walks on.
+        minX -= cellSize;
+        minZ -= cellSize;
+        int nx = (int)MathF.Ceiling(width / cellSize) + 2;
+        int nz = (int)MathF.Ceiling(depth / cellSize) + 2;
         int totalCells = nx * nz;
         var columns = new List<Span>?[totalCells];
 
@@ -310,6 +318,9 @@ public static class NavMeshBaker
 
         // 4. Greedy maximal convex quad merging over non-eroded open cells.
         var polyList = new List<NavPoly>();
+        // Which polygons begin and which end at each line of the grid.
+        List<int>?[] beginsX = new List<int>?[nx + 1], endsX = new List<int>?[nx + 1], beginsZ = new List<int>?[nz + 1], endsZ = new List<int>?[nz + 1];
+        var bounds = new List<(int X0, int X1, int Z0, int Z1)>();
         float halfClimb = maxClimb * 0.5f;
 
         for (int i = 0; i < nOpen; i++)
@@ -378,6 +389,11 @@ public static class NavMeshBaker
             float pMinZ = minZ + z0 * cellSize;
             float pMaxZ = minZ + (z1 + 1) * cellSize;
             float avgY = count > 0 ? ySum / count : baseY;
+            (beginsX[x0] ??= []).Add(polyList.Count);
+            (endsX[x1 + 1] ??= []).Add(polyList.Count);
+            (beginsZ[z0] ??= []).Add(polyList.Count);
+            (endsZ[z1 + 1] ??= []).Add(polyList.Count);
+            bounds.Add((x0, x1 + 1, z0, z1 + 1));
             polyList.Add(new NavPoly(pMinX, pMaxX, pMinZ, pMaxZ, avgY));
         }
 
@@ -392,10 +408,20 @@ public static class NavMeshBaker
         // 5. Build portal adjacency graph between touching convex quads.
         float eps = cellSize * 0.05f;
         int portalCount = 0;
+        var beside = new List<int>();
         for (int i = 0; i < polys.Length; i++)
         {
             NavPoly a = polys[i];
-            for (int j = i + 1; j < polys.Length; j++)
+            beside.Clear();
+            foreach (var line in new[] { beginsX[bounds[i].X1], endsX[bounds[i].X0], beginsZ[bounds[i].Z1], endsZ[bounds[i].Z0] })
+            {
+                foreach (int other in line ?? [])
+                {
+                    if (other > i) beside.Add(other);
+                }
+            }
+            beside.Sort();
+            foreach (int j in beside)
             {
                 NavPoly b = polys[j];
                 if (MathF.Abs(a.Y - b.Y) > maxClimb + 1e-4f)
@@ -450,15 +476,6 @@ public static class NavMeshBaker
 
     private static float EdgeCross(float ax, float az, float bx, float bz, float px, float pz) =>
         (bx - ax) * (pz - az) - (bz - az) * (px - ax);
-
-    private static int ClampGridSize(float raw)
-    {
-        if (!float.IsFinite(raw) || raw >= MaxGridDimension)
-            return MaxGridDimension;
-        if (raw <= 1f)
-            return 1;
-        return (int)raw;
-    }
 
     private static int ClampGridIndex(float value, int maxIndex)
     {

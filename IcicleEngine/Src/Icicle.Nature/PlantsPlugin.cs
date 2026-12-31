@@ -14,10 +14,27 @@ public static class PlantsPlugin
         on: CoreSchedules.Extract,
         after: ["icicle.meshRenderer.extract", "icicle.views.extract"],
         pinned: true,
-        run: static (World world) =>
+        run: static (World world, SystemLogger log) =>
         {
             if (world.GetObjectResource<PlantDrawing>(PlantDrawing.Definition) is not { } drawing) return;
-            drawing.Show(world, PlantedGround.Collect(world), world.Resource<RenderViews>().Views);
+            drawing.Show(world, PlantedGround.Collect(world), world.Resource<RenderViews>().Views, log);
+        });
+
+    /// <summary>What the eye in the Hierarchy hides or shows alone counts for the trees too, which stand beside their ground.</summary>
+    private static SystemDefinition HideSystem { get; } = SystemDefinition.Define(
+        "icicle.plants.hide",
+        on: CoreSchedules.Extract,
+        before: ["icicle.meshRenderer.extract"],
+        pinned: true,
+        run: static (World world, Query<PlantTrunk> trees) =>
+        {
+            if (world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden) is not { Entities.Count: > 0 } hidden) return;
+            var all = new HashSet<Entity>(hidden.Entities);
+            foreach (var (tree, trunk) in trees)
+            {
+                if (hidden.Entities.Contains(trunk.Of)) all.Add(tree);
+            }
+            if (all.Count > hidden.Entities.Count) world.InsertObjectResource(VisibilityComponents.RenderHidden, hidden with { Entities = all, Version = hidden.Version + 1 });
         });
 
     private static SystemDefinition WindSystem { get; } = SystemDefinition.Define(
@@ -47,7 +64,7 @@ public static class PlantsPlugin
         register:
         [
             PlantField.Kind, Plants.Definition, PlantTrunk.Definition, Wind.Definition, PlantPusher.Definition, PlantDrawing.Definition, PlantTrunks.Definition, MovingAir.Definition,
-            PlantTrunks.UpdateSystem, DrawSystem, WindSystem,
+            PlantTrunks.UpdateSystem, HideSystem, DrawSystem, WindSystem,
         ],
         start: static async (ctx, _, _) =>
         {

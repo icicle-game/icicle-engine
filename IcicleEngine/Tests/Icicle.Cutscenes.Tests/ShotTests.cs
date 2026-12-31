@@ -98,6 +98,38 @@ public sealed class ShotTests
     }
 
     [Fact]
+    public async Task AGameThatWentBackGetsItsCameraBackAsWell()
+    {
+        await using var stage = await Stage.StartAsync(Tour, Place);
+        stage.Play();
+        stage.Steps(9);
+        stage.World.Send(new SkipCutscene());
+        using var filmed = stage.App.Capture();
+        stage.Steps(3);
+
+        stage.App.GoBack(filmed);
+        Near(new(10f, 0f, 0f), See(stage).Place);
+        stage.Steps(1);
+        Assert.Equal((Home, 0f, 2u), (See(stage).Place, Shown(stage).FovY, Shown(stage).Cut));
+    }
+
+    [Fact]
+    public async Task EveryStepOfATourComesOutTheSameWhenItIsPlayedAgain()
+    {
+        await using var stage = await Stage.StartAsync(Tour, Place);
+        stage.Play();
+        var test = new SyncTest(stage.App, 4);
+        for (var step = 0; step < 45; step++)
+        {
+            test.BeforeStep();
+            stage.Steps(1);
+            var differences = test.AfterStep() ?? [];
+            Assert.True(test.DiffersAt is null, $"Step {test.DiffersAt}: {string.Join(", ", differences.Select(static one => one.Path))}");
+        }
+        Assert.Equal(2u, Shown(stage).Cut);
+    }
+
+    [Fact]
     public async Task AShotIsTheSameWhetherPlayedToOrJumpedTo()
     {
         const string moving = """

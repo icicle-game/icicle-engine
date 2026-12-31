@@ -13,20 +13,25 @@ internal readonly record struct Plant(Vector3 At, Quaternion Turn, float Size, f
 /// </summary>
 internal static class PlantScatter
 {
-    /// <summary>Adds the plants of a kind whose cells begin in a square, row by row.</summary>
+    /// <summary>Adds the plants of a kind that stand in a square, by the rows of their cells.</summary>
     public static void Fill(TerrainField ground, PlantField field, int number, int left, int near, int meters, List<Plant> into)
     {
         var kind = field.Kinds[number];
         var cell = 1f / MathF.Sqrt(kind.PerSquareMeter);
         var seed = SeedOf(kind.Name);
         var flattest = SimMath.Cos(kind.MaxSlope);
-        var (firstX, endX) = ((int)MathF.Ceiling(left / cell), (int)MathF.Ceiling((left + meters) / cell));
-        for (int z = (int)MathF.Ceiling(near / cell), endZ = (int)MathF.Ceiling((near + meters) / cell); z < endZ; z++)
+        // The paint can be larger than the ground.
+        var edge = ground.Size / 2;
+        var (right, far) = (Math.Min(left + meters, edge), Math.Min(near + meters, edge));
+        (left, near) = (Math.Max(left, -edge), Math.Max(near, -edge));
+        var (firstX, endX) = ((int)MathF.Floor(left / cell), (int)MathF.Ceiling(right / cell));
+        for (int z = (int)MathF.Floor(near / cell), endZ = (int)MathF.Ceiling(far / cell); z < endZ; z++)
         for (var x = firstX; x < endX; x++)
         {
             var random = new Dice(seed, x, z);
             var rank = random.Next();
             var (atX, atZ) = ((x + random.Next()) * cell, (z + random.Next()) * cell);
+            if (atX < left || atX >= right || atZ < near || atZ >= far) continue;
             if (rank >= field.Density(number, (int)MathF.Floor(atX + 0.5f), (int)MathF.Floor(atZ + 0.5f))) continue;
             var height = ground.HeightAt(atX, atZ);
             if (height < kind.MinHeight || height > kind.MaxHeight) continue;

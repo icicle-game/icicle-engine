@@ -570,7 +570,7 @@ Used in: DawnCloister.
 - `FieldSchema Bounds(double? min = null, double? max = null)`: The least and the greatest value of the number, or of each number of a vector; Scenes, the Inspector and the Dev Console refuse others, and so does a Message that is sent, but a System that writes a Component or Resource is not checked.
 - `FieldSchema Slider(double min, double max, double? step = null)`
 - `FieldSchema Color(string space = "linear", bool premultiplied = false)`
-- `FieldSchema Unit(string symbol)`: The unit that the Inspector shows beside the value, such as `m` or `°`.
+- `FieldSchema Unit(string symbol)`: The unit that the Inspector shows beside the value, such as `m`. An angle is kept in `rad`, or `rad/s`, and the Inspector shows and takes degrees.
 - `FieldSchema Label(string text)`
 - `FieldSchema Describe(string? text)`: What the field means, for the Inspector, the reference pages and whoever reads the schema.
 - `static uint FloatToCanonicalBits(float f)`
@@ -963,7 +963,7 @@ Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, NightWatch, Or
 
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
-- `string? Unit`: The unit that the Inspector shows beside the value, such as `m` or `°`.
+- `string? Unit`: The unit that the Inspector shows beside the value, such as `m`. An angle is kept in `rad`, or `rad/s`, and the Inspector shows and takes degrees.
 - `double Min`: The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of a Component or Resource is not checked, one that sends a Message is.
 - `double Max`: The greatest value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of a Component or Resource is not checked, one that sends a Message is.
 - `double[]? Slider`: The range of a slider: from, to and, when it has one, the step.
@@ -2020,11 +2020,13 @@ Used in: FeatureGallery.
 - `string PoseSetId = "icicle.pose"`: The Systems of `CoreSchedules.PostUpdate` that bend Joints once the places in the world are known, such as IK and springs: a System that reads the final pose runs after it.
 - `string ViewSetId = "icicle.view"`: The Systems of `CoreSchedules.PostUpdate` that lay something over the place of a Camera in the world, such as a shot of a cutscene: a System that asks where the picture is taken from runs after it.
 - `string EndPreviewSetId = "icicle.endPreview"`
+- `string GenerateSetId = "icicle.generate"`
 - `string PropagateSystemId = "icicle.transform.propagate"`
 - `SystemSetDefinition TransformSet`
 - `SystemSetDefinition PoseSet`
 - `SystemSetDefinition ViewSet`
 - `SystemSetDefinition EndPreviewSet`: Systems of First that take a preview off the World, before others read what it had written.
+- `SystemSetDefinition GenerateSet`: Systems of First that make and remove Entities for another one, such as the trees of a ground, before others read which came and went.
 - `SystemDefinition PropagateSystem`
 - `PluginDefinition Instance`
 

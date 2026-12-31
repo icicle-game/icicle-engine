@@ -4,6 +4,7 @@ using Icicle.Core;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Hierarchy;
 using Icicle.Editor.Viewport;
+using Icicle.Nature;
 using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
@@ -57,10 +58,14 @@ public sealed class ViewportPointerTests
                 () => Apps.Main, () => Apps.Surface, Apps.Menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))))).Register(Apps.Registry);
         }
 
-        public static async Task<Rig> StartAsync(double scale = 1.0)
+        public static async Task<Rig> StartAsync(double scale = 1.0, Action<World>? more = null)
         {
             var rig = new Rig(scale);
-            await rig.Apps.StartAsync(static world => world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init()));
+            await rig.Apps.StartAsync(world =>
+            {
+                world.Spawn(CoreComponents.SceneId.Init("hero"), CoreComponents.Transform.Init());
+                more?.Invoke(world);
+            });
             await rig.Apps.SpawnAsync("hut", new JsonObject
             {
                 ["icicle.Transform"] = new JsonObject(),
@@ -131,6 +136,28 @@ public sealed class ViewportPointerTests
         }
 
         public ValueTask DisposeAsync() => Apps.DisposeAsync();
+    }
+
+    /// <summary>Every blade of grass in front of it would get an outline.</summary>
+    [Fact]
+    public async Task GroundIsPickedAndFramedButNotOutlined()
+    {
+        Entity tile = default;
+        await using var rig = await Rig.StartAsync(more: world =>
+        {
+            var ground = world.Spawn(CoreComponents.SceneId.Init("ground"), CoreComponents.Transform.Init());
+            tile = world.Spawn(new Generated(), new ChildOf(ground), new Transform(), new TerrainTile());
+        });
+        rig.Under = tile.Raw;
+        rig.Send(PointerPhase.Move, 440, 330);
+        await rig.Apps.SettleAsync();
+        Assert.Equal([rig.Entity("ground")], rig.Outlined("hover"));
+        await rig.ClickAsync(tile.Raw);
+        Assert.Equal("ground", rig.Selected);
+        Assert.Equal([rig.Entity("ground")], rig.Outlined("selection"));
+        Assert.Equal([rig.Entity("ground")], rig.Outlined("active"));
+        await rig.Apps.RunAsync("viewport.frame-selection");
+        Assert.Contains(tile.Raw, rig.Framed.Last());
     }
 
     [Theory]

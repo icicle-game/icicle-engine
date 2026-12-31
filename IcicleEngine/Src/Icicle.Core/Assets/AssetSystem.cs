@@ -1204,7 +1204,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     private readonly LoadJobs _jobs = new();
     private bool _disposed;
 
-    /// <param name="workQueued">Called from any thread when a finished load or a watched file change waits for the next Step.</param>
+    /// <param name="workQueued">Called from any thread when a finished load, an Asset made in memory or a watched file change waits for the next Step.</param>
     /// <param name="assignIds">Whether this is an editing session, where every file that takes an Asset Id and has none gets one.</param>
     public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null, Action? workQueued = null, bool assignIds = false)
     {
@@ -1764,14 +1764,17 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         var encoded = kind?.Encode is not null ? kind.Encode(data) : null;
         var deps = dependencies is null ? new List<uint>() : [.. dependencies.Where(static h => h != 0u)];
 
+        uint handle;
         lock (_gate)
         {
             var slot = BeginUpdateLocked(canonical, kindId, path);
             var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, encoded: encoded);
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
-            return slot.Handle;
+            handle = slot.Handle;
         }
+        Wake();
+        return handle;
     }
 
     /// <summary>Replaces an Asset's in-memory data on the next Step (emitting <c>reloaded</c> if already loaded).</summary>

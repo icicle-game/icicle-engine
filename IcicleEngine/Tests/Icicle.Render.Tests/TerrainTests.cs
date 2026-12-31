@@ -73,10 +73,21 @@ public sealed class TerrainTests
         Assert.Equal(352, regions[^1].Triangles.Count);
     }
 
-    [Fact]
-    public void ACoarseLevelKnowsHowFarItIsFromTheGround()
+    /// <summary>Furrows along Z that are farther from the ground at two meters between points than at four; between them the ground is flat where regions meet.</summary>
+    private static TerrainField Furrows()
     {
-        var field = Rolling(128);
+        var field = new TerrainField(128);
+        for (var z = 0; z < 64; z++)
+        for (var x = -64; x < 0 && z % 16 != 0; x++) field = field.Raise(new(x, z), 0.5f, new[] { 0f, 0.75f, -0.5f, 0.75f }[(x + 64) % 4]);
+        return field;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACoarseLevelKnowsHowFarItIsFromTheGround(bool isPloughed)
+    {
+        var field = isPloughed ? Furrows() : Rolling(128);
         var regions = Regions(TerrainTiles.Bake(field, -64, 0));
         foreach (var region in regions)
         {
@@ -189,6 +200,14 @@ public sealed class TerrainTests
         for (var i = 0; i < 3; i++) app.Step(1d / 60);
         Assert.Equal((1, 1), (Tiles(app).Count, Meshes(app)));
         Assert.Equal(new Vector3(-32f, 0f, -32f), app.World.Get<Transform>(Tiles(app)[0].Entity).Translation);
+
+        // An author makes the ground larger and smaller again.
+        foreach (var (size, count) in new[] { (192, 9), (64, 1) })
+        {
+            app.Assets.Replace("icicle.terrain:#small", new TerrainField(size));
+            for (var i = 0; i < 3; i++) app.Step(1d / 60);
+            Assert.Equal((count, count), (Tiles(app).Count, Meshes(app)));
+        }
 
         // What still loads leaves the old ground; what is empty leaves none.
         app.World.Set(one, new Terrain { Heights = app.Assets.Load("icicle.terrain:later.terrain") });

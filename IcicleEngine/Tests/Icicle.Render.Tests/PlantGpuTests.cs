@@ -26,6 +26,8 @@ public sealed class PlantGpuTests
             Heights = assets.Create("icicle.terrain:#ground", new TerrainField(64)),
             Material = assets.Create("icicle.material:#white", Look(BuiltInShadingModels.Pbr, new(0.8f), ("roughnessFactor", 1.0))),
         }, new Plants { Paint = assets.Create("icicle.plants:#paint", paint) });
+        // Plants come with the ground they stand on, whose meshes have to be made.
+        for (var i = 0; i < 3; i++) stage.App.Step(1.0 / 60.0);
         return (stage, ground);
     }
 
@@ -72,6 +74,110 @@ public sealed class PlantGpuTests
         Assert.Equal(red[0], Red(await stage.ShootAsync()));
         world.Insert(ground, new Plants { Paint = stage.App.Assets.Create("icicle.plants:#bare", new PlantField(64, [Grass])) });
         Assert.Equal(0, Red(await stage.ShootAsync()));
+    }
+
+    [Fact]
+    public async Task TreesAreHiddenWithTheirGround()
+    {
+        var tree = new PlantKind { Name = "Tree", Shape = PlantShape.Tree, PerSquareMeter = 0.1f, Trunk = new(0.2f, 3f), Material = "icicle.material:#red" };
+        var (stage, ground) = await StageAsync("icicle.forwardPlus", tree);
+        await using var _ = stage;
+        stage.LookFrom(new(0f, 30f, 0.01f), Vector3.Zero);
+        var world = stage.App.World;
+        await stage.ShootAsync();
+        var red = Red(await stage.ShootAsync());
+        Assert.True(red > 3000, $"{red} pixels of trees");
+        world.Insert(ground, new Visibility { Mode = VisibilityMode.Hidden });
+        await stage.ShootAsync();
+        Assert.Equal(0, Red(await stage.ShootAsync()));
+        world.Insert(ground, new Visibility());
+        await stage.ShootAsync();
+        // Where two leaves are at one depth the first one drawn wins, and the order is another one now.
+        Assert.Equal(red, Red(await stage.ShootAsync()), 100f);
+
+        // What the eye in the Hierarchy does, which leaves the World as it is.
+        async Task<int> RedWithAsync(bool only, params Entity[] entities)
+        {
+            world.InsertObjectResource(VisibilityComponents.RenderHidden, new RenderHiddenState(entities.ToHashSet(), only, world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden)?.Version + 1 ?? 1));
+            return Red(await stage.ShootAsync());
+        }
+        Assert.Equal(0, await RedWithAsync(only: false, ground));
+        foreach (var (_, _, visibility) in Query<PlantTrunk, Visibility>.In(world)) Assert.Equal(VisibilityMode.Inherited, visibility.Mode);
+        Assert.Equal(red, await RedWithAsync(only: true, ground), 100f);
+        Assert.Equal(0, await RedWithAsync(only: true, stage.Sun));
+        Assert.Equal(red, await RedWithAsync(only: false), 100f);
+    }
+
+    [Fact]
+    public async Task GrassIsNotMadeAnewWhenTheGameGoesBack()
+    {
+        var (stage, _) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var __ = stage;
+        stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
+        for (var i = 0; i < 20; i++) stage.App.Step(1.0 / 60.0);
+        var before = await stage.ShootAsync();
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        ulong?[] Owners() => [.. Enumerable.Range(0, instances.Length).Select(instances.EntityOf)];
+        var owners = Owners();
+        Assert.True(owners.Length > 1000);
+        stage.App.GoBack(stage.App.Capture());
+        Assert.Equal(before.Pixels, (await stage.ShootAsync()).Pixels);
+        Assert.Equal(owners.Where(static owner => owner >> 63 == 1), Owners().Where(static owner => owner >> 63 == 1));
+    }
+
+    [Fact]
+    public async Task GrassThatNobodyIsNearTakesNoRoom()
+    {
+        var (stage, _) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var __ = stage;
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        int Blades() => Enumerable.Range(0, instances.Length).Count(slot => instances.EntityOf(slot) >> 63 == 1);
+        var blades = new List<int>();
+        foreach (var x in new[] { 0f, 300f, 0f })
+        {
+            stage.LookFrom(new(x, 4f, 0.01f), new(x, 0f, 0f));
+            for (var i = 0; i < 40; i++) stage.App.Step(1.0 / 60.0);
+            blades.Add(Blades());
+        }
+        Assert.True(blades[0] > 10_000);
+        Assert.Equal([blades[0], 0, blades[0]], blades);
+    }
+
+    [Fact]
+    public async Task TheAirMovesWhereTheWindBlowsAndWhereSomebodyIsNear()
+    {
+        var (stage, _) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var __ = stage;
+        var world = stage.App.World;
+        // A quarter turn to the left, as an Entity turned so looks along -X.
+        world.Spawn(new Wind { Heading = MathF.PI / 2f, Speed = 5f });
+        for (var i = 0; i < 20; i++) world.Spawn(new Transform(new(i, 0f, 0f)), new PlantPusher { Radius = 0.5f });
+        stage.LookFrom(new(30f, 2f, 0f), Vector3.Zero);
+        stage.App.Step(1.0 / 60.0);
+        stage.App.Step(1.0 / 60.0);
+        var air = world.Resource<MovingAir>();
+        Assert.True(Vector2.Distance(new(-5f, 0f), air.Wind) < 1e-4f, $"{air.Wind}");
+        Assert.Equal(Enumerable.Range(4, 16).Reverse().Select(static x => (float)x), air.Pushers.Take(MovingAir.MostPushers).Select(static pusher => pusher.X));
+    }
+
+    /// <summary>The Instance Pool of the smallest device holds a million Instances, and the rest of the Scene needs some too.</summary>
+    [Fact]
+    public async Task MorePlantsThanThereIsRoomForEndNearerAndThatIsToldOnce()
+    {
+        var (stage, _) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var __ = stage;
+        var assets = stage.App.Assets;
+        var paint = new PlantField(128, [Grass with { PerSquareMeter = 100f, Range = 150f }]);
+        for (var i = 0; i < 4; i++) paint = paint.Paint(0, Vector2.Zero, 100f, 1f);
+        stage.App.World.Spawn(new Transform(), new Terrain { Heights = assets.Create("icicle.terrain:#large", new TerrainField(128)) }, new Plants { Paint = assets.Create("icicle.plants:#dense", paint) });
+        stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
+        for (var i = 0; i < 4; i++) stage.App.Step(1.0 / 60.0);
+
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        Assert.InRange(instances.Length, 300_000, 750_000);
+        Assert.Equal(
+            ["There are more plants around the cameras than the 750000 there is room for, so none is seen farther than 26 % of its range. Most are \"Grass\", 100 in a square meter up to 150 m away: take fewer or a shorter range."],
+            stage.App.Log.Read().Records.Where(static record => record.Level == LogLevel.Warn).Select(static record => record.Message));
     }
 
     /// <summary>The plants of the engine bow to the wind and to who walks through them, and stay at their root.</summary>

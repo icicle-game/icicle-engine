@@ -5,6 +5,7 @@ using Icicle.UI;
 namespace Icicle.Editor.Fields;
 
 /// <summary>Formatting, stepping, clamping, and scrub parameters for a numeric field.</summary>
+/// <param name="NoLimit">The value that stands for no limit at all: its box says so, and an emptied box sets it.</param>
 public sealed record NumberSpec(
     bool Integer = false,
     string? Unit = null,
@@ -13,7 +14,8 @@ public sealed record NumberSpec(
     double? SoftMin = null,
     double? SoftMax = null,
     double? Step = null,
-    int? Decimals = null)
+    int? Decimals = null,
+    double? NoLimit = null)
 {
     public static readonly NumberSpec Default = new();
 }
@@ -32,7 +34,7 @@ public static class NumberFieldMath
         if (spec.SoftMin.HasValue && spec.SoftMax.HasValue)
             return (spec.SoftMax.Value - spec.SoftMin.Value) / Math.Max(width, 120.0);
         if (spec.Step.HasValue) return spec.Step.Value;
-        if (spec.Unit == "°") return 1.0;
+        if (spec.Unit is "°" or "°/s") return 1.0;
         if (spec.Integer) return 0.25;
         return 0.01 * Math.Max(1.0, Math.Abs(start));
     }

@@ -50,6 +50,28 @@ public sealed class WorldApplyTests
         }
     }
 
+    /// <summary>The tiles of a ground come some frames after it, and come again by themselves.</summary>
+    [Fact]
+    public async Task WhatIsGeneratedBelowAnEntityIsNoPartOfAnEditOfIt()
+    {
+        await using var app = await StartHierarchyAsync();
+        var client = new ProtocolClient(app.Inspection.CreateHandler());
+        void Generate(Entity below) => app.World.Spawn(CoreComponents.ChildOf.Init(("parent", app.World.Spawn(SceneComponents.Generated.Init(), CoreComponents.ChildOf.Init(("parent", below))))));
+
+        var result = await client.ApplyWorldOpsAsync(JsonNode.Parse("""[{"op":"spawn","components":{"icicle.SceneId":"ground"}}]""")!.AsArray());
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            Generate(Assert.Single(app.World.Roots()));
+            result = await client.ApplyWorldOpsAsync(result!["inverse"]!.AsArray());
+            Assert.Equal(0, app.World.AliveEntityCount);
+            result = await client.ApplyWorldOpsAsync(result!["inverse"]!.AsArray());
+            Assert.Equal(1, app.World.AliveEntityCount);
+        }
+        Generate(app.World.Roots()[0]);
+        await client.CallAsync("world.duplicate", new JsonObject { ["entity"] = "ground" });
+        Assert.Equal(4, app.World.AliveEntityCount);
+    }
+
     [Fact]
     public async Task RemovingComponentsMindsWhatRequiresThem()
     {

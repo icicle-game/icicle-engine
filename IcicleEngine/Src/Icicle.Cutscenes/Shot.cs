@@ -45,6 +45,11 @@ internal sealed class ShotCameras
     private Dictionary<Entity, Last> _last = [];
     private Dictionary<Entity, Last> _now = [];
 
+    /// <summary>What each Camera showed in the last Step: a game that goes back would not get its Camera back without it.</summary>
+    public object Capture() => new Dictionary<Entity, Last>(_last);
+
+    public void GoBack(object image) => _last = new((Dictionary<Entity, Last>)image);
+
     /// <summary>Has the places in the world of all Cameras that showed something else worked out again, also of one that stands still.</summary>
     public void GiveBack(World world)
     {

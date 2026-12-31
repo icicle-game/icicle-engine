@@ -383,7 +383,7 @@ public static class PhysicsStep
     public static SystemDefinition CollectSystem { get; } = SystemDefinition.Define(
         CollectSystemId,
         on: CoreSchedules.First,
-        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, TransformPlugin.EndPreviewSetId],
+        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, TransformPlugin.EndPreviewSetId, TransformPlugin.GenerateSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
@@ -554,12 +554,13 @@ public static class PhysicsStep
                 CreateBodies(ordered);
 
                 // Bodies that went left room in a Physics World that may have been full.
-                if (s.Bodies.Count < bodyCount) CreateBodies(InEntityOrder(s.RefusedBodies.Keys));
+                if (s.Bodies.Count < bodyCount && !pw.IsFull) CreateBodies(InEntityOrder(s.RefusedBodies.Keys));
 
                 s.TouchedBodies.Clear();
             }
             void CreateBodies(Entity[] ordered)
             {
+                var without = 0;
                 foreach (var entity in ordered)
                 {
                     if (s.Bodies.ContainsKey(entity)) continue;
@@ -580,6 +581,13 @@ public static class PhysicsStep
                         desc = desc with { Dynamic = ov };
                     }
 
+                    if (pw.IsFull)
+                    {
+                        if (!s.RefusedBodies.TryGetValue(entity, out var why) || why.Reason != NoRoom) without++;
+                        s.RefusedBodies[entity] = (NoRoom, now.Translation, now.Scale);
+                        continue;
+                    }
+
                     var handle = pw.CreateBody(entity, in desc);
                     if (handle == PhysicsConstants.NoBodyHandle)
                     {
@@ -588,7 +596,7 @@ public static class PhysicsStep
                         WarnOnce(ctx.Logger, s.RefusedBodies, entity,
                             isGround
                                 ? "A Collider of the shape heightField needs a Terrain on its Entity and a static RigidBody; it gets no body in the Physics World."
-                                : "Collider shape is degenerate or Physics World capacity was reached.",
+                                : "The shape of a Collider has no volume, or its Entity is nowhere; it gets no body in the Physics World.",
                             now.Translation, now.Scale);
                         continue;
                     }
@@ -609,6 +617,7 @@ public static class PhysicsStep
                     WriteHandle(handles, entity, handle, ref loc);
                     bodiesChanged = true;
                 }
+                if (without > 0) ctx.Logger.Warn($"The Physics World has as many bodies as there may be, so {without} Entities get none. Its Plugin takes more with maxBodies.");
             }
             SyncTouchedBodies();
 
@@ -913,6 +922,8 @@ public static class PhysicsStep
         Array.Sort(ordered, static (a, b) => a.Raw.CompareTo(b.Raw));
         return ordered;
     }
+
+    private const string NoRoom = "there is no room";
 
     private static void WarnOnce(SystemLogger log, Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> refused, Entity entity, string reason, Vector3 translation = default, Vector3 scale = default)
     {

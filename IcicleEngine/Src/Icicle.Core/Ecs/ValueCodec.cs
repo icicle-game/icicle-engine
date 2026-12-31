@@ -684,7 +684,10 @@ public static partial class ValueCodec
         return rec is not null && rec.TryGetValue("parent", out var raw) && raw is Entity p ? p : null;
     }
 
-    /// <summary>Collects <paramref name="root"/> and its owned descendants in BFS order, stopping at Scene Instance subtrees.</summary>
+    /// <summary>
+    /// Collects <paramref name="root"/> and its owned descendants in BFS order, stopping at Scene Instance subtrees and leaving out
+    /// what is <see cref="Generated"/> below it, which comes and goes by itself.
+    /// </summary>
     public static List<Entity> CollectOwnedSubtree(World world, Entity root)
     {
         var list = new List<Entity> { root };
@@ -693,7 +696,10 @@ public static partial class ValueCodec
             var e = list[i];
             if (!IsSceneInstance(world, e))
             {
-                foreach (var child in world.Children(e)) list.Add(child);
+                foreach (var child in world.Children(e))
+                {
+                    if (!world.Has(child, SceneComponents.Generated)) list.Add(child);
+                }
             }
         }
         return list;

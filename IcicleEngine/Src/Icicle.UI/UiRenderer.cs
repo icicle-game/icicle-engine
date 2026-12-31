@@ -819,6 +819,7 @@ fn tap(uv: vec2f) -> vec4f {
         _imageGroups.Clear();
         _whiteView.Dispose();
         _whiteTex.Destroy();
+        _whiteTex.Dispose();
         _images.Dispose();
         _sampler.Dispose();
         _nearestSampler.Dispose();
@@ -931,10 +932,11 @@ fn tap(uv: vec2f) -> vec4f {
         {
             return;
         }
-        buffers.Uniforms.Destroy();
-        buffers.Instances.Destroy();
-        buffers.Clips.Destroy();
-        buffers.Stops.Destroy();
+        foreach (var buffer in new[] { buffers.Uniforms, buffers.Instances, buffers.Clips, buffers.Stops })
+        {
+            buffer.Destroy();
+            buffer.Dispose();
+        }
         buffers.Group?.Dispose();
     }
 
@@ -991,6 +993,7 @@ fn tap(uv: vec2f) -> vec4f {
             size *= 2;
         }
         old.Destroy();
+        old.Dispose();
         var label = slot switch
         {
             BufferSlot.Instances => "icicle.ui.instances",

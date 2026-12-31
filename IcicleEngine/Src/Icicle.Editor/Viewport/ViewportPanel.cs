@@ -288,8 +288,8 @@ public sealed class ViewportPanel : IEditorPanel
     private GizmoTargets _cachedGizmo = GizmoTargets.None;
     private Vec3D? _cachedBoxCenter;
     private Selection<string>? _cachedSelection;
-    private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, (ulong[] Entities, ulong[] Drawn, ulong[] Active) Selected) _selected =
-        (null, null, null, ([], [], []));
+    private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, (ulong[] Entities, ulong[] Drawn, ulong[] Outlined, ulong[] Active) Selected) _selected =
+        (null, null, null, ([], [], [], []));
     private double _lastGizmoRead = double.NegativeInfinity;
     private bool _readingGizmo;
     private (AppSession? App, long Version)? _lastGizmoStamp;
@@ -2337,7 +2337,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         try
         {
-            ulong[] over = (await PickAtAsync(cellIndex, x, y)).Entity is { } hit ? Drawn([Reached(hit)]) : [];
+            ulong[] over = (await PickAtAsync(cellIndex, x, y)).Entity is { } hit ? Outlined(Drawn([Reached(hit)])) : [];
             if (!over.AsSpan().SequenceEqual(_hovered))
             {
                 _hovered = over;
@@ -2421,6 +2421,9 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>What draws <paramref name="entities"/>: each, and all parts of a Scene Instance.</summary>
     private ulong[] Drawn(IEnumerable<ulong> entities) =>
         App.LastIndex is { } index ? [.. entities.SelectMany(e => index.Derived(e).Prepend(e)).Distinct()] : [.. entities];
+
+    /// <summary>What of <paramref name="drawn"/> gets an outline: no ground, or every blade of grass in front of it had one too.</summary>
+    private ulong[] Outlined(ulong[] drawn) => App.LastIndex is { } index ? Array.FindAll(drawn, e => !index.IsPiece(e)) : drawn;
 
     // ---- Brush ----
 
@@ -2903,23 +2906,24 @@ public sealed class ViewportPanel : IEditorPanel
         var windows = IsPlaying ? PlayWindows : FirstWindows[_count];
         // Lines around things are not in the picture that the player gets.
         var outline = _show.Outline && !ShowsShot(0);
-        var (_, drawn, active) = Selected(_options.Selection.Current);
+        var (_, _, outlined, active) = Selected(_options.Selection.Current);
         // The ring says enough about the ground that is worked on.
         outline &= !Brushing;
         App.LeaseLayer(PanelIds.Viewport, "hover").Highlight(windows, outline ? _hovered : [], 0, vpColors.Hover);
-        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, outline ? drawn : [], 1, vpColors.Selection);
+        App.LeaseLayer(PanelIds.Viewport, "selection").Highlight(windows, outline ? outlined : [], 1, vpColors.Selection);
         App.LeaseLayer(PanelIds.Viewport, "active").Highlight(windows, outline ? active : [], 2, vpColors.Active);
     }
 
-    /// <summary>The Entities <paramref name="sel"/> names, what draws them, and what draws the active one; resolved once per selection or index change.</summary>
-    private (ulong[] Entities, ulong[] Drawn, ulong[] Active) Selected(Selection<string> sel)
+    /// <summary>The Entities <paramref name="sel"/> names, what draws them, and what of it and of the active one gets an outline; resolved once per selection or index change.</summary>
+    private (ulong[] Entities, ulong[] Drawn, ulong[] Outlined, ulong[] Active) Selected(Selection<string> sel)
     {
         var (last, app, index, selected) = _selected;
         var current = App.LastIndex;
         if (ReferenceEquals(app, App) && ReferenceEquals(index, current) && SameSelection(sel, last))
             return selected;
         ulong[] entities = [.. ResolvedEntities(sel.Ids)];
-        selected = (entities, Drawn(entities), Drawn(sel.Active is { } id && ResolveSingleEntity(id) is { } active ? [active] : []));
+        var drawn = Drawn(entities);
+        selected = (entities, drawn, Outlined(drawn), Outlined(Drawn(sel.Active is { } id && ResolveSingleEntity(id) is { } active ? [active] : [])));
         _selected = (sel, App, current, selected);
         return selected;
     }

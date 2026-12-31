@@ -967,6 +967,52 @@ public sealed partial class InspectorPanelTests
         Assert.Equal("farAway", copied!["text"]!.GetValue<string>());
     }
 
+    /// <summary>As a Rotation is, whatever the engine keeps it in.</summary>
+    [Fact]
+    public async Task AnAngleIsShownAndTypedInDegrees()
+    {
+        const string angle = "icicle.SpotLight/outerAngle";
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("e1", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.SpotLight"] = new JsonObject { ["outerAngle"] = 0.7853982 } });
+        await rig.SelectAsync("e1");
+        async Task<double> KeptAsync() => (await rig.App.ComponentAsync("e1", "icicle.SpotLight"))!["outerAngle"]!.GetValue<double>();
+        async Task TypeAsync(string text)
+        {
+            await rig.App.RunAsync("inspector.paste-value", new JsonObject { ["field"] = angle, ["text"] = text });
+            await rig.App.SettleAsync();
+        }
+
+        Assert.Equal("45.0°", Shown(rig.In(MessageCatalog.EnUs), angle));
+        Assert.Equal("45", (await rig.App.RunAsync("inspector.copy-value", new JsonObject { ["field"] = angle }))!["text"]!.GetValue<string>());
+        await TypeAsync("30");
+        Assert.Equal(0.5235988, await KeptAsync());
+        Assert.Equal("30.0°", Shown(rig.In(MessageCatalog.EnUs), angle));
+        await rig.App.RunAsync("inspector.reset-value", new JsonObject { ["field"] = angle });
+        await rig.App.SettleAsync();
+        Assert.Equal(0.55, await KeptAsync());
+
+        rig.App.Click(FindNode(rig, angle, "value").Id);
+        await rig.App.SettleAsync();
+        rig.App.Key("a", InputModifier.Control);
+        rig.App.Type("90");
+        rig.App.Key("Enter");
+        await rig.App.SettleAsync();
+        // The most that the light takes, 1.56 rad.
+        Assert.Equal((1.56, "89.381°"), (await KeptAsync(), Shown(rig.In(MessageCatalog.EnUs), angle)));
+    }
+
+    [Theory]
+    [InlineData("rad", "°")]
+    [InlineData("rad/s", "°/s")]
+    public void TheBoundsOfAnAngleAreInDegreesToo(string kept, string shown)
+    {
+        var fields = InspectorSchema.FieldsOf(ComponentSchema.Create(
+            ("one", FieldSchema.F32.Bounds(0, Math.PI).Unit(kept)), ("three", FieldSchema.Vec3f.Unit(kept))).ToJsonSchema("game.Turns"));
+        var one = Assert.IsType<NumberFieldShape>(fields[0].Shape).Spec;
+        Assert.Equal((shown, 0.0, 180.0), (one.Unit, one.Min!.Value, Math.Round(one.Max!.Value, 4)));
+        Assert.Equal(shown, Assert.IsType<VectorFieldShape>(fields[1].Shape).Spec.Unit);
+    }
+
     [Fact]
     public async Task EveryNumberOfATransformIsShownInFull()
     {

@@ -540,6 +540,29 @@ public sealed class AssetsPanelTests
         Assert.Null(thumbs.Get("icicle.material", "assets/mat.material"));
     }
 
+    [Fact]
+    public async Task AThumbnailThatWaitsForATextureLetsOthersPassAndIsDrawnInTheEnd()
+    {
+        var b64 = Convert.ToBase64String(CorePanelTestHarness.EncodeRgbaPng(1, 1, [255, 0, 0, 255]));
+        var asked = new List<string>();
+        await using var rig = new RealAppRig(new Dictionary<string, string> { ["assets/slow.material"] = Wood, ["assets/quick.material"] = Wood.Replace("a1b2c3d4e5", "a1b2c3d4e6", StringComparison.Ordinal) });
+        rig.Faked["render.thumbnail"] = request =>
+        {
+            asked.Add(request["ref"]!.GetValue<string>().Split('/')[1]);
+            return asked.Count(static name => name == "slow.material") <= 5 && asked[^1] == "slow.material"
+                ? throw new IcicleError("icicle.thumbnail_pending", "A Texture is loading.")
+                : new JsonObject { ["preview"] = new JsonObject { ["base64"] = b64 }, ["pixelHash"] = "h1" };
+        };
+        await rig.StartAsync();
+        var thumbs = new AssetThumbnails(rig.Main, rig.Assets, static () => { }, maxTries: 2, retryDelayMs: 20);
+
+        Assert.Null(thumbs.Get("icicle.material", "assets/slow.material"));
+        Assert.Null(thumbs.Get("icicle.material", "assets/quick.material"));
+        await rig.UntilAsync(() => thumbs.Get("icicle.material", "assets/slow.material") is not null);
+        Assert.Equal((6, 1), (asked.Count(static name => name == "slow.material"), asked.Count(static name => name == "quick.material")));
+        Assert.True(asked.IndexOf("quick.material") < 5, string.Join(' ', asked));
+    }
+
     private sealed class FakeGpuTexture(uint width, uint height) : IGpuTexture
     {
         public string Label { get; set; } = "fake-thumb";

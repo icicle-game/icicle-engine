@@ -11,8 +11,10 @@ namespace Icicle.Editor.Inspector;
 /// <summary>Discriminated field widget shape derived from a JSON Schema property and its <c>x-icicle</c> hints.</summary>
 public abstract record FieldShape;
 
-public sealed record NumberFieldShape(NumberSpec Spec) : FieldShape;
-public sealed record VectorFieldShape(int Size, NumberSpec Spec) : FieldShape;
+/// <param name="Radians">Whether it is kept in radians, while the Spec and all that is shown and typed are in degrees.</param>
+public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : FieldShape;
+/// <inheritdoc cref="NumberFieldShape"/>
+public sealed record VectorFieldShape(int Size, NumberSpec Spec, bool Radians = false) : FieldShape;
 public sealed record RotationFieldShape : FieldShape;
 public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape;
 public sealed record EnumFieldShape(ImmutableArray<string> Options) : FieldShape;
@@ -288,6 +290,36 @@ public static class InspectorSchema
             Decimals: (int?)OptDouble(hints["decimals"]));
     }
 
+    /// <summary>The shape of a number; one that is kept in radians is shown in degrees, as every angle of the Editor is.</summary>
+    internal static NumberFieldShape NumberShape(NumberSpec spec)
+    {
+        static double? In(double? radians) => radians is { } value ? DegreesOf(value) : null;
+        return spec.Unit is "rad" or "rad/s"
+            ? new(spec with { Unit = spec.Unit.Replace("rad", "°", StringComparison.Ordinal), Min = In(spec.Min), Max = In(spec.Max), SoftMin = In(spec.SoftMin), SoftMax = In(spec.SoftMax), Step = null }, Radians: true)
+            : new(spec);
+    }
+
+    /// <summary>The shortest number of degrees that is the same 32-bit float in radians again.</summary>
+    internal static double DegreesOf(double radians)
+    {
+        var exact = radians * (180.0 / Math.PI);
+        for (var digits = 0; digits < 10; digits++)
+        {
+            var degrees = Math.Round(exact, digits);
+            if ((float)RadiansOf(degrees) == (float)radians) return degrees;
+        }
+        return exact;
+    }
+
+    internal static double RadiansOf(double degrees) => ValueCodec.ShortestF32((float)(degrees * (Math.PI / 180.0)));
+
+    /// <summary>The same for a number of a field, whose box rounds: at a bound of <paramref name="spec"/> it is that bound, and not a little more.</summary>
+    internal static double RadiansOf(double degrees, NumberSpec spec)
+    {
+        bool IsAt(double? bound) => bound is { } value && Math.Abs(degrees - value) < 1e-4;
+        return RadiansOf(IsAt(spec.Min) ? spec.Min!.Value : IsAt(spec.Max) ? spec.Max!.Value : degrees);
+    }
+
     private static JsonNode? ZeroOf(JsonObject json)
     {
         if (json.TryGetPropertyValue("default", out var def))
@@ -324,7 +356,7 @@ public static class InspectorSchema
 
         var type = JsonNodeHelpers.TryGetString(json["type"], out var ts) ? ts : null;
         if (type is "number" or "integer")
-            return ReadNumberSpec(json) is { Integer: true, Min: 0.0, Max: 1.0 } ? new BoolFieldShape(Number: true) : new NumberFieldShape(ReadNumberSpec(json));
+            return ReadNumberSpec(json) is { Integer: true, Min: 0.0, Max: 1.0 } ? new BoolFieldShape(Number: true) : NumberShape(ReadNumberSpec(json));
         if (type == "boolean")
             return new BoolFieldShape();
         if (type == "string")
@@ -348,7 +380,10 @@ public static class InspectorSchema
                 return new RotationFieldShape();
             var itemType = JsonNodeHelpers.TryGetString(items["type"], out var it) ? it : null;
             if (itemType is "number" or "integer" && n is >= 2 and <= 4 && Meta(items)["flags"] is null)
-                return new VectorFieldShape(n, ReadNumberSpec(items));
+            {
+                var one = NumberShape(ReadNumberSpec(items));
+                return new VectorFieldShape(n, one.Spec, one.Radians);
+            }
             var defArr = json["default"] as JsonArray;
             var elemFields = ImmutableArray.CreateBuilder<SchemaField>(n);
             for (var i = 0; i < n; i++)

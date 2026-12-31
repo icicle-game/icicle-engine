@@ -702,6 +702,7 @@ public static unsafe class TransformPlugin
     /// </summary>
     public const string ViewSetId = "icicle.view";
     public const string EndPreviewSetId = "icicle.endPreview";
+    public const string GenerateSetId = "icicle.generate";
     public const string PropagateSystemId = "icicle.transform.propagate";
 
     public static SystemSetDefinition TransformSet { get; } = new(TransformSetId);
@@ -710,6 +711,9 @@ public static unsafe class TransformPlugin
 
     /// <summary>Systems of First that take a preview off the World, before others read what it had written.</summary>
     public static SystemSetDefinition EndPreviewSet { get; } = new(EndPreviewSetId);
+
+    /// <summary>Systems of First that make and remove Entities for another one, such as the trees of a ground, before others read which came and went.</summary>
+    public static SystemSetDefinition GenerateSet { get; } = new(GenerateSetId);
 
     private readonly struct VisitFrame(uint link, float* parent, bool dirty)
     {
@@ -898,6 +902,7 @@ public static unsafe class TransformPlugin
             PoseSet,
             ViewSet,
             EndPreviewSet,
+            GenerateSet,
             PropagateSystem,
         ]);
 }

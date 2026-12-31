@@ -96,7 +96,8 @@ internal sealed class GroundBrush(GroundFiles files, AssetCatalogue assets, Acti
             return selected is { } other && app.LastIndex?.ComponentsOf(other).IsEmpty == true;
         }
         var seen = new Seen(app, app.ChangeVersion, selected!.Value);
-        if (_read != seen && !_reading)
+        // An App that does not say when it changed is asked again and again.
+        if ((_read != seen || seen.Version is null) && !_reading)
         {
             (_read, _reading) = (seen, true);
             EditorAsync.Track(ReadAsync(app, selected.Value), "viewport.read_ground");
@@ -114,7 +115,7 @@ internal sealed class GroundBrush(GroundFiles files, AssetCatalogue assets, Acti
             string? File(string component, string field) =>
                 JsonNodeHelpers.TryGetString(read?["components"]?[component]?[field], out var reference) && reference.Length > 0 ? assets.PathOf(reference) : null;
             var at = await app.PlaceAsync(entity);
-            var place = File(Terrain, "heights") is { } terrain && at is not null ? new Place(entity, terrain, File(Planted, "paint"), new(at[3], at[7], at[11])) : null;
+            var place = File(Terrain, "heights") is { } terrain && at is not null && TerrainField.Refusal(at) is null ? new Place(entity, terrain, File(Planted, "paint"), new(at[3], at[7], at[11])) : null;
             if (place == _place) return;
             _place = place;
             rebuild();

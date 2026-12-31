@@ -45,6 +45,15 @@ public sealed class TerrainField
         (Size, _blocks) = (size, blocks ?? new float[]?[size / BlockSize * (size / BlockSize)]);
     }
 
+    /// <summary>Why ground whose Entity has this world matrix, 3 rows of 4, is left out of the World; null where it is not.</summary>
+    public static string? Refusal(float[] m)
+    {
+        const float Close = 1e-4f;
+        var turned = MathF.Abs(m[1]) + MathF.Abs(m[2]) + MathF.Abs(m[4]) + MathF.Abs(m[6]) + MathF.Abs(m[8]) + MathF.Abs(m[9]);
+        if (turned > Close) return "it is turned, and ground can only be moved";
+        return MathF.Abs(m[0] - 1f) + MathF.Abs(m[5] - 1f) + MathF.Abs(m[10] - 1f) > Close ? "it is scaled, and ground can only be moved" : null;
+    }
+
     internal static bool IsSize(int size) => size is >= SizeStep and <= MaxSize && size % SizeStep == 0;
 
     /// <summary>The height at a whole meter from the middle; past the edge it is that of the nearest place on it.</summary>

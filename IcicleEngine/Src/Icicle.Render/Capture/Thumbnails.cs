@@ -318,8 +318,9 @@ public static class Thumbnailers
             return Task.FromResult(new RgbaImage(w, h, pixels));
         });
 
-    private static (uint Handle, int Generation)[]? GenerationStampsOf(AssetStore store, uint asset)
+    private static (uint Handle, int Generation)[]? GenerationStampsOf(App app, uint asset)
     {
+        var store = app.Assets;
         var seen = new HashSet<uint>();
         var order = new List<uint>();
         void Visit(uint h)
@@ -329,13 +330,15 @@ public static class Thumbnailers
             foreach (var dep in store.DependsOn(h)) Visit(dep);
         }
         Visit(asset);
+        // Whoever asks keeps the picture, and one without its Textures would stay white.
+        if (order.FindAll(h => store.GetInfo(h)?.State == AssetState.Loading) is { Count: > 0 } loading) throw ThumbnailStudio.Unready(app, asset, loading);
 
         var stamps = new (uint Handle, int Generation)[order.Count];
         for (var i = 0; i < order.Count; i++)
         {
             var h = order[i];
             var info = store.GetInfo(h);
-            if (info is null || info.State == AssetState.Loading) return null;
+            if (info is null) return null;
             stamps[i] = (h, info.Generation);
         }
         return stamps;
@@ -456,7 +459,7 @@ public static class Thumbnailers
 
             var sharedKey = SharedTextureKey(canonical);
             var renderState = TryGetLiveState(app);
-            var stamps = GenerationStampsOf(store, handle);
+            var stamps = GenerationStampsOf(app, handle);
             if (!needPixels && renderState is not null && stamps is not null &&
                 renderState.ThumbnailTextures.TryGet(sharedKey, store, size) is { } cachedTex)
             {

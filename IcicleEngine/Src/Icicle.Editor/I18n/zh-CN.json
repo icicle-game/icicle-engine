@@ -1099,6 +1099,7 @@
   },
   "fields": {
     "resetToDefault": "重置为默认值",
+    "noLimit": "不限",
     "defaultIs": "默认值：{value}",
     "lockProportions": "锁定比例",
     "reference": "{label}：{asset}",

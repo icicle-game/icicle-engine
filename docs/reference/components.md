@@ -1108,7 +1108,7 @@ The wind in the whole World, which moves plants and whatever has a Material with
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `heading` | number, in rad | `0.8` | Where it blows, as an Entity that is turned that far around Y looks: 0 is along -Z. |
+| `heading` | number, in rad | `0.7853982` | Where it blows, as an Entity that is turned that far around Y looks: 0 is along -Z. |
 | `speed` | number, at least 0, in m/s | `4` | How fast it blows. At 3 grass moves a little, at 12 and more it lies down as far as its Material lets it. |
 | `gusts` | number, 0 to 1 | `0.6` | How much it comes in gusts that run over the field: 0 blows evenly. |
 

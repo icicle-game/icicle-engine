@@ -214,7 +214,7 @@ public sealed class FieldSchema
         return WithJson(WithMeta(_json, new JsonObject { ["color"] = color }));
     }
 
-    /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c> or <c>°</c>.</summary>
+    /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c>. An angle is kept in <c>rad</c>, or <c>rad/s</c>, and the Inspector shows and takes degrees.</summary>
     public FieldSchema Unit(string symbol) =>
         WithJson(WithMeta(_json, new JsonObject { ["unit"] = symbol }));
 

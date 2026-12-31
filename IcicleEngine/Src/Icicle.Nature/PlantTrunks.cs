@@ -6,32 +6,35 @@ using Icicle.Render;
 namespace Icicle.Nature;
 
 /// <summary>Keeps an Entity for every plant with a trunk, on the whole ground: one can bump into them, so they must not depend on where a camera is.</summary>
-internal sealed class PlantTrunks(bool solid) : IResource<PlantTrunks>
+internal sealed class PlantTrunks(bool solid) : IResource<PlantTrunks>, IGoesBack
 {
     public static ResourceDefinition<PlantTrunks> Definition { get; } = ResourceDefinition.DefineObject<PlantTrunks>("icicle.plants.trunks", state: false);
 
     private const int Square = TerrainField.BlockSize;
 
+    // Never changed, only replaced. A tree that is gone, though its square is as it was planted, was felled by the game and stays gone.
     private Dictionary<Entity, PlantedGround> _planted = [];
     private readonly List<Plant> _plants = [];
-    private int _replacements;
 
     public static SystemDefinition UpdateSystem { get; } = SystemDefinition.Define(
         "icicle.plants.trunks",
         on: CoreSchedules.First,
         after: [TerrainGround.UpdateSystem.Id],
+        @in: [TransformPlugin.GenerateSetId],
         edit: EditPolicy.Run,
         pinned: true,
         run: static (World world, PlantTrunks trunks) => trunks.Update(world));
+
+    object IGoesBack.Capture() => _planted;
+
+    void IGoesBack.GoBack(object image) => _planted = (Dictionary<Entity, PlantedGround>)image;
 
     private void Update(World world)
     {
         var grounds = PlantedGround.Collect(world);
         if (grounds.Count == 0 && _planted.Count == 0) return;
-        if (_replacements != world.Replacements) _planted.Clear();
-        _replacements = world.Replacements;
         var changed = grounds.Count != _planted.Count || grounds.Exists(ground => !_planted.TryGetValue(ground.Entity, out var before) ||
-            !(ReferenceEquals(before.Plants, ground.Plants) && ReferenceEquals(before.Ground, ground.Ground) && before.At == ground.At));
+            !(ReferenceEquals(before.Plants, ground.Plants) && ReferenceEquals(before.Ground, ground.Ground) && before.At == ground.At && before.State == ground.State));
         if (!changed) return;
 
         var standing = new Dictionary<PlantTrunk, List<Entity>>();
@@ -52,7 +55,7 @@ internal sealed class PlantTrunks(bool solid) : IResource<PlantTrunks>
                 for (var x = -across; x < across; x++)
                 {
                     var place = new PlantTrunk { Of = ground.Entity, Kind = kind, X = x, Z = z };
-                    standing.Remove(place, out var old);
+                    if (standing.Remove(place, out var old) && ground.State != before.State) old.ForEach(tree => world.Set(tree, ground.Shown()));
                     if (!isKnown || !ground.StandsAsIn(before, kind, x * Square, z * Square, Square)) Plant(world, assets, ground, place, old ?? []);
                 }
             }
@@ -80,8 +83,8 @@ internal sealed class PlantTrunks(bool solid) : IResource<PlantTrunks>
         foreach (var tree in old) world.Despawn(tree);
         foreach (var plant in _plants)
         {
-            if (solid) world.Spawn(new Generated(), Of(plant), renderer, place, new RigidBody { Kind = RigidBodyKind.Static }, collider);
-            else world.Spawn(new Generated(), Of(plant), renderer, place);
+            if (solid) world.Spawn(new Generated(), Of(plant), renderer, ground.Shown(), place, new RigidBody { Kind = RigidBodyKind.Static }, collider);
+            else world.Spawn(new Generated(), Of(plant), renderer, ground.Shown(), place);
         }
     }
 }

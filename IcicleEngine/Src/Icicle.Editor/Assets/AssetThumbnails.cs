@@ -121,6 +121,8 @@ public sealed class AssetThumbnails
         EditorAsync.Track(DrainAsync(), "thumbnails.drain");
     }
 
+    private static bool IsPending(Exception ex) => ex is IcicleError { Code: "icicle.thumbnail_pending" };
+
     private async Task DrainAsync()
     {
         if (_busy || _queue.Count == 0) return;
@@ -132,6 +134,12 @@ public sealed class AssetThumbnails
             if (!_images.ContainsKey(reference)) return;
             _images[reference] = image;
             _changed();
+        }
+        catch (Exception ex) when (IsPending(ex))
+        {
+            // What it draws with is loading, which can take long the first time: the others go first.
+            if (_images.ContainsKey(reference)) _queue.Enqueue(reference);
+            await Task.Delay(_retryDelayMs);
         }
         catch (Exception ex)
         {
@@ -190,7 +198,7 @@ public sealed class AssetThumbnails
                 var hash = JsonNodeHelpers.TryGetString(answer["pixelHash"], out var ph) ? ph : string.Empty;
                 return new ThumbnailImage(PngCodec.Decode(Convert.FromBase64String(base64)), $"thumbnail:{reference}:{hash}");
             }
-            catch (Exception ex) when (tries < _maxTries || ex is IcicleError or InvalidOperationException)
+            catch (Exception ex) when (!IsPending(ex) && (tries < _maxTries || ex is IcicleError or InvalidOperationException))
             {
                 var info = await _app.CallAsync("asset.info", new JsonObject { ["ref"] = reference }) as JsonObject;
                 var state = info is not null && JsonNodeHelpers.TryGetString(info["state"], out var s) ? s : null;

@@ -106,4 +106,42 @@ public sealed class AnimationOverrideTests
             }
         }
     }
+
+    [Fact]
+    public async Task AWorldThatWentBackToBeforeTheFirstOneKeepsWhatIsWrittenNow()
+    {
+        var bone = AnimationCodec.TargetId("Rig/Bone");
+        await using var app = App.Create(new AppOptions(
+        [
+            AnimationPlugin.Instance,
+            new PluginDefinition("test.assets", register:
+            [
+                MemoryAssetSource.FromText("test.assets.source", new Dictionary<string, string>
+                {
+                    ["Over.anim"] = AnimationCodec.ToToml(new AnimationClipData([new AnimationChannelData(bone, "translation", [0f], [10f, 10f, 10f])], 1f)),
+                }),
+            ]),
+        ]));
+        await app.StartAsync();
+        var over = new AnimationOverride { Weight = 1f };
+        (over.Clip[0], over.Share[0]) = (app.Assets.Load("icicle.animationClip:Over.anim"), 1f);
+        await app.Assets.SettledAsync();
+        var root = app.World.Spawn(new Transform(), new AnimationPlayer());
+        var joint = app.World.Spawn(new Transform(new(7f, 7f, 7f)), new AnimationTarget { Id = bone }, new ChildOf(root));
+        var before = app.Capture();
+        app.World.Set(root, over);
+        app.Step(0.1);
+        Assert.Equal(new Vector3(10f), app.World.Get<Transform>(joint).Translation);
+
+        // This time the game does something else.
+        app.GoBack(before);
+        app.World.Set(joint, new Transform(new(3f, 3f, 3f)));
+        app.Step(0.1);
+        Assert.Equal(new Vector3(3f), app.World.Get<Transform>(joint).Translation);
+        app.World.Set(root, over);
+        app.Step(0.1);
+        app.World.Remove<AnimationOverride>(root);
+        app.Step(0.1);
+        Assert.Equal(new Vector3(3f), app.World.Get<Transform>(joint).Translation);
+    }
 }

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
@@ -19,6 +20,8 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
     // Entities the World makes have keys without the first bit, and the surfaces of water one without the second.
     private const ulong FirstKey = 3UL << 62;
     private const int PlantsInAPatch = 1024;
+    /// <summary>The Instance Pool of the smallest device holds a million, and all that is no plant needs room in it too.</summary>
+    private const int MostPlants = 750_000;
     /// <summary>How many patches are filled in a frame where they come into sight, and that is far away, when plants are thin there.</summary>
     private const int PatchesInAFrame = 2;
     /// <summary>The share of the range within which no patch may be missing for a frame.</summary>
@@ -33,6 +36,8 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
         public PlantKind Kind = null!;
         public ResolvedMesh? Mesh;
         public int Meters;
+        /// <summary>The range of the kind, or less where there are too many.</summary>
+        public float Range;
         public readonly Dictionary<(int X, int Z), ulong> Patches = [];
     }
 
@@ -42,18 +47,14 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
     private readonly HashSet<(int, int)> _near = [];
     private readonly float[] _world = new float[12];
     private ulong _keys = FirstKey;
-    private int _replacements;
+    private PlantKind? _told;
 
-    public void Show(World world, IReadOnlyList<PlantedGround> grounds, IReadOnlyList<CameraView> views)
+    public void Show(World world, IReadOnlyList<PlantedGround> grounds, IReadOnlyList<CameraView> views, SystemLogger log)
     {
-        // Another World empties the pool.
-        if (_replacements != world.Replacements) _drawn.Clear();
-        _replacements = world.Replacements;
-
         var assets = world.Resource<AssetStore>();
         var eyes = views.Where(static view => view.Path.Id is ForwardPlusRenderer.PathId or VisibilityBufferRenderer.PathId)
             .Select(static view => new Vector3(view.Transform[3], view.Transform[7], view.Transform[11])).ToArray();
-        var seen = new HashSet<(Entity, int)>();
+        var kinds = new List<(PlantedGround Ground, int Number, ResolvedMesh Mesh)>();
         foreach (var ground in grounds)
         {
             if (!ground.IsShown) continue;
@@ -63,10 +64,16 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
                 if (kind.Trunk is not null) continue;
                 var (mesh, material) = PlantShapes.Load(assets, kind);
                 if (mesh == 0u || target.Resolve(mesh, material) is not { } resolved) continue;
-                seen.Add((ground.Entity, number));
-                if (!_drawn.TryGetValue((ground.Entity, number), out var drawn)) drawn = _drawn[(ground.Entity, number)] = new();
-                Show(drawn, ground, number, resolved, eyes);
+                kinds.Add((ground, number, resolved));
             }
+        }
+        var share = ShareOfRange(kinds, eyes, log);
+        var seen = new HashSet<(Entity, int)>();
+        foreach (var (ground, number, mesh) in kinds)
+        {
+            seen.Add((ground.Entity, number));
+            if (!_drawn.TryGetValue((ground.Entity, number), out var drawn)) drawn = _drawn[(ground.Entity, number)] = new();
+            Show(drawn, ground, number, mesh, ground.Plants.Kinds[number].Range * share, eyes);
         }
         foreach (var (place, drawn) in _drawn)
         {
@@ -76,21 +83,53 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
         }
     }
 
+    /// <summary>How much of its range every kind is seen in, so that there is room for all of them: 1 unless an author asks for very many.</summary>
+    private float ShareOfRange(List<(PlantedGround Ground, int Number, ResolvedMesh Mesh)> kinds, Vector3[] eyes, SystemLogger log)
+    {
+        float Count((PlantedGround Ground, int Number, ResolvedMesh Mesh) one, float share)
+        {
+            var (kind, half, area) = (one.Ground.Plants.Kinds[one.Number], one.Ground.Ground.Size / 2, 0f);
+            var reach = kind.Range * share + MetersOf(kind);
+            foreach (var eye in eyes)
+            {
+                float Along(float at) => MathF.Max(MathF.Min(at + reach, half) - MathF.Max(at - reach, -half), 0f);
+                area += MathF.Min(MathF.PI * reach * reach, Along(eye.X - one.Ground.At.X) * Along(eye.Z - one.Ground.At.Z));
+            }
+            return MathF.Min(area, one.Ground.Plants.AreaOf(one.Number)) * kind.PerSquareMeter * one.Mesh.Mesh.Sections.Count;
+        }
+
+        var share = 1f;
+        // In few steps, for all patches are made anew when it is another.
+        while (share > 0.001f && kinds.Sum(one => Count(one, share)) > MostPlants) share *= 0.875f;
+        var most = share == 1f ? null : kinds.Select(one => (Kind: one.Ground.Plants.Kinds[one.Number], Count: Count(one, 1f))).MaxBy(static one => one.Count).Kind;
+        if (most is not null && _told != most)
+            log.Warn(string.Create(CultureInfo.InvariantCulture, $"There are more plants around the cameras than the {MostPlants} there is room for, so none is seen farther than {share:P0} of its range. Most are \"{most.Name}\", {most.PerSquareMeter:0.####} in a square meter up to {most.Range:0.#} m away: take fewer or a shorter range."));
+        _told = most;
+        return share;
+    }
+
+    /// <summary>How long and wide the patches of a kind are.</summary>
+    private static int MetersOf(PlantKind kind)
+    {
+        var meters = 64;
+        while (meters > 4 && meters * meters * kind.PerSquareMeter > PlantsInAPatch) meters /= 2;
+        return meters;
+    }
+
     private void Clear(Drawn drawn)
     {
         foreach (var key in drawn.Patches.Values) target.Instances.Free(key);
         drawn.Patches.Clear();
     }
 
-    private void Show(Drawn drawn, PlantedGround ground, int number, ResolvedMesh mesh, Vector3[] eyes)
+    private void Show(Drawn drawn, PlantedGround ground, int number, ResolvedMesh mesh, float range, Vector3[] eyes)
     {
         var (kind, before) = (ground.Plants.Kinds[number], drawn.Of);
-        var isLike = drawn.Mesh is { } old && drawn.Kind == kind && before.At == ground.At && ReferenceEquals(old.Mesh, mesh.Mesh) && old.Materials.AsSpan().SequenceEqual(mesh.Materials);
+        var isLike = drawn.Mesh is { } old && drawn.Kind == kind && drawn.Range == range && before.At == ground.At && ReferenceEquals(old.Mesh, mesh.Mesh) && old.Materials.AsSpan().SequenceEqual(mesh.Materials);
         if (!isLike)
         {
             Clear(drawn);
-            (drawn.Kind, drawn.Mesh) = (kind, mesh);
-            for (drawn.Meters = 64; drawn.Meters > 4 && drawn.Meters * drawn.Meters * kind.PerSquareMeter > PlantsInAPatch;) drawn.Meters /= 2;
+            (drawn.Kind, drawn.Mesh, drawn.Range, drawn.Meters) = (kind, mesh, range, MetersOf(kind));
         }
         drawn.Of = ground;
         if (isLike && !(ReferenceEquals(before.Plants, ground.Plants) && ReferenceEquals(before.Ground, ground.Ground)))
@@ -106,7 +145,7 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
         float Away(Vector3 eye, int x, int z) => Vector2.Distance(new(eye.X - ground.At.X, eye.Z - ground.At.Z), Vector2.Clamp(new(eye.X - ground.At.X, eye.Z - ground.At.Z), new Vector2(x, z) * meters, new Vector2(x + 1, z + 1) * meters));
         foreach (var ((x, z), key) in drawn.Patches)
         {
-            if (Array.Exists(eyes, eye => Away(eye, x, z) < kind.Range + meters)) continue;
+            if (Array.Exists(eyes, eye => Away(eye, x, z) < range + meters)) continue;
             target.Instances.Free(key);
             drawn.Patches.Remove((x, z));
         }
@@ -115,15 +154,15 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
         foreach (var eye in eyes)
         {
             var (atX, atZ) = (eye.X - ground.At.X, eye.Z - ground.At.Z);
-            for (var z = FirstOf(atZ - kind.Range); z * meters < MathF.Min(atZ + kind.Range, half); z++)
-            for (var x = FirstOf(atX - kind.Range); x * meters < MathF.Min(atX + kind.Range, half); x++)
+            for (var z = FirstOf(atZ - range); z * meters < MathF.Min(atZ + range, half); z++)
+            for (var x = FirstOf(atX - range); x * meters < MathF.Min(atX + range, half); x++)
             {
-                if (!drawn.Patches.ContainsKey((x, z)) && Away(eye, x, z) is var away && away < kind.Range && _near.Add((x, z))) _missing.Add((away, x, z));
+                if (!drawn.Patches.ContainsKey((x, z)) && Away(eye, x, z) is var away && away < range && _near.Add((x, z))) _missing.Add((away, x, z));
             }
         }
         if (_missing.Count == 0) return;
         _missing.Sort();
-        for (var i = 0; i < _missing.Count && (i < PatchesInAFrame || _missing[i].Away < Near * kind.Range); i++) Fill(drawn, number, _missing[i].X, _missing[i].Z);
+        for (var i = 0; i < _missing.Count && (i < PatchesInAFrame || _missing[i].Away < Near * range); i++) Fill(drawn, number, _missing[i].X, _missing[i].Z);
 
         int FirstOf(float edge) => (int)MathF.Floor(MathF.Max(edge, -half) / meters);
     }
@@ -165,7 +204,7 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
                     DeformVertexBase = (uint)mesh.Mesh.VertexBase,
                     StaticVertexBase = (uint)mesh.Mesh.StaticVertexBase,
                     PageBase = mesh.Mesh.PageBase is { } page ? (uint)page : GeometryPool.NoStreamingPageBase,
-                    Vanish = kind.Range * (1f - (1f - ThinsFrom) * plant.Rank),
+                    Vanish = drawn.Range * (1f - (1f - ThinsFrom) * plant.Rank),
                 });
             }
         }

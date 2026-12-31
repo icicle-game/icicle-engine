@@ -585,6 +585,126 @@ public sealed class PhysicsGoesBackTests
         Assert.Equal(shown[^1], Shown(app));
     }
 
+    /// <summary>As who tries out what fits where, and takes it back.</summary>
+    [Fact]
+    public void WhatIsMadeAndTakenBackLeavesNothingBehind()
+    {
+        using var world = new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: 256, WorkerThreads: 1));
+        world.Step(1f / 60f);
+        var empty = world.Capture();
+        for (var i = 1u; i <= 10_000u; i++)
+        {
+            Assert.NotEqual(PhysicsConstants.NoBodyHandle, world.CreateBody(new Entity(i), new RigidBodyDesc(
+                RigidBodyKind.Static, false, new(i % 50, 0f, 0f), Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0f, RigidBodyFlags.None,
+                BodyDynamicProperties.Default, SurfaceMaterial.Default, QueryShape.Sphere(0.4f))));
+            if (i % 40 == 0) world.GoBack(empty);
+        }
+        world.Step(1f / 60f);
+        Assert.Null(world.Raycast(new(0f, 10f, 0f), -Vector3.UnitY, 20f));
+    }
+
+    /// <summary>Any of these orders once made Jolt run out of room and end the process.</summary>
+    [Fact]
+    public void BodiesComeAndGoByTheHundredWithAndWithoutSteps()
+    {
+        const int Most = 512;
+        var random = new Random(1);
+        using var world = new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: Most, WorkerThreads: 1));
+        var (there, next) = (new List<uint>(), 1u);
+        var images = new List<(object Image, uint[] There)>();
+        for (var round = 0; round < 6000; round++)
+        {
+            switch (random.Next(8))
+            {
+                case 0 or 1:
+                    var stay = random.Next(2) * random.Next(there.Count + 1);
+                    foreach (var body in there.Skip(stay)) world.DestroyBody(new Entity(body));
+                    there.RemoveRange(stay, there.Count - stay);
+                    break;
+                case 2 or 3:
+                    for (var i = random.Next(3) == 0 ? Most : random.Next(Most); i > 0 && there.Count < Most; i--)
+                    {
+                        there.Add(next);
+                        Assert.NotEqual(PhysicsConstants.NoBodyHandle, world.CreateBody(new Entity(next++), new RigidBodyDesc(
+                            RigidBodyKind.Static, false, new(random.Next(100), 0f, random.Next(100)), Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0f, RigidBodyFlags.None,
+                            BodyDynamicProperties.Default, SurfaceMaterial.Default, QueryShape.Sphere(0.4f))));
+                    }
+                    break;
+                case 4:
+                    if (images.Count == 6)
+                    {
+                        ((IDisposable)images[0].Image).Dispose();
+                        images.RemoveAt(0);
+                    }
+                    images.Add((world.Capture(), [.. there]));
+                    break;
+                case 5 or 6 when images.Count > 0:
+                    var (image, was) = images[random.Next(images.Count)];
+                    world.GoBack(image);
+                    there = [.. was];
+                    break;
+                case 7 when random.Next(4) == 0:
+                    world.Step(1f / 60f);
+                    break;
+            }
+        }
+        // One more than there may be is refused, and what is there is found.
+        while (there.Count < Most)
+        {
+            there.Add(next);
+            world.CreateBody(new Entity(next++), Standing(there.Count));
+        }
+        Assert.Equal(PhysicsConstants.NoBodyHandle, world.CreateBody(new Entity(next), Standing(0)));
+        Assert.Equal(there.Select(static body => (ulong)body).Order(), world.OverlapShape(QueryShape.Box(300f, 300f, 300f), QueryPose.Identity).Select(static body => body.Raw).Order());
+
+        static RigidBodyDesc Standing(int at) => new(
+            RigidBodyKind.Static, false, new(at % 50, 5f, at / 50), Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0f, RigidBodyFlags.None,
+            BodyDynamicProperties.Default, SurfaceMaterial.Default, QueryShape.Sphere(0.4f));
+    }
+
+    [Fact]
+    public async Task OneCanLookAtTwoImagesInTurnAsOftenAsOneLikes()
+    {
+        await using var app = await StartAsync(static (world, frame) =>
+        {
+            if (frame == 1) for (var i = 0; i < 500; i++) Box(world, new Vector3(i % 25, i / 25, 0f), 0.4f);
+            if (frame == 3) foreach (var box in Moving(world)) world.Despawn(box);
+        }, []);
+        app.Step(1.0 / 60);
+        var full = app.Capture();
+        app.Step(1.0 / 60);
+        app.Step(1.0 / 60);
+        var empty = app.Capture();
+        app.Step(1.0 / 60);
+        var after = Shown(app);
+        for (var i = 0; i < 1000; i++)
+        {
+            app.GoBack(full);
+            app.GoBack(empty);
+        }
+        app.Step(1.0 / 60);
+        Assert.Equal(after, Shown(app));
+    }
+
+    [Fact]
+    public async Task TenThousandImagesOfAGameThatMakesAndRemovesThingsTakeNoMoreMemoryThanAFew()
+    {
+        await using var app = await StartAsync(AnythingGoes(7), []);
+        var past = new Queue<StepImage>();
+        ulong early = 0, late = 0;
+        for (var step = 0; step < 10_000; step++)
+        {
+            past.Enqueue(app.Capture());
+            app.Step(1.0 / 60);
+            if (past.Count > 8) past.Dequeue().Dispose();
+            if (step % 50 == 49) app.GoBack(past.Peek());
+            var bytes = (ulong)app.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World)!.GetStats().HeapBytes;
+            if (step < 2000) early = Math.Max(early, bytes);
+            else if (step >= 8000) late = Math.Max(late, bytes);
+        }
+        Assert.True(late < early + 4_000_000, $"{early} bytes at first, {late} in the end");
+    }
+
     [Fact]
     public async Task GroundThatComesChangesAndGoes()
     {

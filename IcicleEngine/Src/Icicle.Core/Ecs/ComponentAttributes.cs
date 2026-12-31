@@ -47,7 +47,7 @@ public sealed class IcicleFieldAttribute : Attribute
 
     /// <summary>The name the Inspector shows.</summary>
     public string? Label { get; set; }
-    /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c> or <c>°</c>.</summary>
+    /// <summary>The unit that the Inspector shows beside the value, such as <c>m</c>. An angle is kept in <c>rad</c>, or <c>rad/s</c>, and the Inspector shows and takes degrees.</summary>
     public string? Unit { get; set; }
     /// <summary>
     /// The least value that Scenes, the Inspector and the Dev Console accept, none without it; a System that writes the field of

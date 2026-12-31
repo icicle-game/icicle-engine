@@ -1330,7 +1330,11 @@ public sealed class EditorFields
         bool Commit(string raw)
         {
             var trimmed = raw.Trim();
-            if (trimmed.Length == 0) return true;
+            if (trimmed.Length == 0)
+            {
+                if (spec.NoLimit is { } none && value != none) onEdit(new FieldEdit<double>(FieldPhase.Set, _ => none));
+                return true;
+            }
             var res = NumberFieldMath.Evaluate(trimmed, value.IsMixed ? null : value.Value, spec.Unit);
             if (!res.IsSuccess) return false;
             var settled = NumberFieldMath.TypedValue(spec, res.Value);
@@ -1376,7 +1380,11 @@ public sealed class EditorFields
             };
         }
 
-        var shown = Shown(value, spec, axis: axisColor is not null);
+        var unlimited = !value.IsMixed && value.Value == spec.NoLimit;
+        // A drag starts at 0 where there is no limit yet.
+        double From(double at) => at == spec.NoLimit ? 0.0 : at;
+        string Initial() => value.IsMixed || unlimited ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
+        var shown = unlimited ? ctx.Messages.Get(I18nKeys.FieldsNoLimit) : Shown(value, spec, axis: axisColor is not null);
         var kids = new List<UiNode>(2);
         if (axisColor is not null) kids.Add(Stripe("axis", disabled ? t.Color.Text.Disabled : axisColor.Value));
         kids.Add(new UiNode
@@ -1388,7 +1396,7 @@ public sealed class EditorFields
                 FlexGrow = 1,
                 MinWidth = 0,
                 Margin = axisColor is not null ? AxisPadding : null,
-                Color = disabled ? t.Color.Text.Disabled : value.IsMixed ? t.Color.Text.Tertiary : t.Color.Text.Primary,
+                Color = disabled ? t.Color.Text.Disabled : value.IsMixed || unlimited ? t.Color.Text.Tertiary : t.Color.Text.Primary,
             },
         });
 
@@ -1414,7 +1422,7 @@ public sealed class EditorFields
             OnPointerDown = disabled ? null : e =>
             {
                 if (e.Button != 0) return;
-                var startVal = value.IsMixed ? 0.0 : value.Value;
+                var startVal = value.IsMixed ? 0.0 : From(value.Value);
                 var w = _options.Surface()?.Tree.FindLayout(e.NodeId)?.Width ?? 120.0;
                 _scrubs[cellKey] = new ScrubState(startVal, w, NumberFieldMath.ScrubSpeed(spec, w, startVal));
                 e.Capture();
@@ -1428,7 +1436,7 @@ public sealed class EditorFields
                 scrub.Speed = speed;
                 scrub.Delta += e.Dx * speed;
                 var d = scrub.Delta;
-                onEdit(new FieldEdit<double>(FieldPhase.Drag, s => NumberFieldMath.ScrubValue(spec, s, d, speed)));
+                onEdit(new FieldEdit<double>(FieldPhase.Drag, s => NumberFieldMath.ScrubValue(spec, From(s), d, speed)));
             },
             OnPointerUp = disabled ? null : _ =>
             {
@@ -1437,12 +1445,11 @@ public sealed class EditorFields
                 {
                     var d = scrub.Delta;
                     var sp = scrub.Speed;
-                    onEdit(new FieldEdit<double>(FieldPhase.End, s => NumberFieldMath.ScrubValue(spec, s, d, sp)));
+                    onEdit(new FieldEdit<double>(FieldPhase.End, s => NumberFieldMath.ScrubValue(spec, From(s), d, sp)));
                 }
                 else
                 {
-                    var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
-                    _editing[cellKey] = new NumberEditState(initial);
+                    _editing[cellKey] = new NumberEditState(Initial());
                     _options.Rebuild();
                 }
             },
@@ -1457,13 +1464,12 @@ public sealed class EditorFields
                 {
                     var dir = e.Key == "ArrowUp" ? 1 : -1;
                     e.Stop();
-                    onEdit(new FieldEdit<double>(FieldPhase.Step, s => NumberFieldMath.StepValue(spec, s, dir, e.Modifiers)));
+                    onEdit(new FieldEdit<double>(FieldPhase.Step, s => NumberFieldMath.StepValue(spec, From(s), dir, e.Modifiers)));
                 }
                 else if (e.Key is "Enter" or "F2")
                 {
                     e.Stop();
-                    var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
-                    _editing[cellKey] = new NumberEditState(initial);
+                    _editing[cellKey] = new NumberEditState(Initial());
                     _options.Rebuild();
                 }
             },
@@ -1659,7 +1665,7 @@ public sealed class EditorFields
     };
 
     /// <summary>Whether a unit is written right after the number.</summary>
-    private static bool IsSuffix(string unit) => unit is "°" or "%";
+    private static bool IsSuffix(string unit) => unit is "°" or "°/s" or "%";
 
     /// <summary>A number as its box shows it. Beside an axis a longer unit is left to the tooltip of the label.</summary>
     private static string Shown(FieldValue<double> value, NumberSpec spec, bool axis)

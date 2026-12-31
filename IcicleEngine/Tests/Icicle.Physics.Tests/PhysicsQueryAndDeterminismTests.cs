@@ -886,6 +886,27 @@ public sealed class PhysicsQueryAndDeterminismTests
         Assert.Equal([new Entity(3u), new Entity(4u), new Entity(4u)], ents);
     }
 
+    /// <summary>As a game does that moves its forest or loads the next level.</summary>
+    [Fact]
+    public void AFullWorldCanBeEmptiedAndFilledAgainInOneStep()
+    {
+        const int Many = 2000;
+        using var world = new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: 2048, WorkerThreads: 1));
+        for (var round = 0; round < 6; round++)
+        {
+            for (var i = 1u; round > 0 && i <= Many; i++) world.DestroyBody(new Entity(i));
+            for (var i = 1u; i <= Many; i++)
+            {
+                Assert.NotEqual(PhysicsConstants.NoBodyHandle, world.CreateBody(new Entity(i), new RigidBodyDesc(
+                    RigidBodyKind.Static, false, new(i % 50, round, i / 50), Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0f, RigidBodyFlags.None,
+                    BodyDynamicProperties.Default, SurfaceMaterial.Default, QueryShape.Sphere(0.4f))));
+            }
+            if (round == 3) world.Step(1f / 60f);
+        }
+        world.Step(1f / 60f);
+        Assert.Equal(new Entity(1001u), world.Raycast(new(1f, 10f, 20f), -Vector3.UnitY, 20f)?.Entity);
+    }
+
     [Fact]
     public void ConvexHullBatchQueries_RespectIncludeSensorsFalse()
     {

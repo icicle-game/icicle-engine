@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
+using Icicle.WebGpu.Native;
 using Icicle.Cli.Bench;
 using Icicle.Core;
+using Icicle.Gpu;
 using Icicle.Host.Native;
 using Icicle.UI;
 
@@ -501,6 +503,42 @@ public sealed class BenchAndStressTests : IDisposable
         int foreground = game.Length * 2 / 3;
         Assert.True(Difference(game.AsSpan(foreground), moved.AsSpan(foreground)) > 20);
         Assert.InRange(Difference(game.AsSpan(0, game.Length / 2), moved.AsSpan(0, moved.Length / 2)), 0, 3);
+    }
+
+    // The driver of a card still works on pipelines while the process ends, and crashes there, unless its device went before.
+    [Theory]
+    [InlineData("FeatureGallery", null)]
+    [InlineData("FeatureGallery", "Assets/Halls/Meadow.scene")]
+    [InlineData("TidalStation", null)]
+    [InlineData("LanternTrail", null)]
+    public async Task AnAppThatEndedLeavesNothingOnTheGraphicsCard(string example, string? scene)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var small = new Dictionary<string, JsonObject> { ["icicle.render"] = new() { ["width"] = 160, ["height"] = 90 } };
+        await using (var started = await OpenedLaunch.StartAsync(new AppLaunchInputs
+        {
+            GamePath = Path.Combine(RepoRoot(), "Examples", example), ScenePath = scene, Engine = CliEnginePlugins.Default, Gpu = gpu, Configure = small,
+        }))
+        {
+            await started.App.Assets.SettledAsync();
+            for (var step = 0; step < 4; step++) started.App.Step(1.0 / 60);
+            Assert.Contains("devices 1", Held(gpu), StringComparison.Ordinal);
+        }
+        Assert.Equal("", Held(gpu));
+    }
+
+    /// <summary>What wgpu has not let go of yet, by its own count.</summary>
+    private static unsafe string Held(INativeGpu gpu)
+    {
+        string[] kinds = ["surfaces", "adapters", "devices", "queues", "pipeline layouts", "shader modules", "bind group layouts", "bind groups", "command buffers", "render bundles",
+            "render pipelines", "compute pipelines", "pipeline caches", "query sets", "buffers", "textures", "texture views", "samplers"];
+        var instance = (nint)typeof(NativeGpu).GetField("_instance", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(gpu)!;
+        // Four numbers for each kind: held, kept by us, released by us, and the size of one.
+        var report = stackalloc nuint[kinds.Length * 4];
+        ((delegate* unmanaged[Cdecl]<nint, nuint*, void>)System.Runtime.InteropServices.NativeLibrary.GetExport(NativeBindings.EnsureLoaded(), "wgpuGenerateReport"))(instance, report);
+        var held = new List<string>();
+        for (var i = 0; i < kinds.Length; i++) if (report[i * 4] != 0) held.Add($"{kinds[i]} {report[i * 4]}");
+        return string.Join(", ", held);
     }
 
     [Fact]

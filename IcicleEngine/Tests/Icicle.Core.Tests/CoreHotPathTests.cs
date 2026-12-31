@@ -414,6 +414,20 @@ public sealed class CoreHotPathTests
         foreach (var item in store.Read(plainDef, lf, le)) Assert.Equal(1u, item.Seq);
     }
 
+    /// <summary>An idle Editor draws no frame that nothing asks for, and the Asset is there in the next one only.</summary>
+    [Fact]
+    public void AnAssetMadeInMemoryAsksForAStep()
+    {
+        var asked = 0;
+        using var store = new AssetStore(BuildRegistry(AssetKindDefinition.DefineSync<string>("test.text", static (bytes, _) => Encoding.UTF8.GetString(bytes))), workQueued: () => asked++);
+        store.Create("test.text:#made", "one");
+        Assert.Equal(1, asked);
+        store.Replace("test.text:#made", "two");
+        Assert.Equal(2, asked);
+        store.Load("test.text:#made");
+        Assert.Equal(2, asked);
+    }
+
     [Fact]
     public async Task ThrowingWakeHookDoesNotTurnASuccessfulLoadIntoAFailure()
     {

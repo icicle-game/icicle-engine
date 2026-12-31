@@ -65,6 +65,9 @@ public sealed class PlantField
         return block is null ? 0f : block[z % GridBlock.Side * GridBlock.Side + x % GridBlock.Side] / FileStep / 255f;
     }
 
+    /// <summary>How many square meters the blocks have in which the kind grows at all.</summary>
+    public int AreaOf(int kind) => _paint[kind].Count(static block => block is not null) * GridBlock.Length;
+
     /// <summary>With more plants of a kind under a round brush, up to all, or with fewer for a negative <paramref name="amount"/>. 1 is all there can be in the middle.</summary>
     public PlantField Paint(int kind, Vector2 center, float radius, float amount)
     {

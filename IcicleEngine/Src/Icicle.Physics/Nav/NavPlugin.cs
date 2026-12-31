@@ -271,7 +271,8 @@ public static class NavPlugin
 
     /// <summary>
     /// Works out where agents can walk from the static Colliders that are there now, and lets every <see cref="NavAgent"/> use
-    /// it: call it again when the level has changed.
+    /// it: call it again when the level has changed. It throws when there are more than 2048 cells to a side, which is 512 m of the
+    /// default ones: take larger cells, or lay a <c>NavBoundsVolume</c> around the part that agents walk in.
     /// </summary>
     public static NavMesh BakeFromWorld(World world, NavBakeParams? parameters = null)
     {

@@ -36,7 +36,7 @@ public sealed class I18nTests
         ("console", 14),
         ("hierarchy", 35),
         ("viewport", 146),
-        ("fields", 13),
+        ("fields", 14),
         ("fieldGallery", 21),
         ("common", 18),
         ("themeEditor", 27),

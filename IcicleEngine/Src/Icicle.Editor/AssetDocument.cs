@@ -29,7 +29,7 @@ public sealed record AssetDocumentsOptions<T>(
     Action<EditorToast> Toast,
     Action Rebuild,
     Action<string>? Given = null,
-    Func<T, T, JsonObject>? Changes = null);
+    Func<T, T, JsonObject?>? Changes = null);
 
 /// <summary>One authored Asset edited via the hosted App: lazy read, live preview, canonical conflict check, and undoable commit.</summary>
 public sealed class AssetDocument<T>
@@ -196,12 +196,11 @@ public sealed class AssetDocument<T>
             _waiting = null;
             try
             {
+                var patch = _options.Changes?.Invoke(_previewed.Has ? _previewed.Doc : _landed, mine.Doc);
                 await _options.Main.CallAsync("asset.preview", new JsonObject
                 {
                     ["ref"] = Ref,
-                    [_options.Changes is null ? "json" : "patch"] = _options.Changes is { } changes
-                        ? changes(_previewed.Has ? _previewed.Doc : _landed, mine.Doc)
-                        : _options.Encode(mine.Doc).DeepClone(),
+                    [patch is null ? "json" : "patch"] = patch ?? _options.Encode(mine.Doc).DeepClone(),
                 });
                 _previewed = (mine.Doc, true);
                 NotifyGiven();

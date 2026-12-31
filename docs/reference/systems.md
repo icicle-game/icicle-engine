@@ -17,8 +17,8 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.animation.ensureLayers` *play* | `icicle.AnimationController`, `icicle.Assets` |  | `icicle.animation` |
 | `icicle.vrm.springBone.spawn` *play* | `icicle.AnimationTarget`, `icicle.Assets`, `icicle.Hierarchy`, `icicle.vrm.Model`, `icicle.vrm.SpringChain`, `icicle.vrm.SpringCollider`, `icicle.vrm.SpringJoint` |  | `icicle.vrm.materials` |
 | `icicle.audio.syncClock` *play* | `icicle.AudioRuntime`, `icicle.GameClock` |  | `icicle.audio` |
-| `icicle.terrain.ground` | the World | the World | `icicle.terrain` |
-| `icicle.plants.trunks` | the World | the World | `icicle.plants` |
+| `icicle.terrain.ground` [`icicle.generate`] | the World | the World | `icicle.terrain` |
+| `icicle.plants.trunks` [`icicle.generate`] | the World | the World | `icicle.plants` |
 | `icicle.physics.collect` *play* | `added(icicle.CharacterController)`, `added(icicle.CharacterController2D)`, `added(icicle.Collider)`, `added(icicle.Collider2D)`, `added(icicle.ConvexHull)`, `added(icicle.HeightField)`, `added(icicle.PhysicsJoint)`, `added(icicle.RigidBody)`, `added(icicle.RigidBody2D)`, `icicle.physics.SyncState`, `removed(icicle.CharacterController)`, `removed(icicle.CharacterController2D)`, `removed(icicle.Collider)`, `removed(icicle.Collider2D)`, `removed(icicle.ConvexHull)`, `removed(icicle.HeightField)`, `removed(icicle.PhysicsJoint)`, `removed(icicle.RigidBody)`, `removed(icicle.RigidBody2D)` |  | `icicle.physics.jolt` |
 | `icicle.ui.input` [`icicle.input.consume`] | the World | the World | `icicle.ui` |
 | `icicle.input.step` *play* | `icicle.InputActions`, `icicle.InputFrame`, `icicle.InputState` |  |  |
@@ -108,14 +108,15 @@ A System of a Game names them, or the Set in brackets, in `before:` and `after:`
 | `icicle.render.targets` | the World | the World |  |
 | `icicle.views.extract` | the World | the World |  |
 | `icicle.residency.sync` | the World | the World |  |
-| `icicle.meshRenderer.extract` | the World | the World |  |
-| `icicle.deform.extract` | the World | the World |  |
 | `icicle.lighting.extract` | the World | the World |  |
 | `icicle.decals.extract` | the World | the World |  |
-| `icicle.gi.extract` | the World | the World |  |
-| `icicle.lightmap.extract` | the World | the World |  |
 | `icicle.sprite.extract` | the World | the World |  |
 | `icicle.particles.extract` | the World | the World | `icicle.particles` |
+| `icicle.plants.hide` | the World | the World | `icicle.plants` |
+| `icicle.meshRenderer.extract` | the World | the World |  |
+| `icicle.deform.extract` | the World | the World |  |
+| `icicle.gi.extract` | the World | the World |  |
+| `icicle.lightmap.extract` | the World | the World |  |
 | `icicle.water.surface` | the World | the World | `icicle.water` |
 | `icicle.plants.draw` | the World | the World | `icicle.plants` |
 | `icicle.plants.wind` | the World | the World | `icicle.plants` |

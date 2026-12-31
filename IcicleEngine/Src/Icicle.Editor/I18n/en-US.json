@@ -1099,6 +1099,7 @@
   },
   "fields": {
     "resetToDefault": "Reset to Default",
+    "noLimit": "No limit",
     "defaultIs": "Default: {value}",
     "lockProportions": "Lock Proportions",
     "reference": "{label}: {asset}",

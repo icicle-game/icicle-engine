@@ -32,18 +32,17 @@ public partial struct TerrainTile
 }
 
 /// <summary>Keeps an Entity with a mesh for each tile of every <see cref="Terrain"/>, and gives the heights to its Collider.</summary>
-internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>
+internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>, IGoesBack
 {
     public static ResourceDefinition<TerrainGround> Definition { get; } = ResourceDefinition.DefineObject<TerrainGround>("icicle.terrain.ground", state: false);
 
     /// <summary>What an Entity shows now.</summary>
     private sealed record Shown(uint Material, string Name, TerrainField Field);
 
-    private readonly Dictionary<Entity, Shown> _shown = [];
+    private Dictionary<Entity, Shown> _shown = [];
     /// <summary>The heights that the meshes of each file are made from, and how many of them there are along a side.</summary>
     private readonly Dictionary<string, (TerrainField Field, int Across)> _baked = new(StringComparer.Ordinal);
     private Dictionary<Entity, string> _refused = [];
-    private int _replacements;
     private bool _hasColliders;
 
     /// <summary>In Edit Mode too, where the ground is painted.</summary>
@@ -51,18 +50,27 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>
         "icicle.terrain.ground",
         on: CoreSchedules.First,
         after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId],
+        @in: [TransformPlugin.GenerateSetId],
         edit: EditPolicy.Run,
         pinned: true,
         run: static (World world, TerrainGround ground, AssetStore assets, SystemLogger log) => ground.Update(world, assets, log));
+
+    object IGoesBack.Capture() => (new Dictionary<Entity, Shown>(_shown), _hasColliders);
+
+    void IGoesBack.GoBack(object image)
+    {
+        var (shown, hasColliders) = ((Dictionary<Entity, Shown>, bool))image;
+        (_shown, _hasColliders) = (new(shown), hasColliders);
+    }
+
+    /// <summary>The ground that is there now: the old one while another is on its way; null where there is none yet.</summary>
+    public TerrainField? Of(Entity terrain) => _shown.GetValueOrDefault(terrain)?.Field;
 
     private void Update(World world, AssetStore assets, SystemLogger log)
     {
         var terrains = new List<(Entity Entity, Terrain Terrain)>();
         foreach (var (entity, terrain) in Query<Terrain>.In(world)) terrains.Add((entity, terrain));
-        if (terrains.Count == 0 && _baked.Count == 0 && !_hasColliders && _replacements == world.Replacements) return;
-        // What a Scene that was put in place of another brought along has to be looked at again.
-        if (_replacements != world.Replacements) _shown.Clear();
-        _replacements = world.Replacements;
+        if (terrains.Count == 0 && _baked.Count == 0 && !_hasColliders) return;
 
         var refused = new Dictionary<Entity, string>();
         var stays = new HashSet<Entity>();
@@ -70,7 +78,7 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>
         var solids = new Dictionary<Entity, HeightField>();
         foreach (var (entity, terrain) in terrains)
         {
-            if (Refusal(TransformMath.CurrentGlobalMatrix(world, entity)) is { } reason)
+            if (TerrainField.Refusal(TransformMath.CurrentGlobalMatrix(world, entity)) is { } reason)
             {
                 refused[entity] = reason;
                 if (_refused.GetValueOrDefault(entity) != reason)
@@ -93,7 +101,8 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>
             var name = AssetReference.Parse(assets.GetRef(terrain.Heights)!).Path.Replace('#', '@');
             var next = new Shown(terrain.Material, name, field);
             used.Add(name);
-            if (next == now) continue;
+            // The meshes do not go back with the game: they can be those of a later ground, or gone.
+            if (next == now && _baked.GetValueOrDefault(name).Field == field) continue;
             // The old ground stays until the new one can be drawn.
             if (!Bake(assets, name, field))
             {
@@ -125,14 +134,6 @@ internal sealed class TerrainGround(bool solid) : IResource<TerrainGround>
         });
         foreach (var entity in gone) world.Remove(entity, PhysicsComponents.HeightField);
         foreach (var (entity, ground) in solids) world.Insert(entity, PhysicsComponents.HeightField, ground);
-    }
-
-    internal static string? Refusal(float[] m)
-    {
-        const float Close = 1e-4f;
-        var turned = MathF.Abs(m[1]) + MathF.Abs(m[2]) + MathF.Abs(m[4]) + MathF.Abs(m[6]) + MathF.Abs(m[8]) + MathF.Abs(m[9]);
-        if (turned > Close) return "it is turned, and ground can only be moved";
-        return MathF.Abs(m[0] - 1f) + MathF.Abs(m[5] - 1f) + MathF.Abs(m[10] - 1f) > Close ? "it is scaled, and ground can only be moved" : null;
     }
 
     private static int Across(TerrainField field) => field.Size / TerrainTiles.Size;

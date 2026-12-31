@@ -8,14 +8,14 @@ namespace Icicle.Editor;
 /// <summary>The files of the ground and of its plants, which the Inspector and the brush of the Viewport change together.</summary>
 public sealed class GroundFiles(AppSession main, Action<EditorToast> toast, Action rebuild)
 {
-    // The App is sent the squares that a stroke went over, not all of them.
+    // The App is sent the squares that a stroke went over, not all of them, unless the first makes room on a ground that has grown.
     public AssetDocuments<TerrainField> Terrains { get; } = new(new(main, TerrainField.Kind.Id, AssetSuffixes.Terrain,
         static (_, json) => Task.FromResult(TerrainField.Parse(json ?? throw new FormatException("Missing terrain."))),
-        Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.ChangesFrom(before)));
+        Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.Size == before.Size ? now.ChangesFrom(before) : null));
 
     public AssetDocuments<PlantField> Plants { get; } = new(new(main, PlantField.Kind.Id, AssetSuffixes.Plants,
         static (_, json) => Task.FromResult(PlantField.Parse(json ?? throw new FormatException("Missing plants."))),
-        Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.ChangesFrom(before)));
+        Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.Size == before.Size ? now.ChangesFrom(before) : null));
 
     /// <summary>A new kind of plants of a shape, as many and as large as looks right for it.</summary>
     public static PlantKind KindOf(PlantShape shape, string name) => shape switch

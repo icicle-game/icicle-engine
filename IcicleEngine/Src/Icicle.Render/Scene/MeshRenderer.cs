@@ -282,7 +282,8 @@ public static class MeshRendererPlugin
                 // Slots of their own again, so nothing seems to have moved here from where it was in the other content.
                 for (var s = 0; s < target.Instances.Length; s++)
                 {
-                    if (target.Instances.EntityOf(s) is not { } owner) continue;
+                    // Not what is no Entity of the World, such as grass: who drew it keeps it.
+                    if (target.Instances.EntityOf(s) is not { } owner || owner >> 63 != 0) continue;
                     target.Instances.Free(owner);
                     target.Deformer?.Free(new Entity(owner));
                 }
