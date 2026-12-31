@@ -172,7 +172,7 @@ public static class Game
     private static readonly IRegistrable Keys = PlayerInput.Define("lake.keys", static (ref Pad pad, InputStateStore input, Menu menu) =>
     {
         var (x, z) = input.Axis2d("skate");
-        pad = new() { X = (float)x, Z = (float)z, Pull = input.IsPressed("pull"), Go = menu.TakeGo() || (!menu.IsOpen && input.IsPressed("go")) };
+        pad = new() { X = (float)x, Z = (float)z, Pull = input.IsPressed("pull"), Go = menu.TakeGo() || input.IsPressed("go") };
     });
     #endregion
 
@@ -262,8 +262,8 @@ public static class Game
             // Pulled tight, it draws both together, and keeps them from getting further apart.
             var apart = Vector3.Dot(b.Value.Speed - a.Value.Speed, way);
             var tight = far > now.Length ? (far - now.Length) * 40 + Math.Max(0, apart) * 8 : far < 0.9f ? (far - 0.9f) * 60 : 0;
-            var speedA = a.Value.Speed + (Push(a.Value, way, far) + way * tight) * dt;
-            var speedB = b.Value.Speed + (Push(b.Value, -way, far) - way * tight) * dt;
+            var speedA = a.Value.Speed + (Push(a.Value, b.Value.Speed, way, far) + way * tight) * dt;
+            var speedB = b.Value.Speed + (Push(b.Value, a.Value.Speed, -way, far) - way * tight) * dt;
             a.Value = Glide(a.Value, atA, speedA, dt);
             b.Value = Glide(b.Value, atB, speedB, dt);
             now.From = Hand(atA.Value, a.Value);
@@ -271,11 +271,11 @@ public static class Game
             now.Dark = Math.Max(0, now.Dark - dt);
             rope.Value = now;
 
-            Vector3 Push(in Skater skater, Vector3 toOther, float far)
+            Vector3 Push(in Skater skater, Vector3 speedOfOther, Vector3 toOther, float far)
             {
                 if (skater.Player != 0) return new Vector3(players[skater.Player].X, 0, players[skater.Player].Z) * 9;
-                // The lantern goes round the one who skates.
-                var round = new Vector3(toOther.Z, 0, -toOther.X) * 4.5f + toOther * (far - now.Length * 0.9f) * 3;
+                // The lantern goes round the one who skates, as fast as that one, and so does nothing alone.
+                var round = new Vector3(toOther.Z, 0, -toOther.X) * Math.Min(4.5f, speedOfOther.Length()) + toOther * (far - now.Length * 0.9f) * 3;
                 return (round - skater.Speed) * 3;
             }
         });
@@ -516,7 +516,7 @@ public static class Game
             TreeLight.Definition, Spark.Definition, Frost.Definition, Sounds.Definition, Round.Definition, Menu.Definition,
             Keys, RoundSystem, HoldSystem, SkateSystem, RopeSystem, SparkSystem, FrostSystem, LimbSystem, LightSystem, CameraSystem, Menu.ShowSystem,
         ],
-        startSync: static (ctx, _) =>
+        start: static async (ctx, _, _) =>
         {
             var actions = ctx.World.Resource<InputActionsStore>();
             actions.Bind("skate.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
@@ -525,6 +525,6 @@ public static class Game
             actions.Bind("pull", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
             actions.Bind("leave", [new KeyBinding("Escape"), new GamepadButtonBinding(GamepadButton.Back)]);
             actions.Bind("go", [new KeyBinding("Enter"), new GamepadButtonBinding(GamepadButton.Start)]);
-            ctx.World.SetResource(new Menu());
+            ctx.World.SetResource(await Menu.LoadAsync(ctx.World));
         });
 }

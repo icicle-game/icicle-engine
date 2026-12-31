@@ -30,6 +30,16 @@ public sealed class RoomTests
         Assert.Equal((NetProblem.RoomTaken, "There is a room of this name already."), await AskAsync(static (_, two) => two.Session.Create("ws://relay", "Sea", 2)));
 
     [Fact]
+    public async Task ARoomCanHaveAChineseName() =>
+        Assert.Equal((NetProblem.RoomTaken, "There is a room of this name already."), await AskAsync(static (table, two) =>
+        {
+            var third = table.Sit();
+            third.Session.Create("ws://relay", "湖边那棵老松树下见面", 2);
+            table.Until(() => third.Session.State == NetState.Playing);
+            two.Session.Create("ws://relay", " 湖边那棵老松树下见面", 2);
+        }));
+
+    [Fact]
     public async Task ARoomTakesNoMoreThanItsPlaces() =>
         Assert.Equal((NetProblem.RoomFull, "The room is full."), await AskAsync(static (_, two) => two.Session.Join("ws://relay", "sea"), places: 1));
 
@@ -49,7 +59,8 @@ public sealed class RoomTests
     [Theory]
     [InlineData("play.example.org", "sea", "\"play.example.org\" is no address of a relay, which begins with ws:// or wss://.")]
     [InlineData("http://example.org", "sea", "\"http://example.org\" is no address of a relay, which begins with ws:// or wss://.")]
-    [InlineData("ws://relay", " ", "The name of a room has 1 to 32 bytes.")]
+    [InlineData("ws://relay", " ", "The room has no name.")]
+    [InlineData("ws://relay", "湖边的那棵老松树下见面", "The name of the room is too long: 32 Latin letters are the most, or 10 Chinese ones.")]
     public async Task AWrongAddressIsSaidAtOnce(string address, string room, string text) =>
         Assert.Equal((NetProblem.WrongAddress, text), await AskAsync((_, two) => two.Session.Join(address, room)));
 
@@ -66,6 +77,25 @@ public sealed class RoomTests
         Assert.Equal(new byte[] { 7, 8 }, b.Data.ToArray());
         Assert.Equal(a.Seed, b.Seed);
         Assert.NotEqual(0u, a.Seed);
+    }
+
+    [Fact]
+    public async Task AGameThatDoesNotBeginAnewGivesItsPlaceBackAndSaysWhy()
+    {
+        await using var table = new Table();
+        var (one, other) = (table.Sit(), table.Sit());
+        other.Session.Create("ws://relay", "lake", 2);
+        table.Until(() => other.Session.State == NetState.Playing);
+        one.DoesNotBegin = "The Scene is gone.";
+        one.Session.Create("ws://relay", "sea", 2);
+        table.Until(() => one.Session.Problem != NetProblem.None);
+        Assert.Equal((NetState.Alone, NetProblem.NotStarted, "The game did not begin anew: The Scene is gone."), (one.Session.State, one.Session.Problem, one.Session.ProblemText));
+        table.Frames(5);
+        Assert.Equal((1, 1), (table.Relay.Relay.Rooms, table.Relay.Relay.Guests));
+        // And another try is as good as the first.
+        one.DoesNotBegin = null;
+        one.Session.Create("ws://relay", "sea", 2);
+        table.Until(() => one.Session.State == NetState.Playing);
     }
 
     [Fact]

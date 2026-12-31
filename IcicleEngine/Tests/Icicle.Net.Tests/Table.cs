@@ -163,6 +163,8 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     /// <summary>The connections it has made.</summary>
     public List<MemoryRelay.Line> Lines { get; } = [];
     public bool Hangs { get; set; }
+    /// <summary>Whether what it sends and gets is lost on the way, of which nobody is told.</summary>
+    public bool IsCutOff { get; set; }
     public string? FailureCode => AppDriver.GetFailureCode(App);
 
     bool IHost.SharedMemory => false;
@@ -177,11 +179,37 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
         if (table.Connect is { } connect) return connect(address);
         var line = table.Relay.Connect();
         Lines.Add(line);
-        return line;
+        return new Way(this, line);
     }
+
+    private sealed class Way(Machine machine, IHostConnection line) : IHostConnection
+    {
+        private bool _isLost;
+
+        /// <summary>What was lost once does not come any more, for the bytes of a connection have an order.</summary>
+        private bool IsLost => _isLost |= machine.IsCutOff;
+        public ConnectionState State => line.State;
+        public string? Problem => line.Problem;
+        public void Dispose() => line.Dispose();
+
+        public void Send(ReadOnlySpan<byte> message)
+        {
+            if (!IsLost) line.Send(message);
+        }
+
+        public bool TryReceive(out ReadOnlyMemory<byte> message)
+        {
+            message = default;
+            return !IsLost && line.TryReceive(out message);
+        }
+    }
+
+    /// <summary>Why this machine cannot begin the game anew, if it cannot.</summary>
+    public string? DoesNotBegin { get; set; }
 
     Task IHost.StartAgainAsync(StartData start)
     {
+        if (DoesNotBegin is { } why) throw new InvalidOperationException(why);
         _next = Create(start);
         return Task.CompletedTask;
     }

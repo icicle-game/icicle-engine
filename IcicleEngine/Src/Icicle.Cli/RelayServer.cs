@@ -16,6 +16,9 @@ internal sealed class RelayServer : IAsyncDisposable
 {
     // Somewhat more than the relay takes, for those who are about to say who they are and those who are leaving.
     private const int MostConnections = 1200;
+    // A player sends 6 KB in a second. At once it is the first message, or what waited in a line that stood still.
+    private const double BytesPerSecond = 16 << 10;
+    private const double MostBytesAtOnce = Relay.MostBytes + (32 << 10);
     private static readonly TimeSpan AsksWithin = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _stop = new();
@@ -85,12 +88,14 @@ internal sealed class RelayServer : IAsyncDisposable
     private async Task ServeAsync(TcpClient client)
     {
         Interlocked.Increment(ref _connections);
+        // One that has much to read keeps nobody else from being taken in.
+        await Task.Yield();
         try
         {
             using (client)
             {
                 client.NoDelay = true;
-                var stream = client.GetStream();
+                var stream = new Incoming(client.Client);
                 if (!await AnswerAsync(stream).ConfigureAwait(false)) return;
                 using var socket = WebSocket.CreateFromStream(stream, new WebSocketCreationOptions { IsServer = true });
                 var messages = new WebSocketMessages();
@@ -139,6 +144,31 @@ internal sealed class RelayServer : IAsyncDisposable
             ? $"HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\nContent-Type: text/plain\r\nContent-Length: {Else.Length}\r\n\r\n{Else}"
             : $"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {WebSocketHandshake.AnswerTo(key)}\r\n\r\n"), late.Token).ConfigureAwait(false);
         return key is not null;
+    }
+
+    /// <summary>What one sends. It ends for one who sends more than a player does, be it what a WebSocket takes by itself, such as pings.</summary>
+    private sealed class Incoming(Socket socket) : NetworkStream(socket)
+    {
+        private readonly byte[] _read = new byte[4 << 10];
+        private int _at;
+        private int _end;
+        private double _allowed = MostBytesAtOnce;
+        private long _since = Stopwatch.GetTimestamp();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_at == _end)
+            {
+                (_at, _end) = (0, await base.ReadAsync(_read, cancellationToken).ConfigureAwait(false));
+                _allowed = Math.Min(MostBytesAtOnce, _allowed + Stopwatch.GetElapsedTime(_since).TotalSeconds * BytesPerSecond) - _end;
+                _since = Stopwatch.GetTimestamp();
+                if (_allowed < 0) throw new IOException("it sends more than a player does");
+            }
+            var count = Math.Min(buffer.Length, _end - _at);
+            _read.AsMemory(_at, count).CopyTo(buffer);
+            _at += count;
+            return count;
+        }
     }
 
     private sealed class Line(WebSocketMessages messages) : IRelayLine

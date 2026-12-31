@@ -26,6 +26,7 @@ public abstract class InputDefinition : IDefinedEntry
     internal const int MostPlayers = 8;
     internal const int MostBytes = 32;
 
+    private readonly BoundedLeaf[] _floats;
     private readonly ListedRows _now;
     private readonly ListedRows _before;
     private readonly ColumnField<uint> _here;
@@ -35,7 +36,7 @@ public abstract class InputDefinition : IDefinedEntry
 
     private protected InputDefinition(string id, ComponentSchema schema)
     {
-        (Id, Schema) = (id, schema);
+        (Id, Schema, _floats) = (id, schema, schema.Floats());
         (string, uint)[] numbers = [.. Enumerable.Range(1, MostPlayers).Select(static n => ($"player{n}", 1u << (n - 1)))];
         var row = ComponentSchema.Create(
         [
@@ -63,7 +64,15 @@ public abstract class InputDefinition : IDefinedEntry
     /// <summary>Makes the words of an input those it would have been written with, and all 0 when no field may hold what one does.</summary>
     internal void Correct(Span<uint> row)
     {
-        if (!WriteAgain(row) || Schema.OutOfBounds(row) is not null) row.Clear();
+        if (!WriteAgain(row) || Problem(row) is not null) row.Clear();
+    }
+
+    /// <summary>What no field may hold: a value out of its bounds, or a number that is none, with which a World cannot go on.</summary>
+    private protected string? Problem(ReadOnlySpan<uint> row)
+    {
+        foreach (var number in _floats)
+            if (number.Problem(row) is { } problem) return problem;
+        return Schema.OutOfBounds(row);
     }
 
     /// <summary>False when a value is none that its field can have.</summary>
@@ -127,11 +136,11 @@ public sealed class InputDefinition<T> : InputDefinition where T : unmanaged, II
 
     internal T Read(ReadOnlySpan<uint> row) => _read(row, 0);
 
-    /// <summary>Throws for a value out of its bounds, which the others would not take.</summary>
+    /// <summary>Throws for a value that the others would not take.</summary>
     internal void Write(Span<uint> row, in T value)
     {
         _write(row, 0, in value);
-        if (Schema.OutOfBounds(row) is { } problem) throw new InvalidOperationException($"The input \"{Id}\" is not sent: {problem}.");
+        if (Problem(row) is { } problem) throw new InvalidOperationException($"The input \"{Id}\" is not sent: {problem}.");
     }
 
     private protected override bool WriteAgain(Span<uint> row)

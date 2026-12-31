@@ -6,10 +6,13 @@ namespace Icicle.Net.Tests;
 /// <summary>Several Apps of one process in one game, as the Editor and <c>icicle run</c> have them.</summary>
 public sealed class LocalRoomTests
 {
-    private static (Table, Machine[]) Open(int players, double delay, params IRegistrable[] more)
+    private static (Table, Machine[]) Open(int players, double delay, params IRegistrable[] more) =>
+        Open(new PlayTogether(players, new StartData(9, new byte[] { 1 }), delay), more);
+
+    private static (Table, Machine[]) Open(PlayTogether game, params IRegistrable[] more)
     {
         var table = new Table();
-        var starts = NetPlugin.Instance.Together(new(players, new StartData(9, new byte[] { 1 }), delay));
+        var starts = NetPlugin.Instance.Together(game);
         return (table, [.. starts.Select(start => table.Sit(more.Length == 0 ? RunnerGame.Plugin : new PluginDefinition("fault", register: more, requires: [RunnerGame.Plugin]), start))]);
     }
 
@@ -30,6 +33,24 @@ public sealed class LocalRoomTests
         Assert.All(players, static player => Assert.Equal(new Tick(7, 0, default).Here, player.History[0].Input!.Data.Span[0]));
         Assert.Equal((9u, 1), (players[2].World.Resource<StartData>().Seed, players[2].World.Resource<StartData>().Data.Length));
         await TogetherTests.AssertTheSameAsync(players);
+    }
+
+    /// <summary>In ticks from the key to what it does, there and back again.</summary>
+    [Theory]
+    [InlineData(0, 0, 0, 1, 4)]
+    [InlineData(100, 0, 0, 12, 18)]
+    [InlineData(0, 200, 0, 8, 60)]
+    // Each packet is lost and comes 50 ms later, when it is sent again.
+    [InlineData(0, 0, 100, 6, 12)]
+    public async Task ABadNetworkMakesWhatOneDoesComeLater(double delay, double jitter, double loss, int least, int most)
+    {
+        var (table, players) = Open(new PlayTogether(2, new StartData(9), delay, jitter, loss));
+        await using var _ = table;
+        table.Frames(300);
+        var began = players[0].Tick;
+        players[0].Press("KeyD");
+        table.Until(() => players[0].Runners[0].Place > 0);
+        Assert.InRange((int)(players[0].Tick - began), least, most);
     }
 
     [Fact]

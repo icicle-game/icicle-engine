@@ -87,6 +87,7 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             ["content"] = _content.DeepClone(),
             ["game"] = "game",
             ["plugins"] = new JsonArray(
+            [
                 Row("icicle.app", group: "always", schema: Options(("seed", JsonSchemaValidator.IntegerSchema(0).WithDefault(0)))),
                 Row("icicle.render", group: "always", schema: Options(("width", JsonSchemaValidator.IntegerSchema(1).WithDefault(1280)))),
                 Row("icicle.assetResidency", group: "always", schema: Options(("budgets", Options(("geometry", JsonSchemaValidator.IntegerSchema()))))),
@@ -95,7 +96,9 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
                 Row("icicle.nav", byGame: true, configuredBy: "game", schema: physics),
                 Row("icicle.physics.jolt", schema: physics),
                 Row("icicle.footIk", needs: ["icicle.animation", "icicle.physics.jolt"]),
-                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: Options(("drops", JsonSchemaValidator.IntegerSchema(1, 9000))))),
+                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: Options(("drops", JsonSchemaValidator.IntegerSchema(1, 9000)))),
+                .. _content.ContainsKey("icicle.net") ? [Row("icicle.net", schema: Options(("mostDelay", JsonSchemaValidator.IntegerSchema(1, 30).WithDefault(20))))] : (JsonNode[])[],
+            ]),
         };
     }
 
@@ -357,6 +360,22 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         // What the Game's code sets is not for the file to set.
         Press(Find(Tabs, "icicle.nav"));
         Assert.Equal(["Navigation", "Finds ways around obstacles and walks Nav Agents along them.", "Set by the Game's code. Remove them there to set them here."], Texts(Page));
+    }
+
+    /// <summary>It belongs to the one who sits at this Editor, and not to the Project.</summary>
+    [Fact]
+    public async Task TheNetworkBetweenThePlayersInTheEditorIsSetWithoutAChangeOfTheFile()
+    {
+        await OpenAsync("icicle.net");
+        await PressAsync(Find(Tabs, "icicle.net"));
+        foreach (var key in new[] { "delay", "delay", "delay", "jitter", "jitter", "loss" })
+        {
+            var field = Find(Find(Find(Page, $"network-{key}"), "control"), $"network-{key}")!;
+            _rig.Run(() => field.OnKeyDown!(new UiKeyEvent(key, "ArrowUp", "ArrowUp", InputModifier.None, false, "Up", () => { })));
+            await _rig.SettleAsync();
+        }
+        Assert.Equal(new PlayNetwork(3, 2, 1), _rig.Play.Network);
+        Assert.Equal("""{"icicle.net":{}}""", Content);
     }
 
     [Fact]

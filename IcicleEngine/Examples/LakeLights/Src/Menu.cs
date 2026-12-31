@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Net;
 using Icicle.Text;
@@ -19,11 +20,22 @@ public sealed class Menu : IResource<Menu>
     private static readonly UiColor Night = new(0.02, 0.045, 0.1, 0.72);
     private static readonly UiColor Line = new(0.75, 0.85, 1, 0.16);
 
-    private string _word = "";
-    private string _address = "ws://127.0.0.1:7777";
+    private readonly HostStorage _kept;
+    private string _word;
+    private string _address;
     private bool _go;
     private bool _wereTwo;
+    private string? _problem;
     private float _saidAt = float.NegativeInfinity;
+
+    private Menu(HostStorage kept, string word, string address) => (_kept, _word, _address) = (kept, word, address);
+
+    /// <summary>With what was typed last: the game begins anew, and this too, whenever one comes into a room or leaves it.</summary>
+    public static async ValueTask<Menu> LoadAsync(World world)
+    {
+        var kept = world.GetObjectResource(CoreResources.Storage) ?? new MemoryStorage();
+        return new Menu(kept, await kept.GetAsync("lake.word") ?? "", await kept.GetAsync("lake.relay") ?? "ws://127.0.0.1:7777");
+    }
 
     /// <summary>Whether the start screen is shown: until the game has begun, with others or alone.</summary>
     public bool IsOpen { get; private set; } = true;
@@ -38,25 +50,28 @@ public sealed class Menu : IResource<Menu>
 
     public static readonly SystemDefinition ShowSystem = SystemDefinition.Define(
         "lake.menu",
-        on: CoreSchedules.PostUpdate,
+        // Here it also runs while the game stands still because the connection is gone.
+        on: CoreSchedules.Extract,
         edit: EditPolicy.Skip,
         run: static (Menu menu, NetSession session, LocalPlayer me, InputStateStore input, TimeData time, Round round, Players<Pad> players, UiRuntime ui) =>
         {
-            if (input.JustPressed("leave")) session.Leave();
+            if (input.JustPressed("leave") && !(menu.IsOpen && session.State == NetState.Alone)) session.Leave();
             ui.SetWindowUi("main", menu.Build(session, me.Number, time.Elapsed, round, players.Here.Count));
         });
 
     private UiNode Build(NetSession session, uint me, float now, Round round, int here)
     {
         IsOpen = round.Phase == Phase.Open && session.State is NetState.Alone or NetState.Connecting;
-        if (_wereTwo && here < 2) _saidAt = now;
-        _wereTwo = here >= 2;
+        if ((_wereTwo && here < 2) || _problem != session.ProblemText) _saidAt = now;
+        (_wereTwo, _problem) = (here >= 2, session.ProblemText);
         List<UiNode> shown = [];
         if (IsOpen) shown.Add(Start(session));
+        else if (me > 2) shown.Add(Middle("third", "Two hold the string", "This game is for two players, and both are here."));
+        else if (session.State == NetState.Returning) shown.Add(Middle("returning", "One moment …", "The connection is gone. It is made again for half a minute, and then you go on with the lantern."));
         else
         {
             if (round.Phase == Phase.Open) shown.Add(Middle("wait", $"Room {session.Room}", "Tell somebody the word. They join with it, and off you go.", Button("begin", "Begin with the lantern", Go), Button("leave", "Leave", session.Leave)));
-            if (round.Phase == Phase.Ready) shown.Add(Middle("ready", $"{(int)round.Left + 1}", "Sweep up the sparks. Frost puts the string out.\nW A S D to skate, Space draws the string in"));
+            if (round.Phase == Phase.Ready) shown.Add(Middle("ready", $"{System.Math.Ceiling(round.Left)}", "Sweep up the sparks. Frost puts the string out.\nSkate: W A S D or the left stick\nDraw the string in: Space or A"));
             if (round.Phase == Phase.Playing) shown.AddRange([Score(round), Corner(session, me, here)]);
             if (round.Phase == Phase.Done)
                 shown.Add(Middle("done", round.Lit == Game.Lights ? "Every light is on!" : $"{round.Caught} of {Game.Lights} lights", round.Lit == Game.Lights ? "The whole lake can see the tree." : "The night is long. Once more?", Button("again", "Once more", Go), Button("leave", "Leave", session.Leave)));
@@ -98,6 +113,8 @@ public sealed class Menu : IResource<Menu>
             Style = new UiStyle
             {
                 Position = PositionMode.Absolute, Left = DimensionValue.Px(44), Top = DimensionValue.Px(44), Width = DimensionValue.Px(330), Padding = Edges.All(28),
+                // In a low window it scrolls.
+                MaxWidth = DimensionValue.Percent(82), MaxHeight = DimensionValue.Percent(85), Overflow = OverflowMode.Scroll,
                 FlexDirection = FlexDirection.Column, Gap = 11, Background = Night, Border = new UiBorder(1, Line), Radius = 16,
             },
             Children = rows,
@@ -107,15 +124,23 @@ public sealed class Menu : IResource<Menu>
     private static UiNode Middle(string key, string title, string text, params UiNode[] buttons) => new()
     {
         Key = key,
-        Style = new UiStyle
-        {
-            Position = PositionMode.Absolute, Left = DimensionValue.Percent(50), Bottom = DimensionValue.Px(30), Width = DimensionValue.Px(440), Margin = new Edges(0, 0, 0, -220), Padding = Edges.All(18),
-            FlexDirection = FlexDirection.Column, AlignItems = AlignItems.Center, Gap = 8, Background = Night, Border = new UiBorder(1, Line), Radius = 16,
-        },
+        Style = new UiStyle { Position = PositionMode.Absolute, Left = DimensionValue.Px(16), Right = DimensionValue.Px(16), Bottom = DimensionValue.Px(30), FlexDirection = FlexDirection.Row, JustifyContent = JustifyContent.Center },
         Children =
         [
-            Text("title", title, 34, Amber, 700), Text("text", text, 15, Cream, align: TextAlign.Center),
-            .. buttons.Length == 0 ? [] : new[] { Row(buttons) },
+            new UiNode
+            {
+                Key = "card",
+                Style = new UiStyle
+                {
+                    Width = DimensionValue.Px(440), MaxWidth = DimensionValue.Percent(100), Padding = Edges.All(18),
+                    FlexDirection = FlexDirection.Column, AlignItems = AlignItems.Center, Gap = 8, Background = Night, Border = new UiBorder(1, Line), Radius = 16,
+                },
+                Children =
+                [
+                    Text("title", title, 34, Amber, 700), Text("text", text, 15, Cream, align: TextAlign.Center),
+                    .. buttons.Length == 0 ? [] : new[] { Row(buttons) },
+                ],
+            },
         ],
     };
 
@@ -157,7 +182,7 @@ public sealed class Menu : IResource<Menu>
         Children =
         [
             Text("who", $"You wear {(me == 2 ? "blue" : "red")}{(here >= 2 ? "" : ", and the lantern holds the other end")}", 14, Cream, 600),
-            Text("room", session.State switch { NetState.Alone => "Esc leaves", NetState.Returning => "The connection is gone. One moment …", _ => $"Room {session.Room}, Esc leaves" }, 13, Quiet),
+            Text("room", session.State switch { NetState.Alone => "Esc leaves", _ => $"Room {session.Room}, Esc leaves" }, 13, Quiet),
         ],
     };
 
@@ -166,7 +191,7 @@ public sealed class Menu : IResource<Menu>
         Key = "note",
         Style = new UiStyle
         {
-            Position = PositionMode.Absolute, Right = DimensionValue.Px(24), Top = DimensionValue.Px(20), MaxWidth = DimensionValue.Px(300), Padding = new Edges(10, 16, 10, 16),
+            Position = PositionMode.Absolute, Left = DimensionValue.Px(24), Top = DimensionValue.Px(106), MaxWidth = DimensionValue.Px(300), Padding = new Edges(10, 16, 10, 16),
             Background = Night, Border = new UiBorder(1, Line), Radius = 12,
         },
         Children = [Text("text", text, 14, Cream)],
@@ -191,7 +216,7 @@ public sealed class Menu : IResource<Menu>
         Children = [new UiNode { Key = "text", Text = new UiText(text, new TextStyle("ui", 15, 20, 600)) }],
     };
 
-    private static UiNode Field(string key, string value, string hint, System.Action<string> onChange, bool isSmall = false) => new()
+    private UiNode Field(string key, string value, string hint, System.Action<string> onChange, bool isSmall = false) => new()
     {
         Key = key, Role = UiRole.Textbox,
         Style = new UiStyle
@@ -199,6 +224,6 @@ public sealed class Menu : IResource<Menu>
             Height = DimensionValue.Px(isSmall ? 28 : 38), Padding = new Edges(0, 12, 0, 12), AlignItems = AlignItems.Center,
             Background = new UiColor(0, 0, 0, isSmall ? 0.18 : 0.35), Border = new UiBorder(1, Line), Radius = 9, Color = isSmall ? Quiet : Cream,
         },
-        TextInput = new UiTextInput { Value = value, Placeholder = hint, OnChange = onChange, Style = new TextStyle("ui", isSmall ? 12 : 16, isSmall ? 16 : 22) },
+        TextInput = new UiTextInput { Value = value, Placeholder = hint, OnChange = text => { onChange(text); _kept.Write($"lake.{key}", text); }, Style = new TextStyle("ui", isSmall ? 12 : 16, isSmall ? 16 : 22) },
     };
 }

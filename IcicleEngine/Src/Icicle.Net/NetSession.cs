@@ -17,7 +17,7 @@ public enum NetState
     Joining,
     /// <summary>The player is in the game with the others.</summary>
     Playing,
-    /// <summary>The connection is gone and tried again; the game stands still meanwhile.</summary>
+    /// <summary>The connection is gone and tried again. The game stands still meanwhile, and only its Systems of <c>Extract</c> run, which can say so.</summary>
     Returning,
 }
 
@@ -143,8 +143,10 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
         room = room.Trim().ToUpperInvariant();
         if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var to) || to.Scheme is not ("ws" or "wss"))
             Fail(NetProblem.WrongAddress, $"\"{address}\" is no address of a relay, which begins with ws:// or wss://.");
-        else if (Encoding.UTF8.GetByteCount(room) is 0 or > Relay.RoomBytes)
-            Fail(NetProblem.WrongAddress, $"The name of a room has 1 to {Relay.RoomBytes} bytes.");
+        else if (room.Length == 0)
+            Fail(NetProblem.WrongAddress, "The room has no name.");
+        else if (Encoding.UTF8.GetByteCount(room) > Relay.RoomBytes)
+            Fail(NetProblem.WrongAddress, $"The name of the room is too long: {Relay.RoomBytes} Latin letters are the most, or {Relay.RoomBytes / 3} Chinese ones.");
         else
             _asking = new Seat(() => host.Connect(to), () => (host.Now() ?? 0) / 1000, new(room, _host.Build ?? "", _input.Schema.Size, players, start));
     }
@@ -169,7 +171,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             NetProblem.ConnectionLost => $"The connection to the others is lost: {text}.",
             NetProblem.TooSlow => "This machine is too slow to keep up with the others.",
             NetProblem.WorldsDiffer => Differs(text),
-            NetProblem.TimeUp => "The game has lasted for an hour, which is the longest.",
+            NetProblem.TimeUp => "The game has lasted as long as it can: an hour, or less when many players do much.",
             NetProblem.NotStarted => $"The game did not begin anew: {text}",
             NetProblem.Garbled => text.Length > 0 ? text : "The relay could not read what this machine sent, and closed the connection.",
             _ => text,
@@ -195,6 +197,10 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             _notStarted = wrong.Message is { Length: > 0 } message ? message : wrong.GetType().Name;
         }
     }
+
+    bool IStepSource.StandsStill => State == NetState.Returning;
+
+    bool IStepSource.IsShared => _seat is not null;
 
     void IStepSource.Advance(double elapsed, MakeStep step)
     {

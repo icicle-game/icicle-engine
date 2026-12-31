@@ -1521,6 +1521,8 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(960.0, fixedRes.PictureWidth);
         Assert.Equal(540.0, fixedRes.PictureHeight);
 
+        GameViewPanel? panel = null;
+        string[] StripKeys() => [.. panel!.Actions(new BuildContext(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, id => new UiTooltip(id)))!.Select(static node => node.Key!)];
         var focusHeld = true;
         var rpc = new CorePanelTestHarness.RecordingRpc
         {
@@ -1534,7 +1536,7 @@ public sealed class ViewportAndGamePanelTests
         var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
         var play = new CorePanelTestHarness.PlayDriver(main, game);
         UiSurface? surface = null;
-        var panel = new GameViewPanel(new GameViewOptions(play.Session, () => surface, () => { }));
+        panel = new GameViewPanel(new GameViewOptions(play.Session, () => surface, () => { }));
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
         var registry = new EditorCommandRegistry(() => services, () => main.Undo);
         panel.Register(registry);
@@ -1564,11 +1566,13 @@ public sealed class ViewportAndGamePanelTests
         // Pressing game-picture requests host.set_input_focus and shows release hint
         var pic = tree.FindKey("game-picture");
         Assert.NotNull(pic);
+        // What the panel offers is in its strip: on the picture it would lie on what the game writes there.
+        Assert.Equal(["size", "scale", "stats"], StripKeys());
+        Assert.All(new[] { "size", "scale", "stats" }, key => Assert.DoesNotContain("/game/", tree.FindKey(key)!.Id));
         pic!.Node.OnPointerDown!(new UiPointerEvent(pic.Id, pic.Id, pic.Id, 10, 10, 0, InputModifier.None, 1, () => { }, _ => { }));
         await Task.Delay(20);
         Assert.True(panel.InputToGame);
-        var ctx = new BuildContext(CorePanelTestHarness.DefaultTokens(), MessageCatalog.EnUs, id => new UiTooltip(id));
-        Assert.Single(panel.Actions(ctx)!);
+        Assert.Equal(["release", "size", "scale", "stats"], StripKeys());
 
         // Shift+F1 on the picture hands the input back, and the next press takes it again.
         JsonObject LastFocusCall() => rpc.Calls.Last(static c => c.Method == "host.set_input_focus").Params!;
@@ -1721,17 +1725,17 @@ public sealed class ViewportAndGamePanelTests
             Assert.Equal(left, inset["left"]!.GetValue<double>(), 6);
         }
 
-        // 1. Free fit in 800x600 (toolbar 32 + 2 * 8 chrome inset = 48).
+        // 1. Free fit in 800x600 (chrome inset 8).
         StepFrames();
         Assert.NotEmpty(LayoutCalls());
-        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 48.0, right: 8.0, bottom: 8.0, left: 8.0);
+        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 8.0, right: 8.0, bottom: 8.0, left: 8.0);
 
         // 2. Fixed 1920x1080 center-cropped in 800x600: cropX = 560, cropY = 240.
         var countBeforeCrop = LayoutCalls().Count;
         Assert.True((await registry.RunAsync("game.size", new JsonObject { ["size"] = "1920x1080" }, CommandSource.Protocol)).Ok);
         StepFrames();
         Assert.True(LayoutCalls().Count > countBeforeCrop);
-        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 288.0, right: 568.0, bottom: 248.0, left: 568.0);
+        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 248.0, right: 568.0, bottom: 248.0, left: 568.0);
 
         // 3. Resizing the panel box to 600x400 resends render.set_screen_layout (cropX = 660, cropY = 340).
         var countBeforeResize = LayoutCalls().Count;
@@ -1740,14 +1744,14 @@ public sealed class ViewportAndGamePanelTests
         tree.SetViewport(boxW, boxH);
         StepFrames();
         Assert.True(LayoutCalls().Count > countBeforeResize, "Resizing the Game panel box should resend render.set_screen_layout.");
-        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 388.0, right: 668.0, bottom: 348.0, left: 668.0);
+        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 348.0, right: 668.0, bottom: 348.0, left: 668.0);
 
         // 4. Scale 0.5 on 1920x1080 in 600x400 -> picture 960x540 (cropX = 180, cropY = 70), layout scale = 2.0.
         Assert.True((await registry.RunAsync("game.scale", new JsonObject { ["scale"] = 0.5 }, CommandSource.Protocol)).Ok);
         StepFrames();
-        AssertLayout(LayoutCalls()[^1], scale: 2.0, top: 118.0, right: 188.0, bottom: 78.0, left: 188.0);
+        AssertLayout(LayoutCalls()[^1], scale: 2.0, top: 78.0, right: 188.0, bottom: 78.0, left: 188.0);
 
-        // 5. Letterboxed 16:9 in taller 800x800 box (picture 800x450 starts at y = 175, well below toolbar).
+        // 5. Letterboxed 16:9 in taller 800x800 box (picture 800x450 starts at y = 175).
         Assert.True((await registry.RunAsync("game.scale", new JsonObject { ["scale"] = 1.0 }, CommandSource.Protocol)).Ok);
         Assert.True((await registry.RunAsync("game.size", new JsonObject { ["size"] = "16:9" }, CommandSource.Protocol)).Ok);
         boxW = 800.0;
@@ -1756,12 +1760,12 @@ public sealed class ViewportAndGamePanelTests
         StepFrames();
         AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 8.0, right: 8.0, bottom: 8.0, left: 8.0);
 
-        // 6. Partially letterboxed 16:9 in 800x490 box (picture 800x450 starts at y = 20, so toolbar reaches 28px into picture).
+        // 6. Partially letterboxed 16:9 in 800x490 box (picture 800x450 starts at y = 20).
         boxW = 800.0;
         boxH = 490.0 + Row;
         tree.SetViewport(boxW, boxH);
         StepFrames();
-        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 28.0, right: 8.0, bottom: 8.0, left: 8.0);
+        AssertLayout(LayoutCalls()[^1], scale: 1.0, top: 8.0, right: 8.0, bottom: 8.0, left: 8.0);
 
         Assert.Empty(rpc.Rejected);
     }

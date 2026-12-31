@@ -75,6 +75,69 @@ public sealed class TogetherTests
         Assert.All(players, static player => Assert.Equal(1u, player.Runners[1].Jumps));
     }
 
+    /// <summary>To count for an earlier tick than the last one did, something would have to be left out.</summary>
+    [Fact]
+    public async Task TheDelayGetsShorterOnlyWhenThatSkipsNothing()
+    {
+        await using var table = new Table(delay: 20);
+        var players = table.SitTogether(2);
+        var two = players[1];
+        table.Frames(60);
+        two.Hangs = true;
+        table.Frames(15);
+        two.Hangs = false;
+        table.Frames(60);
+        var (longer, jumps) = (two.Session.Delay, two.Runners[1].Jumps);
+        for (var i = 0; i < 60 * 15; i++)
+        {
+            two.Press("Space");
+            two.Release("Space");
+            table.Frames(2);
+        }
+        Assert.Equal(longer, two.Session.Delay);
+        table.Frames(60 * 15);
+        Assert.Equal(jumps + 60 * 15, two.Runners[1].Jumps);
+        Assert.InRange(two.Session.Delay, 0, longer - 1);
+    }
+
+    /// <summary>It is there for all in the same tick, whoever has read it first.</summary>
+    [Fact]
+    public async Task OneWhoReadsAnAssetForLongerHasTheSameWorld()
+    {
+        const string Big = "big.text:a.big";
+        static PluginDefinition Game(Task read) => new("big", requires: [RunnerGame.Plugin], register:
+        [
+            AssetKindDefinition.DefineAsync<string>("big.text", async (bytes, _) =>
+            {
+                await read;
+                return $"{bytes.Length}";
+            }),
+            MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["a.big"] = "big" }),
+            SystemDefinition.Define("big.read", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, Query<Mut<Runner>> runners) =>
+            {
+                if (assets.Lookup(Big) is { } big)
+                {
+                    if (assets.GetState(big) == AssetState.Ready) foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + 1 };
+                }
+                else if (players[1].Held.HasFlag(PadKeys.Jump)) assets.Load(Big);
+            }),
+        ]);
+        await using var table = new Table(delay: 20);
+        var read = new TaskCompletionSource();
+        Machine[] players = [table.Sit(Game(Task.CompletedTask)), table.Sit(Game(read.Task))];
+        players[0].Session.Create("ws://relay", "sea", 2);
+        table.Until(() => players[0].Session.State == NetState.Playing);
+        players[1].Session.Join("ws://relay", "sea");
+        table.Until(() => players[1].Session.State == NetState.Playing);
+        players[0].Press("Space");
+        table.Frames(60);
+        read.SetResult();
+        await players[1].App.Assets.SettledAsync();
+        table.Frames(120);
+        Assert.InRange(players[1].Runners[1].Place, 60f, 200f);
+        await AssertTheSameAsync(players);
+    }
+
     [Fact]
     public async Task EveryTapCountsOnceWhateverTheConnectionDoes()
     {

@@ -52,7 +52,7 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | --- | --- | --- |
 | 滑行 | WASD、方向键 | 左摇杆 |
 | 收短灯串 | 空格 | A |
-| 再来一局 | Enter | Start |
+| 开始、再来一局 | Enter | Start |
 | 离开 | Esc | Back |
 
 两个人一起玩，先开一个中继，再各自打开游戏，输入同一个词。一个人按 Create it，另一个人按 Join it：
@@ -63,7 +63,7 @@ icicle relay
 icicle desktop Lake --adapter hardware       # 在两个终端里各运行一次
 ```
 
-有人离开时，灯笼接过灯串的另一头，这一局继续。它的检查同时玩两边：`checks.run` 是红色的玩家，`Checks/Blue.run` 是蓝色的，最后蓝色离开。
+有人离开时，灯笼接过灯串的另一头，这一局继续。它的检查同时玩两边：`checks.run` 是红色的玩家，`Checks/Blue.run` 是蓝色的，最后蓝色离开。`Checks/Alone.run` 是一个人玩。
 
 ```bash
 icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.run

@@ -41,7 +41,19 @@ public sealed class UnequalMathWarningTests
         Assert.Empty(WarningsOf(body, isOn: false));
     }
 
+    /// <summary>Two players in one process get the same number, so neither the Editor nor a run finds it.</summary>
     [Theory]
+    [InlineData("\"red\".GetHashCode()", "String.GetHashCode")]
+    [InlineData("HashCode.Combine(1, a)", "HashCode.Combine")]
+    [InlineData("new HashCode().ToHashCode()", "HashCode.ToHashCode")]
+    public void NamesWhatIsAnotherNumberInEveryRun(string body, string function)
+    {
+        Assert.Equal($"ICICLE010 5 {function} gives another number in every run, so the Worlds of two players differ, which two in the Editor do not show; work the number out yourself", Assert.Single(WarningsOf(body)));
+        Assert.Empty(WarningsOf(body, isOn: false));
+    }
+
+    [Theory]
+    [InlineData("a.GetHashCode()")]
     [InlineData("Sqrt(a) + MathF.Abs(a) + Wide.Floor(a) + MathF.Min(a, 1f)")]
     [InlineData("Vector3.Transform(Vector3.Normalize(v), q * Quaternion.Normalize(q)) * Vector3.Dot(v, v)")]
     public void SaysNothingOfWhatIsTheSameEverywhere(string body) => Assert.Empty(WarningsOf(body));

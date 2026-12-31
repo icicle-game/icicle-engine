@@ -704,7 +704,12 @@ public sealed class App : IAsyncDisposable
         for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
     }
 
-    public bool Redraw()
+    public bool Redraw() => Redraw(onlyDraws: false);
+
+    /// <summary>Runs all of the <c>Extract</c> and <c>Render</c> Schedules without a Step, which leaves the World as it is.</summary>
+    internal void DrawAgain() => Redraw(onlyDraws: true);
+
+    private bool Redraw(bool onlyDraws)
     {
         if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot redraw their own App.");
@@ -720,11 +725,11 @@ public sealed class App : IAsyncDisposable
             var past = World.Shown is not null;
             foreach (var sched in _schedules)
             {
-                if (past
+                if (past || onlyDraws
                     ? sched.Id is CoreSchedules.Extract or CoreSchedules.Render
                     : sched.Id is not (CoreSchedules.Startup or CoreSchedules.FixedUpdate))
                 {
-                    _runs.Run(_executor, sched.Id, recording: null, editOnly: true);
+                    _runs.Run(_executor, sched.Id, recording: null, editOnly: !onlyDraws);
                 }
             }
         }

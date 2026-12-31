@@ -51,7 +51,7 @@ Used in: LakeLights.
 - `Connecting`: The relay was asked for a room. The game goes on until it begins anew in the room.
 - `Joining`: The game catches up with what the others have done; its player is not in it yet.
 - `Playing`: The player is in the game with the others.
-- `Returning`: The connection is gone and tried again; the game stands still meanwhile.
+- `Returning`: The connection is gone and tried again. The game stands still meanwhile, and only its Systems of `Extract` run, which can say so.
 
 ## PlayerInput
 

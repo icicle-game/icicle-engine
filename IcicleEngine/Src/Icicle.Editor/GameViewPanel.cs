@@ -58,11 +58,13 @@ public sealed class GameViewPanel : IEditorPanel
     private bool _showStats;
     // The App of the player whom the keys and the pointer go to.
     private string? _inputTo;
+    // Where its picture was when they were handed over.
+    private InputPlace? _inputPlace;
     private double _boxWidth;
     private double _boxHeight;
     private readonly AppPoll _focusPoll;
     private int _version;
-    private BuildContext? _built;
+    private bool _isBuilt;
     private EditorCommandRegistry? _registry;
 
     public int Version => _version;
@@ -130,9 +132,7 @@ public sealed class GameViewPanel : IEditorPanel
         ArgumentNullException.ThrowIfNull(ctx);
         if (!_options.Play.Playing) return BuildEmpty(ctx);
 
-        var t = ctx.Tokens;
-        var m = ctx.Messages;
-        _built = ctx;
+        _isBuilt = true;
         var fitted = CurrentFit();
 
         var game = new UiNode
@@ -151,64 +151,7 @@ public sealed class GameViewPanel : IEditorPanel
             Children =
             [
                 Pictures(ctx, fitted),
-                new UiNode
-                {
-                    Key = "top-left",
-                    Style = new UiStyle
-                    {
-                        Position = PositionMode.Absolute,
-                        Left = FrameStatsOverlay.ChromeInset,
-                        Top = FrameStatsOverlay.ChromeInset,
-                    },
-                    Children =
-                    [
-                        EditorControls.ChromeGroup(t, "game-size", m.Get(I18nKeys.ViewportGameGroup),
-                        [
-                            EditorControls.ChromeButton(t, new ChromeButtonSpec(
-                                Key: "size",
-                                Label: SizeLabel(m, _size),
-                                Chevron: true,
-                                Tooltip: ctx.CommandTooltip("game.size") with { Title = m.Get(I18nKeys.ViewportGameSize) },
-                                OnClick: () => RunCommand("game.size"))),
-                            EditorControls.ChromeButton(t, new ChromeButtonSpec(
-                                Key: "scale",
-                                Label: m.Format(I18nKeys.ViewportGameRatio, ("ratio", FormatScale(_scale))),
-                                Chevron: true,
-                                Tooltip: ctx.CommandTooltip("game.scale") with { Title = m.Get(I18nKeys.ViewportGameScale) },
-                                OnClick: () => RunCommand("game.scale"))),
-                        ]),
-                    ],
-                },
-                new UiNode
-                {
-                    Key = "top-right",
-                    Style = new UiStyle
-                    {
-                        Position = PositionMode.Absolute,
-                        Right = FrameStatsOverlay.ChromeInset,
-                        Top = FrameStatsOverlay.ChromeInset,
-                    },
-                    Children =
-                    [
-                        EditorControls.ChromeGroup(t, "game-display", m.Get(I18nKeys.ViewportGroupDisplay),
-                        [
-                            EditorControls.ChromeButton(t, new ChromeButtonSpec(
-                                Key: "stats",
-                                Label: m.Get(I18nKeys.ViewportGameStats),
-                                On: _showStats,
-                                Tooltip: ctx.CommandTooltip("game.toggle-stats"),
-                                OnClick: () => RunCommand("game.toggle-stats"))),
-                        ]),
-                    ],
-                },
-                .. _stats.BuildPlaced(
-                    t,
-                    m,
-                    fitted.PictureHeight < ShortStatsHeight,
-                    FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset,
-                    FrameStatsOverlay.ChromeInset,
-                    Math.Min(fitted.PictureWidth, _boxWidth),
-                    Math.Min(fitted.PictureHeight, _boxHeight)),
+                .. _options.Play.Games.Count < 2 ? Stats(ctx, fitted) : [],
             ],
         };
         return new UiNode
@@ -218,6 +161,14 @@ public sealed class GameViewPanel : IEditorPanel
             // The Steps of one player are none without those of the others.
             Children = _options.Play.Games.Count > 1 ? [game] : [game, _timeline.Build(ctx)],
         };
+    }
+
+    /// <summary>The numbers of the first player, over that picture.</summary>
+    private List<UiNode> Stats(BuildContext ctx, GameFitResult fitted)
+    {
+        var (width, height) = TileSize();
+        return _stats.BuildPlaced(ctx.Tokens, ctx.Messages, fitted.PictureHeight < ShortStatsHeight, FrameStatsOverlay.ChromeInset, FrameStatsOverlay.ChromeInset,
+            Math.Min(fitted.PictureWidth, width), Math.Min(fitted.PictureHeight, height));
     }
 
     /// <summary>The picture of the one player, or a tile for each of several.</summary>
@@ -240,7 +191,7 @@ public sealed class GameViewPanel : IEditorPanel
                         Position = PositionMode.Relative, FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0,
                         AlignItems = AlignItems.Center, JustifyContent = JustifyContent.Center, Overflow = OverflowMode.Clip,
                     },
-                    Children = [Picture(ctx, player, fitted)],
+                    Children = [Picture(ctx, player, fitted), .. player == 0 ? Stats(ctx, fitted) : []],
                 },
                 // Below the picture, for the game writes into its corners itself.
                 new UiNode
@@ -316,24 +267,35 @@ public sealed class GameViewPanel : IEditorPanel
         };
     }
 
-    /// <summary>Displays the <c>Shift+F1 to release</c> hint in the tab strip while the game holds input.</summary>
+    /// <summary>What the panel offers while the game runs. It stands in the tab strip, for the game writes into the corners of its picture itself.</summary>
     public IReadOnlyList<UiNode>? Actions(BuildContext ctx)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        if (_inputTo is null) return [];
-        return
+        if (!_options.Play.Playing) return [];
+        var (t, m) = (ctx.Tokens, ctx.Messages);
+        UiNode Button(string key, string command, string label, string? title, bool? on = null) => EditorControls.ChromeButton(t, new ChromeButtonSpec(
+            Key: key,
+            Label: label,
+            Chevron: on is null,
+            On: on ?? false,
+            Tooltip: title is null ? ctx.CommandTooltip(command) : ctx.CommandTooltip(command) with { Title = title },
+            OnClick: () => RunCommand(command)));
+        List<UiNode> shown =
         [
-            new UiNode
+            Button("size", "game.size", SizeLabel(m, _size), m.Get(I18nKeys.ViewportGameSize)),
+            Button("scale", "game.scale", m.Format(I18nKeys.ViewportGameRatio, ("ratio", FormatScale(_scale))), m.Get(I18nKeys.ViewportGameScale)),
+            Button("stats", "game.toggle-stats", m.Get(I18nKeys.ViewportGameStats), null, _showStats),
+        ];
+        if (_inputTo is not null)
+        {
+            shown.Insert(0, new UiNode
             {
                 Key = "release",
-                Text = new UiText(ctx.Messages.Get(I18nKeys.ViewportGameRelease), EditorControls.TextStyleOf(ctx.Tokens.Type.Caption)),
-                Style = new UiStyle
-                {
-                    Color = ctx.Tokens.Color.Text.Tertiary,
-                    Padding = new Edges(0.0, 8.0, 0.0, 0.0),
-                },
-            },
-        ];
+                Text = new UiText(m.Get(I18nKeys.ViewportGameRelease), EditorControls.TextStyleOf(t.Type.Caption), MaxLines: 1),
+                Style = new UiStyle { Color = t.Color.Text.Tertiary, Padding = new Edges(0.0, 8.0, 0.0, 0.0) },
+            });
+        }
+        return shown;
     }
 
     /// <summary>Clears held input focus when a new Project opens.</summary>
@@ -388,26 +350,22 @@ public sealed class GameViewPanel : IEditorPanel
             window.Enable(frame.Visible);
             if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
                 window.Size(fitted.WindowWidth, fitted.WindowHeight);
-            if (_built is not { } b) continue;
+            if (!_isBuilt) continue;
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
-            var (top, right, bottom, left) = ScreenInsets(b.Tokens.Size.Toolbar, fitted);
-            window.Screen(ratio, top, right, bottom, left);
+            var (x, y) = ScreenInset(fitted);
+            window.Screen(ratio, y, x, y, x);
         }
-        if (_built is not null) _stats.Frame(now, _showStats && frame.Visible);
+        if (_isBuilt) _stats.Frame(now, _showStats && frame.Visible);
 
         if (_inputTo is not null) _focusPoll.Tick(now);
     }
 
-    private (double Top, double Right, double Bottom, double Left) ScreenInsets(double toolbar, GameFitResult fitted)
+    /// <summary>How far from the edges of the window its Screen Messages stay, so that they are in the part that is seen.</summary>
+    private (double X, double Y) ScreenInset(GameFitResult fitted)
     {
-        var hasBox = _boxWidth > 0.0 && _boxHeight > 0.0;
         var (width, height) = TileSize();
-        var cropX = hasBox ? (fitted.PictureWidth - width) * 0.5 : 0.0;
-        var cropY = hasBox ? (fitted.PictureHeight - height) * 0.5 : 0.0;
-        var side = Math.Max(FrameStatsOverlay.ChromeInset, cropX + FrameStatsOverlay.ChromeInset);
-        var top = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset + toolbar + FrameStatsOverlay.ChromeInset);
-        var bottom = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset);
-        return (top, side, bottom, side);
+        static double Inset(double picture, double box) => FrameStatsOverlay.ChromeInset + (box > 0.0 ? Math.Max(0.0, (picture - box) * 0.5) : 0.0);
+        return (Inset(fitted.PictureWidth, width), Inset(fitted.PictureHeight, height));
     }
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
@@ -571,32 +529,29 @@ public sealed class GameViewPanel : IEditorPanel
         return EditorControls.EmptyState(ctx, "game", m.Get(I18nKeys.ViewportGameNotPlaying), actions: [playBtn]);
     }
 
+    /// <summary>A picture, and where it is in the pixels of the native window.</summary>
+    private sealed record InputPlace(string Key, double X, double Y, double Width, double Height);
+
+    private InputPlace? PlaceOf(string key) => _options.Surface()?.Tree is { } tree && tree.FindKey(key)?.Rect is { } at
+        ? new(key, at.X * tree.Scale, at.Y * tree.Scale, at.Width * tree.Scale, at.Height * tree.Scale)
+        : null;
+
     private void HandInput(string app, string key)
     {
-        var s = _options.Surface();
-        var picture = s?.Tree.FindKey(key);
-        if (s is null || picture is null || _inputTo == app || !_options.Play.Playing) return;
-        var k = s.Tree.Scale;
-        var r = picture.Rect;
-        var rect = new JsonObject
-        {
-            ["x"] = r.X * k,
-            ["y"] = r.Y * k,
-            ["width"] = r.Width * k,
-            ["height"] = r.Height * k,
-        };
-        EditorAsync.Track(RequestFocusAsync(app, rect), "game_view.request_focus");
+        if (_inputTo == app || !_options.Play.Playing || PlaceOf(key) is not { } place) return;
+        EditorAsync.Track(RequestFocusAsync(app, place), "game_view.request_focus");
     }
 
-    private async Task RequestFocusAsync(string app, JsonObject rect)
+    private async Task RequestFocusAsync(string app, InputPlace place)
     {
         try
         {
+            _inputPlace = place;
             await _options.Play.Main.CallAsync("host.set_input_focus", new JsonObject
             {
                 ["appId"] = app,
                 ["window"] = "main",
-                ["rect"] = rect,
+                ["rect"] = new JsonObject { ["x"] = place.X, ["y"] = place.Y, ["width"] = place.Width, ["height"] = place.Height },
             });
             _inputTo = app;
             _focusPoll.Forget();
@@ -629,7 +584,14 @@ public sealed class GameViewPanel : IEditorPanel
 
     private void ApplyInputFocus(string? appId)
     {
-        if (_inputTo is null || string.Equals(appId, _inputTo, StringComparison.Ordinal)) return;
+        if (_inputTo is null) return;
+        if (string.Equals(appId, _inputTo, StringComparison.Ordinal))
+        {
+            // The panel has another size or another place now. The Host keeps the keys that are held.
+            if (_inputPlace is { } was && PlaceOf(was.Key) is { Width: > 0, Height: > 0 } place && place != was)
+                EditorAsync.Track(RequestFocusAsync(_inputTo, place), "game_view.request_focus");
+            return;
+        }
         _inputTo = null;
         Bump();
     }

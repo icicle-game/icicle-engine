@@ -57,7 +57,7 @@ public enum NetProblem
     TooSlow,
     /// <summary>The Worlds of the players are not the same, which is a fault in the game.</summary>
     WorldsDiffer,
-    /// <summary>A game can last no longer than an hour.</summary>
+    /// <summary>The game has lasted for an hour, or the relay has as much of it as it keeps, which is less than that when many players do much.</summary>
     TimeUp,
     /// <summary>The relay or the player sent what is no message.</summary>
     Garbled,
@@ -102,7 +102,10 @@ public sealed class Relay(Func<double> now)
     private const int MostWaiting = 128 << 10;
     private const int MostTicksBytes = 32 << 10;
     private const int Ahead = 64;
+    private const uint MarkEvery = 1024;
     private const double MessagesPerSecond = 120;
+    /// <summary>What a player has to say in <see cref="SilentUntilLeft"/>: a line that stood still brings it all at once.</summary>
+    private const double MostMessagesAtOnce = 660;
     private const double SaysHelloWithin = 5;
     private const double SilentUntilLeft = 10;
     private const double SilentUntilClosed = 60;
@@ -132,7 +135,7 @@ public sealed class Relay(Func<double> now)
         /// <summary>By how many ticks its input was early since it was last told, the latest one; negative when it came too late.</summary>
         internal int? Early { get; set; }
         internal double HeardAt { get; set; }
-        internal double Allowed { get; set; } = MessagesPerSecond;
+        internal double Allowed { get; set; } = MostMessagesAtOnce;
         internal double RateAt { get; set; }
     }
 
@@ -157,6 +160,8 @@ public sealed class Relay(Func<double> now)
         public required Place?[] Places { get; init; }
         public byte[] Log = new byte[1024];
         public int LogLength;
+        /// <summary>How long the log was after every <see cref="MarkEvery"/>th tick, so that nobody who comes back has it read from its start.</summary>
+        public readonly List<int> Marks = [0];
         public uint Tick;
         /// <summary>When the tick after this one is due; before the first player is ready, never.</summary>
         public double NextAt = double.PositiveInfinity;
@@ -193,7 +198,7 @@ public sealed class Relay(Func<double> now)
         ArgumentNullException.ThrowIfNull(guest);
         if (!_guests.Contains(guest)) return;
         var time = now();
-        guest.Allowed = Math.Min(MessagesPerSecond, guest.Allowed + (time - guest.RateAt) * MessagesPerSecond);
+        guest.Allowed = Math.Min(MostMessagesAtOnce, guest.Allowed + (time - guest.RateAt) * MessagesPerSecond);
         guest.RateAt = time;
         guest.HeardAt = time;
         var reader = new Reader(message);
@@ -296,8 +301,8 @@ public sealed class Relay(Func<double> now)
 
     private static int OffsetOf(Room room, uint tick)
     {
-        var at = 0;
-        for (; tick > 0; tick--)
+        var at = room.Marks[(int)(tick / MarkEvery)];
+        for (tick %= MarkEvery; tick > 0; tick--)
         {
             Tick.TryRead(room.Log.AsSpan(at, room.LogLength - at), room.InputBytes, out _, out var length);
             at += length;
@@ -373,6 +378,7 @@ public sealed class Relay(Func<double> now)
         room.Log[room.LogLength++] = changed;
         inputs[..length].CopyTo(room.Log.AsSpan(room.LogLength));
         room.LogLength += length;
+        if (room.Tick % MarkEvery == 0) room.Marks.Add(room.LogLength);
     }
 
     /// <summary>Those that were and the new ones alike, as many as the line takes.</summary>

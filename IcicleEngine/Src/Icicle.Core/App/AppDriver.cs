@@ -19,6 +19,15 @@ public interface IStepSource
     /// none, one or several, of which only the last needs to be drawn.
     /// </summary>
     void Advance(double elapsed, MakeStep step);
+
+    /// <summary>Whether no Step is due for longer. The picture is drawn again meanwhile, and a System of <see cref="CoreSchedules.Extract"/> can say why.</summary>
+    bool StandsStill => false;
+
+    /// <summary>
+    /// Whether others have the same World, which nothing but a Step may change then: while the game is paused, only Systems of
+    /// <see cref="CoreSchedules.Extract"/> and <see cref="CoreSchedules.Render"/> run.
+    /// </summary>
+    bool IsShared => false;
 }
 
 /// <summary>
@@ -154,10 +163,17 @@ public sealed class AppDriver : IRedrawRequest
         for (var i = 0; i < frames; i++) Step(dt);
     }
 
+    private IStepSource? Source => _app.Mode == AppMode.Play ? _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) : null;
+
     private void Step(double dt)
     {
-        if (_app.Mode == AppMode.Play && _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is { } source) source.Advance(dt, _step);
-        else _app.Step(dt);
+        if (Source is not { } source)
+        {
+            _app.Step(dt);
+            return;
+        }
+        source.Advance(dt, _step);
+        if (source.StandsStill) _app.DrawAgain();
     }
 
     /// <summary>
@@ -290,7 +306,8 @@ public sealed class AppDriver : IRedrawRequest
             _redrawRunId = null;
             try
             {
-                _app.Redraw();
+                if (Source is { IsShared: true }) _app.DrawAgain();
+                else _app.Redraw();
             }
             catch (Exception ex)
             {

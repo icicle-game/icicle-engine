@@ -92,7 +92,7 @@ internal sealed class WebSocketConnection : IHostConnection
     {
         var key = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
         await stream.WriteAsync(Encoding.ASCII.GetBytes(
-            $"GET {address.PathAndQuery} HTTP/1.1\r\nHost: {address.IdnHost}:{address.Port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"), cancel).ConfigureAwait(false);
+            $"GET {address.PathAndQuery} HTTP/1.1\r\nHost: {(address.HostNameType == UriHostNameType.IPv6 ? address.Host : address.IdnHost)}:{address.Port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"), cancel).ConfigureAwait(false);
         var answer = await WebSocketHandshake.ReadHeadAsync(stream, cancel).ConfigureAwait(false);
         if (answer is null || !answer.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) || answer.Length < 12)
             throw new IOException("it does not speak HTTP");

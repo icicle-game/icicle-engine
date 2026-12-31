@@ -532,7 +532,10 @@ public sealed class PlaySession
         var asked = _state;
         try
         {
-            var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
+            var infos = await Task.WhenAll(_games.Select(static game => game.CallAsync("app.info", new JsonObject())));
+            var info = infos[0] as JsonObject;
+            // When a Step of one failed, the others would play on without it.
+            if (info is not null && infos.Any(static one => JsonNodeHelpers.TryGetBool(one?["paused"], out var paused) && paused)) info["paused"] = true;
             return new ClockRead(asked, info, asked == PlayState.Paused && _games.Count == 1 ? await ReadPastAsync() : null, null);
         }
         catch (Exception ex)
@@ -553,7 +556,6 @@ public sealed class PlaySession
         }
         if (_state != read.Asked || _busy || _showing || read.Info is not { } info) return;
         var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
-        // When a Step of one failed, the others would play on without it.
         if (paused && _state == PlayState.Running && _games.Count > 1) EditorAsync.Track(PauseAllAsync(), "play.pause_all");
         SetState(paused ? PlayState.Paused : PlayState.Running);
         var was = (_clock, _past);
@@ -566,9 +568,14 @@ public sealed class PlaySession
     private async Task PauseAllAsync()
     {
         await CallGamesAsync("app.pause");
-        var why = (await _options.Main.CallAsync("host.apps") as JsonArray ?? [])
-            .Where(app => _games.Any(game => game.Id == app?["appId"]?.GetValue<string>())).Select(static app => app!["lastError"]?.GetValue<string>()).FirstOrDefault(static error => error is not null);
-        if (why is not null) _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayStoppedForAll), Detail: why));
+        var apps = await _options.Main.CallAsync("host.apps") as JsonArray ?? [];
+        var said = _games.Select(game => apps.FirstOrDefault(app => game.Id == app?["appId"]?.GetValue<string>())?["lastError"]?.GetValue<string>()).ToArray();
+        var first = Array.FindIndex(said, static error => error is not null);
+        if (first < 0) return;
+        // A difference is said to all of them. The Console has only what player 1 says, so a fault of another needs its name.
+        var isOfAll = Array.TrueForAll(said, error => error == said[first]);
+        _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayStoppedForAll), Key: "play.stopped",
+            LocalizedDetail: m => isOfAll ? said[first]! : $"{m.Format(I18nKeys.ViewportGamePlayer, ("number", m.Formatters.Integer(first + 1)))}: {said[first]}"));
     }
 
     private void SetState(PlayState next)

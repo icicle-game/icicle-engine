@@ -108,6 +108,7 @@ public sealed record UiStyle
     /// <summary>The node takes no more than this, however wide its content is.</summary>
     public DimensionValue? MaxWidth { get; init; }
     public DimensionValue? MinHeight { get; init; }
+    /// <summary>The node takes no more than this, however high its content is.</summary>
     public DimensionValue? MaxHeight { get; init; }
     /// <summary>The share of the room left over that the node takes, by the side of what its neighbours have here; 0 takes none.</summary>
     public double? FlexGrow { get; init; }
@@ -139,6 +140,7 @@ public sealed record UiStyle
     public DimensionValue? Bottom { get; init; }
     /// <summary>How far the node is from the left edge of its parent with <see cref="PositionMode.Absolute"/>, else how far it moves to the right.</summary>
     public DimensionValue? Left { get; init; }
+    /// <summary>What becomes of content that is larger than the node: it is seen all the same by default, or cut off, or can be scrolled.</summary>
     public OverflowMode? Overflow { get; init; }
     public ScrollAxis? ScrollAxis { get; init; }
 

@@ -11,6 +11,7 @@ internal sealed class Seat : IDisposable, ICarriesSeat
     private const double AnswerWithin = 10;
     private const double ReturnWithin = 30;
     private const double TryAgainAfter = 1;
+    private const double SilentUntilLost = 5;
     private const int MostWaitingBytes = 64 << 20;
 
     /// <summary>Who one is, for the first message.</summary>
@@ -27,6 +28,9 @@ internal sealed class Seat : IDisposable, ICarriesSeat
     private bool _said;
     private double _since;
     private double _lostAt;
+    private double _heardAt;
+    private bool _isWelcome;
+    private bool _isReady;
     private ulong _key;
     private bool _taken;
     private bool _gone;
@@ -83,12 +87,24 @@ internal sealed class Seat : IDisposable, ICarriesSeat
     public void Pump()
     {
         if (Over is not null) return;
+        var time = _now();
         while (Over is null && _line.TryReceive(out var message))
         {
+            _heardAt = time;
             if (!Read(message)) End(NetProblem.Garbled, "The relay sent what is no message of the game.");
         }
         if (Over is not null) return;
-        var time = _now();
+        // To one who is ready it sends 60 times in a second. That a cable was pulled, the system says only after many minutes.
+        if (_isReady && !IsLost && time - _heardAt > SilentUntilLost)
+        {
+            (IsLost, _lostAt) = (true, time);
+            Connect(time);
+        }
+        if (IsLost && time - _lostAt > ReturnWithin)
+        {
+            End(NetProblem.ConnectionLost, _line.Problem ?? "the relay does not answer");
+            return;
+        }
         switch (_line.State)
         {
             case ConnectionState.Open when !_said:
@@ -101,8 +117,7 @@ internal sealed class Seat : IDisposable, ICarriesSeat
                 break;
             case ConnectionState.Closed:
                 if (!IsLost) (IsLost, _lostAt) = (true, time);
-                if (time - _lostAt > ReturnWithin) End(NetProblem.ConnectionLost, _line.Problem ?? "the connection was closed");
-                else if (time - _since > TryAgainAfter) Connect(time);
+                if (time - _since > TryAgainAfter) Connect(time);
                 break;
             default:
                 if ((Player != 0 && !IsLost) || time - _since <= AnswerWithin) break;
@@ -115,7 +130,7 @@ internal sealed class Seat : IDisposable, ICarriesSeat
     private void Connect(double time)
     {
         _line.Dispose();
-        (_line, _said, _since) = (_connect(), false, time);
+        (_line, _said, _isWelcome, _since) = (_connect(), false, false, time);
     }
 
     private Writer Hello()
@@ -132,13 +147,13 @@ internal sealed class Seat : IDisposable, ICarriesSeat
         switch ((ToPlayer)kind)
         {
             case ToPlayer.Welcome:
-                if (!reader.Byte(out var player) || player is 0 or > InputDefinition.MostPlayers || !reader.ULong(out var key) || !reader.UInt(out var seed) ||
+                if (_isWelcome || !reader.Byte(out var player) || player is 0 or > InputDefinition.MostPlayers || !reader.ULong(out var key) || !reader.UInt(out var seed) ||
                     !reader.UInt(out _) || reader.Rest.Length > StartData.MaxBytes || (Player != 0 && Player != player)) return false;
                 Start ??= new StartData(seed, reader.Rest.ToArray()) { Carried = this };
-                (Player, _key, IsLost) = (player, key, false);
+                (Player, _key, IsLost, _isWelcome) = (player, key, false, true);
                 return true;
             case ToPlayer.Ticks:
-                if (Player == 0 || !reader.Byte(out var early) || !reader.UInt(out var first) || first != Received + 1) return false;
+                if (!_isWelcome || !reader.Byte(out var early) || !reader.UInt(out var first) || first != Received + 1 || reader.Rest.IsEmpty) return false;
                 var ticks = message[^reader.Rest.Length..];
                 for (var at = 0; at < ticks.Length; Received++)
                 {
@@ -151,7 +166,8 @@ internal sealed class Seat : IDisposable, ICarriesSeat
                 return true;
             case ToPlayer.Over:
                 if (!reader.Byte(out var why) || !reader.Text(255, out var text)) return false;
-                End(Enum.IsDefined((NetProblem)why) ? (NetProblem)why : NetProblem.Garbled, text);
+                if (Player != 0 && why == (byte)NetProblem.NoSuchRoom) End(NetProblem.ConnectionLost, "the room has ended meanwhile, or somebody else has taken the place");
+                else End(Enum.IsDefined((NetProblem)why) ? (NetProblem)why : NetProblem.Garbled, text);
                 return true;
             default:
                 return false;
@@ -173,7 +189,11 @@ internal sealed class Seat : IDisposable, ICarriesSeat
         return tick;
     }
 
-    public void SendReady() => _line.Send(new Writer(ToRelay.Ready).Message);
+    public void SendReady()
+    {
+        (_isReady, _heardAt) = (true, _now());
+        _line.Send(new Writer(ToRelay.Ready).Message);
+    }
 
     public void SendInput(uint tick, ReadOnlySpan<byte> input) => _line.Send(new Writer(ToRelay.Input).UInt(tick).Bytes(input).Message);
 

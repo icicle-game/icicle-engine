@@ -439,7 +439,7 @@ Used in: DawnCloister.
 
 Core built-in ECS Resource definitions.
 
-Used in: LanternTrail, TidalStation.
+Used in: LakeLights, LanternTrail, TidalStation.
 
 - `ResourceDefinition<TimeData> Time`: Frame delta (s), cumulative elapsed time (s), and completed Play Step count.
 - `ResourceDefinition<FixedTimeData> FixedTime`: Fixed-update timestep configuration and carry-over accumulator.
@@ -813,7 +813,7 @@ Used in: Benchmark, Crowd, Orrery, PhysicsPile, Swarm.
 
 Host-provided key-value persistence for save data and player settings.
 
-Used in: StarCatch, TidalStation.
+Used in: LakeLights, StarCatch, TidalStation.
 
 - `string Backend`
 - `void Write(string key, string value)`: Writes without waiting, which is how a System saves. Values go out in the order they were written, the game does not close before they are out, and one that cannot be written is an error in the log.
@@ -1291,7 +1291,7 @@ Used in: CliffGate.
 
 Deterministic in-memory `HostStorage` implementation.
 
-Used in: LanternTrail, TidalStation.
+Used in: LakeLights, LanternTrail, TidalStation.
 
 ## MessageReader\<T>
 

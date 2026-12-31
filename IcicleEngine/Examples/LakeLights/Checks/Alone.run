@@ -1,0 +1,68 @@
+format = "icicle.run@1"
+
+# One plays alone: icicle run LakeLights --script Checks/Alone.run
+# A word is typed first, as with an input method. Neither Enter nor Escape in its field begins or leaves anything.
+[[steps]]
+frame = 20
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Tab", key = "Tab", phase = "down" }, { kind = "key", code = "Tab", key = "Tab", phase = "up" }, { kind = "ime", phase = "start", text = "" }, { kind = "ime", phase = "update", text = "song", cursor = 4 }]
+
+[[steps]]
+frame = 40
+call = "input.send"
+[steps.params]
+events = [{ kind = "ime", phase = "commit", text = "松果" }]
+
+[[steps]]
+frame = 60
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Enter", key = "Enter", phase = "down" }, { kind = "key", code = "Enter", key = "Enter", phase = "up" }, { kind = "key", code = "Escape", key = "Escape", phase = "down" }, { kind = "key", code = "Escape", key = "Escape", phase = "up" }]
+
+[[steps]]
+frame = 80
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "open" }
+
+# Start on a gamepad begins.
+[[steps]]
+frame = 85
+call = "input.send"
+[steps.params]
+events = [{ kind = "gamepad", buttons = 128 }]
+
+[[steps]]
+frame = 90
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "ready" }
+
+# The lantern goes no faster than the player, so the tree does not light up for one who stands still.
+[[steps]]
+frame = 1200
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Round"]
+[steps.expect]
+resources."lake.Round" = { phase = "playing", caught = { "$lte" = 8 } }
+
+# Space draws the string in, from six metres and a half.
+[[steps]]
+frame = 1201
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", key = " ", phase = "down" }]
+
+[[steps]]
+frame = 1270
+call = "world.get_resources"
+[steps.params]
+resources = ["lake.Rope"]
+[steps.expect]
+resources."lake.Rope" = { length = { "$approx" = [2.4, 0.01] } }

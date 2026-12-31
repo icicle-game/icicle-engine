@@ -221,7 +221,7 @@ public sealed class FeedbackController
                 LineNode(t, "text", text, t.Color.Text.Primary),
             };
             if (detail is not null)
-                bodyKids.Add(LineNode(t, "detail", detail, t.Color.Text.Secondary, verbatim: true, maxLines: 3));
+                bodyKids.Add(LineNode(t, "detail", detail, t.Color.Text.Secondary, verbatim: true, maxLines: 5));
             if (actions.Count > 0)
             {
                 bodyKids.Add(new UiNode

@@ -46,6 +46,18 @@ public sealed class InputTests
     }
 
     [Fact]
+    public async Task TheKeysOfOneWhoHasLeftAreLetGo()
+    {
+        await using var table = new Table();
+        var world = table.Sit().World;
+        byte[] right = [(byte)PadKeys.Right, 0, 0, 0, 0, 0, 0, 0];
+        Pad.Definition.Next(world, new Tick(3, 3, [.. right, .. right]));
+        Pad.Definition.Next(world, new Tick(1, 0, default));
+        var players = Players<Pad>.In(world);
+        Assert.Equal((PadKeys.Right, PadKeys.None, PadKeys.Right), (players[1].Held, players[2].Held, players.Before(2).Held));
+    }
+
+    [Fact]
     public async Task OneWhoIsNotHereHasTheValuesThatTheFieldsBeginWith()
     {
         await using var table = new Table();

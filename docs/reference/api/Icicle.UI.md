@@ -10,6 +10,7 @@ The types of `Icicle.UI` that a Game uses. Written by a test from the comments i
 - [IUiBuildContext](#iuibuildcontext): Build context supplying `IUiBuildContext.Memo` build boundaries and persistent `IUiBuildContext.State`.
 - [IconName](#iconname): All 135 bundled UI icons in the exact glyph order of the icon font.
 - [JustifyContent](#justifycontent): Where the children of a node go along the direction in which they follow each other, when there is room left.
+- [OverflowMode](#overflowmode): `OverflowMode.Scroll` clips like `OverflowMode.Clip` and scrolls along `LayoutStyle.ScrollAxis`.
 - [PositionMode](#positionmode): Whether a node stands in line with its siblings.
 - [Radii](#radii): Corner radii: top-left, top-right, bottom-right, bottom-left.
 - [UiBorder](#uiborder): Inside border widths and color.
@@ -282,6 +283,18 @@ Used in: Benchmark, FeatureGallery, LakeLights.
 - `SpaceBetween`: The room goes between them, none at the ends.
 - `SpaceAround`: The room goes around each of them, so the ends get half of what is between two.
 - `SpaceEvenly`: The room goes between them and at the ends in equal parts.
+
+## OverflowMode
+
+`enum OverflowMode`
+
+`OverflowMode.Scroll` clips like `OverflowMode.Clip` and scrolls along `LayoutStyle.ScrollAxis`.
+
+Used in: LakeLights.
+
+- `Visible`
+- `Clip`
+- `Scroll`
 
 ## PositionMode
 
@@ -663,7 +676,7 @@ Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalSt
 - `DimensionValue? MinWidth`
 - `DimensionValue? MaxWidth`: The node takes no more than this, however wide its content is.
 - `DimensionValue? MinHeight`
-- `DimensionValue? MaxHeight`
+- `DimensionValue? MaxHeight`: The node takes no more than this, however high its content is.
 - `double? FlexGrow`: The share of the room left over that the node takes, by the side of what its neighbours have here; 0 takes none.
 - `double? FlexShrink`
 - `DimensionValue? FlexBasis`
@@ -680,7 +693,7 @@ Used in: Benchmark, FeatureGallery, LakeLights, LanternTrail, StarCatch, TidalSt
 - `DimensionValue? Right`: How far the node is from the right edge of its parent with `PositionMode.Absolute`, else how far it moves to the left.
 - `DimensionValue? Bottom`: How far the node is from the bottom of its parent with `PositionMode.Absolute`, else how far it moves up.
 - `DimensionValue? Left`: How far the node is from the left edge of its parent with `PositionMode.Absolute`, else how far it moves to the right.
-- `OverflowMode? Overflow`
+- `OverflowMode? Overflow`: What becomes of content that is larger than the node: it is seen all the same by default, or cut off, or can be scrolled.
 - `ScrollAxis? ScrollAxis`
 - `UiFill? Background`: What fills the box: a color or a gradient; nothing by default.
 - `UiBorder? Border`: Lines along the edges, drawn inside the box: they take no room from the content.

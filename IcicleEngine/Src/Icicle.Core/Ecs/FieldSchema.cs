@@ -915,16 +915,24 @@ public sealed class ComponentSchema
     /// <summary>Whether a record of a Message with these fields can be one that is not sent.</summary>
     internal bool CanBeRefused { get; }
 
-    private static void CollectBoundedLeaves(string name, FieldSchema field, int baseWord, uint[]? mask, int maskOffset, ref List<BoundedLeaf>? leaves)
+    /// <summary>All its floating-point numbers, for one who takes a record from somebody else: also a field without bounds may not be NaN then.</summary>
+    internal BoundedLeaf[] Floats()
+    {
+        List<BoundedLeaf>? leaves = null;
+        foreach (var f in Fields) CollectBoundedLeaves(f.Name, f.Field, f.WordOffset, f.Field.Mask, 0, ref leaves, floats: true);
+        return leaves is null ? [] : [.. leaves];
+    }
+
+    private static void CollectBoundedLeaves(string name, FieldSchema field, int baseWord, uint[]? mask, int maskOffset, ref List<BoundedLeaf>? leaves, bool floats = false)
     {
         if (field.Element is { } item)
         {
-            for (var i = 0; i < field.ElementCount; i++) CollectBoundedLeaves(name, item, baseWord + field.ItemWordOffset(i), mask, maskOffset + field.ItemWordOffset(i), ref leaves);
+            for (var i = 0; i < field.ElementCount; i++) CollectBoundedLeaves(name, item, baseWord + field.ItemWordOffset(i), mask, maskOffset + field.ItemWordOffset(i), ref leaves, floats);
             return;
         }
         // Every value of 32 bits is within the bounds that a whole number has by itself.
-        if (field.Kind is not (FieldKind.F32 or FieldKind.F64 or FieldKind.I32 or FieldKind.U32) ||
-            (field.Minimum, field.Maximum) is (null, null) or ((double)int.MinValue, (double)int.MaxValue) or (0d, (double)uint.MaxValue)) return;
+        if (field.Kind is not (FieldKind.F32 or FieldKind.F64 or FieldKind.I32 or FieldKind.U32) || floats && field.Kind is not (FieldKind.F32 or FieldKind.F64) ||
+            !floats && (field.Minimum, field.Maximum) is (null, null) or ((double)int.MinValue, (double)int.MaxValue) or (0d, (double)uint.MaxValue)) return;
         (leaves ??= []).Add(new(name, field, baseWord, mask?[maskOffset] ?? 0u, field.Kind == FieldKind.F64 ? mask?[maskOffset + 1] ?? 0u : 0u));
     }
 

@@ -39,6 +39,14 @@ public sealed class SharedWorldTests
         Assert.Equal("Keep what it holds in a Component or a Resource. If it is only for the picture or the sound, read it in a System that writes nothing of the game.", issue.Hint);
     }
 
+    /// <summary>Whoever reads it changes the World by it, on one machine only.</summary>
+    [Fact]
+    public void ASystemThatTellsTheOthersOfTheKeysIsRefused()
+    {
+        var issue = IssueOf(Shout.Definition, SystemDefinition.Define("game.shout", on: CoreSchedules.Update, run: static (InputStateStore keys, MessageWriter<Shout> shouts) => { }));
+        Assert.Equal("The System \"game.shout\" takes icicle.InputState, which is another on the machine of each player, and writes the Message game.Shout: the Worlds of the players would come apart.", issue.Message);
+    }
+
     [Fact]
     public async Task ASystemThatOnlyShowsMayReadTheKeysAndObjects()
     {
@@ -55,6 +63,12 @@ public sealed class SharedWorldTests
         var issue = IssueOf(PlayerInput.Define("game.other", static (ref Other other, InputStateStore keys) => { }));
         Assert.Equal("The game has the inputs \"game.Pad\" and \"game.Other\", and a player has one.", issue.Message);
     }
+}
+
+[IcicleMessage("game.Shout")]
+public partial struct Shout
+{
+    public uint Player;
 }
 
 [IcicleInput("game.Other")]

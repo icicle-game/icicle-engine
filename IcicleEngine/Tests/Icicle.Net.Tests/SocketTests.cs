@@ -16,6 +16,8 @@ namespace Icicle.Net.Tests;
 /// <summary>Players at the relay that <c>icicle relay</c> runs, over the sockets of this computer.</summary>
 public sealed class SocketTests : IAsyncLifetime
 {
+    private const string Asks = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+
     private readonly CancellationTokenSource _stop = new();
     private readonly StringWriter _written = new();
     private TextWriter _errors = null!;
@@ -138,7 +140,6 @@ public sealed class SocketTests : IAsyncLifetime
         await using var table = NewTable();
         var players = table.SitTogether(2, _address.ToString());
         var random = new Random(11);
-        const string Asks = "GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
         List<TcpClient> open = [];
         for (var i = 0; i < 300; i++)
         {
@@ -169,6 +170,48 @@ public sealed class SocketTests : IAsyncLifetime
         // Nothing that was sent is said.
         Assert.DoesNotContain("passwd", Said);
         Assert.InRange(Said.Split('\n').Length, 0, 20);
+    }
+
+    [Theory]
+    [InlineData("pings", 0x89)]
+    [InlineData("parts of a message that has no end", 0x00)]
+    public async Task OneWhoSendsWithoutEndIsCutOff(string _, byte kind)
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", _address.Port);
+        var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(Asks));
+        await stream.WriteAsync(new byte[] { 0x02, 0x80, 0, 0, 0, 0 });
+        // Its answers are taken, so that it is not that which holds the relay up.
+        var answers = Task.Run(async () =>
+        {
+            try { await stream.CopyToAsync(Stream.Null); }
+            catch (IOException) { /* It was cut off. */ }
+        });
+        var many = Enumerable.Repeat(new byte[] { kind, 0x80, 0, 0, 0, 0 }, 10_000).SelectMany(static frame => frame).ToArray();
+        var sent = 0;
+        await Assert.ThrowsAsync<IOException>(async () =>
+        {
+            for (; sent < 100; sent++) await stream.WriteAsync(many);
+        });
+        // What does not fit into the buffers of the system has not gone anywhere.
+        Assert.InRange(sent, 0, 99);
+        await answers;
+    }
+
+    /// <summary>A few thousand of these would else be all that the relay can have open.</summary>
+    [Theory]
+    [InlineData("stops in the middle of what it asks", 20, 4, 9)]
+    [InlineData("asks without end", 9000, 0, 3)]
+    public async Task OneWhoDoesNotFinishAskingIsCutOff(string _, int length, int least, int most)
+    {
+        using var client = new TcpClient();
+        await client.ConnectAsync("127.0.0.1", _address.Port);
+        var began = System.Diagnostics.Stopwatch.StartNew();
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nX: ".PadRight(length, 'x')));
+        try { Assert.Equal(0, await client.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(20))); }
+        catch (IOException) { /* It was cut off with bytes still unread. */ }
+        Assert.InRange(began.Elapsed.TotalSeconds, least, most);
     }
 
     [Fact]
@@ -288,6 +331,22 @@ public sealed class SocketTests : IAsyncLifetime
         table.Until(() => player.Session.Problem != NetProblem.None);
         Assert.Equal(NetProblem.NoRelay, player.Session.Problem);
         Assert.StartsWith(text, player.Session.ProblemText);
+    }
+
+    /// <summary>A web server in front of a relay refuses a Host whose address of version 6 has no brackets.</summary>
+    [Theory]
+    [InlineData("::1", "[::1]")]
+    [InlineData("127.0.0.1", "127.0.0.1")]
+    public async Task TheRelayIsAskedForByItsAddress(string address, string host)
+    {
+        using var other = new TcpListener(IPAddress.Parse(address), 0);
+        other.Start();
+        host += $":{((IPEndPoint)other.LocalEndpoint).Port}";
+        using var line = new WebSocketConnection(new($"ws://{host}/relay"));
+        using var client = await other.AcceptTcpClientAsync();
+        using var reader = new StreamReader(client.GetStream());
+        Assert.Equal("GET /relay HTTP/1.1", await reader.ReadLineAsync());
+        Assert.Equal($"Host: {host}", await reader.ReadLineAsync());
     }
 
     [Fact]

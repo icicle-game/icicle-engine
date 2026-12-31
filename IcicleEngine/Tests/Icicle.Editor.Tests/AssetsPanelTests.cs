@@ -223,7 +223,11 @@ internal static class CorePanelTestHarness
                 main,
                 game,
                 others,
-                Save: static (_, _, _, _) => Task.FromResult(true),
+                Save: (_, key, value, _) =>
+                {
+                    Saved.Add($"{key} = {value}");
+                    return Task.FromResult(true);
+                },
                 Changed: static () => { },
                 Leaving: static () => Task.CompletedTask,
                 Toast: Toasts.Add,
@@ -237,6 +241,11 @@ internal static class CorePanelTestHarness
         public PlaySession Session { get; }
 
         public List<EditorToast> Toasts { get; } = [];
+
+        /// <summary>What it has written into the settings.</summary>
+        public List<string> Saved { get; } = [];
+
+        public void Register(GameViewPanel panel) => panel.Register(_registry);
 
         public Task<CommandOutcome> RunAsync(string id, JsonObject? args = null) => _registry.RunAsync(id, args, CommandSource.Protocol);
 
@@ -308,7 +317,7 @@ internal static class CorePanelTestHarness
                 return new UiNode
                 {
                     Key = "root",
-                    Style = new UiStyle { Width = width, Height = height, FlexDirection = FlexDirection.Column },
+                    Style = new UiStyle { Width = DimensionValue.Percent(100.0), Height = DimensionValue.Percent(100.0), FlexDirection = FlexDirection.Column },
                     Children = [body, .. actions],
                 };
             },

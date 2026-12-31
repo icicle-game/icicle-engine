@@ -11,7 +11,7 @@ icicle editor Lake
 
 ## 在编辑器里试两名玩家
 
-1. 选**文件 ▸ 项目设置…**，在**插件**页启用**多人游戏**（示例已经启用）。运行按钮旁边会出现玩家人数。
+1. 选**文件 ▸ 项目设置…**，在**插件**页启用**多人游戏**（示例已经启用）。也可以在 `project.icicle` 里写一行 `[plugins."icicle.net"]`。运行按钮旁边会出现玩家人数。
 2. 选 2，再按运行。游戏视图分成两块，每名玩家一块，各有自己的 World 和画面。
 3. 点哪一块，键盘和鼠标就给哪名玩家，下面的名字会变色。`Shift+F1` 收回。
 
@@ -58,9 +58,11 @@ public partial struct Pad
 private static readonly IRegistrable Keys = PlayerInput.Define("lake.keys", static (ref Pad pad, InputStateStore input, Menu menu) =>
 {
     var (x, z) = input.Axis2d("skate");
-    pad = new() { X = (float)x, Z = (float)z, Pull = input.IsPressed("pull"), Go = menu.TakeGo() || (!menu.IsOpen && input.IsPressed("go")) };
+    pad = new() { X = (float)x, Z = (float)z, Pull = input.IsPressed("pull"), Go = menu.TakeGo() || input.IsPressed("go") };
 });
 ```
+
+把 `Keys` 写进 Plugin 的 `register`，`Pad` 就跟着登记好了，不用再写 `Pad.Definition`。一个游戏只有一种输入。
 
 **System 只看所有人的输入。**`Players<Pad>` 在每台机器上都一样：
 
@@ -70,6 +72,8 @@ private static readonly IRegistrable Keys = PlayerInput.Define("lake.keys", stat
 | `players.Before(2)` | 玩家 2 上一拍的输入。现在按着而上一拍没有，就是刚按下 |
 | `players.Here` | 谁在场 |
 | `players.Joined` | 谁在这一拍进来 |
+
+号码是 `uint`，从 1 开始。拿它算位置时先转成 `int`，例如 `(int)player * 2 - 4`，不然减到负数会变成四十亿。
 
 一个人玩也是同样的代码，这时 `Here` 里只有玩家 1。有人离开时，下一拍的 `Here` 里就没有那个号码了，怎么办由游戏决定。湖上灯火让灯笼接过绳子：
 
@@ -126,7 +130,7 @@ private static readonly SystemDefinition CameraSystem = SystemDefinition.Define(
 
 ## 进同一个房间
 
-房间的名字是玩家互相说好的一个词。一个人创建，其他人加入：
+房间的名字是玩家互相说好的一个词，不分大小写，最多十个汉字或三十二个字母。一个人创建，其他人加入：
 
 <!-- code: Examples/LakeLights/Src/Menu.cs#start screen -->
 ```csharp
@@ -143,7 +147,8 @@ if (session.ProblemText is { } problem) rows.Add(Text("problem", problem, 14, Ro
 - `Create` 和 `Join` 之后，游戏从起始场景重新开始，所有人的种子相同。要让大家带着同一个关卡或存档开始，把它写进 `Create` 的 `data`，在 World 里从 `StartData` 读。
 - `NetSession.State` 说明现在是独自玩、正在连接、一起玩，还是断线重连。没成功时，`Problem` 和 `ProblemText` 说明原因。
 - 晚来的人会飞快地补上前面的部分，补完才进场。局越长，补得越久。
-- 断线后会自动重连三十秒。十秒没有消息，在其他人那里就算离开了；回来时还是原来的号码。
+- 断线后会自动重连三十秒，`State` 这时是 `Returning`。游戏停在原地，按键不起作用，只有 `Extract` 和 `Render` 里的 System 还在运行，所以“正在重连”这样的文字要放在 `Extract` 里显示。
+- 十秒没有消息，在其他人那里就算离开了；回来时还是原来的号码，除非位子已经给了别人。
 - `Leave` 离开房间，独自重新开始。
 
 所有人要用同一个版本。版本不同时，中继会拒绝加入。桌面版和网页版从同样的源码和资源发布，就是同一个版本。
@@ -171,13 +176,13 @@ play.example.com {
 
 游戏里的地址就是 `wss://play.example.com/relay`。
 
-中继有这些上限，写死在程序里：一百个房间，每个房间八个人，一局一小时。发来读不懂的东西的连接会被断开。它没有账号，知道房间名字的人都能进，所以词要起得难猜一点。
+中继有这些上限，写死在程序里：一百个房间，每个房间八个人，一局一小时，人多而且动作一直在变时会短一些。发来读不懂的东西、或者发得比玩家多得多的连接会被断开。它没有账号，知道房间名字的人都能进，所以词要起得难猜一点。它也不管连接来自哪里，一个人就能占满所有房间：对所有人开放时，在前面的网页服务器里限制每个地址的连接数。
 
 ## 让每台机器都一样
 
 三条规矩：
 
-**一、写进 World 的计算用 `SimMath`。**`MathF.Sin`、`MathF.Pow`、`Vector3.Lerp`、`Quaternion.Slerp` 这类函数在不同机器上末位可能不同，启用多人游戏后编译器会给出警告 `ICICLE010`，并写明换成什么。加减乘除、`MathF.Sqrt`、取整、点积、叉积、归一化和四元数乘法到处都一样，照常使用。
+**一、写进 World 的计算用 `SimMath`。**`MathF.Sin`、`MathF.Pow`、`Vector3.Lerp`、`Quaternion.Slerp` 这类函数在不同机器上末位可能不同，启用多人游戏后编译器会给出警告 `ICICLE010`，并写明换成什么。`string.GetHashCode()` 和 `HashCode` 每次运行都给出不同的数，也会得到这个警告。加减乘除、`MathF.Sqrt`、取整、点积、叉积、归一化和四元数乘法到处都一样，照常使用。
 
 **二、状态放进 World。**放在 Component 或 Resource 里，不放在类的字段、静态变量或闭包里。随机数用 `Rng`。
 
@@ -188,7 +193,7 @@ The System "lake.aim" takes icicle.InputState, which is another on the machine o
 lake.Skater: the Worlds of the players would come apart.
 ```
 
-引擎看不出来的有：静态字段、`DateTime.Now`、`HashCode`、`Task`，以及直接要整个 `World` 的 System。
+引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
 
 `GameClock` 不能只在一台机器上停下。要暂停，把它写进输入，让一个 System 使大家一起停。
 
@@ -201,7 +206,7 @@ icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.r
 icicle run Lake --frames 600 --sync-test 8
 ```
 
-第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出漏在 World 外面的状态。带物理的游戏目前会报不同，因为物理还不能倒退。
+第一条不开窗口，让两份[检查脚本](record-and-check.md#写一个检查)各玩一名玩家，每一拍都比较。没有脚本也能用，例如 `icicle run Lake --players 3 --frames 600`。第二条只要一名玩家：它在每一步之后倒退 8 步，用同样的输入再走一遍，结果不同就指出漏在 World 外面的状态。带物理的游戏目前会报不同，因为物理还不能倒退。
 
 ## 自己重新开始一局
 
@@ -212,7 +217,7 @@ static void StartAgain(IHost host, byte level) =>
     _ = host.StartAgainAsync(new StartData(seed: 7, data: new byte[] { level }));
 ```
 
-新的一局从起始场景开始，在 World 里读 `StartData` 就能拿到这些数据；第一次打开时 `Data` 是空的。同样的 `StartData` 加同样的输入，每次结果都相同。没能启动时，桌面版会继续原来的那一局。静态字段不会清空，手机上暂时不支持。
+新的一局从起始场景开始，在 World 里读 `StartData` 就能拿到这些数据；第一次打开时 `Data` 是空的。同样的 `StartData` 加同样的输入，每次结果都相同。没能启动时，桌面版会继续原来的那一局。发布的游戏里静态字段不会清空，而 `icicle desktop` 会重新载入代码，所以试的时候看不出来；要留到下一局的东西放进 `HostStorage`。手机上暂时不支持。
 
 ## 目前没有的
 

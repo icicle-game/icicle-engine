@@ -296,8 +296,12 @@ public sealed class ExamplesAndTemplatesTests
         finally { temp.Delete(recursive: true); }
     }
 
-    [Fact]
-    public async Task LakeLightsIsPlayedByTwoAndGoesOnWhenOneLeaves()
+    /// <summary>By two, of whom one leaves, and alone with a gamepad.</summary>
+    [Theory]
+    [InlineData("checks.run Checks/Blue.run", "300", "8 5")]
+    // The start screen has to be drawn, or no key finds its way through it.
+    [InlineData("Checks/Alone.run", "10", "4")]
+    public async Task LakeLightsIsPlayedByTwoAndAlone(string scripts, string drawEvery, string checks)
     {
         var temp = Directory.CreateTempSubdirectory("icicle-play-");
         try
@@ -308,12 +312,13 @@ public sealed class ExamplesAndTemplatesTests
             var io = new CliIo(stdout, stderr);
             Assert.True(await CliApp.RunAsync(["new", project, "--example", "lake-lights"], io) == 0, stdout + stderr.ToString());
             stdout.GetStringBuilder().Clear();
-            var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--players", "2",
-                "--script", Path.Combine(project, "checks.run"), "--script", Path.Combine(project, "Checks", "Blue.run"),
-                "--draw-every", "300", "--config", "icicle.render={\"width\":512,\"height\":320}"], io);
+            var result = await CliApp.RunAsync(["run", project, "--adapter", "software", "--players", $"{scripts.Split(' ').Length}",
+                .. scripts.Split(' ').SelectMany(script => (string[])["--script", Path.Combine(project, script)]),
+                "--draw-every", drawEvery, "--config", "icicle.render={\"width\":512,\"height\":320}"], io);
             Assert.True(result == 0, stdout + stderr.ToString());
             using var output = JsonDocument.Parse(stdout.ToString());
-            Assert.Equal([8, 5], output.RootElement.GetProperty("players").EnumerateArray().Select(static player => player.GetProperty("expects").GetArrayLength()));
+            JsonElement[] players = output.RootElement.TryGetProperty("players", out var several) ? [.. several.EnumerateArray()] : [output.RootElement];
+            Assert.Equal(checks, string.Join(' ', players.Select(static player => player.GetProperty("expects").GetArrayLength())));
         }
         finally { temp.Delete(recursive: true); }
     }

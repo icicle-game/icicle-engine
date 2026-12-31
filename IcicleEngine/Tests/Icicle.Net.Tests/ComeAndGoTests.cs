@@ -80,12 +80,14 @@ public sealed class ComeAndGoTests
         await TogetherTests.AssertTheSameAsync(players);
     }
 
-    [Fact]
-    public async Task AConnectionThatBreaksIsMadeAgainWithoutBeginningAnew()
+    [Theory]
+    [InlineData(100)]
+    [InlineData(2500)]
+    public async Task AConnectionThatBreaksIsMadeAgainWithoutBeginningAnew(int after)
     {
         await using var table = new Table(delay: 30);
         var players = table.SitTogether(2);
-        Play(table, 100, players);
+        Play(table, after, players);
         var (app, tick) = (players[1].App, players[1].Tick);
         players[1].Lines[^1].Cut();
         table.Frames(2);
@@ -96,6 +98,108 @@ public sealed class ComeAndGoTests
         Assert.True(players[1].Tick > tick + 100);
         Assert.Equal(2, players[0].Runners.Length);
         await TogetherTests.AssertTheSameAsync(players);
+    }
+
+    [Fact]
+    public async Task AMachineThatCannotKeepUpIsLetGoAndTheOtherPlaysOn()
+    {
+        var slow = new PluginDefinition("slow", requires: [RunnerGame.Plugin], register:
+            [SystemDefinition.Define("slow.work", on: CoreSchedules.Update, run: static (TimeData _) => Thread.Sleep(10))]);
+        await using var table = new Table();
+        var (one, two) = (table.Sit(), table.Sit(slow));
+        one.Session.Create("ws://relay", "sea", 2);
+        table.Until(() => one.Session.State == NetState.Playing);
+        two.Session.Join("ws://relay", "sea");
+        table.Until(() => two.Session.State == NetState.Playing);
+        // Fifteen ticks for each picture, in which it makes about five.
+        for (var i = 0; i < 80 && two.Session.Problem == NetProblem.None; i++) table.Wait(0.25);
+        Assert.Equal((NetState.Alone, NetProblem.TooSlow, "This machine is too slow to keep up with the others."), (two.Session.State, two.Session.Problem, two.Session.ProblemText));
+        Assert.Equal(NetState.Playing, one.Session.State);
+    }
+
+    /// <summary>In the Editor the mouse over one of the pictures has that one drawn again, and the others not.</summary>
+    [Fact]
+    public async Task AGamePausedForAllIsDrawnAgainWithoutAChangeOfItsWorld()
+    {
+        var follows = new PluginDefinition("follow", requires: [RunnerGame.Plugin], register:
+        [
+            SystemDefinition.Define("follow.move", on: CoreSchedules.PostUpdate, run: static (Query<Mut<Runner>> runners) =>
+            {
+                foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + 1 };
+            }),
+        ]);
+        await using var table = new Table();
+        var one = table.Sit(follows);
+        one.Session.Create("ws://relay", "sea", 2);
+        table.Until(() => one.Session.State == NetState.Playing && one.Runners.Length == 1);
+        var driver = (AppDriver)one.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!;
+        driver.Pause();
+        var (hash, drawn) = (one.Hash, 0);
+        one.App.OnStep(() => drawn++);
+        for (var i = 0; i < 5; i++)
+        {
+            driver.Request();
+            table.Frames(2);
+        }
+        Assert.Equal((5, hash), (drawn, one.Hash));
+    }
+
+    [Fact]
+    public async Task WhileTheGameStandsStillItCanSayWhy()
+    {
+        List<NetState> shown = [];
+        var game = new PluginDefinition("menu", requires: [RunnerGame.Plugin], register:
+            [SystemDefinition.Define("menu.show", on: CoreSchedules.Extract, edit: EditPolicy.Skip, run: (NetSession session) => shown.Add(session.State))]);
+        await using var table = new Table(delay: 30);
+        var one = table.Sit(game);
+        one.Session.Create("ws://relay", "sea", 2);
+        table.Until(() => one.Session.State == NetState.Playing);
+        table.Relay.IsDown = true;
+        one.Lines[^1].Cut();
+        table.Frames(2);
+        var (tick, hash) = (one.Tick, one.Hash);
+        shown.Clear();
+        table.Frames(60);
+        Assert.Equal(Enumerable.Repeat(NetState.Returning, 60), shown);
+        Assert.Equal((tick, hash), (one.Tick, one.Hash));
+    }
+
+    [Fact]
+    public async Task OneWhosePlaceIsGivenAwayMeanwhileIsToldSo()
+    {
+        await using var table = new Table(delay: 30);
+        var players = table.SitTogether(2);
+        players[1].IsCutOff = true;
+        table.Frames(60 * 15);
+        var third = table.Sit();
+        third.Session.Join("ws://relay", "sea");
+        table.Until(() => third.Session.State == NetState.Playing);
+        players[1].IsCutOff = false;
+        table.Until(() => players[1].Session.State != NetState.Returning);
+        Assert.Equal((NetState.Alone, NetProblem.ConnectionLost, "The connection to the others is lost: the room has ended meanwhile, or somebody else has taken the place."),
+            (players[1].Session.State, players[1].Session.Problem, players[1].Session.ProblemText));
+        Play(table, 60, [players[0], third]);
+        await TogetherTests.AssertTheSameAsync([players[0], third]);
+    }
+
+    /// <summary>A cable that is pulled or a Wi-Fi that is left ends no connection: the system would find out after a quarter of an hour.</summary>
+    [Fact]
+    public async Task AConnectionOnWhichNothingComesAnyMoreIsMadeAgain()
+    {
+        await using var table = new Table(delay: 30);
+        var players = table.SitTogether(2);
+        Play(table, 100, players);
+        players[1].IsCutOff = true;
+        table.Frames(60 * 6);
+        Assert.Equal(NetState.Returning, players[1].Session.State);
+        players[1].IsCutOff = false;
+        table.Until(() => players[1].Session.State == NetState.Playing);
+        Play(table, 100, players);
+        await TogetherTests.AssertTheSameAsync(players);
+
+        players[1].IsCutOff = true;
+        table.Frames(60 * 45);
+        Assert.Equal((NetState.Alone, NetProblem.ConnectionLost), (players[1].Session.State, players[1].Session.Problem));
     }
 
     [Fact]
