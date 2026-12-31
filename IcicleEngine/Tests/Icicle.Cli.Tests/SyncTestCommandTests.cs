@@ -56,9 +56,8 @@ public sealed class SyncTestCommandTests
         Assert.EndsWith("game.Walker.stride", (string?)Assert.Single(result["syncTest"]!["differences"]!.AsArray())!["path"]);
     }
 
-    /// <summary>What does not go back yet: bodies and characters, and the ground that <c>TerrainStream</c> keeps.</summary>
-    private static readonly string[] DoNotGoBack =
-        ["Benchmark Physics", "CliffGate", "FeatureGallery Ragdoll", "FeatureGallery Toon", "FeatureGallery Water", "FirstPerson", "PhysicsPile", "Platformer", "ThirdPerson"];
+    /// <summary>What does not go back: the ground and the trees that the <c>TerrainStream</c> of the game made, and forgets that it made.</summary>
+    private static readonly string[] DoNotGoBack = ["CliffGate"];
 
     [Fact]
     public async Task NoTemplateOrExampleKeepsAnythingOutsideTheWorld()

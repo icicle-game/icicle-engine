@@ -34,6 +34,9 @@ public interface IJoltBridge
     void CharacterPrepare(uint world, uint charHandle, in IjCharacterInput input);
 
     void WorldStep(uint world, float dt, int collisionSteps);
+    uint WorldCapture(uint world, uint image);
+    bool WorldGoBack(uint world, uint image);
+    void WorldDropImage(uint world, uint image);
     uint WorldCopyActiveStates(uint world, Span<IjBodyState> destination);
     uint WorldCopyAllStates(uint world, Span<IjBodyState> destination);
     uint WorldCopyCharacterResults(uint world, Span<IjCharacterResult> destination);

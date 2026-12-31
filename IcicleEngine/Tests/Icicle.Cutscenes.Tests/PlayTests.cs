@@ -259,6 +259,24 @@ public sealed class PlayTests
     }
 
     [Fact]
+    public async Task AWorldThatWentBackStillMissesNobody()
+    {
+        await using var stage = await Stage.StartAsync(Alarm, Lights, new Dictionary<string, string> { ["Short.cutscene"] = Stage.Head + "duration = 5.0" });
+        var other = stage.App.Assets.Load($"{CutsceneData.KindId}:Short.cutscene");
+        await stage.App.Assets.SettledAsync();
+        stage.Play();
+        stage.Steps(12);
+        stage.World.Despawn(stage.Find("lamp"));
+        using var image = stage.App.Capture();
+        stage.World.Set(stage.Alarm, stage.Now with { Asset = other });
+        stage.Steps(4);
+
+        stage.App.GoBack(image);
+        stage.Steps(28);
+        Assert.Equal("begin door last end", stage.Told);
+    }
+
+    [Fact]
     public async Task AChangedFileGoesOnAtTheSameSecond()
     {
         await using var stage = await Stage.StartAsync(Alarm, Lights);

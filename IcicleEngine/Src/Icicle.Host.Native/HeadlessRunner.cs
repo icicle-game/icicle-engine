@@ -473,7 +473,7 @@ public static class HeadlessRunner
             var first = differences.Count > 0 ? differences[0] : null;
             throw new IcicleError(IcicleErrorCodes.NotTheSame,
                 $"Step {differs} came out different when it was played again{(first is null ? "" : $": {first.Path} was {first.Before?.ToJsonString() ?? "not there"} and then {first.After?.ToJsonString() ?? "not there"}")}{(differences.Count > 1 ? $", and {differences.Count - 1} more" : "")}.",
-                hint: "Something that writes this goes by what is not in the World, such as a field of a class: keep that in a Component or a Resource. Physics does not go back yet, so bodies and characters that move can be the reason too.");
+                hint: "Something that writes this goes by what is not in the World, such as a field of a class: keep that in a Component or a Resource.");
         }
 
         try

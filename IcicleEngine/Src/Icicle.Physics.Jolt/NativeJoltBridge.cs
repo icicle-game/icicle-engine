@@ -138,6 +138,15 @@ internal static unsafe partial class NativeJoltBindings
     internal static partial void ij_world_step(uint world, float dt, int collisionSteps);
 
     [LibraryImport(LibraryName)]
+    internal static partial uint ij_world_capture(uint world, uint image);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint ij_world_go_back(uint world, uint image);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void ij_world_drop_image(uint world, uint image);
+
+    [LibraryImport(LibraryName)]
     internal static partial uint ij_world_copy_active_states(uint world, IjBodyState* outBuf, uint capacity);
 
     [LibraryImport(LibraryName)]
@@ -269,6 +278,12 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
 
     public void WorldStep(uint world, float dt, int collisionSteps) =>
         NativeJoltBindings.ij_world_step(world, dt, collisionSteps);
+
+    public uint WorldCapture(uint world, uint image) => NativeJoltBindings.ij_world_capture(world, image);
+
+    public bool WorldGoBack(uint world, uint image) => NativeJoltBindings.ij_world_go_back(world, image) != 0u;
+
+    public void WorldDropImage(uint world, uint image) => NativeJoltBindings.ij_world_drop_image(world, image);
 
     public uint WorldCopyActiveStates(uint world, Span<IjBodyState> destination)
     {

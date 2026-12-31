@@ -26,7 +26,7 @@ internal readonly record struct CachedAgentPath(
     int WaypointIndex);
 
 /// <summary>Runtime NavMesh resource holder inserted by <see cref="NavPlugin"/>.</summary>
-public sealed class NavMeshStore : IResource<NavMeshStore>
+public sealed class NavMeshStore : IResource<NavMeshStore>, IGoesBack
 {
     static ResourceDefinition<NavMeshStore> IResource<NavMeshStore>.Definition => NavResources.NavMeshResource;
 
@@ -48,6 +48,16 @@ public sealed class NavMeshStore : IResource<NavMeshStore>
                 PathCache.Clear();
             }
         }
+    }
+
+    // An agent keeps the path from where it set out, which is not the one it would find now.
+    object IGoesBack.Capture() => (_mesh, PathCache.ToArray());
+
+    void IGoesBack.GoBack(object image)
+    {
+        (_mesh, var paths) = ((NavMesh?, KeyValuePair<Entity, CachedAgentPath>[]))image;
+        PathCache.Clear();
+        foreach (var (entity, path) in paths) PathCache.Add(entity, path);
     }
 }
 

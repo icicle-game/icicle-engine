@@ -27,7 +27,7 @@ internal readonly record struct Shown(Entity Entity, CutscenePlan Plan, Cutscene
 /// Plays every <see cref="Cutscene"/> of a World. What one shows follows from its Component, its file and the World alone; nothing here
 /// has to be kept for it, so a save, a jump and a rewind need no care.
 /// </summary>
-internal sealed class CutsceneRunner
+internal sealed class CutsceneRunner : IGoesBack
 {
     private readonly List<Shown> _shown = [];
     private readonly List<Entity> _on = [];
@@ -47,6 +47,14 @@ internal sealed class CutsceneRunner
 
     /// <summary>The file with which an Entity plays. There is none yet for one that has not started, and after a save was loaded.</summary>
     private readonly Dictionary<Entity, CutscenePlan> _checked = [];
+
+    object IGoesBack.Capture() => _checked.ToArray();
+
+    void IGoesBack.GoBack(object image)
+    {
+        _checked.Clear();
+        foreach (var (entity, plan) in (KeyValuePair<Entity, CutscenePlan>[])image) _checked.Add(entity, plan);
+    }
 
     /// <summary>The Cutscene that is looked at in Edit Mode, and its second; none while nobody looks at one.</summary>
     public (Entity Entity, float Time) Preview { get; set; }

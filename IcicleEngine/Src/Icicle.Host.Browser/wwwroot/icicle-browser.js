@@ -3270,6 +3270,9 @@ export function joltJointUpdateMotor(w, h, t, mf, pm) { return requireJolt().ij_
 export function joltJointDestroy(w, h) { requireJolt().ij_joint_destroy(w >>> 0, h >>> 0); }
 export function joltCharacterDestroy(w, h) { requireJolt().ij_character_destroy(w >>> 0, h >>> 0); }
 export function joltWorldStep(w, dt, steps) { requireJolt().ij_world_step(w >>> 0, dt, steps | 0); }
+export function joltWorldCapture(w, image) { return requireJolt().ij_world_capture(w >>> 0, image >>> 0) | 0; }
+export function joltWorldGoBack(w, image) { return requireJolt().ij_world_go_back(w >>> 0, image >>> 0) | 0; }
+export function joltWorldDropImage(w, image) { requireJolt().ij_world_drop_image(w >>> 0, image >>> 0); }
 
 export function joltBodyCreate(w, descBytes, hullBytes, hullVertCount) {
   const x = requireJolt(), dv = asByteView(descBytes), hv = asByteView(hullBytes);

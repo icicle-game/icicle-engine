@@ -24,6 +24,7 @@ public sealed class WorldImage
         uint LastRoot,
         int Alive,
         KeyValuePair<string, Entity[]>[] SceneIds,
+        KeyValuePair<Entity, SceneMemberRecord>[] SceneMembers,
         byte[][] Resources,
         object?[] Objects);
 
@@ -206,6 +207,7 @@ public sealed unsafe partial class World
             archetypes[a] = kept;
         }
 
+        var members = _sceneLedger?.Members ?? [];
         _sceneIds ??= [.. _sceneIdIndex.Select(static id => KeyValuePair.Create(id.Key, id.Value.ToArray()))];
         var held = new WorldImage.Content(
             Tick,
@@ -220,6 +222,7 @@ public sealed unsafe partial class World
             _lastRoot,
             AliveEntityCount,
             Taken(_sceneIds, old?.SceneIds, _sceneIds.Length * 64L),
+            Taken(members, old?.SceneMembers, members.Length * 64L),
             Pages(new(_resourceBuffer, _resourceBytes), old?.Resources),
             Objects(_objectResources, old?.Objects));
         return new WorldImage(this, held, all, own);
@@ -306,6 +309,7 @@ public sealed unsafe partial class World
         _sceneIdIndex.Clear();
         foreach (var (id, entities) in image.SceneIds) _sceneIdIndex[id] = [.. entities];
         _sceneIds = image.SceneIds;
+        if (_sceneLedger is { } ledger) ledger.Members = image.SceneMembers;
 
         Fill(image.Resources, new(_resourceBuffer, _resourceBytes));
         foreach (var (resource, dense) in _resourceDense)

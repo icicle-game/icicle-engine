@@ -51,10 +51,15 @@ public sealed class SyncTest
         _before = null;
         if (_app.Assets.Changes.End != _seen.Assets)
         {
+            before.Dispose();
             Restart();
             return null;
         }
-        if (_past.Count == _steps) _past.RemoveAt(0);
+        if (_past.Count == _steps)
+        {
+            _past[0].Before.Dispose();
+            _past.RemoveAt(0);
+        }
 
         var world = _app.World;
         var input = world.FindObjectResource<InputFrameStore>(CoreResources.InputFrame);
@@ -84,6 +89,7 @@ public sealed class SyncTest
 
     private void Restart()
     {
+        foreach (var step in _past) step.Before.Dispose();
         _past.Clear();
         Restarts++;
     }

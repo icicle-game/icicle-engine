@@ -25,16 +25,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         bool FixedToWorld,
         bool BodiesCollide);
 
-    private sealed class JointEntry(uint handle, Entity bodyA, Entity bodyB, JointStructuralKey key, float motorTarget, float motorMaxForce, bool motorPositionMode)
-    {
-        public readonly uint Handle = handle;
-        public readonly Entity BodyA = bodyA;
-        public readonly Entity BodyB = bodyB;
-        public readonly JointStructuralKey Key = key;
-        public float MotorTarget = motorTarget;
-        public float MotorMaxForce = motorMaxForce;
-        public bool MotorPositionMode = motorPositionMode;
-    }
+    private sealed record JointEntry(uint Handle, Entity BodyA, Entity BodyB, JointStructuralKey Key, float MotorTarget, float MotorMaxForce, bool MotorPositionMode);
 
     private readonly record struct CharacterStructuralKey(
         bool IsPlanar,
@@ -63,6 +54,18 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     private readonly Dictionary<Entity, JointEntry> _joints = [];
     private readonly Dictionary<Entity, CharacterEntry> _characters = [];
     private readonly List<Entity> _deadJointScratch = [];
+
+    // Copies of the three, made anew only after a change, so that the images of a world that keeps its things share them.
+    private KeyValuePair<Entity, uint>[]? _bodyCopy;
+    private KeyValuePair<Entity, JointEntry>[]? _jointCopy;
+    private KeyValuePair<Entity, CharacterEntry>[]? _characterCopy;
+    private uint _spareImage;
+
+    private sealed record Image(
+        JoltPhysicsWorld Of, uint Handle, KeyValuePair<Entity, uint>[] Bodies, KeyValuePair<Entity, JointEntry>[] Joints, KeyValuePair<Entity, CharacterEntry>[] Characters) : IDisposable
+    {
+        public void Dispose() => Of.Drop(Handle);
+    }
 
     private sealed class QueryScratch
     {
@@ -209,6 +212,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
 
         _bodies[entity] = handle;
         _entityByHandle[handle] = entity;
+        _bodyCopy = null;
         return handle;
     }
 
@@ -216,6 +220,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     {
         if (_disposed || !_bodies.Remove(entity, out var handle)) return;
         _entityByHandle.Remove(handle);
+        _bodyCopy = null;
 
         // Native ij_body_destroy removes attached constraints; drop mirrored local entries without double-destroying.
         if (_joints.Count > 0)
@@ -228,6 +233,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             }
             for (var i = 0; i < _deadJointScratch.Count; i++)
                 _joints.Remove(_deadJointScratch[i]);
+            if (_deadJointScratch.Count > 0) _jointCopy = null;
             _deadJointScratch.Clear();
         }
 
@@ -334,9 +340,8 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             {
                 if (desc.Kind is PhysicsJointKind.Hinge or PhysicsJointKind.Slider)
                     _bridge.JointUpdateMotor(_world, existing.Handle, desc.MotorTarget, desc.MotorMaxForce, posMode ? 1u : 0u);
-                existing.MotorTarget = desc.MotorTarget;
-                existing.MotorMaxForce = desc.MotorMaxForce;
-                existing.MotorPositionMode = posMode;
+                _joints[jointEntity] = existing with { MotorTarget = desc.MotorTarget, MotorMaxForce = desc.MotorMaxForce, MotorPositionMode = posMode };
+                _jointCopy = null;
             }
             return true;
         }
@@ -374,6 +379,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             return false;
 
         _joints[jointEntity] = new JointEntry(jh, bodyA, desc.BodyB, key, desc.MotorTarget, desc.MotorMaxForce, desc.MotorPositionMode);
+        _jointCopy = null;
         _jointBuildCount++;
         return true;
     }
@@ -381,6 +387,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     public override void RemoveJoint(Entity jointEntity)
     {
         if (_disposed || !_joints.Remove(jointEntity, out var entry)) return;
+        _jointCopy = null;
         _bridge.JointDestroy(_world, entry.Handle);
     }
 
@@ -438,6 +445,7 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             if (existing.Key == key) return;
             _bridge.CharacterDestroy(_world, existing.Handle);
             _characters.Remove(entity);
+            _characterCopy = null;
         }
 
         var effPos = desc.IsPlanar ? new Vector3(initialPosition.X, initialPosition.Y, 0f) : initialPosition;
@@ -460,11 +468,13 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         var ch = _bridge.CharacterCreate(_world, in ijDesc, effPos.X, effPos.Y, effPos.Z);
         if (ch == 0u || ch == JoltAbi.InvalidHandle) return;
         _characters[entity] = new CharacterEntry(ch, desc.IsPlanar, key);
+        _characterCopy = null;
     }
 
     public override void RemoveCharacter(Entity entity)
     {
         if (_disposed || !_characters.Remove(entity, out var entry)) return;
+        _characterCopy = null;
         _bridge.CharacterDestroy(_world, entry.Handle);
     }
 
@@ -1222,6 +1232,46 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     {
         ThrowIfDisposed();
         return OverlapPointCore(new Vector3(point.X, point.Y, 0f), planar: true, filter);
+    }
+
+    public override object Capture()
+    {
+        ThrowIfDisposed();
+        var handle = _bridge.WorldCapture(_world, _spareImage);
+        _spareImage = 0u;
+        if (handle == 0u) throw new InvalidOperationException("Jolt made no image of its world.");
+        return new Image(this, handle, _bodyCopy ??= [.. _bodies], _jointCopy ??= [.. _joints], _characterCopy ??= [.. _characters]);
+    }
+
+    public override void GoBack(object image)
+    {
+        ThrowIfDisposed();
+        var was = (Image)image;
+        if (!_bridge.WorldGoBack(_world, was.Handle)) throw new InvalidOperationException("Jolt did not go back to the image of its world.");
+        if (_bodyCopy != was.Bodies)
+        {
+            _entityByHandle.Clear();
+            foreach (var (entity, handle) in was.Bodies) _entityByHandle.Add(handle, entity);
+        }
+        GoBack(_bodies, ref _bodyCopy, was.Bodies);
+        GoBack(_joints, ref _jointCopy, was.Joints);
+        GoBack(_characters, ref _characterCopy, was.Characters);
+    }
+
+    private static void GoBack<T>(Dictionary<Entity, T> entries, ref KeyValuePair<Entity, T>[]? copy, KeyValuePair<Entity, T>[] was)
+    {
+        if (copy == was) return;
+        copy = was;
+        entries.Clear();
+        foreach (var (entity, entry) in was) entries.Add(entity, entry);
+    }
+
+    /// <summary>One image is kept for the next Capture to write over: rollback drops one and takes one in every Step.</summary>
+    private void Drop(uint image)
+    {
+        if (_disposed) return;
+        if (_spareImage == 0u) _spareImage = image;
+        else _bridge.WorldDropImage(_world, image);
     }
 
     public override void Dispose()

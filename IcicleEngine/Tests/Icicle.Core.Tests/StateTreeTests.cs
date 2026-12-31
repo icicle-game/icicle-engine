@@ -471,6 +471,41 @@ public sealed class StateTreeTests
     }
 
     [Fact]
+    public async Task AWorldThatWentBackGoesOnInTheTreeThatItHadThen()
+    {
+        await using var rig = await StartAsync();
+        var other = await rig.WriteAsync("""
+            format = "icicle.stateTree@1"
+            [[states]]
+            name = "Rest"
+            [states.components."mygame.Wait"]
+            [[states.transitions]]
+            to = "Watch"
+            on = "sawPlayer"
+            [[states]]
+            name = "Watch"
+            """, "Assets/Other.statetree");
+        void Take(uint tree) => rig.World.Insert(rig.Guard, StateTreePlugin.Component, new Dictionary<string, object?> { ["tree"] = tree });
+        rig.Step();
+        using var walking = rig.App.Capture();
+        Take(other);
+        rig.Step();
+        rig.Send("sawPlayer");
+        rig.Step();
+        using var watching = rig.App.Capture();
+        for (var i = 0; i < 2; i++)
+        {
+            Take(rig.Tree);
+            rig.Step();
+            Assert.Equal("Life > Patrol > Walk | Alive Walk", rig.Now);
+
+            rig.App.GoBack(watching);
+            rig.Step();
+            Assert.Equal("Watch | ", rig.Now);
+        }
+    }
+
+    [Fact]
     public async Task GoingRoundAndRoundInOneStepIsAnError()
     {
         await using var rig = await StartAsync("""

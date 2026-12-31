@@ -101,6 +101,25 @@ public sealed class RootMotionTests
     }
 
     [Fact]
+    public async Task AWorldThatWentBackShowsTheFeetAsBefore()
+    {
+        await using var rig = await Start(true, ("walk.anim", Travel(0.95f, Forward(1.42f))), ("run.anim", Travel(0.6f, Forward(2.5f), 0.3f)));
+        var (walk, run) = (rig.Load("walk.anim"), rig.Load("run.anim"));
+        AnimationCodec.Play(rig.World, rig.Figure, walk);
+        AnimationCodec.Crossfade(rig.World, rig.Figure, run, 0.8f);
+        var test = new SyncTest(rig.App, 9);
+        for (var step = 0; step < 200; step++)
+        {
+            test.BeforeStep();
+            // Most Steps have no FixedUpdate, and show the figure between the last two that had.
+            rig.App.Step(step % 5 == 0 ? 1.0 / 60 : 1.0 / 170);
+            var different = test.AfterStep();
+            Assert.True(different is null, $"Step {step}: {string.Join('\n', (different ?? []).Take(4))}");
+        }
+        Assert.Equal((200, 0), (test.Compared, test.Restarts));
+    }
+
+    [Fact]
     public async Task ACharacterGoesAsFarAsItsClipAndTurnsWithIt()
     {
         await using var rig = await Start(true, ("walk.anim", Travel(0.95f, Forward(1.42f))), ("turn.anim", Travel(1f, static _ => Vector3.Zero, MathF.PI / 2f)));

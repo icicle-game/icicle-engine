@@ -159,6 +159,8 @@ Whether World Streaming runs, and how much it does at a time.
 
 #### icicle.FixedAnimation
 
+#### icicle.RestPoses
+
 ### With `[plugins."icicle.audio"]`
 
 #### icicle.AudioMixer

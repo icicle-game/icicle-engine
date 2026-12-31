@@ -255,6 +255,20 @@ public readonly record struct SceneMemberRecord(
 public sealed class SceneInstanceLedger
 {
     private readonly Dictionary<Entity, SceneMemberRecord> _members = [];
+    private KeyValuePair<Entity, SceneMemberRecord>[]? _copy;
+
+    /// <summary>All of it, for an image of the World: the same array until something changes.</summary>
+    internal KeyValuePair<Entity, SceneMemberRecord>[] Members
+    {
+        get => _copy ??= [.. _members];
+        set
+        {
+            if (_copy == value) return;
+            _members.Clear();
+            foreach (var (entity, record) in value) _members.Add(entity, record);
+            _copy = value;
+        }
+    }
 
     public static SceneInstanceLedger For(World world)
     {
@@ -275,11 +289,18 @@ public sealed class SceneInstanceLedger
         return false;
     }
 
-    public void Set(Entity entity, SceneMemberRecord record) => _members[entity] = record;
+    public void Set(Entity entity, SceneMemberRecord record) => (_members[entity], _copy) = (record, null);
 
-    public void Remove(Entity entity) => _members.Remove(entity);
+    public void Remove(Entity entity)
+    {
+        if (_members.Remove(entity)) _copy = null;
+    }
 
-    public void Clear() => _members.Clear();
+    public void Clear()
+    {
+        _members.Clear();
+        _copy = null;
+    }
 
     internal int Count => _members.Count;
 

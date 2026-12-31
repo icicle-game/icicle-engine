@@ -38,6 +38,7 @@
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSettings.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorder.h>
 
 #include "IcicleJolt.h"
 
@@ -605,7 +606,8 @@ RefConst<Shape> BuildShape(
 
 struct BodyRecord {
     bool           alive = false;
-    BodyID         body_id;
+    BodyID         body_id;  // of the last body here when it is not alive
+    std::shared_ptr<Body> body;
     uint64_t       entity_raw = 0;
     uint32_t       handle = IJ_INVALID_HANDLE;
     uint32_t       kind = IJ_BODY_STATIC;
@@ -688,35 +690,12 @@ struct RawContactOp {
     IjContactEvent ev;
 };
 
-struct WorldContext;
-
-class WorldContactListener final : public ContactListener {
-    WorldContext* world_;
-public:
-    explicit WorldContactListener(WorldContext* w) : world_(w) {}
-    void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
-    void OnContactPersisted(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
-    void OnContactRemoved(const SubShapeIDPair& pair) override;
-};
-
-struct WorldContext {
-    BpLayerInterfaceImpl                    bp_iface;
-    ObjVsBpFilterImpl                       obj_vs_bp;
-    ObjPairFilterImpl                       obj_pair;
-    Ref<BitmaskGroupFilter>                 group_filter;
-    std::unique_ptr<TempAllocator>          temp_alloc;
-    std::unique_ptr<JobSystem>              job_system;
-    std::unique_ptr<WorldContactListener>   contact_listener;
-    PhysicsSystem                           system;
-
+// All that this file remembers of a world from one step to the next. An image has a copy of it.
+struct WorldState {
     Vec3     gravity{0.0f, -9.81f, 0.0f};
-    bool     is_multithread = false;
-    uint32_t worker_threads = 0;
-    uint32_t max_bodies = 0;
 
-    std::vector<BodyRecord>      bodies;       // 1-based handles (index = handle - 1)
+    std::vector<BodyRecord>      bodies;       // 1-based handles (index = handle - 1), at the index of their BodyID
     std::vector<uint32_t>        free_bodies;
-    std::vector<uint32_t>        body_index_to_handle; // indexed by BodyID::GetIndex()
     uint32_t                     live_body_count = 0;
 
     std::vector<JointRecord>     joints;
@@ -731,10 +710,7 @@ struct WorldContext {
     std::vector<uint32_t>        prev_active_handles;
     std::vector<uint32_t>        dirty_handles;
     std::vector<uint32_t>        step_report_handles;
-    BodyIDVector                 jolt_active_ids;
 
-    OptionalMutex                contact_mutex;
-    std::vector<RawContactOp>    step_ops;
     std::unordered_map<uint64_t, ActiveContactInfo> active_contacts;
     std::vector<IjContactEvent>    pending_started;
     std::vector<IjContactEndEvent> pending_ended;
@@ -742,6 +718,66 @@ struct WorldContext {
 
     uint32_t bodies_added_since_opt = 0;
     uint64_t step_count = 0;
+};
+
+class StateBytes final : public StateRecorder {
+    std::vector<uint8_t> bytes_;
+    size_t               written_ = 0;
+    size_t               read_ = 0;
+public:
+    void Clear() { written_ = 0; }
+    void Rewind() { read_ = 0; }
+    // Jolt writes a few bytes at a time, tens of thousands of times for a heap of bodies.
+    void WriteBytes(const void* data, size_t count) override {
+        if (written_ + count > bytes_.size()) bytes_.resize(std::max(bytes_.size() * 2, written_ + count));
+        std::memcpy(bytes_.data() + written_, data, count);
+        written_ += count;
+    }
+    void ReadBytes(void* data, size_t count) override {
+        std::memcpy(data, bytes_.data() + read_, count);
+        read_ += count;
+    }
+    bool IsEOF() const override { return read_ >= written_; }
+    bool IsFailed() const override { return false; }
+};
+
+// A world between two steps. Bodies, constraints and characters that are removed live on in it, and come back with their numbers.
+struct WorldImage {
+    WorldState   state;
+    Constraints  constraints;  // in the order Jolt solves them
+    StateBytes   motion;
+};
+
+struct WorldContext;
+
+class WorldContactListener final : public ContactListener {
+    WorldContext* world_;
+public:
+    explicit WorldContactListener(WorldContext* w) : world_(w) {}
+    void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
+    void OnContactPersisted(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
+    void OnContactRemoved(const SubShapeIDPair& pair) override;
+};
+
+struct WorldContext : WorldState {
+    BpLayerInterfaceImpl                    bp_iface;
+    ObjVsBpFilterImpl                       obj_vs_bp;
+    ObjPairFilterImpl                       obj_pair;
+    Ref<BitmaskGroupFilter>                 group_filter;
+    std::unique_ptr<TempAllocator>          temp_alloc;
+    std::unique_ptr<JobSystem>              job_system;
+    std::unique_ptr<WorldContactListener>   contact_listener;
+    PhysicsSystem                           system;
+
+    bool     is_multithread = false;
+    uint32_t worker_threads = 0;
+    uint32_t max_bodies = 0;
+
+    BodyIDVector                 jolt_active_ids;
+    OptionalMutex                contact_mutex;
+    std::vector<RawContactOp>    step_ops;
+
+    std::vector<std::unique_ptr<WorldImage>> images;  // 1-based handles (index = handle - 1)
 
     BodyRecord* GetBody(uint32_t handle) {
         if (handle == 0 || handle == IJ_INVALID_HANDLE || handle > bodies.size()) return nullptr;
@@ -751,10 +787,8 @@ struct WorldContext {
 
     const BodyRecord* GetBodyByJoltID(BodyID id) const {
         const uint32_t idx = id.GetIndex();
-        if (idx >= body_index_to_handle.size()) return nullptr;
-        const uint32_t h = body_index_to_handle[idx];
-        if (h == 0 || h > bodies.size()) return nullptr;
-        const BodyRecord& rec = bodies[h - 1];
+        if (idx >= bodies.size()) return nullptr;
+        const BodyRecord& rec = bodies[idx];
         return (rec.alive && rec.body_id == id) ? &rec : nullptr;
     }
 
@@ -778,23 +812,21 @@ struct WorldContext {
     }
 
     ~WorldContext() {
-        for (auto& c : characters) {
-            c.character = nullptr;
-        }
         for (auto& j : joints) {
             if (j.alive && j.constraint != nullptr) {
                 system.RemoveConstraint(j.constraint.GetPtr());
-                j.constraint = nullptr;
             }
         }
         BodyInterface& bi = system.GetBodyInterfaceNoLock();
         for (auto& b : bodies) {
             if (b.alive) {
                 bi.RemoveBody(b.body_id);
-                bi.DestroyBody(b.body_id);
-                b.alive = false;
+                bi.UnassignBodyID(b.body_id);
             }
         }
+        // The system frees the bodies, so none may outlive it.
+        images.clear();
+        static_cast<WorldState&>(*this) = {};
         system.SetContactListener(nullptr);
     }
 
@@ -1282,16 +1314,19 @@ QueryShapeHandle AcquireQueryShape(
     return handle;
 }
 
-BitmaskGroupFilter& OwnFilter(WorldContext& w, BodyRecord& rec) {
+BitmaskGroupFilter& OwnFilter(BodyRecord& rec) {
     if (rec.own_filter == nullptr) {
         rec.own_filter = new BitmaskGroupFilter();
         rec.own_filter->self = rec.body_id;
-        BodyInterface& bi = w.system.GetBodyInterfaceNoLock();
-        CollisionGroup group = bi.GetCollisionGroup(rec.body_id);
-        group.SetGroupFilter(rec.own_filter);
-        bi.SetCollisionGroup(rec.body_id, group);
+        rec.body->GetCollisionGroup().SetGroupFilter(rec.own_filter);
     }
     return *rec.own_filter;
+}
+
+// The two bodies of a joint do not collide with each other.
+void PartBodies(BodyRecord& a, BodyRecord& b) {
+    OwnFilter(a).joined.push_back(b.body_id);
+    OwnFilter(b).joined.push_back(a.body_id);
 }
 
 void RemoveJointLocked(WorldContext& w, uint32_t joint_handle) {
@@ -1642,6 +1677,102 @@ uint32_t CollectOverlapShape(
     return static_cast<uint32_t>(entities.size());
 }
 
+MotorSettings* MotorOf(const JointRecord& joint) {
+    if (!joint.alive) return nullptr;
+    if (joint.kind == IJ_JOINT_HINGE) return &static_cast<HingeConstraint*>(joint.constraint.GetPtr())->GetMotorSettings();
+    if (joint.kind == IJ_JOINT_SLIDER) return &static_cast<SliderConstraint*>(joint.constraint.GetPtr())->GetMotorSettings();
+    return nullptr;
+}
+
+void CaptureWorld(const WorldContext& w, WorldImage& image) {
+    image.state = w;
+    image.constraints = w.system.GetConstraints();
+
+    StateBytes& to = image.motion;
+    to.Clear();
+    w.system.SaveState(to);
+    // What Jolt takes for settings that never change, but this file changes.
+    for (const BodyRecord& rec : w.bodies) {
+        if (!rec.alive || rec.kind != IJ_BODY_DYNAMIC) continue;
+        const MotionProperties& motion = *rec.body->GetMotionProperties();
+        to.Write(motion.GetGravityFactor());
+        to.Write(motion.GetLinearDamping());
+        to.Write(motion.GetAngularDamping());
+    }
+    for (const JointRecord& joint : w.joints) {
+        if (const MotorSettings* motor = MotorOf(joint)) motor->SaveBinaryState(to);
+    }
+    for (const CharacterRecord& rec : w.characters) {
+        if (rec.alive) rec.character->SaveState(to);
+    }
+}
+
+// Puts exactly the bodies of the image into the system, under the numbers they had. Jolt steps the same whatever order it got them in.
+void GoBackToBodies(WorldContext& w, const WorldImage& image) {
+    BodyInterface& bi = w.system.GetBodyInterfaceNoLock();
+    BodyIDVector gone, back;
+    const size_t slots = std::max(w.bodies.size(), image.state.bodies.size());
+    for (size_t i = 0; i < slots; ++i) {
+        const BodyRecord* is = i < w.bodies.size() && w.bodies[i].alive ? &w.bodies[i] : nullptr;
+        const BodyRecord* was = i < image.state.bodies.size() && image.state.bodies[i].alive ? &image.state.bodies[i] : nullptr;
+        if ((is ? is->body : nullptr) == (was ? was->body : nullptr)) continue;
+        if (is) gone.push_back(is->body_id);
+        if (was) back.push_back(was->body_id);
+    }
+    if (!gone.empty()) {
+        bi.RemoveBodies(gone.data(), static_cast<int>(gone.size()));
+        bi.UnassignBodyIDs(gone.data(), static_cast<int>(gone.size()), nullptr);
+    }
+    if (!back.empty()) {
+        for (BodyID id : back) bi.AssignBodyID(image.state.bodies[id.GetIndex()].body.get(), id);
+        const int count = static_cast<int>(back.size());
+        bi.AddBodiesFinalize(back.data(), count, bi.AddBodiesPrepare(back.data(), count), EActivation::DontActivate);
+    }
+}
+
+bool GoBackTo(WorldContext& w, WorldImage& image) {
+    const Constraints constraints = w.system.GetConstraints();
+    const bool same_joints = constraints == image.constraints;
+    if (!same_joints) {
+        for (const Ref<Constraint>& constraint : constraints) w.system.RemoveConstraint(constraint.GetPtr());
+    }
+    GoBackToBodies(w, image);
+    static_cast<WorldState&>(w) = image.state;
+    if (!same_joints) {
+        for (const Ref<Constraint>& constraint : image.constraints) w.system.AddConstraint(constraint.GetPtr());
+        for (BodyRecord& rec : w.bodies) {
+            if (!rec.alive) continue;
+            rec.own_filter = nullptr;
+            rec.body->GetCollisionGroup().SetGroupFilter(w.group_filter);
+        }
+        for (const JointRecord& joint : w.joints) {
+            if (joint.alive && joint.parts_bodies) PartBodies(*w.GetBody(joint.body_a_handle), *w.GetBody(joint.body_b_handle));
+        }
+    }
+
+    StateBytes& from = image.motion;
+    from.Rewind();
+    if (!w.system.RestoreState(from)) return false;
+    for (const BodyRecord& rec : w.bodies) {
+        if (!rec.alive || rec.kind != IJ_BODY_DYNAMIC) continue;
+        MotionProperties& motion = *rec.body->GetMotionProperties();
+        float gravity_factor, linear_damping, angular_damping;
+        from.Read(gravity_factor);
+        from.Read(linear_damping);
+        from.Read(angular_damping);
+        motion.SetGravityFactor(gravity_factor);
+        motion.SetLinearDamping(linear_damping);
+        motion.SetAngularDamping(angular_damping);
+    }
+    for (const JointRecord& joint : w.joints) {
+        if (MotorSettings* motor = MotorOf(joint)) motor->RestoreBinaryState(from);
+    }
+    for (const CharacterRecord& rec : w.characters) {
+        if (rec.alive) rec.character->RestoreState(from);
+    }
+    return true;
+}
+
 } // namespace
 
 extern "C" {
@@ -1728,8 +1859,6 @@ IJ_API uint32_t ij_world_create(
     if (velocity_iterations >= 2u) settings.mNumVelocitySteps = velocity_iterations;
     if (position_iterations >= 1u) settings.mNumPositionSteps = position_iterations;
     w->system.SetPhysicsSettings(settings);
-
-    w->body_index_to_handle.assign(mb, 0u);
 
     uint32_t handle = 0;
     if (!g_free_worlds.empty()) {
@@ -1848,10 +1977,16 @@ IJ_API uint32_t ij_body_create(
     }
 
     BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
-    Body* body = bi.CreateBody(bcs);
-    if (!body) return IJ_INVALID_HANDLE;
+    std::shared_ptr<Body> body(bi.CreateBodyWithoutID(bcs), [&bi](Body* dead) { bi.DestroyBodyWithoutID(dead); });
 
-    const BodyID id = body->GetID();
+    const bool reused = !w->free_bodies.empty();
+    const uint32_t handle = reused ? w->free_bodies.back() : static_cast<uint32_t>(w->bodies.size()) + 1u;
+    // shortcut: Jolt walks its own list of free numbers when it is in another order than ours, which only going back brings
+    // about. Hand over the bodies of many Colliders in one call when that shows.
+    const uint8_t sequence = reused ? static_cast<uint8_t>(w->bodies[handle - 1].body_id.GetSequenceNumber() + 1u) : uint8_t(1);
+    const BodyID id(handle - 1u, sequence);
+    if (!bi.AssignBodyID(body.get(), id)) return IJ_INVALID_HANDLE;
+
     float actual_mass = 0.0f;
     if (desc->kind == IJ_BODY_DYNAMIC) {
         const float inv_mass = body->GetMotionProperties()->GetInverseMass();
@@ -1860,19 +1995,14 @@ IJ_API uint32_t ij_body_create(
 
     bi.AddBody(id, activation);
 
-    uint32_t handle = 0;
-    if (!w->free_bodies.empty()) {
-        handle = w->free_bodies.back();
-        w->free_bodies.pop_back();
-    } else {
-        w->bodies.emplace_back();
-        handle = static_cast<uint32_t>(w->bodies.size());
-    }
+    if (reused) w->free_bodies.pop_back();
+    else w->bodies.emplace_back();
 
     BodyRecord& rec = w->bodies[handle - 1];
     rec = {};
     rec.alive = true;
     rec.body_id = id;
+    rec.body = std::move(body);
     rec.entity_raw = desc->entity_raw;
     rec.handle = handle;
     rec.kind = desc->kind;
@@ -1884,11 +2014,6 @@ IJ_API uint32_t ij_body_create(
     rec.report_this_step = false;
     w->MarkDirty(rec);
 
-    const uint32_t jidx = id.GetIndex();
-    if (jidx >= w->body_index_to_handle.size()) {
-        w->body_index_to_handle.resize(jidx + 1, 0u);
-    }
-    w->body_index_to_handle[jidx] = handle;
     ++w->live_body_count;
     ++w->bodies_added_since_opt;
     return handle;
@@ -1921,13 +2046,10 @@ IJ_API void ij_body_destroy(uint32_t world, uint32_t body_handle) {
 
     BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
     bi.RemoveBody(dead_id);
-    bi.DestroyBody(dead_id);
+    bi.UnassignBodyID(dead_id);
 
-    const uint32_t jidx = dead_id.GetIndex();
-    if (jidx < w->body_index_to_handle.size()) {
-        w->body_index_to_handle[jidx] = 0u;
-    }
     rec->alive = false;
+    rec->body = nullptr;
     rec->dirty = false;
     rec->report_this_step = false;
     rec->was_active = false;
@@ -2273,10 +2395,7 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
     if (constraint == nullptr) return IJ_INVALID_HANDLE;
     w->system.AddConstraint(constraint.GetPtr());
     const bool parts_bodies = ra != nullptr && (desc->flags & IJ_JOINT_FLAG_BODIES_COLLIDE) == 0u;
-    if (parts_bodies) {
-        OwnFilter(*w, *ra).joined.push_back(rb->body_id);
-        OwnFilter(*w, *rb).joined.push_back(ra->body_id);
-    }
+    if (parts_bodies) PartBodies(*ra, *rb);
 
     BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
     if (ra && ra->kind != IJ_BODY_STATIC) bi.ActivateBody(ra->body_id);
@@ -2633,9 +2752,7 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
     w->jolt_active_ids.clear();
     w->system.GetActiveBodies(EBodyType::RigidBody, w->jolt_active_ids);
     for (BodyID id : w->jolt_active_ids) {
-        const uint32_t idx = id.GetIndex();
-        if (idx >= w->body_index_to_handle.size()) continue;
-        const uint32_t h = w->body_index_to_handle[idx];
+        const uint32_t h = id.GetIndex() + 1u;
         BodyRecord* rec = w->GetBody(h);
         if (rec && rec->body_id == id) {
             rec->was_active = true;
@@ -2645,6 +2762,31 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
     }
 
     ++w->step_count;
+}
+
+IJ_API uint32_t ij_world_capture(uint32_t world, uint32_t image) {
+    auto w = LookupWorld(world);
+    if (!w || image > w->images.size()) return 0u;
+    if (image == 0u) {
+        const auto free = std::find(w->images.begin(), w->images.end(), nullptr);
+        image = static_cast<uint32_t>(free - w->images.begin()) + 1u;
+        if (free == w->images.end()) w->images.emplace_back();
+        w->images[image - 1u] = std::make_unique<WorldImage>();
+    }
+    if (!w->images[image - 1u]) return 0u;
+    CaptureWorld(*w, *w->images[image - 1u]);
+    return image;
+}
+
+IJ_API uint32_t ij_world_go_back(uint32_t world, uint32_t image) {
+    auto w = LookupWorld(world);
+    if (!w || image == 0u || image > w->images.size() || !w->images[image - 1u]) return 0u;
+    return GoBackTo(*w, *w->images[image - 1u]) ? 1u : 0u;
+}
+
+IJ_API void ij_world_drop_image(uint32_t world, uint32_t image) {
+    auto w = LookupWorld(world);
+    if (w && image != 0u && image <= w->images.size()) w->images[image - 1u] = nullptr;
 }
 
 IJ_API uint32_t ij_world_copy_active_states(

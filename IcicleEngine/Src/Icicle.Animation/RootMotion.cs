@@ -40,12 +40,20 @@ public partial struct RootMotionStep
 /// There while Players may advance in FixedUpdate: the Plugin that moves the characters inserts it.
 /// <paramref name="isShownLate"/> says that what they move is drawn between its last two physics steps, so their pose has to be as well.
 /// </summary>
-internal sealed class FixedAnimation(bool isShownLate) : IResource<FixedAnimation>
+internal sealed class FixedAnimation(bool isShownLate) : IResource<FixedAnimation>, IGoesBack
 {
     public static ResourceDefinition<FixedAnimation> Definition { get; } = ResourceDefinition.DefineObject<FixedAnimation>("icicle.FixedAnimation", state: false, threadSafe: true);
 
     /// <summary>What the slots of each such Player held before the latest physics step.</summary>
     public Dictionary<Entity, (AnimationPlayer Slots, AnimationLayers Layers)> Before { get; } = [];
+
+    object IGoesBack.Capture() => Before.ToArray();
+
+    void IGoesBack.GoBack(object image)
+    {
+        Before.Clear();
+        foreach (var (entity, before) in (KeyValuePair<Entity, (AnimationPlayer, AnimationLayers)>[])image) Before.Add(entity, before);
+    }
 
     /// <summary>How many seconds before the latest physics step the picture is.</summary>
     public float Late(FixedTimeData time) => isShownLate ? time.Step - time.Accumulator : 0f;

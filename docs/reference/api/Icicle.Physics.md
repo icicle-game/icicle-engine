@@ -259,7 +259,7 @@ Used in: NightWatch.
 
 ## NavMeshStore
 
-`class NavMeshStore : IResource<NavMeshStore>`
+`class NavMeshStore : IResource<NavMeshStore>, IGoesBack`
 
 Runtime NavMesh resource holder inserted by `NavPlugin`.
 

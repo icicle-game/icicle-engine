@@ -126,9 +126,15 @@ public abstract class PhysicsQueries : IResource<PhysicsQueries>
 /// Replaceable simulation world owned by a physics backend.
 /// Dispose releases solver memory pools and optional worker threads deterministically.
 /// </summary>
-public abstract class PhysicsWorld : PhysicsQueries, IDisposable
+public abstract class PhysicsWorld : PhysicsQueries, IGoesBack, IDisposable
 {
     public abstract void Dispose();
+
+    /// <inheritdoc/>
+    public abstract object Capture();
+
+    /// <inheritdoc/>
+    public abstract void GoBack(object image);
 
     public abstract string BackendId { get; }
     public abstract string Build { get; }

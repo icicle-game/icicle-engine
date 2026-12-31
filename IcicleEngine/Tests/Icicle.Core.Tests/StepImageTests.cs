@@ -114,6 +114,45 @@ public sealed class StepImageTests
     }
 
     [Fact]
+    public async Task ASceneInstanceThatWentAndCameBackKnowsItsEntities()
+    {
+        await using var app = App.Create(new AppOptions(
+            [new PluginDefinition("typed", register: [Hat.Definition, MemoryAssetSource.FromText("typed.scenes", new Dictionary<string, string>
+            {
+                ["one.scene"] = """
+                    format = "icicle.scene@1"
+                    [components]
+                    "typed.Hat" = 1
+                    [[entities]]
+                    id = "hat"
+                    [entities.components."typed.Hat"]
+                    """,
+            })])],
+            ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        var scene = app.Assets.Load("icicle.scene:one.scene");
+        await app.Assets.SettledAsync();
+        app.Step(0);
+        var none = app.Capture();
+        var instance = app.World.Spawn(SceneComponents.SceneInstance.Init(("scene", scene)));
+        app.Step(0);
+        var hat = Assert.Single(app.World.Children(instance));
+        Assert.True(SceneInstanceLedger.TryGet(app.World, hat, out var member));
+
+        using var image = app.Capture();
+        app.World.Despawn(instance);
+        app.Step(0);
+        app.GoBack(image);
+        Assert.True(SceneInstanceLedger.TryGet(app.World, hat, out var again));
+        Assert.Equal(member, again);
+
+        app.GoBack(none);
+        // Another Entity gets the number of the hat, and is no part of the Scene.
+        while (!app.World.Alive(hat)) app.World.Spawn(new Hat());
+        Assert.False(SceneInstanceLedger.TryGet(app.World, hat, out _));
+    }
+
+    [Fact]
     public async Task AnImageBelongsToItsApp()
     {
         await using var app = await StartAsync();

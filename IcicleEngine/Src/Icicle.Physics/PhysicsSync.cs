@@ -36,33 +36,36 @@ internal readonly record struct BodyFingerprint(
     }
 }
 
+/// <summary>What the Physics World and the World last had in common for a body: what differs from it, the game has changed.</summary>
+internal struct SyncedBody
+{
+    public BodyDynamicProperties Dynamic;
+    /// <summary>The scale of the Transform that the Collider was last read with.</summary>
+    public Vector3 Scale;
+    public Vector3 Linear;
+    public Vector3 Angular;
+    public Vector3 Translation;
+    public Quaternion Rotation;
+}
+
 internal sealed class TrackedBody
 {
-    public uint Handle;
-    public bool IsPlanar;
-    public RigidBodyKind Kind;
-    public BodyFingerprint Fingerprint;
-    public BodyDynamicProperties LastDynamic;
-    // Transform scale the Collider was last read with.
-    public Vector3 Scale;
-    // Last [vx, vy, vz, wx, wy, wz] synchronized with the backend.
-    public readonly float[] LastVelocity = new float[6];
-    // Pose last synchronized with the backend.
-    private Vector3 _lastTranslation;
-    private Quaternion _lastRotation;
+    public required uint Handle { get; init; }
+    public required bool IsPlanar { get; init; }
+    public required RigidBodyKind Kind { get; init; }
+    public required BodyFingerprint Fingerprint { get; init; }
+    public SyncedBody Last;
 
     /// <summary>Remembers the pose the body was created at or written back to.</summary>
-    public void WrotePose(Vector3 translation, Quaternion rotation)
-    {
-        _lastTranslation = translation;
-        _lastRotation = rotation;
-    }
+    public void WrotePose(Vector3 translation, Quaternion rotation) => (Last.Translation, Last.Rotation) = (translation, rotation);
+
+    public void WroteVelocity(Vector3 linear, Vector3 angular) => (Last.Linear, Last.Angular) = (linear, angular);
 
     /// <summary>True when the pose differs bit-for-bit from the last one; it becomes the last pose.</summary>
     public bool Moved(Vector3 translation, Quaternion rotation)
     {
-        if (translation.AsVector128().AsInt32() == _lastTranslation.AsVector128().AsInt32() &&
-            rotation.AsVector128().AsInt32() == _lastRotation.AsVector128().AsInt32())
+        if (translation.AsVector128().AsInt32() == Last.Translation.AsVector128().AsInt32() &&
+            rotation.AsVector128().AsInt32() == Last.Rotation.AsVector128().AsInt32())
         {
             return false;
         }
@@ -71,7 +74,7 @@ internal sealed class TrackedBody
     }
 }
 
-internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>
+internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
 {
     static ResourceDefinition<PhysicsSyncState> IResource<PhysicsSyncState>.Definition => PhysicsResources.SyncState;
 
@@ -82,7 +85,6 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>
     public HashSet<Entity> Kinematics { get; } = [];
     public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedBodies { get; } = [];
     public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedCharacters { get; } = [];
-    public HashSet<Entity> PendingJoints { get; } = [];
     /// <summary>Characters whose figure lies limp: the Physics World has the bodies of the figure in place of their capsule.</summary>
     public HashSet<Entity> LimpCharacters { get; } = [];
     /// <summary>A Ragdoll made or took away bodies, which a PhysicsJoint may hang on.</summary>
@@ -102,6 +104,60 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>
     public List<CharacterStepResult> CharacterResults { get; } = [];
     public List<ContactEvent> StartedEvents { get; } = [];
     public List<ContactEndEvent> EndedEvents { get; } = [];
+
+    private Image? _spare;
+
+    /// <summary>What the next Step goes by. The rest is worked out anew in every FixedUpdate before it is read.</summary>
+    private sealed class Image(PhysicsSyncState of) : IDisposable
+    {
+        public readonly List<(Entity Entity, TrackedBody Body, SyncedBody Last)> Bodies = [];
+        public Entity[] TouchedBodies = [];
+        public Entity[] TouchedJoints = [];
+        public Entity[] TouchedCharacters = [];
+        public KeyValuePair<Entity, (string, Vector3, Vector3)>[] RefusedBodies = [];
+        public bool HadVolumeOverrides;
+        public TeleportLedger.Image Teleports;
+
+        public void Dispose() => of._spare = this;
+    }
+
+    public object Capture()
+    {
+        var image = _spare ?? new Image(this);
+        _spare = null;
+        image.Bodies.Clear();
+        foreach (var (entity, body) in Bodies) image.Bodies.Add((entity, body, body.Last));
+        image.TouchedBodies = [.. TouchedBodies];
+        image.TouchedJoints = [.. TouchedJoints];
+        image.TouchedCharacters = [.. TouchedCharacters];
+        image.RefusedBodies = [.. RefusedBodies];
+        image.HadVolumeOverrides = HadVolumeOverrides;
+        image.Teleports = Teleports.Capture();
+        return image;
+    }
+
+    public void GoBack(object image)
+    {
+        var was = (Image)image;
+        Bodies.Clear();
+        Kinematics.Clear();
+        foreach (var (entity, body, last) in was.Bodies)
+        {
+            body.Last = last;
+            Bodies.Add(entity, body);
+            if (body.Kind == RigidBodyKind.Kinematic) Kinematics.Add(entity);
+        }
+        TouchedBodies.Clear();
+        TouchedBodies.UnionWith(was.TouchedBodies);
+        TouchedJoints.Clear();
+        TouchedJoints.UnionWith(was.TouchedJoints);
+        TouchedCharacters.Clear();
+        TouchedCharacters.UnionWith(was.TouchedCharacters);
+        RefusedBodies.Clear();
+        foreach (var (entity, why) in was.RefusedBodies) RefusedBodies.Add(entity, why);
+        HadVolumeOverrides = was.HadVolumeOverrides;
+        Teleports.GoBack(was.Teleports);
+    }
 }
 
 /// <summary>
@@ -185,10 +241,6 @@ public static class PhysicsStep
         GravityValue.Read(PhysicsResources.ConsoleGravity.Over(world.GetObjectResource(ConsoleValues.Resource)!, world.GetResourceWords(PhysicsResources.Gravity)), 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool SameVec3(Vector3 a, float[] last, int off) =>
-        SameBits(a.X, last[off]) && SameBits(a.Y, last[off + 1]) && SameBits(a.Z, last[off + 2]);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SameVec3(Vector3 a, Vector3 b) =>
         SameBits(a.X, b.X) && SameBits(a.Y, b.Y) && SameBits(a.Z, b.Z);
 
@@ -267,12 +319,6 @@ public static class PhysicsStep
     private static bool SameBits(float a, float b) =>
         BitConverter.SingleToInt32Bits(a) == BitConverter.SingleToInt32Bits(b);
 
-    private static void StoreLastVelocity(float[] last, Vector3 lin, Vector3 ang)
-    {
-        last[0] = lin.X; last[1] = lin.Y; last[2] = lin.Z;
-        last[3] = ang.X; last[4] = ang.Y; last[5] = ang.Z;
-    }
-
     private readonly record struct WantedBody(
         RigidBodyDesc Desc,
         bool IsRoot,
@@ -309,7 +355,7 @@ public static class PhysicsStep
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
         if (desc.BodyA.IsNone && !desc.FixedToWorld)
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyA Entity and is not fixed to the world.");
-        Vector3 ScaleOf(Entity body) => bodies.TryGetValue(body, out var tracked) ? tracked.Scale : Vector3.One;
+        Vector3 ScaleOf(Entity body) => bodies.TryGetValue(body, out var tracked) ? tracked.Last.Scale : Vector3.One;
         return desc with
         {
             AnchorA = desc.FixedToWorld ? desc.AnchorA : desc.AnchorA * ScaleOf(desc.BodyA),
@@ -464,9 +510,9 @@ public static class PhysicsStep
                         now.IsRoot &&
                         tracked.Fingerprint == BodyFingerprint.Of(now.Desc))
                     {
-                        if (!SameVec3(tracked.Scale, now.Scale))
+                        if (!SameVec3(tracked.Last.Scale, now.Scale))
                         {
-                            tracked.Scale = now.Scale;
+                            tracked.Last.Scale = now.Scale;
                             anchorsMoved = true;
                         }
                         if (now.CurrentHandle != tracked.Handle)
@@ -476,10 +522,10 @@ public static class PhysicsStep
                         if (tracked.Kind == RigidBodyKind.Dynamic)
                         {
                             var eff = s.VolumeOverrides.TryGetValue(entity, out var ov) ? ov : now.Desc.Dynamic;
-                            if (eff != tracked.LastDynamic)
+                            if (eff != tracked.Last.Dynamic)
                             {
                                 pw.SetBodyDynamicProperties(entity, in eff);
-                                tracked.LastDynamic = eff;
+                                tracked.Last.Dynamic = eff;
                             }
                         }
                         continue;
@@ -536,11 +582,10 @@ public static class PhysicsStep
                         IsPlanar = desc.IsPlanar,
                         Kind = desc.Kind,
                         Fingerprint = BodyFingerprint.Of(now.Desc),
-                        LastDynamic = desc.Dynamic,
-                        Scale = now.Scale,
+                        Last = new SyncedBody { Dynamic = desc.Dynamic, Scale = now.Scale },
                     };
                     tracked.WrotePose(now.Translation, now.Rotation);
-                    StoreLastVelocity(tracked.LastVelocity, desc.LinearVelocity, desc.AngularVelocity);
+                    tracked.WroteVelocity(desc.LinearVelocity, desc.AngularVelocity);
                     s.Bodies[entity] = tracked;
                     if (desc.Kind == RigidBodyKind.Kinematic) s.Kinematics.Add(entity);
                     WriteHandle(handles, entity, handle, ref loc);
@@ -571,10 +616,10 @@ public static class PhysicsStep
                             rbCol.Get(RbLinearDamping, loc.Row),
                             rbCol.Get(RbAngularDamping, loc.Row));
                     }
-                    if (target != tracked.LastDynamic)
+                    if (target != tracked.Last.Dynamic)
                     {
                         pw.SetBodyDynamicProperties(entity, in target);
-                        tracked.LastDynamic = target;
+                        tracked.Last.Dynamic = target;
                     }
                 }
                 s.HadVolumeOverrides = s.VolumeOverrides.Count > 0;
@@ -599,7 +644,7 @@ public static class PhysicsStep
                                 s.TouchedBodies.Add(entity);
                             continue;
                         }
-                        if (!SameVec3(scale, tracked.Scale)) s.TouchedBodies.Add(entity);
+                        if (!SameVec3(scale, tracked.Last.Scale)) s.TouchedBodies.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Kinematic) continue;
                         var rot = tfCol.Get(TfRotation, row);
                         if (!s.Teleports.BodyMoved(entity, tracked, tr, rot)) continue;
@@ -627,8 +672,8 @@ public static class PhysicsStep
                     var e = entities[row];
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
                     var (lin, ang) = (vCol.Get(VelLinear, row), vCol.Get(VelAngular, row));
-                    if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
-                    StoreLastVelocity(tracked.LastVelocity, lin, ang);
+                    if (SameVec3(lin, tracked.Last.Linear) && SameVec3(ang, tracked.Last.Angular)) continue;
+                    tracked.WroteVelocity(lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
                 }
             });
@@ -642,8 +687,8 @@ public static class PhysicsStep
                     if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
                     var lin = new Vector3(vCol.Get(Vel2Linear, row), 0f);
                     var ang = new Vector3(0f, 0f, vCol.Get(Vel2Angular, row));
-                    if (SameVec3(lin, tracked.LastVelocity, 0) && SameVec3(ang, tracked.LastVelocity, 3)) continue;
-                    StoreLastVelocity(tracked.LastVelocity, lin, ang);
+                    if (SameVec3(lin, tracked.Last.Linear) && SameVec3(ang, tracked.Last.Angular)) continue;
+                    tracked.WroteVelocity(lin, ang);
                     pw.SetBodyVelocity(e, lin, ang);
                 }
             });
@@ -745,7 +790,6 @@ public static class PhysicsStep
             if (bodiesChanged || anchorsMoved || s.RagdollsChanged)
             {
                 s.RagdollsChanged = false;
-                foreach (var p in s.PendingJoints) s.TouchedJoints.Add(p);
                 jointRows.ForEach((e, _) => s.TouchedJoints.Add(e));
             }
             if (s.TouchedJoints.Count > 0)
@@ -758,12 +802,10 @@ public static class PhysicsStep
                     if (jr is null)
                     {
                         pw.RemoveJoint(je);
-                        s.PendingJoints.Remove(je);
                         continue;
                     }
                     var jDesc = ReadJoint(je, jr, s.Bodies);
-                    if (pw.UpsertJoint(je, in jDesc)) s.PendingJoints.Remove(je);
-                    else s.PendingJoints.Add(je);
+                    pw.UpsertJoint(je, in jDesc);
                 }
                 s.TouchedJoints.Clear();
             }
@@ -1039,7 +1081,7 @@ public static class PhysicsStep
                         vCol.Set(Vel2Linear, r, snap.LinearVelocity.AsVector2());
                         vCol.Set(Vel2Angular, r, snap.AngularVelocity.Z);
                     }
-                    StoreLastVelocity(tracked.LastVelocity,
+                    tracked.WroteVelocity(
                         new Vector3(snap.LinearVelocity.X, snap.LinearVelocity.Y, 0f),
                         new Vector3(0f, 0f, snap.AngularVelocity.Z));
                 }
@@ -1060,7 +1102,7 @@ public static class PhysicsStep
                         vCol.Set(VelLinear, r, snap.LinearVelocity);
                         vCol.Set(VelAngular, r, snap.AngularVelocity);
                     }
-                    StoreLastVelocity(tracked.LastVelocity, snap.LinearVelocity, snap.AngularVelocity);
+                    tracked.WroteVelocity(snap.LinearVelocity, snap.AngularVelocity);
                 }
             }
         });

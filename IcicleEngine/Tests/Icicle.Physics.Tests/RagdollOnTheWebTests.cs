@@ -13,8 +13,9 @@ public sealed class RagdollOnTheWebTests
     private const int Steps = 600;
 
     // Makes the same bodies and joints in the WebAssembly module that browsers get, and hashes where they are after every step.
+    // With back it takes a body away every 16 steps, which takes its joints with it, goes 7 steps back and plays them again.
     private const string Replay = """
-        const [, wasm, steps] = process.argv;
+        const [, wasm, steps, back] = process.argv;
         const { readFileSync } = await import("node:fs");
         const { createHash } = await import("node:crypto");
         const { instance } = await WebAssembly.instantiate(readFileSync(wasm), {
@@ -30,9 +31,19 @@ public sealed class RagdollOnTheWebTests
           else if (call === "joint") x.ij_joint_create(world, put(bytes));
           else x.ij_body_set_velocity(world, bytes.readUInt32LE(0), ...[4, 8, 12, 16, 20, 24].map((at) => bytes.readFloatLE(at)), 1);
         }
-        const hash = createHash("sha256"), states = x.ij_alloc(80 * 64);
-        for (let i = 0; i < Number(steps); i++) {
+        const hash = createHash("sha256"), states = x.ij_alloc(80 * 64), images = [];
+        const step = (i) => {
+          if (back === "True") images[i % 8] = x.ij_world_capture(world, images[i % 8] ?? 0);
           x.ij_world_step(world, Math.fround(1 / 60), 1);
+        };
+        for (let i = 0; i < Number(steps); i++) {
+          step(i);
+          if (back === "True" && i % 16 === 15) {
+            x.ij_body_destroy(world, 2 + Math.floor(i / 16) % 11);
+            x.ij_world_step(world, Math.fround(1 / 60), 1);
+            if (!x.ij_world_go_back(world, images[(i - 7) % 8])) throw new Error("it did not go back");
+            for (let again = i - 7; again <= i; again++) step(again);
+          }
           const count = x.ij_world_copy_all_states(world, states, 64);
           if (count < 12) throw new Error(`only ${count} bodies`);
           hash.update(new Uint8Array(x.memory.buffer, states, count * 80));
@@ -40,10 +51,10 @@ public sealed class RagdollOnTheWebTests
         console.log(hash.digest("hex"));
         """;
 
-    private static string InWasm(List<(string Call, byte[] Given)> made)
+    private static string InWasm(List<(string Call, byte[] Given)> made, bool back)
     {
         var wasm = Path.Combine(TestBytes.FindRepoRoot(), "Native", "Wasm", "icicle-jolt.wasm");
-        using var node = Process.Start(new ProcessStartInfo("node", ["--input-type=module", "-e", Replay, wasm, $"{Steps}"])
+        using var node = Process.Start(new ProcessStartInfo("node", ["--input-type=module", "-e", Replay, wasm, $"{Steps}", $"{back}"])
         {
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
         })!;
@@ -81,10 +92,11 @@ public sealed class RagdollOnTheWebTests
     }
 
     [Theory]
-    [InlineData("fall")]
-    [InlineData("trip")]
-    [InlineData("drop")]
-    public async Task ALimpFigureFallsTheSameInABrowser(string how)
+    [InlineData("fall", false)]
+    [InlineData("trip", false)]
+    [InlineData("drop", false)]
+    [InlineData("trip", true)]
+    public async Task ALimpFigureFallsTheSameInABrowserAlsoWhenItGoesBack(string how, bool back)
     {
         await using var app = await RagdollFigure.StartAppAsync();
         var bridge = new JoltAbiAndBridgeTests.RecordingJoltBridge();
@@ -102,6 +114,6 @@ public sealed class RagdollOnTheWebTests
         app.Step(1.0 / 60.0);
 
         Assert.Equal((how == "trip" ? 13 : 12, 10), (bridge.Made.Count(m => m.Call == "body"), bridge.Made.Count(m => m.Call == "joint")));
-        Assert.Equal(InNative(bridge.Made), InWasm(bridge.Made));
+        Assert.Equal(InNative(bridge.Made), InWasm(bridge.Made, back));
     }
 }

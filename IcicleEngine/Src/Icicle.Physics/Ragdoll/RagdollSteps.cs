@@ -89,6 +89,13 @@ internal sealed class LimpPart
     /// <summary>The local pose without the Ragdoll, for a Joint that no animation writes, and what the Ragdoll wrote last.</summary>
     public Transform Own;
     public Transform Written;
+
+    /// <summary>All that changes after the figure was made.</summary>
+    public (Vector3, Quaternion, Vector3, Quaternion, Transform, Transform) Now
+    {
+        get => (Position, Rotation, HeldTranslation, HeldRotation, Own, Written);
+        set => (Position, Rotation, HeldTranslation, HeldRotation, Own, Written) = value;
+    }
 }
 
 internal sealed class LimpFigure
@@ -101,12 +108,30 @@ internal sealed class LimpFigure
 }
 
 /// <summary>The figures that a Ragdoll moves now, by the Entity of the Ragdoll.</summary>
-internal sealed class LimpFigures : IResource<LimpFigures>
+internal sealed class LimpFigures : IResource<LimpFigures>, IGoesBack
 {
     public static ResourceDefinition<LimpFigures> Definition { get; } = ResourceDefinition.DefineObject<LimpFigures>("icicle.ragdoll.figures", state: false);
 
-    public Dictionary<Entity, LimpFigure> All { get; } = [];
+    // In the order of the Entities whatever came and went: a figure that rides on another is posed by where that one lies.
+    public SortedList<Entity, LimpFigure> All { get; } = new(Comparer<Entity>.Create(static (a, b) => a.Raw.CompareTo(b.Raw)));
     public List<Entity> Work { get; } = [];
+
+    private sealed record Was(Entity Owner, LimpFigure Figure, Ragdoll Settings, bool IsReleased, float Weight, (Vector3, Quaternion, Vector3, Quaternion, Transform, Transform)[] Parts);
+
+    object IGoesBack.Capture() => All.Select(static entry =>
+        new Was(entry.Key, entry.Value, entry.Value.Settings, entry.Value.IsReleased, entry.Value.Weight, [.. entry.Value.Parts.Select(static part => part.Now)])).ToArray();
+
+    void IGoesBack.GoBack(object image)
+    {
+        All.Clear();
+        foreach (var was in (Was[])image)
+        {
+            var figure = was.Figure;
+            (figure.Settings, figure.IsReleased, figure.Weight) = (was.Settings, was.IsReleased, was.Weight);
+            for (var i = 0; i < figure.Parts.Length; i++) figure.Parts[i].Now = was.Parts[i];
+            All.Add(was.Owner, figure);
+        }
+    }
 }
 
 /// <summary>
@@ -139,10 +164,11 @@ internal static class RagdollSteps
             {
                 if (!ragdolls.Has(owner)) work.Add(owner);
             }
+            var state = sync.Value;
+            state.LimpCharacters.Clear();
             if (work.Count == 0 && figures.All.Count == 0) return;
 
             var world = (World)hierarchy;
-            var state = sync.Value;
             var bodies = (PhysicsWorld)physics.Value;
             work.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
             foreach (var owner in work)
@@ -167,7 +193,6 @@ internal static class RagdollSteps
                 }
             }
 
-            state.LimpCharacters.Clear();
             foreach (var (owner, figure) in figures.All)
             {
                 if (figure.IsReleased) continue;

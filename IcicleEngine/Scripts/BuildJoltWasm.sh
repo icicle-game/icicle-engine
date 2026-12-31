@@ -231,6 +231,9 @@ EXPORTS=(
   _ij_character_destroy
   _ij_character_prepare
   _ij_world_step
+  _ij_world_capture
+  _ij_world_go_back
+  _ij_world_drop_image
   _ij_world_copy_active_states
   _ij_world_copy_all_states
   _ij_world_copy_character_results

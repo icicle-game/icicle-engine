@@ -110,6 +110,12 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
     public void WorldStep(uint world, float dt, int collisionSteps) =>
         JoltWorldStep(I(world), dt, collisionSteps);
 
+    public uint WorldCapture(uint world, uint image) => U(JoltWorldCapture(I(world), I(image)));
+
+    public bool WorldGoBack(uint world, uint image) => JoltWorldGoBack(I(world), I(image)) != 0;
+
+    public void WorldDropImage(uint world, uint image) => JoltWorldDropImage(I(world), I(image));
+
     public uint WorldCopyActiveStates(uint world, Span<IjBodyState> destination) =>
         U(JoltWorldCopyActiveStates(I(world), WriteView(destination), destination.Length));
 
@@ -266,6 +272,15 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
 
     [JSImport("joltWorldStep", ModuleName)]
     private static partial void JoltWorldStep(int world, float dt, int collisionSteps);
+
+    [JSImport("joltWorldCapture", ModuleName)]
+    private static partial int JoltWorldCapture(int world, int image);
+
+    [JSImport("joltWorldGoBack", ModuleName)]
+    private static partial int JoltWorldGoBack(int world, int image);
+
+    [JSImport("joltWorldDropImage", ModuleName)]
+    private static partial void JoltWorldDropImage(int world, int image);
 
     [JSImport("joltWorldCopyActiveStates", ModuleName)]
     private static partial int JoltWorldCopyActiveStates(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> outBytes, int capacity);

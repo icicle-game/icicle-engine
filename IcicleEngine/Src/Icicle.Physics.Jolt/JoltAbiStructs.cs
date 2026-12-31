@@ -5,7 +5,7 @@ namespace Icicle.Physics.Jolt;
 /// <summary>ABI version and sentinel constants matching <c>IcicleJolt.h</c>.</summary>
 public static class JoltAbi
 {
-    public const uint AbiVersion = 6u;
+    public const uint AbiVersion = 8u;
     public const uint InvalidHandle = 0xFFFF_FFFFu;
     public const uint AllLayers = 0xFFFF_FFFFu;
     /// <summary>The kind after those of <see cref="PhysicsJointKind"/>, for <see cref="PhysicsWorld.CreateSwingTwistJoint"/>.</summary>

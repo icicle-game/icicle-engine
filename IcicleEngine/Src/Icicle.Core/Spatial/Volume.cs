@@ -220,7 +220,7 @@ public static class VolumeMessages
 }
 
 /// <summary>Transient overlap tracking state held by <see cref="VolumePlugin"/>.</summary>
-public sealed class VolumeOverlapState
+public sealed class VolumeOverlapState : IGoesBack
 {
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<VolumeOverlapState>("icicle.VolumeOverlapState", state: false);
@@ -244,6 +244,21 @@ public sealed class VolumeOverlapState
     internal readonly List<VolumeOverlap> StaysScratch = [];
     internal readonly List<VolumeOverlap> ExitsScratch = [];
     internal readonly List<float[]> MatrixPool = [];
+
+    private sealed record Image(
+        double Elapsed, KeyValuePair<(Entity Volume, Entity Target), VolumeOverlap>[] Active, KeyValuePair<(Entity Volume, Entity Target), double>[] WaitsUntil);
+
+    object IGoesBack.Capture() => new Image(Elapsed, [.. Active], [.. WaitsUntil]);
+
+    void IGoesBack.GoBack(object image)
+    {
+        var was = (Image)image;
+        Elapsed = was.Elapsed;
+        Active.Clear();
+        foreach (var (key, overlap) in was.Active) Active.Add(key, overlap);
+        WaitsUntil.Clear();
+        foreach (var (key, until) in was.WaitsUntil) WaitsUntil.Add(key, until);
+    }
 
     internal void SwapActive()
     {

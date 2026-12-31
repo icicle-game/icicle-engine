@@ -125,7 +125,7 @@ public static class StateTreePlugin
 /// <summary>A change of state that happened. <paramref name="From"/> is null for the start.</summary>
 internal readonly record struct StateTreeTrace(Entity Entity, uint Step, string? From, string To, string Why);
 
-internal sealed class StateTreeRunner
+internal sealed class StateTreeRunner : IGoesBack
 {
     /// <summary>More than a tree that makes sense takes in one Step.</summary>
     private const int MaxTransitions = 16;
@@ -141,7 +141,13 @@ internal sealed class StateTreeRunner
     private readonly Queue<StateTreeTrace> _traces = new(MaxTraces);
     private readonly List<ComponentDefinition> _leaving = [];
     /// <summary>By the index of an Entity: the plan that gave it what its active states give, which is another one after the file or the tree was changed.</summary>
-    private (Entity Entity, StateTreePlan? Plan)[] _plans = [];
+    private (Entity Entity, StateTreePlan Plan)[] _plans = [];
+    /// <summary>What an image has of <see cref="_plans"/>, null once they have changed.</summary>
+    private (Entity Entity, StateTreePlan Plan)[]? _image;
+
+    object IGoesBack.Capture() => _image ??= [.. _plans];
+
+    void IGoesBack.GoBack(object image) => _plans = [.. _image = ((Entity, StateTreePlan)[])image];
 
     private static Span<float> SecondsOf(ColumnView column, int row) => column.Floats.Slice(row * column.StrideWords + SecondsAt, StateTree.MaxDepth);
 
@@ -176,7 +182,7 @@ internal sealed class StateTreeRunner
             {
                 if (!column.Get(EnabledField, row) || assets.GetData<StateTree>(column.Get(TreeField, row))?.Plan is not { } plan) continue;
                 var leaf = plan.IndexOf(column.Get(StateField, row));
-                if (leaf >= 0 && ReferenceEquals(PlanOf(entities[row]) ??= plan, plan))
+                if (leaf >= 0 && ReferenceEquals(PlanOf(entities[row]) ?? SetPlan(entities[row], plan), plan))
                 {
                     var seconds = SecondsOf(column, row);
                     for (var i = 0; i < plan.States[leaf].Path.Length; i++) seconds[i] += time.Dt;
@@ -189,12 +195,15 @@ internal sealed class StateTreeRunner
     }
 
     /// <summary>Null when there is none yet, as after a saved Scene was loaded.</summary>
-    private ref StateTreePlan? PlanOf(Entity entity)
+    private StateTreePlan? PlanOf(Entity entity) =>
+        entity.Index < _plans.Length && _plans[entity.Index] is var of && of.Entity == entity ? of.Plan : null;
+
+    private StateTreePlan SetPlan(Entity entity, StateTreePlan plan)
     {
         if (entity.Index >= _plans.Length) Array.Resize(ref _plans, Math.Max((int)entity.Index + 1, _plans.Length * 2));
-        ref var of = ref _plans[entity.Index];
-        if (of.Entity != entity) of = (entity, null);
-        return ref of.Plan;
+        _plans[entity.Index] = (entity, plan);
+        _image = null;
+        return plan;
     }
 
     private void Move(World world, Entity entity, StateTreePlan plan, uint step)
@@ -205,7 +214,7 @@ internal sealed class StateTreeRunner
         var events = _events.GetValueOrDefault(entity);
         var leaf = plan.IndexOf(id);
 
-        ref var by = ref PlanOf(entity);
+        var by = PlanOf(entity);
         if (leaf < 0 || !ReferenceEquals(by, plan))
         {
             var before = by is null ? null : by.IndexOf(id) is >= 0 and var was ? by.States[was] : null;
@@ -213,7 +222,7 @@ internal sealed class StateTreeRunner
             // A changed file goes on in the same state, another tree starts from its beginning.
             leaf = leaf >= 0 && by!.Reference == plan.Reference ? plan.Select(world, entity, leaf, 0) : -1;
             if (leaf < 0) leaf = plan.Select(world, entity, -1, 0);
-            by = plan;
+            SetPlan(entity, plan);
             if (leaf >= 0) Trace(before?.Source.Name, leaf, before is null ? "it started" : "its tree was changed");
             Enter(leaf, 0);
             // Nothing can be entered yet.

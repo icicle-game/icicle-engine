@@ -1523,7 +1523,7 @@ public static class AnimationPlugin
 
     private sealed class EntityRestPose
     {
-        public readonly uint[] Words;
+        public uint[] Words;
         public ulong Mask0;
         public ulong[]? ExtraMask;
         public ulong Touched0;
@@ -1539,6 +1539,13 @@ public static class AnimationPlugin
                 ExtraMask = new ulong[extra];
                 ExtraTouched = new ulong[extra];
             }
+        }
+
+        public EntityRestPose Copy()
+        {
+            var copy = (EntityRestPose)MemberwiseClone();
+            (copy.Words, copy.ExtraMask, copy.ExtraTouched) = ([.. Words], ExtraMask?.ToArray(), ExtraTouched?.ToArray());
+            return copy;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1625,6 +1632,17 @@ public static class AnimationPlugin
 
         public bool HasEntries => Volatile.Read(ref _count) > 0;
 
+        public KeyValuePair<Entity, EntityRestPose>[] Capture() =>
+            HasEntries ? [.. _entries.Select(static entry => KeyValuePair.Create(entry.Key, entry.Value.Copy()))] : [];
+
+        public void GoBack(KeyValuePair<Entity, EntityRestPose>[] was)
+        {
+            if (!HasEntries && was.Length == 0) return;
+            _entries.Clear();
+            foreach (var (entity, pose) in was) _entries[entity] = pose.Copy();
+            _count = was.Length;
+        }
+
         public bool TryGet(Entity entity, out EntityRestPose? pose) => _entries.TryGetValue(entity, out pose);
 
         public EntityRestPose GetOrAdd(Entity entity, int strideWords)
@@ -1661,13 +1679,24 @@ public static class AnimationPlugin
         }
     }
 
-    private sealed class WorldRestPoseCache
+    /// <summary>What lay in the fields that a layer or an <see cref="AnimationOverride"/> writes over, for when it ends.</summary>
+    private sealed class RestPoses : IResource<RestPoses>, IGoesBack
     {
+        public static ResourceDefinition<RestPoses> Definition { get; } = ResourceDefinition.DefineObject<RestPoses>("icicle.RestPoses", state: false, threadSafe: true);
+
         private readonly ConcurrentDictionary<ComponentDefinition, ComponentRestPoseStore> _byComponent = new();
         private readonly List<Entity> _pruneScratch = [];
 
         public ComponentRestPoseStore GetStore(ComponentDefinition component) =>
             _byComponent.GetOrAdd(component, static _ => new ComponentRestPoseStore());
+
+        object IGoesBack.Capture() => _byComponent.Select(static entry => (entry.Value, entry.Value.Capture())).ToArray();
+
+        void IGoesBack.GoBack(object image)
+        {
+            foreach (var store in _byComponent.Values) store.GoBack([]);
+            foreach (var (store, was) in ((ComponentRestPoseStore, KeyValuePair<Entity, EntityRestPose>[])[])image) store.GoBack(was);
+        }
 
         public void PruneDead(World world)
         {
@@ -1678,8 +1707,6 @@ public static class AnimationPlugin
             }
         }
     }
-
-    private static readonly ConditionalWeakTable<World, WorldRestPoseCache> RestPoseCaches = new();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void MarkChannelWords(SchemaField sf, int start, int stride, ref ulong mask0, Span<ulong> extraMask)
@@ -1903,11 +1930,11 @@ public static class AnimationPlugin
             ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)], new QueryFilter(Without: [RootMotion.Definition])),
             ["places"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [RootMotion.Definition])),
             ["fixed"] = SystemParam.Res(FixedAnimation.Definition),
+            ["rest"] = SystemParam.Res(RestPoses.Definition),
         },
         run: static ctx =>
         {
-            if (RestPoseCaches.TryGetValue(ctx.UndeclaredWorld, out var restCache))
-                restCache.PruneDead(ctx.UndeclaredWorld);
+            ctx.Resource<RestPoses>("rest").PruneDead(ctx.UndeclaredWorld);
 
             var dt = ctx.Resource<TimeData>("time").Dt;
             var assets = ctx.Resource<AssetStore>("assets");
@@ -2869,6 +2896,7 @@ public static class AnimationPlugin
                 ["assets"] = SystemParam.Res(AssetStore.Resource),
                 ["fixed"] = SystemParam.Res(FixedAnimation.Definition),
                 ["fixedTime"] = SystemParam.Res(CoreResources.FixedTime),
+                ["rest"] = SystemParam.Res(RestPoses.Definition),
             },
             run: ctx =>
             {
@@ -2878,7 +2906,7 @@ public static class AnimationPlugin
                 var overrides = ctx.Query("overrides");
                 var hasOverrides = overrides.Any();
                 var assets = ctx.Resource<AssetStore>("assets");
-                var compStore = RestPoseCaches.GetOrCreateValue(ctx.UndeclaredWorld).GetStore(component);
+                var compStore = ctx.Resource<RestPoses>("rest").GetStore(component);
                 var fixedTime = ctx.Resource<FixedTimeData>("fixedTime");
                 var fixedStep = fixedTime.Step;
                 var fixedLate = ctx.TryResource<FixedAnimation>("fixed", out var fixedAnimation) ? fixedAnimation.Late(fixedTime) : 0f;
@@ -3423,6 +3451,7 @@ public static class AnimationPlugin
             RootMotion.Definition,
             RootMotionStep.Definition,
             FixedAnimation.Definition,
+            RestPoses.Definition,
             AnimationComponents.TwoBoneIk,
             AnimationComponents.FabrikIk,
             AnimationComponents.AnimationFinished,
@@ -3446,6 +3475,7 @@ public static class AnimationPlugin
             AnimationGraphRuntime.ControllerSetParamMethod,
             AnimationGraphRuntime.ControllerStateMethod,
         ],
+        startSync: static (ctx, _) => ctx.World.SetResource(new RestPoses()),
         finish: static (app, _) =>
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);

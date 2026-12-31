@@ -174,7 +174,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(44, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.RotationX)));
         Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ExcludeSensors)));
 
-        Assert.Equal(6u, JoltAbi.AbiVersion);
+        Assert.Equal(8u, JoltAbi.AbiVersion);
 
         Assert.Equal(40, Marshal.SizeOf<IjQueryHit>());
         Assert.Equal(0, Off<IjQueryHit>(nameof(IjQueryHit.EntityRaw)));
@@ -328,7 +328,7 @@ public sealed class JoltAbiAndBridgeTests
     public void NativeBridge_BatchQueries_ValidateSpansAndReturnDeterministicResults()
     {
         var bridge = NativeJoltBridge.Shared;
-        Assert.Equal(6u, bridge.Version());
+        Assert.Equal(JoltAbi.AbiVersion, bridge.Version());
         var world = bridge.WorldCreate(32u, 128u, 64u, 0, 4u, 2u);
         try
         {
@@ -469,6 +469,9 @@ public sealed class JoltAbiAndBridgeTests
         public void CharacterDestroy(uint world, uint charHandle) { }
         public void CharacterPrepare(uint world, uint charHandle, in IjCharacterInput input) { }
         public void WorldStep(uint world, float dt, int collisionSteps) { }
+        public uint WorldCapture(uint world, uint image) => 1u;
+        public bool WorldGoBack(uint world, uint image) => true;
+        public void WorldDropImage(uint world, uint image) { }
         public uint WorldCopyActiveStates(uint world, Span<IjBodyState> destination) => 0u;
         public uint WorldCopyAllStates(uint world, Span<IjBodyState> destination) => 0u;
         public uint WorldCopyCharacterResults(uint world, Span<IjCharacterResult> destination) => 0u;

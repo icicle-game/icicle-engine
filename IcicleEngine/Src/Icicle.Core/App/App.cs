@@ -243,7 +243,7 @@ public sealed class App : IAsyncDisposable
         using var turn = _turns.Begin();
         ObjectDisposedException.ThrowIf(!turn.Open, this);
         return new(World.Capture(previous?.World), World.Messages.Capture(), _runs.Capture(),
-            [.. World.ObjectResources.OfType<IGoesBack>().Select(static resource => (resource, resource.Capture()))], _ranStartup);
+            [.. World.ObjectResources.OfType<IGoesBack>().Distinct().Select(static resource => (resource, resource.Capture()))], _ranStartup);
     }
 
     /// <summary>Makes the App as it was at <paramref name="image"/>: the next Step is the one that followed then, with the same Entities.</summary>
@@ -252,10 +252,11 @@ public sealed class App : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(image);
         using var turn = _turns.Begin();
         ObjectDisposedException.ThrowIf(!turn.Open, this);
+        var objects = image.Objects;
         World.GoBack(image.World);
         World.Messages.Put(image.Messages);
         _runs.Put(image.Systems);
-        foreach (var (resource, was) in image.Objects) resource.GoBack(was);
+        foreach (var (resource, was) in objects) resource.GoBack(was);
         _ranStartup = image.RanStartup;
     }
 

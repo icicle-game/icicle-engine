@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        6u
+#define IJ_ABI_VERSION        8u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f
@@ -380,6 +380,13 @@ IJ_API void ij_character_prepare(
     const IjCharacterInput* input);
 
 IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps);
+
+// An image of all that the next step goes by. The world can go back to it as often as wanted, and then goes on exactly as it
+// did, with the same handles for what was made or removed since. Give an image that is no longer needed to take the new one in
+// its memory, or 0. Answers the image, or 0 for a world or an image that is not there. Call these three between two steps.
+IJ_API uint32_t ij_world_capture(uint32_t world, uint32_t image);
+IJ_API uint32_t ij_world_go_back(uint32_t world, uint32_t image);
+IJ_API void ij_world_drop_image(uint32_t world, uint32_t image);
 
 IJ_API uint32_t ij_world_copy_active_states(
     uint32_t     world,

@@ -15,6 +15,19 @@ internal sealed class TeleportLedger
     private readonly HashSet<Entity> _step = [];
     private readonly Dictionary<Entity, Vector3> _characters = [];
 
+    /// <summary>What is left of it between two Steps.</summary>
+    internal readonly record struct Image(Entity[] Pending, KeyValuePair<Entity, Vector3>[] Characters);
+
+    public Image Capture() => new([.. _pending], [.. _characters]);
+
+    public void GoBack(in Image was)
+    {
+        _pending.Clear();
+        _pending.UnionWith(was.Pending);
+        _characters.Clear();
+        foreach (var (entity, position) in was.Characters) _characters.Add(entity, position);
+    }
+
     /// <summary>Requests a teleport that the next Prepare applies.</summary>
     public void Request(Entity entity) => _pending.Add(entity);
 
