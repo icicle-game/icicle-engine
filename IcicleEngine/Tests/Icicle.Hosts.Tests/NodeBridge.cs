@@ -144,18 +144,13 @@ internal sealed class NodeBridge : BrowserHostTests.FakeBrowserBridge, IBrowserB
         Call("audioLoadClip", audioId, clipId, Convert.ToBase64String(bytes));
     string? IBrowserBridge.AudioTakeClipFailure(int audioId) => Call("audioTakeClipFailure", audioId)?.GetValue<string>();
     void IBrowserBridge.AudioUnloadClip(int audioId, int clipId) => Call("audioUnloadClip", audioId, clipId);
-    bool IBrowserBridge.AudioPlayVoice(
-        int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
-        float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        Call("audioPlayVoice", audioId, voiceId, clipId, gain, pitch, loop, offset, spatial, posX, posY, posZ, refDistance, maxDistance, rolloff)!.GetValue<bool>();
-    void IBrowserBridge.AudioUpdateVoice(
-        int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
-        float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        Call("audioUpdateVoice", audioId, voiceId, gain, pitch, loop, spatial, posX, posY, posZ, refDistance, maxDistance, rolloff);
+    bool IBrowserBridge.AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, ReadOnlySpan<byte> mix) =>
+        Call("audioPlayVoice", audioId, voiceId, clipId, offset, Convert.ToBase64String(mix))!.GetValue<bool>();
+    void IBrowserBridge.AudioUpdateVoices(int audioId, ReadOnlySpan<byte> changes) => Call("audioUpdateVoices", audioId, Convert.ToBase64String(changes));
     void IBrowserBridge.AudioStopVoice(int audioId, int voiceId) => Call("audioStopVoice", audioId, voiceId);
-    void IBrowserBridge.AudioSetListener(
-        int audioId, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) =>
-        Call("audioSetListener", audioId, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+    void IBrowserBridge.AudioSetRoom(int audioId, int room, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+        Call("audioSetRoom", audioId, room, Convert.ToBase64String(left), Convert.ToBase64String(right));
+    void IBrowserBridge.AudioSetOutput(int audioId, float roomA, float roomB) => Call("audioSetOutput", audioId, roomA, roomB);
     void IBrowserBridge.AudioResume(int audioId) => Call("audioResume", audioId);
     void IBrowserBridge.AudioDispose(int audioId) => Call("audioDispose", audioId);
 

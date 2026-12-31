@@ -49,41 +49,36 @@ public sealed partial class MobileAudio : IHostAudio
 
     public void UnloadClip(int clipId) => Unload(_engine, (uint)clipId);
 
-    public void PlayVoice(int voiceId, in AudioVoiceParams p)
+    public unsafe void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix)
     {
-        var voice = new Voice(p.ClipId, p.Gain, p.Pitch, p.Loop, p.Offset, p.Spatial, p.Position, p.RefDistance, p.MaxDistance, p.Rolloff);
-        if (_engine != 0 && Play(_engine, (uint)voiceId, in voice) == 0)
-            throw new InvalidOperationException($"Cannot play clip {p.ClipId}.");
+        if (_engine == 0) return;
+        fixed (AudioVoiceMix* data = &mix)
+            if (Play(_engine, (uint)voiceId, (uint)clipId, offset, data) == 0)
+                throw new InvalidOperationException($"Cannot play clip {clipId}.");
     }
 
-    public void UpdateVoice(int voiceId, in AudioVoiceUpdate p)
+    public unsafe void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes)
     {
-        var voice = new Voice(0, p.Gain, p.Pitch, p.Loop, 0, p.Spatial, p.Position, p.RefDistance, p.MaxDistance, p.Rolloff);
-        Update(_engine, (uint)voiceId, in voice);
+        fixed (AudioVoiceChange* data = changes) Update(_engine, data, (uint)changes.Length);
     }
 
     public void StopVoice(int voiceId) => Stop(_engine, (uint)voiceId);
-    public void SetListener(in AudioListenerPose pose) => Listen(_engine, pose.Position.X, pose.Position.Y, pose.Position.Z,
-        pose.Forward.X, pose.Forward.Y, pose.Forward.Z, pose.Up.X, pose.Up.Y, pose.Up.Z, pose.Gain);
+
+    public unsafe void SetRoom(int room, float[] left, float[] right)
+    {
+        fixed (float* l = left, r = right) SetRoom(_engine, (uint)room, l, r, (uint)Math.Min(left.Length, right.Length));
+    }
+
+    public unsafe void SetOutput(in AudioOutput output)
+    {
+        fixed (AudioOutput* data = &output) SetOutput(_engine, data);
+    }
 
     public void Dispose()
     {
         _owner.AudioChanged -= SetActive;
         var engine = Interlocked.Exchange(ref _engine, 0);
         if (engine != 0) Destroy(engine);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private readonly struct Voice(int clip, float gain, float pitch, bool loop, float offset, bool spatial,
-        (float X, float Y, float Z) pos, float min, float max, float rolloff)
-    {
-        public readonly uint Clip = (uint)clip;
-        public readonly float Gain = gain, Pitch = pitch;
-        public readonly int Loop = loop ? 1 : 0;
-        public readonly float Offset = offset;
-        public readonly int Spatial = spatial ? 1 : 0;
-        public readonly float X = pos.X, Y = pos.Y, Z = pos.Z;
-        public readonly float Min = min, Max = max, Rolloff = rolloff;
     }
 
     [LibraryImport(Library, EntryPoint = "createNativeAudioEngine")]
@@ -101,12 +96,13 @@ public sealed partial class MobileAudio : IHostAudio
     [LibraryImport(Library, EntryPoint = "nativeAudioUnloadClip")]
     private static partial void Unload(ulong engine, uint clip);
     [LibraryImport(Library, EntryPoint = "nativeAudioPlayVoice")]
-    private static partial int Play(ulong engine, uint id, in Voice voice);
-    [LibraryImport(Library, EntryPoint = "nativeAudioUpdateVoice")]
-    private static partial void Update(ulong engine, uint id, in Voice voice);
+    private static unsafe partial int Play(ulong engine, uint id, uint clip, float offset, AudioVoiceMix* mix);
+    [LibraryImport(Library, EntryPoint = "nativeAudioUpdateVoices")]
+    private static unsafe partial void Update(ulong engine, AudioVoiceChange* changes, uint count);
     [LibraryImport(Library, EntryPoint = "nativeAudioStopVoice")]
     private static partial void Stop(ulong engine, uint id);
-    [LibraryImport(Library, EntryPoint = "nativeAudioSetListener")]
-    private static partial void Listen(ulong engine, float x, float y, float z,
-        float fx, float fy, float fz, float ux, float uy, float uz, float gain);
+    [LibraryImport(Library, EntryPoint = "nativeAudioSetRoom")]
+    private static unsafe partial int SetRoom(ulong engine, uint room, float* left, float* right, uint samples);
+    [LibraryImport(Library, EntryPoint = "nativeAudioSetOutput")]
+    private static unsafe partial void SetOutput(ulong engine, AudioOutput* output);
 }

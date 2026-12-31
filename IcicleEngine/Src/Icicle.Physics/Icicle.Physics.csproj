@@ -6,5 +6,6 @@
     <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.Animation/Icicle.Animation.csproj" />
+    <ProjectReference Include="../Icicle.Audio/Icicle.Audio.csproj" />
   </ItemGroup>
 </Project>

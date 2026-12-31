@@ -7,25 +7,10 @@ namespace Icicle.Audio.Tests;
 
 public sealed class AudioVolumesTests
 {
-    private sealed class GainRecorderBackend : IHostAudio
-    {
-        public List<float> Gains { get; } = [];
-        public string Backend => "test";
-        public AudioBackendState State => AudioBackendState.Running;
-        public int SampleRate => 48_000;
-        public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) { }
-        public void UnloadClip(int clipId) { }
-        public void SetListener(in AudioListenerPose pose) { }
-        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) => Gains.Add(parameters.Gain);
-        public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) => Gains.Add(update.Gain);
-        public void StopVoice(int voiceId) { }
-        public void Dispose() { }
-    }
-
     [Fact]
     public async Task AppliesListenerRelativeSmoothBusMultipliersWithoutMutatingAudioMixer()
     {
-        var backend = new GainRecorderBackend();
+        var backend = new FakeAudioBackend();
         var assets = new PluginDefinition(
             "test.audio_vol_assets",
             register: [new MemoryAssetSource("test.audioVolFiles", new Dictionary<string, byte[]>
@@ -68,17 +53,17 @@ public sealed class AudioVolumesTests
 
         // Outside volume -> full gain 1.0.
         app.Step(1.0 / 60.0);
-        Assert.Equal(1.0f, backend.Gains[^1], 5);
+        Assert.Equal(1.0f, backend.Played[^1].Mix.Left, 5);
 
         // Halfway through blendRadius (x = 3 -> distance 1 -> smoothstep weight 0.5 -> sfx = 0.6).
         app.World.Insert(listener, CoreComponents.Transform.Init(("translation", new[] { 3f, 0f, 0f })));
         app.Step(1.0 / 60.0);
-        Assert.Equal(0.6f, backend.Gains[^1], 5);
+        Assert.Equal(0.6f, backend.Updated[^1].Mix.Left, 5);
 
         // Inside volume -> sfx = 0.2.
         app.World.Insert(listener, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
         app.Step(1.0 / 60.0);
-        Assert.Equal(0.2f, backend.Gains[^1], 5);
+        Assert.Equal(0.2f, backend.Updated[^1].Mix.Left, 5);
 
         // AudioMixer state resource was NEVER mutated.
         var mixerAfter = app.World.Resource<AudioMixer>();
@@ -162,7 +147,7 @@ public sealed class AudioVolumesTests
     [Fact]
     public async Task MasterAudioVolumeMultiplierScalesSubBusesOnceAndMasterOnce()
     {
-        var backend = new GainRecorderBackend();
+        var backend = new FakeAudioBackend();
         var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
         {
             ["a.wav"] = AudioTestFixtures.MakeWav(8_000, 1, 8_000),
@@ -190,10 +175,10 @@ public sealed class AudioVolumesTests
         _ = (masterSrc, musicSrc);
 
         app.Step(1.0 / 60.0);
-        Assert.Equal(2, backend.Gains.Count);
+        Assert.Equal(2, backend.Played.Count);
         // master: 0.5 * 0.5 = 0.25 (not 0.5 * 0.5 * 0.5)
         // music:  0.5 * 0.8 * 0.5 * 0.5 = 0.10
-        Assert.Equal(0.25f, backend.Gains[0], 5);
-        Assert.Equal(0.10f, backend.Gains[1], 5);
+        Assert.Equal(0.25f, backend.Played[0].Mix.Left, 5);
+        Assert.Equal(0.10f, backend.Played[1].Mix.Left, 5);
     }
 }

@@ -129,7 +129,7 @@ public sealed class SplitPublishTests : IDisposable
     [Theory]
     [InlineData("using Icicle.UI;", "", "Icicle.UI", "\"icicle.ui\", but project.icicle does not turn it on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "", "Icicle.Physics",
-        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\" or \"icicle.rootMotion\" or \"icicle.ragdoll\", but project.icicle does not turn one of them on.")]
+        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\" or \"icicle.rootMotion\" or \"icicle.ragdoll\" or \"icicle.soundOcclusion\", but project.icicle does not turn one of them on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "icicle.physics.jolt", null, null)]
     [InlineData("class Uses { Type _ = typeof(Icicle.Render.RenderPlugins); }", "", null, null)]
     public async Task CodeThatUsesAPluginThatIsOffDoesNotPublish(string code, string on, string? project, string? comesWith)

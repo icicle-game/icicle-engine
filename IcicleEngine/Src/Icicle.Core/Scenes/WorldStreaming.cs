@@ -363,14 +363,6 @@ public static class WorldStreamingPlugin
     private static readonly ColumnField<uint> CfgMaxDespawn = WorldStreamingResources.Config.Schema.Column<uint>("maxDespawnEntitiesPerStep");
     private static readonly ColumnField<bool> CfgEditModeStream = WorldStreamingResources.Config.Schema.Column<bool>("editModeStream");
 
-    private static ReadOnlySpan<float> MatrixOf(World world, Entity entity)
-    {
-        ReadOnlySpan<float> propagated = world.TryLocate(entity, out var arch, out var chunk, out var row) && arch.GlobalTransformSlot >= 0
-            ? chunk.GetColumn(arch.GlobalTransformSlot).Floats.Slice(row * 12, 12)
-            : default;
-        return TransformMath.CurrentGlobalMatrix(world, entity, propagated);
-    }
-
     private static (bool Enabled, uint MaxLoads, uint MaxSpawn, uint MaxDespawn, bool EditModeStream) ReadConfig(World world)
     {
         var w = world.GetResourceWords(WorldStreamingResources.Config);
@@ -416,39 +408,8 @@ public static class WorldStreamingPlugin
 
         if (dst.Count > 0) return;
 
-        // Fallback to primary window Camera via dynamic Registry lookup so Icicle.Core stays 0-dependency.
-        var camEntry = world.Registry.GetEntry(ComponentDefinition.Kind, "icicle.Camera");
-        if (camEntry is not { Enabled: true }) return;
-        var camComp = camEntry.Value;
-        var hasBest = false;
-        Entity bestEntity = default;
-        var bestOrder = int.MaxValue;
-        foreach (var arch in world.Archetypes)
-        {
-            if (!arch.Has(camComp)) continue;
-            foreach (var chunk in arch.Chunks)
-            {
-                foreach (var e in chunk.Entities)
-                {
-                    var rec = world.Get(e, camComp);
-                    if (rec is null) continue;
-                    if (!string.Equals(rec.GetValueOrDefault("target") as string, "window", StringComparison.Ordinal))
-                        continue;
-                    var order = rec.TryGetValue("order", out var ordObj) && ordObj is int oi ? oi : 0;
-                    if (!hasBest || order < bestOrder || (order == bestOrder && e.Raw < bestEntity.Raw))
-                    {
-                        hasBest = true;
-                        bestEntity = e;
-                        bestOrder = order;
-                    }
-                }
-            }
-        }
-        if (hasBest)
-        {
-            var mat = MatrixOf(world, bestEntity);
-            dst.Add(new WorldStreamingRuntime.SourceSnapshot(bestEntity, new Vector3(mat[3], mat[7], mat[11]), 1f, 0xFFFF_FFFFu, true));
-        }
+        if (WindowCamera.TryFind(world, out var camera, out var at))
+            dst.Add(new WorldStreamingRuntime.SourceSnapshot(camera, new Vector3(at[3], at[7], at[11]), 1f, 0xFFFF_FFFFu, true));
     }
 
     private static double EvaluateMinDistance(
@@ -950,7 +911,7 @@ public static class WorldStreamingPlugin
                             {
                                 if (!hasSubMat)
                                 {
-                                    MatrixOf(world, c.Entity).CopyTo(subMat);
+                                    TransformMath.PlacedMatrix(world, c.Entity).CopyTo(subMat);
                                     hasSubMat = true;
                                 }
                                 TransformMath.PlaceSubtree(entity, nodesQuery, world, subMat);

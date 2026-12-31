@@ -138,6 +138,15 @@ public static unsafe class TransformMath
     public static ReadOnlySpan<float> CurrentGlobalMatrix(Hierarchy hierarchy, Entity entity, ReadOnlySpan<float> propagated) =>
         IsPropagated(propagated) ? propagated : CurrentGlobalMatrix((World)hierarchy, entity);
 
+    /// <summary>The matrix in the GlobalTransform of <paramref name="entity"/>, or where it is now if propagation has not reached it yet.</summary>
+    internal static ReadOnlySpan<float> PlacedMatrix(World world, Entity entity)
+    {
+        ReadOnlySpan<float> propagated = world.TryLocate(entity, out var arch, out var chunk, out var row) && arch.GlobalTransformSlot >= 0
+            ? chunk.GetColumn(arch.GlobalTransformSlot).Floats.Slice(row * 12, 12)
+            : default;
+        return CurrentGlobalMatrix(world, entity, propagated);
+    }
+
     // GlobalTransform is all zero until propagation writes it for the first time.
     private static bool IsPropagated(ReadOnlySpan<float> matrix) => matrix.ContainsAnyExcept(0f);
 

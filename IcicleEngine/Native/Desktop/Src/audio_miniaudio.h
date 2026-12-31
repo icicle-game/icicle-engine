@@ -5,19 +5,27 @@
 
 namespace icicle::desktop {
 
-struct NativeAudioVoiceParams {
-  uint32_t clipId;
-  float gain;
+// The memory layout of AudioVoiceMix, AudioVoiceChange and AudioOutput in C#.
+struct NativeVoiceMix {
+  float left;
+  float right;
+  float echo;
+  float cutoff;  // Hz
   float pitch;
-  int32_t loop;
-  float offsetSeconds;
-  int32_t spatial;
-  float posX;
-  float posY;
-  float posZ;
-  float refDistance;
-  float maxDistance;
-  float rolloff;
+  uint8_t loop;
+  uint8_t spatial;
+  uint8_t headphones;
+  float direction[3];  // Right, up and back.
+};
+
+struct NativeVoiceChange {
+  uint32_t voiceId;
+  NativeVoiceMix mix;
+};
+
+struct NativeAudioOutput {
+  float roomA;
+  float roomB;
 };
 
 #ifdef ICICLE_MOBILE_AUDIO
@@ -30,15 +38,13 @@ int32_t nativeAudioGetState(uint64_t handle);  // 0=closed, 1=headless, 2=runnin
 uint32_t nativeAudioGetSampleRate(uint64_t handle);
 int32_t nativeAudioLoadClip(uint64_t handle, uint32_t clipId, const uint8_t* data, size_t size);
 void nativeAudioUnloadClip(uint64_t handle, uint32_t clipId);
-int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudioVoiceParams& p);
-void nativeAudioUpdateVoice(uint64_t handle, uint32_t voiceId, const NativeAudioVoiceParams& p);
+int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, uint32_t clipId, float offsetSeconds, const NativeVoiceMix* mix);
+void nativeAudioUpdateVoices(uint64_t handle, const NativeVoiceChange* changes, uint32_t count);
 void nativeAudioStopVoice(uint64_t handle, uint32_t voiceId);
-void nativeAudioSetListener(
-    uint64_t handle,
-    float px, float py, float pz,
-    float fx, float fy, float fz,
-    float ux, float uy, float uz,
-    float gain);
+int32_t nativeAudioSetRoom(uint64_t handle, uint32_t room, const float* left, const float* right, uint32_t samples);
+void nativeAudioSetOutput(uint64_t handle, const NativeAudioOutput* output);
+// Mixes the next frames of an engine without a sound card, in stereo; 0 for any other engine.
+int32_t nativeAudioRead(uint64_t handle, float* out, uint32_t frames);
 #ifdef ICICLE_MOBILE_AUDIO
 }
 #endif

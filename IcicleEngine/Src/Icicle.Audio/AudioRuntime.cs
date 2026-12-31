@@ -1,11 +1,12 @@
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Icicle.Core;
 
 namespace Icicle.Audio;
 
 public delegate void AudioListenerVisitor(in AudioListener listener, ReadOnlySpan<float> matrix, Entity entity);
 
-/// <summary>What <see cref="AudioRuntime.PlayTransient"/> plays: a sound without an Entity, the same everywhere in the world.</summary>
+/// <summary>What <see cref="AudioRuntime.PlayTransient"/> plays: a sound without an Entity.</summary>
 /// <param name="Store">The Assets of the game, which hold the clip.</param>
 /// <param name="Mixer">How loud the groups of sounds are when it starts.</param>
 /// <param name="ClipHandle">The clip.</param>
@@ -14,6 +15,9 @@ public delegate void AudioListenerVisitor(in AudioListener listener, ReadOnlySpa
 /// <param name="Pitch">How fast it plays, and with that how high: 1 as recorded.</param>
 /// <param name="Loop">Whether it starts over at its end.</param>
 /// <param name="Offset">Seconds of the clip that are skipped.</param>
+/// <param name="Position">Where it is heard from, or null for the same loudness everywhere.</param>
+/// <param name="RefDistance">Meters up to which it is at full loudness.</param>
+/// <param name="MaxDistance">Meters from which on it is silent.</param>
 public readonly record struct TransientPlayOptions(
     AssetStore Store,
     AudioMixer Mixer,
@@ -22,7 +26,10 @@ public readonly record struct TransientPlayOptions(
     float Gain,
     float Pitch,
     bool Loop,
-    float Offset);
+    float Offset,
+    Vector3? Position = null,
+    float RefDistance = 1f,
+    float MaxDistance = 50f);
 
 public readonly record struct TransientPlayResult(int VoiceId, string ClipRef);
 
@@ -31,85 +38,115 @@ public readonly record struct AudioStopFilter(
     int? VoiceId = null,
     AudioBus? Bus = null);
 
+/// <summary>What stops a sound on its way, as far as something in the game knows of it. The Plugin <c>icicle.soundOcclusion</c> knows of Colliders.</summary>
+public interface ISoundObstacles
+{
+    /// <summary>Whether something is on the straight way between two places. The ears and the source themselves, and what carries them, are not.</summary>
+    bool Blocks(Vector3 from, Vector3 to, Entity ears, Entity source);
+}
+
 /// <summary>
-/// Deep audio runtime encapsulating <see cref="IHostAudio"/> clip residency, entity and transient
-/// voice lifecycles, deterministic listener selection, and single-application gain mixing.
+/// Decides which clips and voices the <see cref="IHostAudio"/> has, and works out what each voice sounds like to the ears.
 /// </summary>
 public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
 {
     static ResourceDefinition<AudioRuntime> IResource<AudioRuntime>.Definition => AudioResources.AudioRuntime;
 
-    private sealed class EntityVoiceRecord(int voiceId)
+    /// <summary>One voice of the backend, and what the backend knows about it.</summary>
+    private class Voice(int id, uint clip)
     {
-        public int VoiceId { get; } = voiceId;
-        public uint ClipHandle { get; set; }
-        public bool PlayingOnBackend { get; set; }
+        public int Id { get; } = id;
+        public uint Clip { get; set; } = clip;
+        public bool OnBackend { get; set; }
+        /// <summary>What the voice that plays was last told. The same again is not sent: on the web that is work for the page.</summary>
+        public AudioVoiceMix Told { get; set; }
+        /// <summary>One bit for each of the ways to the ears that an obstacle blocks.</summary>
+        public uint BlockedWays { get; set; }
+        /// <summary>The way that the next Step looks at.</summary>
+        public int NextWay { get; set; }
+        /// <summary>How much of the sound obstacles keep from the ears, from 0 to 1. It follows the ways step by step.</summary>
+        public float Blocked { get; set; }
+    }
+
+    private sealed class SourceVoice(int id) : Voice(id, 0)
+    {
         /// <summary>The Time the last Step left in the Component; another one there now was written by the game, and the sound follows it.</summary>
         public float Time { get; set; }
-        /// <summary>The last update of the voice that plays. The same one again is not sent: on the web each is a message to the page.</summary>
-        public AudioVoiceUpdate? Told { get; set; }
+        /// <summary>Meters from the ears in the last Step.</summary>
+        public float Distance { get; set; }
+        /// <summary>Seconds of the clip that the ears are behind Time, because the source went away from them.</summary>
+        public float Behind { get; set; }
     }
 
-    private sealed class TransientVoiceRecord(
-        int voiceId,
-        uint clipHandle,
-        string clipRef,
-        AudioBus bus,
-        float gain,
-        float pitch,
-        bool loop,
-        float time,
-        bool startedOnBackend)
+    private sealed class TransientVoice(int id, in TransientPlayOptions play, string clipRef) : Voice(id, play.ClipHandle)
     {
-        public int VoiceId { get; } = voiceId;
-        public uint ClipHandle { get; } = clipHandle;
         public string ClipRef { get; } = clipRef;
-        public AudioBus Bus { get; } = bus;
-        public float Gain { get; } = gain;
-        public float Pitch { get; } = pitch;
-        public bool Loop { get; } = loop;
-        public float Time { get; set; } = time;
-        public bool StartedOnBackend { get; set; } = startedOnBackend;
-        /// <inheritdoc cref="EntityVoiceRecord.Told"/>
-        public AudioVoiceUpdate? Told { get; set; }
+        public AudioBus Bus { get; } = play.Bus;
+        public float Gain { get; } = play.Gain;
+        public float Pitch { get; } = MathF.Max(0.01f, play.Pitch);
+        public bool Loop { get; } = play.Loop;
+        public float Time { get; set; } = play.Offset;
+        public Placing? At { get; } = play.Position is { } position ? new Placing(position, play.RefDistance, play.MaxDistance, Rolloff: 1f) : null;
     }
 
-    private readonly record struct ListenerCandidate(
-        Entity Entity,
-        int Priority,
-        float Gain,
-        (float X, float Y, float Z) Position,
-        (float X, float Y, float Z) Forward,
-        (float X, float Y, float Z) Up);
+    /// <summary>Where a sound is and how it fades.</summary>
+    private readonly record struct Placing(Vector3 Position, float RefDistance, float MaxDistance, float Rolloff);
 
-    private static readonly (float X, float Y, float Z) DefaultForward = (0f, 0f, -1f);
-    private static readonly (float X, float Y, float Z) DefaultUp = (0f, 1f, 0f);
-    private static readonly AudioListenerPose DefaultPose = new((0f, 0f, 0f), DefaultForward, DefaultUp, 1f);
+    private readonly record struct ListenerCandidate(Entity Entity, int Priority, float Gain, AudioEars Ears);
+
+    /// <summary>How loud the buses are for the ears.</summary>
+    private readonly record struct Buses(AudioMixer Mixer, AudioBusMultipliers? Volumes, float Ears)
+    {
+        public float GainOf(AudioBus bus)
+        {
+            var gain = AudioMath.BusGainOf(Mixer, bus);
+            if (Volumes is { } volumes && gain != 0f) gain *= volumes.Master * (bus == AudioBus.Master ? 1f : volumes.GainOf(bus));
+            return gain * Ears;
+        }
+    }
 
     private readonly IHostAudio _backend;
     private readonly Dictionary<uint, int> _uploadedClips = [];
-    private readonly Dictionary<ulong, EntityVoiceRecord> _entityVoices = [];
-    private readonly Dictionary<int, TransientVoiceRecord> _transientVoices = [];
+    private readonly Dictionary<ulong, SourceVoice> _entityVoices = [];
+    private readonly Dictionary<int, TransientVoice> _transientVoices = [];
+    private readonly List<AudioVoiceChange> _changes = [];
+    /// <summary>Voices whose source has ended in the World, with the seconds in which the ears still hear them.</summary>
+    private readonly List<(Voice Voice, float Seconds)> _ending = [];
     private readonly HashSet<ulong> _newlyAddedScratch = [];
     private readonly List<int> _transientIdsScratch = [];
     private int _nextVoiceId = 1;
-    private bool _hadListener;
-    private AudioBusMultipliers? _volumesAroundListener;
+    private AudioEars _ears = NoEars;
+    private Entity _listener = Entity.None;
+    private float _earsGain = 1f;
+    private bool _headphones;
+    private AudioBusMultipliers? _volumesAroundEars;
+
+    /// <summary>What a room sounds like, rounded so that rooms nobody could tell apart are one.</summary>
+    private readonly record struct RoomSound(float Seconds, float Brightness)
+    {
+        public static RoomSound Of(in PlacedVolume<AudioVolume> room) => new(
+            Rounded(room.Data.EchoTime > 0f ? room.Data.EchoTime : AudioRoom.SecondsOf(room.Volume, room.Matrix), 10f),
+            Rounded(room.Data.EchoBrightness, 1f));
+
+        private static float Rounded(float value, float most) => Math.Clamp(MathF.Round(value * 20f) / 20f, 0.05f, most);
+    }
+
+    private static readonly List<PlacedVolume<AudioVolume>> NoVolumes = [];
+
+    private readonly List<(RoomSound Sound, float Loudness)> _echoes = [];
+    /// <summary>The rooms that the backend has.</summary>
+    private readonly RoomSound?[] _rooms = new RoomSound?[2];
+    private AudioOutput _output;
+    /// <summary>The Volumes with walls, and how far the ears are inside each.</summary>
+    private readonly List<(PlacedVolume<AudioVolume> Room, float Ears)> _walls = [];
+
+    /// <summary>At the origin, for a World without a listener and a Camera.</summary>
+    private static readonly AudioEars NoEars = new(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ);
 
     private static readonly ColumnField<uint> SrcClip = AudioComponents.AudioSource.Schema.Column<uint>("clip");
-    private static readonly ColumnField<uint> SrcBus = AudioComponents.AudioSource.Schema.Column<uint>("bus");
     private static readonly ColumnField<uint> SrcState = AudioComponents.AudioSource.Schema.Column<uint>("state");
     private static readonly ColumnField<float> SrcTime = AudioComponents.AudioSource.Schema.Column<float>("time");
-    private static readonly ColumnField<float> SrcGain = AudioComponents.AudioSource.Schema.Column<float>("gain");
-    private static readonly ColumnField<float> SrcPitch = AudioComponents.AudioSource.Schema.Column<float>("pitch");
     private static readonly ColumnField<uint> SrcFlags = AudioComponents.AudioSource.Schema.Column<uint>("flags");
-    private static readonly ColumnField<float> SrcRefDistance = AudioComponents.AudioSource.Schema.Column<float>("refDistance");
-    private static readonly ColumnField<float> SrcMaxDistance = AudioComponents.AudioSource.Schema.Column<float>("maxDistance");
-    private static readonly ColumnField<float> SrcRolloff = AudioComponents.AudioSource.Schema.Column<float>("rolloff");
-
-    private static readonly ColumnField<float> LstGain = AudioComponents.AudioListener.Schema.Column<float>("gain");
-    private static readonly ColumnField<uint> LstActive = AudioComponents.AudioListener.Schema.Column<uint>("active");
-    private static readonly ColumnField<int> LstPriority = AudioComponents.AudioListener.Schema.Column<int>("priority");
 
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.UnmaskedOffset("matrix");
 
@@ -123,14 +160,145 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
 
     public IHostAudio Backend => _backend;
 
-    private EntityVoiceRecord EnsureEntityVoice(Entity e)
+    /// <summary>Asked for each Spatial voice in every Step; without any, only the walls of Volumes muffle.</summary>
+    public ISoundObstacles? Obstacles { get; set; }
+
+    private SourceVoice EnsureEntityVoice(Entity e)
     {
-        if (!_entityVoices.TryGetValue(e.Raw, out var rec))
+        if (!_entityVoices.TryGetValue(e.Raw, out var voice))
         {
-            rec = new EntityVoiceRecord(_nextVoiceId++);
-            _entityVoices[e.Raw] = rec;
+            voice = new SourceVoice(_nextVoiceId++);
+            _entityVoices[e.Raw] = voice;
         }
-        return rec;
+        return voice;
+    }
+
+    /// <summary>Starts the voice at <paramref name="offset"/> seconds of its clip, or changes the one that plays.</summary>
+    private void Sound(Voice voice, float offset, in AudioVoiceMix mix)
+    {
+        if (!voice.OnBackend)
+        {
+            _backend.PlayVoice(voice.Id, unchecked((int)voice.Clip), MathF.Max(0f, offset), in mix);
+            voice.OnBackend = true;
+        }
+        else if (voice.Told != mix)
+        {
+            _changes.Add(new AudioVoiceChange(voice.Id, mix));
+        }
+        voice.Told = mix;
+    }
+
+    private void Silence(Voice? voice)
+    {
+        if (voice is not { OnBackend: true }) return;
+        _backend.StopVoice(voice.Id);
+        voice.OnBackend = false;
+    }
+
+    /// <summary>What a sound that is the same everywhere is told.</summary>
+    private static AudioVoiceMix Flat(float gain, float pitch, bool loop) => new(gain, gain, 0f, AudioTuning.OpenCutoff, pitch, loop, Spatial: false);
+
+    /// <summary>What a sound at a place is told, or null when it is too far away to be heard.</summary>
+    private AudioVoiceMix? SpatialMix(Voice voice, Entity source, in Placing at, float gain, float pitch, bool loop, float dt, out float distance)
+    {
+        var direction = AudioSpace.Direction(_ears, at.Position, at.RefDistance, out distance);
+        if (distance >= at.MaxDistance) return null;
+        var near = AudioSpace.Attenuation(distance, at.RefDistance, at.MaxDistance, at.Rolloff);
+        var blocked = 1f - (1f - BlockedByWalls(at.Position)) * (1f - BlockedByObstacles(voice, source, at.Position, dt));
+        gain *= AudioSpace.Through(blocked);
+        // The echo fades half as fast, so that what is far away drowns in it.
+        var echo = _echoes.Count > 0 ? gain * MathF.Sqrt(near) : 0f;
+        var cutoff = AudioSpace.Cutoff(distance, blocked);
+        if (_headphones)
+        {
+            var loudness = gain * near * AudioTuning.HeadsGain;
+            return new AudioVoiceMix(loudness, loudness, echo, cutoff, pitch, loop, Spatial: true, Headphones: true, AudioSpace.AroundHead(direction));
+        }
+        var (left, right) = AudioSpace.Pan(direction);
+        return new AudioVoiceMix(gain * near * left, gain * near * right, echo, cutoff, pitch, loop, Spatial: true);
+    }
+
+    /// <summary>How much the walls of all Volumes keep a sound at this place from the ears: 0 nothing, 1 like a closed wall.</summary>
+    private float BlockedByWalls(Vector3 position)
+    {
+        var open = 1f;
+        // Only a wall between the two counts: with both inside or both outside, their weights are the same.
+        foreach (var (room, ears) in _walls) open *= 1f - Math.Clamp(room.Data.Walls, 0f, 1f) * MathF.Abs((float)room.WeightAt(position) - ears);
+        return 1f - open;
+    }
+
+    /// <summary>
+    /// How much obstacles keep a sound at this place from the ears. It is heard from the place and from three points around it, so
+    /// that it is half as dull at the edge of a wall. A Step looks at one of these ways, and at all when the voice starts.
+    /// </summary>
+    private float BlockedByObstacles(Voice voice, Entity source, Vector3 position, float dt)
+    {
+        const int Ways = 4;
+        if (Obstacles is not { } obstacles) return 0f;
+        var aside = Vector3.Cross(position - _ears.Position, Vector3.UnitY);
+        aside = aside.LengthSquared() > 1e-6f ? Vector3.Normalize(aside) : Vector3.UnitX;
+        for (var i = voice.OnBackend ? 1 : Ways; i > 0; i--)
+        {
+            var way = voice.NextWay;
+            voice.NextWay = (way + 1) % Ways;
+            var around = position + AudioTuning.SourceRadius * way switch { 1 => aside, 2 => -aside, 3 => Vector3.UnitY, _ => Vector3.Zero };
+            // A point in the wall behind the source, or beyond it, does not count: the sound does not get there itself.
+            if (way != 0 && obstacles.Blocks(position, around, _listener, source)) around = position;
+            var bit = 1u << way;
+            voice.BlockedWays = obstacles.Blocks(_ears.Position, around, _listener, source) ? voice.BlockedWays | bit : voice.BlockedWays & ~bit;
+        }
+        var share = BitOperations.PopCount(voice.BlockedWays) / (float)Ways;
+        // At the end it arrives, so that a voice that changes no more is not told anything.
+        voice.Blocked = voice.OnBackend && MathF.Abs(share - voice.Blocked) > 0.01f ? voice.Blocked + (share - voice.Blocked) * MathF.Min(1f, dt / AudioTuning.ObstacleTime) : share;
+        return voice.Blocked;
+    }
+
+    /// <summary>
+    /// Finds the rooms that the ears are in, and lets the two loudest sound. A Volume covers the ones before it by its weight, as
+    /// everywhere, and one that only has walls covers them with silence. Notes the walls on the way.
+    /// </summary>
+    private void HearRooms(List<PlacedVolume<AudioVolume>> volumes)
+    {
+        _echoes.Clear();
+        _walls.Clear();
+        var uncovered = 1f;
+        for (var i = volumes.Count - 1; i >= 0; i--)
+        {
+            var room = volumes[i];
+            if (room.Data is { Echo: <= 0f, Walls: <= 0f }) continue;
+            var weight = (float)room.WeightAt(_ears.Position);
+            if (room.Data.Walls > 0f) _walls.Add((room, weight));
+            if (weight * room.Data.Echo > 0f)
+            {
+                var sound = RoomSound.Of(room);
+                var loudness = room.Data.Echo * weight * uncovered;
+                var alike = _echoes.FindIndex(echo => echo.Sound == sound);
+                if (alike >= 0) _echoes[alike] = (sound, _echoes[alike].Loudness + loudness);
+                else _echoes.Add((sound, loudness));
+            }
+            uncovered *= 1f - weight;
+        }
+        if (!_backend.Heard || (_echoes.Count == 0 && _output == default)) return;
+
+        _echoes.Sort(static (a, b) => b.Loudness.CompareTo(a.Loudness));
+        Span<float> loud = [0f, 0f];
+        var heard = CollectionsMarshal.AsSpan(_echoes)[..Math.Min(2, _echoes.Count)];
+        foreach (var (sound, loudness) in heard)
+        {
+            if (Array.IndexOf(_rooms, sound) is >= 0 and var slot) loud[slot] = loudness;
+        }
+        foreach (var (sound, loudness) in heard)
+        {
+            if (Array.IndexOf(_rooms, sound) >= 0) continue;
+            var slot = loud[1] > 0f || (loud[0] == 0f && _output.RoomA <= _output.RoomB) ? 0 : 1;
+            var (left, right) = AudioRoom.Click(sound.Seconds, sound.Brightness);
+            _backend.SetRoom(slot, left, right);
+            _rooms[slot] = sound;
+            loud[slot] = loudness;
+        }
+        var output = new AudioOutput(loud[0], loud[1]);
+        if (output != _output) _backend.SetOutput(in output);
+        _output = output;
     }
 
     private void UploadClip(uint handle, AudioClip clip, int generation)
@@ -155,17 +323,27 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
     // Backend voices keep the clip data they started with, so a re-uploaded clip stops them and the Step restarts them at their current time.
     private void StopVoicesPlaying(uint? handle)
     {
-        foreach (var v in _entityVoices.Values)
+        foreach (var voice in _entityVoices.Values.Concat<Voice>(_transientVoices.Values))
         {
-            if (!v.PlayingOnBackend || (handle.HasValue && v.ClipHandle != handle.Value)) continue;
-            _backend.StopVoice(v.VoiceId);
-            v.PlayingOnBackend = false;
+            if (handle is null || voice.Clip == handle) Silence(voice);
         }
-        foreach (var v in _transientVoices.Values)
+        if (handle is not null) return;
+        foreach (var (voice, _) in _ending) Silence(voice);
+        _ending.Clear();
+    }
+
+    private void StepEnding(float dt)
+    {
+        for (var i = _ending.Count - 1; i >= 0; i--)
         {
-            if (!v.StartedOnBackend || (handle.HasValue && v.ClipHandle != handle.Value)) continue;
-            _backend.StopVoice(v.VoiceId);
-            v.StartedOnBackend = false;
+            var (voice, seconds) = _ending[i];
+            if (seconds > dt)
+            {
+                _ending[i] = (voice, seconds - dt);
+                continue;
+            }
+            Silence(voice);
+            _ending.RemoveAt(i);
         }
     }
 
@@ -194,33 +372,25 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
     }
 
     /// <summary>Allocates or returns the backend voice id associated with <paramref name="entity"/>.</summary>
-    public int VoiceIdForEntity(Entity entity) => EnsureEntityVoice(entity).VoiceId;
+    public int VoiceIdForEntity(Entity entity) => EnsureEntityVoice(entity).Id;
+
+    /// <summary>The highest Priority hears, and on a tie the lowest Entity.</summary>
+    private static bool Wins(in AudioListener listener, Entity entity, in ListenerCandidate? over) =>
+        over is not { } best || listener.Priority > best.Priority || (listener.Priority == best.Priority && entity.Raw < best.Entity.Raw);
 
     private static ListenerCandidate? PickActiveListener(Action<AudioListenerVisitor> iter)
     {
         ListenerCandidate? best = null;
         iter((in listener, mat, e) =>
         {
-            if (listener.Active != AudioListenerActive.Active) return;
-            if (best is not { } cur ||
-                listener.Priority > cur.Priority ||
-                (listener.Priority == cur.Priority && e.Raw < cur.Entity.Raw))
-            {
-                var pos = mat.Length >= 12 ? (mat[3], mat[7], mat[11]) : (0f, 0f, 0f);
-                var fwd = mat.Length >= 11
-                    ? AudioMath.Normalize3(-mat[2], -mat[6], -mat[10], DefaultForward)
-                    : DefaultForward;
-                var up = mat.Length >= 10
-                    ? AudioMath.Normalize3(mat[1], mat[5], mat[9], DefaultUp)
-                    : DefaultUp;
-                best = new ListenerCandidate(e, listener.Priority, listener.Gain, pos, fwd, up);
-            }
+            if (listener.Active == AudioListenerActive.Active && Wins(in listener, e, in best))
+                best = new ListenerCandidate(e, listener.Priority, listener.Gain, AudioEars.At(mat));
         });
         return best;
     }
 
-    /// <summary>Zero-closure, zero-yield direct ECS Step synchronization using compact byte enums and <see cref="AssetStore.TryGetGeneration"/>.</summary>
-    internal void SyncStepDirect(
+    /// <summary>What every Step does: starts, changes and stops the voices, and writes the State and Time of the sources.</summary>
+    internal void SyncStep(
         float dt,
         in AudioMixer mixer,
         AssetStore store,
@@ -230,6 +400,32 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         Query listeners,
         Query sources,
         Query audioVolumes,
+        Hierarchy hierarchy,
+        MessageWriter finished)
+    {
+        try
+        {
+            StepVoices(dt, in mixer, store, assetEvents, addedSources, removedSources, listeners, sources, audioVolumes, hierarchy, finished);
+        }
+        finally
+        {
+            // Also when the Step reports an error: the voices count as told.
+            if (_changes.Count > 0) _backend.UpdateVoices(CollectionsMarshal.AsSpan(_changes));
+            _changes.Clear();
+        }
+    }
+
+    private void StepVoices(
+        float dt,
+        in AudioMixer mixer,
+        AssetStore store,
+        MessageReader assetEvents,
+        MessageReader addedSources,
+        MessageReader removedSources,
+        Query listeners,
+        Query sources,
+        Query audioVolumes,
+        Hierarchy hierarchy,
         MessageWriter finished)
     {
         var (aeFrom, aeTo) = assetEvents.Window;
@@ -259,8 +455,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         {
             foreach (var e in removedSources.ReadEntities())
             {
-                if (_entityVoices.Remove(e.Raw, out var voice) && voice.PlayingOnBackend)
-                    _backend.StopVoice(voice.VoiceId);
+                if (_entityVoices.Remove(e.Raw, out var voice)) Silence(voice);
             }
         }
         else
@@ -292,60 +487,41 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 var entities = chunk.Entities;
                 for (var row = from; row < to; row++)
                 {
-                    if ((AudioListenerActive)lCol.Get(LstActive, row) != AudioListenerActive.Active) continue;
-                    var priority = lCol.Get(LstPriority, row);
-                    var e = entities[row];
-                    if (bestListener is not { } cur ||
-                        priority > cur.Priority ||
-                        (priority == cur.Priority && e.Raw < cur.Entity.Raw))
-                    {
-                        var mat = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
-                        var pos = (mat[3], mat[7], mat[11]);
-                        var fwd = AudioMath.Normalize3(-mat[2], -mat[6], -mat[10], DefaultForward);
-                        var up = AudioMath.Normalize3(mat[1], mat[5], mat[9], DefaultUp);
-                        bestListener = new ListenerCandidate(e, priority, lCol.Get(LstGain, row), pos, fwd, up);
-                    }
+                    var listener = lCol.Get<AudioListener>(row);
+                    if (listener.Active != AudioListenerActive.Active || !Wins(in listener, entities[row], in bestListener)) continue;
+                    bestListener = new ListenerCandidate(entities[row], listener.Priority, listener.Gain, AudioEars.At(gtFloats.Slice(row * gtStride + GtMatrixOff, 12)));
                 }
             });
         }
 
+        var name = "AudioListener";
+        if (bestListener is null && WindowCamera.TryFind(hierarchy, out var camera, out var at))
+            (name, bestListener) = ("Camera", new ListenerCandidate(camera, 0, 1f, AudioEars.At(at)));
         string? unusedListener = null;
-        if (bestListener is { } chosen && !(float.IsFinite(chosen.Gain) && IsFinite(chosen.Position)))
+        if (bestListener is { } chosen && !(float.IsFinite(chosen.Gain) && IsFinite(chosen.Ears.Position)))
         {
-            unusedListener = $"AudioListener on entity {chosen.Entity} is not used: its {(float.IsFinite(chosen.Gain) ? "position" : "gain")} is not a finite number.";
+            unusedListener = $"{name} on entity {chosen.Entity} is not used to hear: its {(float.IsFinite(chosen.Gain) ? "position" : "gain")} is not a finite number.";
             bestListener = null;
         }
 
-        if (bestListener is { } active)
-        {
-            _hadListener = true;
-            _backend.SetListener(new AudioListenerPose(active.Position, active.Forward, active.Up, active.Gain));
-        }
-        else if (_hadListener)
-        {
-            _hadListener = false;
-            _backend.SetListener(in DefaultPose);
-        }
+        (_listener, _ears, _earsGain) = bestListener is { } ears ? (ears.Entity, ears.Ears, ears.Gain) : (Entity.None, NoEars, 1f);
+        var volumes = audioVolumes.Any() ? AudioVolumes.Collect(audioVolumes) : NoVolumes;
+        var brokenVolume = volumes.FirstOrDefault(static volume => !volume.Data.HasFiniteRoom);
+        if (brokenVolume is not null) volumes.RemoveAll(static volume => !volume.Data.HasFiniteRoom);
+        _volumesAroundEars = volumes.Count > 0 ? AudioVolumes.EvaluateMultipliers(volumes, _ears.Position) : null;
+        HearRooms(volumes);
 
-        AudioBusMultipliers? busMult = null;
-        if (audioVolumes.Any())
-        {
-            var listenerPos = bestListener is { } l
-                ? new Vector3(l.Position.X, l.Position.Y, l.Position.Z)
-                : Vector3.Zero;
-            busMult = AudioVolumes.EvaluateMultipliers(audioVolumes, listenerPos);
-        }
-        _volumesAroundListener = busMult;
-
-        var mixerCopy = mixer;
+        _headphones = mixer.Headphones;
+        var buses = new Buses(mixer, _volumesAroundEars, _earsGain);
         string? silentBus = null;
-        for (var checkedBus = AudioBus.Master; checkedBus <= AudioBus.Ui; checkedBus++)
+        for (var bus = AudioBus.Master; bus <= AudioBus.Ui; bus++)
         {
-            if (float.IsFinite(ComputeEffectiveBusGain(in mixerCopy, in busMult, checkedBus))) continue;
-            mixerCopy.Muted |= AudioBuses.MaskOf(checkedBus);
-            silentBus ??= $"Audio bus \"{checkedBus.ToWireName()}\" is silent: its gain, from icicle.AudioMixer and every icicle.AudioVolume around the listener, is not a finite number.";
+            if (float.IsFinite(buses.GainOf(bus))) continue;
+            buses = buses with { Mixer = buses.Mixer with { Muted = buses.Mixer.Muted | AudioBuses.MaskOf(bus) } };
+            silentBus ??= $"Audio bus \"{bus.ToWireName()}\" is silent: its gain, from icicle.AudioMixer and every icicle.AudioVolume around the listener, is not a finite number.";
         }
 
+        StepEnding(dt);
         var hasNewlyAdded = newlyAdded.Count > 0;
         string? stoppedSource = null;
         if (sources.Any())
@@ -379,41 +555,32 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     _entityVoices.TryGetValue(e.Raw, out var voice);
                     if (state != AudioPlayState.Playing || clipHandle == 0u)
                     {
-                        if (voice is { PlayingOnBackend: true })
-                        {
-                            _backend.StopVoice(voice.VoiceId);
-                            voice.PlayingOnBackend = false;
-                        }
+                        Silence(voice);
                         if (state == AudioPlayState.Stopped && sCol.Get(SrcTime, row) != 0f) sCol.Set(SrcTime, row, 0f);
                         continue;
                     }
 
-                    var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
-                    var spatial = (flags & (uint)AudioSourceFlags.Spatial) != 0u;
-                    var muted = (flags & (uint)AudioSourceFlags.Muted) != 0u;
-                    var rawPitch = sCol.Get(SrcPitch, row);
-                    var gain = sCol.Get(SrcGain, row);
-                    var refDist = sCol.Get(SrcRefDistance, row);
-                    var maxDist = sCol.Get(SrcMaxDistance, row);
-                    var rolloff = sCol.Get(SrcRolloff, row);
-                    var curTime = sCol.Get(SrcTime, row);
-                    (float X, float Y, float Z) pos = default;
+                    var source = sCol.Get<AudioSource>(row);
+                    var loop = (source.Flags & AudioSourceFlags.Loop) != 0;
+                    var spatial = (source.Flags & AudioSourceFlags.Spatial) != 0;
+                    var position = Vector3.Zero;
                     if (spatial && hasGt)
                     {
                         var gb = row * gtStride + GtMatrixOff;
-                        pos = (gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
+                        position = new Vector3(gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
                     }
 
                     // Backends disagree on such a number, and Web Audio throws in the middle of a call.
                     var notFinite =
-                        !float.IsFinite(gain) ? "gain" :
-                        !float.IsFinite(rawPitch) ? "pitch" :
-                        !float.IsFinite(curTime) ? "time" :
+                        !float.IsFinite(source.Gain) ? "gain" :
+                        !float.IsFinite(source.Pitch) ? "pitch" :
+                        !float.IsFinite(source.Time) ? "time" :
                         !spatial ? null :
-                        !IsFinite(pos) ? "position" :
-                        !float.IsFinite(refDist) ? "refDistance" :
-                        !float.IsFinite(maxDist) ? "maxDistance" :
-                        !float.IsFinite(rolloff) ? "rolloff" : null;
+                        !IsFinite(position) ? "position" :
+                        !float.IsFinite(source.RefDistance) ? "refDistance" :
+                        !float.IsFinite(source.MaxDistance) ? "maxDistance" :
+                        !float.IsFinite(source.Rolloff) ? "rolloff" :
+                        !float.IsFinite(source.Doppler) ? "doppler" : null;
 
                     var clip = store.GetData<AudioClip>(clipHandle);
                     var reason = notFinite is null
@@ -423,16 +590,12 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     {
                         sCol.Set(SrcState, row, (uint)AudioPlayState.Stopped);
                         sCol.Set(SrcTime, row, 0f);
-                        if (voice is { PlayingOnBackend: true })
-                        {
-                            _backend.StopVoice(voice.VoiceId);
-                            voice.PlayingOnBackend = false;
-                        }
+                        Silence(voice);
                         stoppedSource ??= $"AudioSource on entity {e} was stopped: {reason}.";
                         continue;
                     }
-                    var pitch = MathF.Max(0.01f, rawPitch);
-                    var time = (double)curTime + (double)dt * pitch;
+                    var pitch = MathF.Max(0.01f, source.Pitch);
+                    var time = (double)source.Time + (double)dt * pitch;
                     if (clip is not null && clip.Duration > 0.0)
                     {
                         if (loop)
@@ -444,10 +607,15 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                             sCol.Set(SrcState, row, (uint)AudioPlayState.Stopped);
                             sCol.Set(SrcTime, row, 0f);
                             finished.Write(AudioMessages.AudioFinished, new AudioFinished { Entity = e, Clip = clipHandle });
-                            if (voice is { PlayingOnBackend: true })
+                            if (voice is { OnBackend: true, Behind: > 0f })
                             {
-                                _backend.StopVoice(voice.VoiceId);
-                                voice.PlayingOnBackend = false;
+                                // Twice, because it plays the rest at half its speed at the slowest.
+                                _ending.Add((voice, 2f * voice.Behind / pitch));
+                                _entityVoices.Remove(e.Raw);
+                            }
+                            else
+                            {
+                                Silence(voice);
                             }
                             continue;
                         }
@@ -455,70 +623,47 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                     sCol.Set(SrcTime, row, (float)time);
 
                     if (clip is null || !_backend.Heard) continue;
-                    UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
-                    var bus = (AudioBus)sCol.Get(SrcBus, row);
-                    var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
+                    var gain = (source.Flags & AudioSourceFlags.Muted) != 0 ? 0f : source.Gain * buses.GainOf(source.Bus);
+                    var distance = float.NaN;
+                    voice ??= EnsureEntityVoice(e);
+                    if ((spatial ? SpatialMix(voice, e, new Placing(position, source.RefDistance, source.MaxDistance, source.Rolloff), gain, pitch, loop, dt, out distance) : Flat(gain, pitch, loop)) is not { } mix)
+                    {
+                        Silence(voice);
+                        continue;
+                    }
 
-                    var rec = EnsureEntityVoice(e);
-                    var moved = rec.Time != curTime;
-                    rec.Time = (float)time;
-                    if (!rec.PlayingOnBackend || rec.ClipHandle != clipHandle || moved)
+                    UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
+                    if (voice.Clip != clipHandle || voice.Time != source.Time) Silence(voice);
+                    voice.Clip = clipHandle;
+                    voice.Time = (float)time;
+                    if (!voice.OnBackend)
                     {
-                        if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
-                        rec.ClipHandle = clipHandle;
-                        rec.PlayingOnBackend = false;
-                        var voiceParams = new AudioVoiceParams(
-                            unchecked((int)clipHandle),
-                            voiceGain,
-                            pitch,
-                            loop,
-                            MathF.Max(0f, (float)(time - (double)dt * pitch)),
-                            spatial,
-                            pos,
-                            refDist,
-                            maxDist,
-                            rolloff);
-                        _backend.PlayVoice(rec.VoiceId, in voiceParams);
-                        rec.PlayingOnBackend = true;
-                        rec.Told = null;
+                        voice.Behind = 0f;
                     }
-                    else
+                    else if (spatial && source.Doppler > 0f)
                     {
-                        var voiceUpdate = new AudioVoiceUpdate(
-                            voiceGain,
-                            pitch,
-                            loop,
-                            spatial,
-                            pos,
-                            refDist,
-                            maxDist,
-                            rolloff);
-                        if (rec.Told == voiceUpdate) continue;
-                        _backend.UpdateVoice(rec.VoiceId, in voiceUpdate);
-                        rec.Told = voiceUpdate;
+                        // Only the ears hear it: the Time of the World goes on as it does without them.
+                        var rate = AudioSpace.Doppler(source.Doppler, voice.Distance, distance, dt);
+                        mix = mix with { Pitch = Math.Clamp(pitch * rate, 0.01f, 16f) };
+                        voice.Behind += dt * pitch * (1f - rate);
                     }
+                    voice.Distance = distance;
+                    Sound(voice, (float)(time - (double)dt * pitch), in mix);
                 }
             });
         }
 
         if (stoppedSource is not null) throw new IcicleError(IcicleErrorCodes.BadState, stoppedSource);
         ThrowOnClipFailure(store);
-        StepTransients(dt, in mixerCopy, in busMult, store);
+        StepTransients(dt, in buses, store);
         // In every Step until it is corrected, so it comes after everything else.
-        if ((unusedListener ?? silentBus) is { } uncorrected) throw new IcicleError(IcicleErrorCodes.BadState, uncorrected);
+        var unusedVolume = brokenVolume is null ? null : $"AudioVolume on entity {brokenVolume.Entity} does nothing: its echo, echoTime, echoBrightness or walls is not a finite number.";
+        if ((unusedListener ?? silentBus ?? unusedVolume) is { } uncorrected) throw new IcicleError(IcicleErrorCodes.BadState, uncorrected);
     }
 
-    private static bool IsFinite((float X, float Y, float Z) v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
+    private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-    private static float ComputeEffectiveBusGain(in AudioMixer mixer, in AudioBusMultipliers? busMult, AudioBus bus)
-    {
-        var baseGain = (double)AudioMath.BusGainOf(in mixer, bus);
-        if (busMult is not { } m || baseGain == 0.0) return (float)baseGain;
-        var factor = (double)m.Master * (bus == AudioBus.Master ? 1.0 : m.GainOf(bus));
-        return (float)(baseGain * factor);
-    }
-
-    private void StepTransients(float dt, in AudioMixer mixer, in AudioBusMultipliers? busMult, AssetStore store)
+    private void StepTransients(float dt, in Buses buses, AssetStore store)
     {
         if (_transientVoices.Count == 0) return;
         _transientIdsScratch.Clear();
@@ -528,38 +673,18 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         {
             var id = _transientIdsScratch[i];
             if (!_transientVoices.TryGetValue(id, out var v)) continue;
-            var clip = store.GetData<AudioClip>(v.ClipHandle);
+            var clip = store.GetData<AudioClip>(v.Clip);
             var time = (double)v.Time + (double)dt * v.Pitch;
             v.Time = (float)time;
             if (clip is null)
             {
-                if (UnplayableClip(store, v.ClipHandle, v.ClipRef) is not { } reason) continue;
+                if (UnplayableClip(store, v.Clip, v.ClipRef) is not { } reason) continue;
                 _transientVoices.Remove(id);
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Transient audio voice {id} was removed: {reason}.");
             }
 
             if (!_backend.Heard) continue;
-            UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
-            var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, v.Bus);
-            if (!v.StartedOnBackend)
-            {
-                var voiceParams = new AudioVoiceParams(
-                    unchecked((int)v.ClipHandle),
-                    voiceGain,
-                    v.Pitch,
-                    v.Loop,
-                    MathF.Max(0f, (float)(time - (double)dt * v.Pitch)),
-                    Spatial: false);
-                _backend.PlayVoice(id, in voiceParams);
-                v.StartedOnBackend = true;
-                v.Told = null;
-            }
-            else
-            {
-                var voiceUpdate = new AudioVoiceUpdate(voiceGain, v.Pitch, v.Loop, Spatial: false);
-                if (v.Told != voiceUpdate) _backend.UpdateVoice(id, in voiceUpdate);
-                v.Told = voiceUpdate;
-            }
+            SoundTransient(v, clip, GenerationOf(store, v.Clip), (float)(time - (double)dt * v.Pitch), v.Gain * buses.GainOf(v.Bus), dt);
 
             if (clip.Duration > 0.0)
             {
@@ -569,57 +694,42 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 }
                 else if (time >= clip.Duration)
                 {
-                    _backend.StopVoice(id);
+                    Silence(v);
                     _transientVoices.Remove(id);
                 }
             }
         }
     }
 
-    /// <summary>Starts a transient one-shot audition voice on the Host backend.</summary>
+    private void SoundTransient(TransientVoice voice, AudioClip clip, int generation, float offset, float gain, float dt)
+    {
+        if ((voice.At is { } at ? SpatialMix(voice, Entity.None, in at, gain, voice.Pitch, voice.Loop, dt, out _) : Flat(gain, voice.Pitch, voice.Loop)) is not { } mix)
+        {
+            Silence(voice);
+            return;
+        }
+        UploadClip(voice.Clip, clip, generation);
+        Sound(voice, offset, in mix);
+    }
+
+    /// <summary>Starts a sound without an Entity: at once when its clip is loaded, and otherwise in the Step that finds it loaded.</summary>
     public TransientPlayResult PlayTransient(in TransientPlayOptions options)
     {
         // Backends disagree on such a number, and Web Audio throws in the middle of a call.
-        var notFinite = !float.IsFinite(options.Gain) ? "gain" : !float.IsFinite(options.Pitch) ? "pitch" : null;
+        var notFinite = !float.IsFinite(options.Gain) ? "gain" : !float.IsFinite(options.Pitch) ? "pitch" : !IsFinite(options.Position ?? default) ? "position" : null;
         if (notFinite is not null)
             throw new IcicleError(IcicleErrorCodes.BadState, $"The sound \"{options.Store.GetInfo(options.ClipHandle)?.Ref}\" was not played: its {notFinite} is not a finite number.");
         var store = options.Store;
-        var mixer = options.Mixer;
-        var pitch = MathF.Max(0.01f, options.Pitch);
-        var voiceId = _nextVoiceId++;
         var clipInfo = store.GetInfo(options.ClipHandle);
-        var clipRef = clipInfo?.Ref ?? string.Empty;
-        var clipData = store.GetData<AudioClip>(options.ClipHandle);
-
-        bool startNow = false;
-        if (!_paused && _backend.Heard && clipData is not null)
+        var voice = new TransientVoice(_nextVoiceId++, in options, clipInfo?.Ref ?? string.Empty);
+        if (!_paused && _backend.Heard && store.GetData<AudioClip>(options.ClipHandle) is { } clip)
         {
-            startNow = true;
             // The next Step reports a bus whose gain is not finite.
-            var busGain = ComputeEffectiveBusGain(in mixer, in _volumesAroundListener, options.Bus);
-            UploadClip(options.ClipHandle, clipData, clipInfo?.Generation ?? 1);
-            var voiceParams = new AudioVoiceParams(
-                unchecked((int)options.ClipHandle.Value),
-                float.IsFinite(busGain) ? options.Gain * busGain : 0f,
-                pitch,
-                options.Loop,
-                options.Offset,
-                Spatial: false);
-            _backend.PlayVoice(voiceId, in voiceParams);
+            var gain = options.Gain * new Buses(options.Mixer, _volumesAroundEars, _earsGain).GainOf(options.Bus);
+            SoundTransient(voice, clip, clipInfo?.Generation ?? 1, voice.Time, float.IsFinite(gain) ? gain : 0f, dt: 0f);
         }
-
-        _transientVoices[voiceId] = new TransientVoiceRecord(
-            voiceId,
-            options.ClipHandle,
-            clipRef,
-            options.Bus,
-            options.Gain,
-            pitch,
-            options.Loop,
-            options.Offset,
-            startNow);
-
-        return new TransientPlayResult(voiceId, clipRef);
+        _transientVoices[voice.Id] = voice;
+        return new TransientPlayResult(voice.Id, voice.ClipRef);
     }
 
     /// <summary>Stops Entity AudioSources and/or transient voices matching <paramref name="filter"/> (Entity 0 never matches transients).</summary>
@@ -638,7 +748,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
             if (src.State == AudioPlayState.Stopped) return;
             if (entityFilter.HasValue && e != entityFilter.Value) return;
             _entityVoices.TryGetValue(e.Raw, out var existing);
-            if (voiceIdFilter.HasValue && existing?.VoiceId != voiceIdFilter.Value) return;
+            if (voiceIdFilter.HasValue && existing?.Id != voiceIdFilter.Value) return;
             if (busFilter is not null && src.Bus != busFilter) return;
             toStop.Add((e, src));
         });
@@ -646,8 +756,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         foreach (var (e, src) in toStop)
         {
             world.Set(e, src with { State = AudioPlayState.Stopped, Time = 0f });
-            if (_entityVoices.Remove(e.Raw, out var existing) && existing.PlayingOnBackend)
-                _backend.StopVoice(existing.VoiceId);
+            if (_entityVoices.Remove(e.Raw, out var existing)) Silence(existing);
             stopped++;
         }
 
@@ -657,7 +766,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
             {
                 if (voiceIdFilter.HasValue && id != voiceIdFilter.Value) continue;
                 if (busFilter is not null && v.Bus != busFilter) continue;
-                if (v.StartedOnBackend) _backend.StopVoice(id);
+                Silence(v);
                 _transientVoices.Remove(id);
                 stopped++;
             }
@@ -676,11 +785,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
     /// <summary>Stops the backend voice for <paramref name="entity"/> immediately when paused via Inspection Protocol.</summary>
     public void PauseEntityVoice(Entity entity)
     {
-        if (_entityVoices.TryGetValue(entity.Raw, out var existing) && existing.PlayingOnBackend)
-        {
-            _backend.StopVoice(existing.VoiceId);
-            existing.PlayingOnBackend = false;
-        }
+        if (_entityVoices.TryGetValue(entity.Raw, out var existing)) Silence(existing);
     }
 
     /// <summary>Produces the deterministic <c>audio.status</c> snapshot for Inspection Protocol clients.</summary>
@@ -708,8 +813,9 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 });
         });
 
+        if (picked is null && WindowCamera.TryFind(world, out var camera, out var at)) picked = new ListenerCandidate(camera, 0, 1f, AudioEars.At(at));
         AudioListenerStatus? listener = picked is { } p
-            ? new AudioListenerStatus(p.Entity.Raw, p.Position, p.Forward, p.Up, p.Priority, p.Gain)
+            ? new AudioListenerStatus(p.Entity.Raw, p.Ears.Position, -p.Ears.Back, p.Ears.Up, p.Priority, p.Gain)
             : null;
 
         var activeVoices = new List<AudioVoiceInfo>();
@@ -720,7 +826,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
             _entityVoices.TryGetValue(e.Raw, out var voice);
             var clipRef = src.Clip == 0u ? string.Empty : (store.GetInfo(src.Clip)?.Ref ?? string.Empty);
             activeVoices.Add(new AudioVoiceInfo(
-                voice?.VoiceId ?? 0,
+                voice?.Id ?? 0,
                 e.Raw,
                 clipRef,
                 src.Bus.ToWireName(),
@@ -735,7 +841,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
         foreach (var v in _transientVoices.Values)
         {
             activeVoices.Add(new AudioVoiceInfo(
-                v.VoiceId,
+                v.Id,
                 null,
                 v.ClipRef,
                 v.Bus.ToWireName(),
@@ -744,7 +850,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
                 v.Gain,
                 v.Pitch,
                 v.Loop,
-                false));
+                v.At is not null));
         }
 
         return new AudioStatusResult(
@@ -759,14 +865,7 @@ public sealed class AudioRuntime : IDisposable, IResource<AudioRuntime>
 
     public void Dispose()
     {
-        foreach (var v in _entityVoices.Values)
-        {
-            if (v.PlayingOnBackend) _backend.StopVoice(v.VoiceId);
-        }
-        foreach (var v in _transientVoices.Values)
-        {
-            if (v.StartedOnBackend) _backend.StopVoice(v.VoiceId);
-        }
+        StopVoicesPlaying(null);
         _entityVoices.Clear();
         _transientVoices.Clear();
         _uploadedClips.Clear();

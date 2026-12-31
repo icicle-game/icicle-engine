@@ -622,10 +622,11 @@ public sealed class DesktopThreadAffinityTests
             _ = audio.SampleRate;
             audio.LoadClip(1, [1, 2, 3, 4], AudioFormat.Wav);
             audio.LoadClip(2, [5, 6, 7, 8], AudioFormat.Wav);
-            audio.PlayVoice(10, new AudioVoiceParams(1, 0.8f, 1.0f, false, 0f, false));
-            audio.PlayVoice(11, new AudioVoiceParams(2, 0.5f, 1.1f, true, 0f, true, (1f, 2f, 3f)));
-            audio.UpdateVoice(10, new AudioVoiceUpdate(0.4f, 0.9f, false, false));
-            audio.SetListener(new AudioListenerPose((0f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 1f));
+            audio.PlayVoice(10, 1, 0f, new AudioVoiceMix(0.8f, 0.8f, 0f, 20_000f, 1f, false, false));
+            audio.PlayVoice(11, 2, 0f, new AudioVoiceMix(0.5f, 0.1f, 0f, 20_000f, 1.1f, true, true));
+            audio.UpdateVoices([new AudioVoiceChange(10, new AudioVoiceMix(0.4f, 0.4f, 0f, 20_000f, 0.9f, false, false))]);
+            audio.SetRoom(0, [1f], [1f]);
+            audio.SetOutput(new AudioOutput(0.5f, 0f));
             audio.StopVoice(10);
             audio.UnloadClip(1);
 
@@ -671,9 +672,10 @@ public sealed class DesktopThreadAffinityTests
         Assert.Contains(calls, c => c.Op == "AudioLoadClip");
         Assert.Contains(calls, c => c.Op == "AudioUnloadClip");
         Assert.Contains(calls, c => c.Op == "AudioPlayVoice");
-        Assert.Contains(calls, c => c.Op == "AudioUpdateVoice");
+        Assert.Contains(calls, c => c.Op == "AudioUpdateVoices");
+        Assert.Contains(calls, c => c.Op == "AudioSetRoom");
+        Assert.Contains(calls, c => c.Op == "AudioSetOutput");
         Assert.Contains(calls, c => c.Op == "AudioStopVoice");
-        Assert.Contains(calls, c => c.Op == "AudioSetListener");
         Assert.Contains(calls, c => c.Op == "AudioDestroy");
         Assert.Contains(calls, c => c.Op == "CreateUpscalerContext");
         Assert.Contains(calls, c => c.Op == "EvaluateUpscaler");
@@ -839,10 +841,12 @@ public sealed class DesktopThreadAffinityTests
         public uint AudioGetSampleRate(ulong handle) { Record("AudioGetSampleRate"); return 48000; }
         public bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data) { Record("AudioLoadClip"); return true; }
         public void AudioUnloadClip(ulong handle, uint clipId) => Record("AudioUnloadClip");
-        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { Record("AudioPlayVoice"); return true; }
-        public void AudioUpdateVoice(ulong handle, uint voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => Record("AudioUpdateVoice");
+        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, in AudioVoiceMix mix) { Record("AudioPlayVoice"); return true; }
+        public void AudioUpdateVoices(ulong handle, ReadOnlySpan<AudioVoiceChange> changes) => Record("AudioUpdateVoices");
         public void AudioStopVoice(ulong handle, uint voiceId) => Record("AudioStopVoice");
-        public void AudioSetListener(ulong handle, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) => Record("AudioSetListener");
+        public void AudioSetRoom(ulong handle, uint room, ReadOnlySpan<float> left, ReadOnlySpan<float> right) => Record("AudioSetRoom");
+        public void AudioSetOutput(ulong handle, in AudioOutput output) => Record("AudioSetOutput");
+        public bool AudioRead(ulong handle, Span<float> both) => false;
     }
 
     private sealed class RecordingCanvasContext(RecordingDesktopAddon addon) : IGpuCanvasContext

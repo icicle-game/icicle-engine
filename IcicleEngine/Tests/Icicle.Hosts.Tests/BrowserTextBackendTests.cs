@@ -276,10 +276,11 @@ public sealed class BrowserTextBackendTests
         public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) => throw new NotSupportedException();
         public string? AudioTakeClipFailure(int audioId) => null;
         public void AudioUnloadClip(int audioId, int clipId) => throw new NotSupportedException();
-        public bool AudioPlayVoice(int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => throw new NotSupportedException();
-        public void AudioUpdateVoice(int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => throw new NotSupportedException();
+        public bool AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, ReadOnlySpan<byte> mix) => throw new NotSupportedException();
+        public void AudioUpdateVoices(int audioId, ReadOnlySpan<byte> changes) => throw new NotSupportedException();
         public void AudioStopVoice(int audioId, int voiceId) => throw new NotSupportedException();
-        public void AudioSetListener(int audioId, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) => throw new NotSupportedException();
+        public void AudioSetRoom(int audioId, int room, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) => throw new NotSupportedException();
+        public void AudioSetOutput(int audioId, float roomA, float roomB) => throw new NotSupportedException();
         public void AudioResume(int audioId) => throw new NotSupportedException();
         public void AudioDispose(int audioId) => throw new NotSupportedException();
         public Task<string?> StorageGetAsync(string key) => throw new NotSupportedException();

@@ -218,41 +218,13 @@ public interface IDesktopNativeAddon
     uint AudioGetSampleRate(ulong handle);
     bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data);
     void AudioUnloadClip(ulong handle, uint clipId);
-    bool AudioPlayVoice(
-        ulong handle,
-        uint voiceId,
-        uint clipId,
-        float gain,
-        float pitch,
-        bool loop,
-        float offsetSeconds,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
-    void AudioUpdateVoice(
-        ulong handle,
-        uint voiceId,
-        float gain,
-        float pitch,
-        bool loop,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, in AudioVoiceMix mix);
+    void AudioUpdateVoices(ulong handle, ReadOnlySpan<AudioVoiceChange> changes);
     void AudioStopVoice(ulong handle, uint voiceId);
-    void AudioSetListener(
-        ulong handle,
-        float px, float py, float pz,
-        float fx, float fy, float fz,
-        float ux, float uy, float uz,
-        float gain);
+    void AudioSetRoom(ulong handle, uint room, ReadOnlySpan<float> left, ReadOnlySpan<float> right);
+    void AudioSetOutput(ulong handle, in AudioOutput output);
+    /// <summary>Mixes the next frames, in stereo; false for an output with a sound card, which asks for its frames itself.</summary>
+    bool AudioRead(ulong handle, Span<float> both);
 }
 
 public enum IcicleDesktopEventKind : byte
@@ -379,7 +351,7 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_create_upscaler_context",
         "icicle_desktop_evaluate_upscaler_bin",
         "icicle_desktop_destroy_upscaler_context",
-        // Audio / miniaudio (10)
+        // Audio / miniaudio (12)
         "icicle_desktop_audio_create",
         "icicle_desktop_audio_destroy",
         "icicle_desktop_audio_get_state",
@@ -387,9 +359,11 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_audio_load_clip",
         "icicle_desktop_audio_unload_clip",
         "icicle_desktop_audio_play_voice",
-        "icicle_desktop_audio_update_voice",
+        "icicle_desktop_audio_update_voices",
         "icicle_desktop_audio_stop_voice",
-        "icicle_desktop_audio_set_listener",
+        "icicle_desktop_audio_set_room",
+        "icicle_desktop_audio_set_output",
+        "icicle_desktop_audio_read",
     ];
 
     /// <summary>Environment variables mirrored to native CRT before upscaler probe/init (includes both ICICLE_FSR_DLL and ICICLE_FSR3_DLL).</summary>
@@ -569,7 +543,7 @@ public static unsafe partial class DesktopNativeBindings
     [LibraryImport(LibraryName)]
     public static partial int icicle_desktop_destroy_upscaler_context(ulong contextId);
 
-    // --- Audio / miniaudio (10) ---
+    // --- Audio / miniaudio (12) ---
 
     [LibraryImport(LibraryName)]
     public static partial ulong icicle_desktop_audio_create(int headlessNull);
@@ -591,47 +565,22 @@ public static unsafe partial class DesktopNativeBindings
     public static partial void icicle_desktop_audio_unload_clip(ulong handle, uint clipId);
 
     [LibraryImport(LibraryName)]
-    public static partial int icicle_desktop_audio_play_voice(
-        ulong handle,
-        uint voiceId,
-        uint clipId,
-        float gain,
-        float pitch,
-        int loop,
-        float offsetSeconds,
-        int spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    public static partial int icicle_desktop_audio_play_voice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, AudioVoiceMix* mix);
 
     [LibraryImport(LibraryName)]
-    public static partial void icicle_desktop_audio_update_voice(
-        ulong handle,
-        uint voiceId,
-        float gain,
-        float pitch,
-        int loop,
-        int spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    public static partial void icicle_desktop_audio_update_voices(ulong handle, AudioVoiceChange* changes, uint count);
 
     [LibraryImport(LibraryName)]
     public static partial void icicle_desktop_audio_stop_voice(ulong handle, uint voiceId);
 
     [LibraryImport(LibraryName)]
-    public static partial void icicle_desktop_audio_set_listener(
-        ulong handle,
-        float px, float py, float pz,
-        float fx, float fy, float fz,
-        float ux, float uy, float uz,
-        float gain);
+    public static partial int icicle_desktop_audio_set_room(ulong handle, uint room, float* left, float* right, uint samples);
+
+    [LibraryImport(LibraryName)]
+    public static partial void icicle_desktop_audio_set_output(ulong handle, AudioOutput* output);
+
+    [LibraryImport(LibraryName)]
+    public static partial int icicle_desktop_audio_read(ulong handle, float* both, uint frames);
 }
 
 /// <summary>Reflection-free managed wrapper over <see cref="DesktopNativeBindings"/>.</summary>
@@ -1153,30 +1102,48 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
     public void AudioUnloadClip(ulong handle, uint clipId) =>
         DesktopNativeBindings.icicle_desktop_audio_unload_clip(handle, clipId);
 
-    public bool AudioPlayVoice(
-        ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds,
-        bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        DesktopNativeBindings.icicle_desktop_audio_play_voice(
-            handle, voiceId, clipId, gain, pitch, loop ? 1 : 0, offsetSeconds,
-            spatial ? 1 : 0, posX, posY, posZ, refDistance, maxDistance, rolloff) != 0;
+    public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, in AudioVoiceMix mix)
+    {
+        fixed (AudioVoiceMix* ptr = &mix)
+        {
+            return DesktopNativeBindings.icicle_desktop_audio_play_voice(handle, voiceId, clipId, offsetSeconds, ptr) != 0;
+        }
+    }
 
-    public void AudioUpdateVoice(
-        ulong handle, uint voiceId, float gain, float pitch, bool loop,
-        bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-        DesktopNativeBindings.icicle_desktop_audio_update_voice(
-            handle, voiceId, gain, pitch, loop ? 1 : 0,
-            spatial ? 1 : 0, posX, posY, posZ, refDistance, maxDistance, rolloff);
+    public void AudioUpdateVoices(ulong handle, ReadOnlySpan<AudioVoiceChange> changes)
+    {
+        fixed (AudioVoiceChange* ptr = changes)
+        {
+            DesktopNativeBindings.icicle_desktop_audio_update_voices(handle, ptr, (uint)changes.Length);
+        }
+    }
 
     public void AudioStopVoice(ulong handle, uint voiceId) =>
         DesktopNativeBindings.icicle_desktop_audio_stop_voice(handle, voiceId);
 
-    public void AudioSetListener(
-        ulong handle,
-        float px, float py, float pz,
-        float fx, float fy, float fz,
-        float ux, float uy, float uz,
-        float gain) =>
-        DesktopNativeBindings.icicle_desktop_audio_set_listener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+    public void AudioSetRoom(ulong handle, uint room, ReadOnlySpan<float> left, ReadOnlySpan<float> right)
+    {
+        fixed (float* l = left, r = right)
+        {
+            DesktopNativeBindings.icicle_desktop_audio_set_room(handle, room, l, r, (uint)Math.Min(left.Length, right.Length));
+        }
+    }
+
+    public void AudioSetOutput(ulong handle, in AudioOutput output)
+    {
+        fixed (AudioOutput* ptr = &output)
+        {
+            DesktopNativeBindings.icicle_desktop_audio_set_output(handle, ptr);
+        }
+    }
+
+    public bool AudioRead(ulong handle, Span<float> both)
+    {
+        fixed (float* ptr = both)
+        {
+            return DesktopNativeBindings.icicle_desktop_audio_read(handle, ptr, (uint)both.Length / 2) != 0;
+        }
+    }
 
     internal static ulong ParseHexHandle(string? hex)
     {

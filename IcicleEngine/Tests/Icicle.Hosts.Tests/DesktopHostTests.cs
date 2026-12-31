@@ -136,7 +136,7 @@ public sealed class DesktopHostTests
 
         var addon = DesktopNativeAddon.Load();
         var version = addon.GetVersion();
-        Assert.Equal(1, version.FfiAbiVersion);
+        Assert.Equal(2, version.FfiAbiVersion);
         Assert.False(string.IsNullOrEmpty(version.AddonVersion));
         Assert.False(string.IsNullOrEmpty(version.Platform));
         Assert.False(string.IsNullOrEmpty(version.Arch));
@@ -367,30 +367,14 @@ public sealed class DesktopHostTests
 
         var wav = MakeSilentPcmWav(sampleRate: 48000, channels: 2, frames: 480);
         Assert.True(audio.TryLoadClip(1, wav, AudioFormat.Wav));
-        Assert.True(audio.TryPlayVoice(10, new AudioVoiceParams(
-            ClipId: 1,
-            Gain: 0.75f,
-            Pitch: 1.0f,
-            Loop: true,
-            Offset: 0f,
-            Spatial: true,
-            Position: (1f, 2f, 3f),
-            RefDistance: 1f,
-            MaxDistance: 50f,
-            Rolloff: 1f)));
+        Assert.True(audio.TryPlayVoice(10, 1, 0f, new AudioVoiceMix(0.75f, 0.25f, 0f, 20_000f, 1f, Loop: true, Spatial: true)));
 
-        audio.UpdateVoice(10, new AudioVoiceUpdate(
-            Gain: 0.5f,
-            Pitch: 1.25f,
-            Loop: false,
-            Spatial: true,
-            Position: (2f, 0f, -1f)));
-        audio.SetListener(new AudioListenerPose((0f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 0.9f));
+        audio.UpdateVoices([new AudioVoiceChange(10, new AudioVoiceMix(0.5f, 0.5f, 0f, 20_000f, 1.25f, Loop: false, Spatial: true))]);
         audio.StopVoice(10);
         audio.UnloadClip(1);
 
         // Missing clip fails playback cleanly without throwing.
-        Assert.False(audio.TryPlayVoice(11, new AudioVoiceParams(999, 1f, 1f, false, 0f, false)));
+        Assert.False(audio.TryPlayVoice(11, 999, 0f, new AudioVoiceMix(1f, 1f, 0f, 20_000f, 1f, false, false)));
 
         audio.Dispose();
         Assert.Equal(AudioBackendState.Closed, audio.State);
@@ -402,7 +386,7 @@ public sealed class DesktopHostTests
     {
         using var audio = DesktopAudio.Create(DesktopNativeAddon.Load(), headlessNull: true)!;
         audio.LoadClip(1, File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tone.ogg")), AudioFormat.Ogg);
-        audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, false, 0f, false));
+        audio.PlayVoice(10, 1, 0f, new AudioVoiceMix(1f, 1f, 0f, 20_000f, 1f, false, false));
     }
 
     [Fact]
@@ -1362,10 +1346,12 @@ public sealed class DesktopHostTests
         public uint AudioGetSampleRate(ulong handle) => 48000;
         public bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data) => true;
         public void AudioUnloadClip(ulong handle, uint clipId) { }
-        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => true;
-        public void AudioUpdateVoice(ulong handle, uint voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { }
+        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, in AudioVoiceMix mix) => true;
+        public void AudioUpdateVoices(ulong handle, ReadOnlySpan<AudioVoiceChange> changes) { }
         public void AudioStopVoice(ulong handle, uint voiceId) { }
-        public void AudioSetListener(ulong handle, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) { }
+        public void AudioSetRoom(ulong handle, uint room, ReadOnlySpan<float> left, ReadOnlySpan<float> right) { }
+        public void AudioSetOutput(ulong handle, in AudioOutput output) { }
+        public bool AudioRead(ulong handle, Span<float> both) => false;
     }
 
     private sealed class FakeCanvasContext(bool failFirstAcquire) : IGpuCanvasContext

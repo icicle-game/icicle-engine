@@ -56,13 +56,11 @@ internal sealed class PlayerSide(bool open)
         public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) => host.LoadClip(clipId, bytes, format);
         public AudioClipFailure? TakeClipFailure() => host.TakeClipFailure();
         public void UnloadClip(int clipId) => host.UnloadClip(clipId);
-        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) => host.PlayVoice(voiceId, in parameters);
-        public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) => host.UpdateVoice(voiceId, in update);
+        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) => host.PlayVoice(voiceId, clipId, offset, in mix);
+        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes) => host.UpdateVoices(changes);
         public void StopVoice(int voiceId) => host.StopVoice(voiceId);
-        public void SetListener(in AudioListenerPose pose)
-        {
-            if (side._open) host.SetListener(in pose);
-        }
+        public void SetRoom(int room, float[] left, float[] right) => host.SetRoom(room, left, right);
+        public void SetOutput(in AudioOutput output) => host.SetOutput(in output);
         public void Resume() => host.Resume();
 
         // The output is the Host's, and other Apps go on with it.

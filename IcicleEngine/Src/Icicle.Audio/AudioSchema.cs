@@ -139,16 +139,20 @@ public partial struct AudioSource
     [IcicleField(Min = 0.001, Unit = "m")]
     public float RefDistance = 1f;
 
-    /// <summary>Beyond this distance from the listener a Spatial source gets no quieter. It does not fall silent there.</summary>
+    /// <summary>From this distance on a Spatial source is silent.</summary>
     [IcicleField(Min = 0.001, Unit = "m")]
     public float MaxDistance = 50f;
 
-    /// <summary>How fast a Spatial source fades beyond RefDistance: its gain is RefDistance / (RefDistance + Rolloff * (distance - RefDistance)). 0 keeps full gain at any distance.</summary>
+    /// <summary>How fast a Spatial source fades beyond RefDistance: at 1 it is about half as loud at twice the distance, and 0 keeps full gain up to MaxDistance.</summary>
     [IcicleField(Min = 0, Slider = [0, 4])]
     public float Rolloff = 1f;
+
+    /// <summary>How far movement bends the pitch of a Spatial source, higher as it comes closer and lower as it goes away: 1 as in air, 0 not at all.</summary>
+    [IcicleField(Min = 0, Slider = [0, 2])]
+    public float Doppler;
 }
 
-/// <summary>The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the world origin.</summary>
+/// <summary>The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the Camera of the window.</summary>
 [IcicleComponent("icicle.AudioListener", Requires = [typeof(Transform)])]
 public partial struct AudioListener
 {
@@ -162,7 +166,7 @@ public partial struct AudioListener
     public int Priority;
 }
 
-/// <summary>Changes the gain of the buses while the listener is in the <see cref="Volume"/> of its Entity, by the weight of that Volume. Where Volumes overlap, the one with the higher Priority goes over the others.</summary>
+/// <summary>Gives the <see cref="Volume"/> of its Entity a sound of its own while the ears are in it: an echo, walls that keep other sounds out, and other gains of the buses. Where Volumes overlap, the one with the higher Priority goes over the others.</summary>
 [IcicleComponent("icicle.AudioVolume", Requires = [typeof(Volume)])]
 public partial struct AudioVolume
 {
@@ -185,6 +189,24 @@ public partial struct AudioVolume
     /// <summary>Factor on the Ui gain: 0 silences, 1 changes nothing.</summary>
     [IcicleField(Min = 0, Max = 4)]
     public float Ui = 1f;
+
+    /// <summary>Loudness of the echo of Spatial sounds: at 1 it is as loud as the source from its RefDistance, and 0 is none.</summary>
+    [IcicleField(Min = 0, Slider = [0, 1])]
+    public float Echo;
+
+    /// <summary>Time in which the echo loses 60 dB, which is until nobody hears it any more. 0 takes it from the size of the Volume.</summary>
+    [IcicleField(Min = 0, Max = 10, Unit = "s")]
+    public float EchoTime;
+
+    /// <summary>How long high tones ring compared with low ones: little in a room with carpets, 1 for as long.</summary>
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
+    public float EchoBrightness = 0.5f;
+
+    /// <summary>How much of a Spatial sound the surface of the Volume keeps out, and in: 0 nothing, 1 as much as a closed wall.</summary>
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1])]
+    public float Walls;
+
+    internal readonly bool HasFiniteRoom => float.IsFinite(Echo) && float.IsFinite(EchoTime) && float.IsFinite(EchoBrightness) && float.IsFinite(Walls);
 }
 
 /// <summary>Audio ECS Component definitions (<c>icicle.AudioSource</c>, <c>icicle.AudioListener</c>, <c>icicle.AudioVolume</c>).</summary>
@@ -223,6 +245,9 @@ public partial struct AudioMixer
 
     /// <summary>The buses that are silent whatever their gain; Master silences all of them.</summary>
     public AudioBusMask Muted;
+
+    /// <summary>Whether the player wears headphones: Spatial sounds then come from ahead, behind, above and below as well, as the shape of a head tells. On loudspeakers that sounds wrong.</summary>
+    public bool Headphones;
 
     public readonly float GainOf(AudioBus bus) => bus switch
     {
@@ -267,8 +292,9 @@ public partial struct AudioFinished
 }
 
 /// <summary>
-/// Send it to play a sound once: a click, a coin, a hit. It is heard at the same loudness everywhere, and nothing is left to stop.
-/// An Entity with an <see cref="AudioSource"/> plays one from a place, in a loop, or until it is told to stop.
+/// Send it to play a sound once: a click, a coin, a hit. With a Position it is heard from there, and without one it is as loud
+/// everywhere. Nothing is left to stop. An Entity with an <see cref="AudioSource"/> plays a sound that moves with it, in a loop, or
+/// until it is told to stop.
 /// </summary>
 [IcicleMessage("icicle.PlaySound")]
 public partial struct PlaySound
@@ -288,7 +314,26 @@ public partial struct PlaySound
     [IcicleField(Min = 0.01, Max = 16)]
     public float Pitch = 1f;
 
+    /// <summary>Whether it is heard from Position: panned, and quieter with distance.</summary>
+    public bool Spatial;
+
+    /// <summary>Where a Spatial sound is. It stays there.</summary>
+    [IcicleField(Unit = "m")]
+    public Vector3 Position;
+
+    /// <summary>Up to this distance from the ears a Spatial sound is at full loudness.</summary>
+    [IcicleField(Min = 0.001, Unit = "m")]
+    public float RefDistance = 1f;
+
+    /// <summary>From this distance on a Spatial sound is silent.</summary>
+    [IcicleField(Min = 0.001, Unit = "m")]
+    public float MaxDistance = 50f;
+
+    /// <summary>The same loudness everywhere.</summary>
     public PlaySound(AssetHandle clip) => Clip = clip;
+
+    /// <summary>Heard from <paramref name="position"/>, where it stays.</summary>
+    public PlaySound(AssetHandle clip, Vector3 position) => (Clip, Spatial, Position) = (clip, true, position);
 }
 
 /// <summary>Audio ECS Message definitions.</summary>
@@ -298,7 +343,7 @@ public static class AudioMessages
     public static MessageDefinition<AudioFinished> AudioFinished => global::Icicle.Audio.AudioFinished.Definition;
 }
 
-/// <summary>Deterministic mixer bus gain evaluation and spatial inverse-distance math.</summary>
+/// <summary>Deterministic mixer bus gain evaluation.</summary>
 public static class AudioMath
 {
     /// <summary>Effective gain for <paramref name="bus"/>, accounting for master and per-bus mute and gain.</summary>
@@ -307,42 +352,5 @@ public static class AudioMath
         if ((mixer.Muted & AudioBusMask.Master) != 0) return 0f;
         if ((mixer.Muted & AudioBuses.MaskOf(bus)) != 0) return 0f;
         return bus == AudioBus.Master ? mixer.Master : mixer.Master * mixer.GainOf(bus);
-    }
-
-    /// <summary>
-    /// Clamped inverse-distance attenuation matching Web Audio <c>inverse</c> and miniaudio inverse models.
-    /// Backends apply this themselves; do not pre-multiply into <see cref="AudioVoiceParams.Gain"/>.
-    /// </summary>
-    public static float ComputeInverseAttenuation(
-        float distance,
-        float refDistance = 1f,
-        float maxDistance = 50f,
-        float rolloff = 1f)
-    {
-        var refDist = MathF.Max(0.001f, refDistance);
-        var maxDist = MathF.Max(refDist, maxDistance);
-        var r = MathF.Max(0f, rolloff);
-        var d = Math.Clamp(distance, refDist, maxDist);
-        return refDist / (refDist + r * (d - refDist));
-    }
-
-    public static float ComputeInverseAttenuation(
-        Vector3 listenerPosition,
-        Vector3 sourcePosition,
-        float refDistance = 1f,
-        float maxDistance = 50f,
-        float rolloff = 1f) =>
-        ComputeInverseAttenuation(Vector3.Distance(listenerPosition, sourcePosition), refDistance, maxDistance, rolloff);
-
-    internal static (float X, float Y, float Z) Normalize3(
-        float x,
-        float y,
-        float z,
-        (float X, float Y, float Z) fallback)
-    {
-        var len = Math.Sqrt((double)x * x + (double)y * y + (double)z * z);
-        return len > 1e-6
-            ? ((float)(x / len), (float)(y / len), (float)(z / len))
-            : fallback;
     }
 }

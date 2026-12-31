@@ -2187,18 +2187,27 @@ export async function clipboardWriteText(text) {
 }
 
 // ---------------------------------------------------------------------------
-// Web Audio Bridge (lazy AudioContext, autoplay unlock, voices that wait for their decode, HRTF)
+// Web Audio Bridge (lazy AudioContext, autoplay unlock, voices that wait for their decode)
 // ---------------------------------------------------------------------------
+
+// The bytes of an AudioVoiceMix, as C# lays them out: 36 of them.
+function readVoiceMix(bytes, at) {
+  const f32 = (field) => bytes.getFloat32(at + field * 4, true);
+  return { left: f32(0), right: f32(1), echo: f32(2), cutoff: f32(3), pitch: f32(4), loop: bytes.getUint8(at + 20) !== 0, spatial: bytes.getUint8(at + 21) !== 0,
+    headphones: bytes.getUint8(at + 22) !== 0, direction: [f32(6), f32(7), f32(8)] };
+}
+
+// How fast a changed loudness or cutoff glides there: after this many seconds a third of the way is left.
+const AUDIO_GLIDE = 0.015;
 
 // The half that makes the sound, on the page. Each load of a clip has its own data number, so a voice keeps the data it
 // started with while the clip already has other data.
 function createAudioOutput(decoded, statusChanged) {
   let ctx = undefined;
-  let masterGain = undefined;
   let closed = false;
   const sounds = new Map(); // data -> { buffer }: undefined while it is being decoded, null when there is nothing to play
   const voices = new Map();
-  // voice id -> { sound, params, at, since }: started, but its data is still being decoded, or the page may not make sound yet.
+  // voice id -> { sound, mix, at, since }: started, but its data is still being decoded, or the page may not make sound yet.
   // It was `at` seconds in at `since`.
   const waiting = new Map();
 
@@ -2214,15 +2223,12 @@ function createAudioOutput(decoded, statusChanged) {
       const Ctor = globalThis.AudioContext;
       if (typeof Ctor !== "function") return undefined;
       try {
-        ctx = new Ctor();
+        ctx = new Ctor({ sampleRate: 48000 }); // The rate at which the engine works out what it gives to a context.
         ctx.onstatechange = () => {
           startWaiting();
           statusChanged();
         };
         if (background) ctx.suspend().catch(() => {});
-        masterGain = ctx.createGain();
-        masterGain.gain.value = 1;
-        masterGain.connect(ctx.destination);
       } catch {
         ctx = undefined;
       }
@@ -2236,51 +2242,116 @@ function createAudioOutput(decoded, statusChanged) {
     if (!active) return;
     voices.delete(voiceId);
     try { active.source.stop(); } catch {}
-    try {
-      active.source.disconnect();
-      active.gain.disconnect();
-      active.panner?.disconnect();
-    } catch {}
+    for (const node of [active.source, ...active.nodes]) node.disconnect();
   }
 
-  const rateOf = (params) => Math.max(0.01, params.pitch);
+  const rateOf = (mix) => Math.max(0.01, mix.pitch);
 
-  function applyVoice(voice, params) {
-    voice.gain.gain.value = Math.max(0, params.gain);
-    voice.source.playbackRate.value = rateOf(params);
-    voice.source.loop = params.loop;
-    if (params.spatial !== Boolean(voice.panner)) {
-      voice.gain.disconnect();
-      voice.panner?.disconnect();
-      voice.panner = params.spatial ? ctx.createPanner() : undefined;
-      if (voice.panner) {
-        voice.panner.panningModel = "HRTF";
-        voice.panner.distanceModel = "inverse";
-        voice.panner.connect(masterGain);
-      }
-      voice.gain.connect(voice.panner ?? masterGain);
+  let echoes = undefined; // What all voices send into the rooms.
+  const rooms = []; // { gain, sound }: how much of it goes in, and the convolution
+  let roomGains = [0, 0];
+
+  function echoBus() {
+    if (!echoes) {
+      echoes = gainOf(1);
+      echoes.channelCount = 1;
+      echoes.channelCountMode = "explicit";
     }
-    if (voice.panner) {
-      voice.panner.refDistance = Math.max(0.001, params.refDistance);
-      voice.panner.maxDistance = Math.max(voice.panner.refDistance, params.maxDistance);
-      voice.panner.rolloffFactor = Math.max(0, params.rolloff);
-      [voice.panner.positionX.value, voice.panner.positionY.value, voice.panner.positionZ.value] = params.position;
+    return echoes;
+  }
+
+  function gainOf(value) {
+    const node = ctx.createGain();
+    node.gain.value = value;
+    return node;
+  }
+
+  // A spatial voice is mixed down to one channel, dulled and given to each ear as loud as the engine says. Two gains cost less
+  // than a panner that moves, and do the same as the mixer of the desktop. For headphones the panner of the browser has the
+  // measured heads. A flat voice keeps its channels.
+  function wireVoice(voice, mix) {
+    for (const node of [voice.source, ...voice.nodes]) node.disconnect();
+    voice.spatial = mix.spatial;
+    voice.head = undefined;
+    voice.echo = undefined;
+    voice.left = gainOf(mix.left);
+    if (!mix.spatial) {
+      voice.nodes = [voice.left];
+      voice.source.connect(voice.left).connect(ctx.destination);
+      return;
+    }
+    voice.dull = ctx.createBiquadFilter();
+    voice.dull.channelCount = 1;
+    voice.dull.channelCountMode = "explicit";
+    voice.dull.Q.value = 20 * Math.log10(Math.SQRT1_2);
+    voice.dull.frequency.value = mix.cutoff;
+    voice.source.connect(voice.dull);
+    if (mix.headphones) {
+      voice.head = ctx.createPanner();
+      voice.head.panningModel = "HRTF";
+      voice.head.rolloffFactor = 0;
+      place(voice.head, mix.direction);
+      voice.nodes = [voice.dull, voice.left, voice.head];
+      voice.dull.connect(voice.left).connect(voice.head).connect(ctx.destination);
+    } else {
+      voice.right = gainOf(mix.right);
+      const ears = ctx.createChannelMerger(2);
+      voice.nodes = [voice.dull, voice.left, voice.right, ears];
+      voice.dull.connect(voice.left).connect(ears, 0, 0);
+      voice.dull.connect(voice.right).connect(ears, 0, 1);
+      ears.connect(ctx.destination);
+    }
+    sendEcho(voice, mix.echo);
+  }
+
+  // Only a voice that has been in a room has a way there.
+  function sendEcho(voice, loudness) {
+    if (voice.echo) {
+      glide(voice.echo.gain, loudness);
+    } else if (loudness > 0) {
+      voice.echo = gainOf(loudness);
+      voice.nodes.push(voice.echo);
+      voice.dull.connect(voice.echo).connect(echoBus());
     }
   }
 
-  function startVoice(voiceId, params, buffer, offset) {
-    const voice = { source: ctx.createBufferSource(), gain: ctx.createGain(), panner: undefined };
+  // The listener of the context stays where it is, at the origin and facing -Z. A panner glides to its new place by itself.
+  function place(head, [right, up, back]) {
+    head.positionX.value = right;
+    head.positionY.value = up;
+    head.positionZ.value = back;
+  }
+
+  const glide = (param, value) => param.setTargetAtTime(value, ctx.currentTime, AUDIO_GLIDE);
+
+  function changeVoice(voice, mix) {
+    voice.source.playbackRate.value = rateOf(mix);
+    voice.source.loop = mix.loop;
+    if (mix.spatial !== voice.spatial || mix.headphones !== (voice.head !== undefined)) {
+      wireVoice(voice, mix);
+      return;
+    }
+    glide(voice.left.gain, mix.left);
+    if (!mix.spatial) return;
+    if (voice.head) place(voice.head, mix.direction);
+    else glide(voice.right.gain, mix.right);
+    glide(voice.dull.frequency, mix.cutoff);
+    sendEcho(voice, mix.echo);
+  }
+
+  function startVoice(voiceId, mix, buffer, offset) {
+    const voice = { source: ctx.createBufferSource(), nodes: [] };
     voice.source.buffer = buffer;
-    voice.source.connect(voice.gain);
-    voice.gain.connect(masterGain);
-    applyVoice(voice, params);
+    voice.source.playbackRate.value = rateOf(mix);
+    voice.source.loop = mix.loop;
+    wireVoice(voice, mix);
     voices.set(voiceId, voice);
     voice.source.start(0, Math.max(0, offset));
   }
 
   // The game counts a voice's time from when it asked for it, whether or not there is sound yet.
   function advance(waiter) {
-    waiter.at += (ctx.currentTime - waiter.since) * rateOf(waiter.params);
+    waiter.at += (ctx.currentTime - waiter.since) * rateOf(waiter.mix);
     waiter.since = ctx.currentTime;
   }
 
@@ -2293,8 +2364,8 @@ function createAudioOutput(decoded, statusChanged) {
       waiting.delete(voiceId);
       if (!buffer) continue;
       advance(voice);
-      if (voice.params.loop) startVoice(voiceId, voice.params, buffer, voice.at % buffer.duration);
-      else if (voice.at < buffer.duration) startVoice(voiceId, voice.params, buffer, voice.at);
+      if (voice.mix.loop) startVoice(voiceId, voice.mix, buffer, voice.at % buffer.duration);
+      else if (voice.at < buffer.duration) startVoice(voiceId, voice.mix, buffer, voice.at);
     }
   }
 
@@ -2330,37 +2401,44 @@ function createAudioOutput(decoded, statusChanged) {
     drop(data) {
       sounds.delete(data);
     },
-    playVoice(voiceId, data, params) {
+    playVoice(voiceId, data, offset, mix) {
       stopVoice(voiceId);
       const sound = sounds.get(data);
       if (!sound || sound.buffer === null) return;
-      waiting.set(voiceId, { sound, params, at: params.offset, since: ctx.currentTime });
+      waiting.set(voiceId, { sound, mix: readVoiceMix(new DataView(mix), 0), at: offset, since: ctx.currentTime });
       startWaiting();
     },
-    updateVoice(voiceId, params) {
-      const voice = voices.get(voiceId);
-      const waiter = waiting.get(voiceId);
-      if (voice) applyVoice(voice, params);
-      else if (waiter) {
-        advance(waiter);
-        Object.assign(waiter.params, params);
+    updateVoices(changes) {
+      const bytes = new DataView(changes);
+      for (let at = 0; at < bytes.byteLength; at += 40) {
+        const voiceId = bytes.getInt32(at, true);
+        const mix = readVoiceMix(bytes, at + 4);
+        const voice = voices.get(voiceId);
+        const waiter = waiting.get(voiceId);
+        if (voice) changeVoice(voice, mix);
+        else if (waiter) {
+          advance(waiter);
+          waiter.mix = mix;
+        }
       }
     },
     stopVoice,
-    setListener(pose) {
-      const audio = ensureContext();
-      if (!audio || !masterGain) return;
-      masterGain.gain.value = Math.max(0, Number(pose.gain ?? 1));
-      const l = audio.listener;
-      if (l.positionX) l.positionX.value = pose.position[0];
-      if (l.positionY) l.positionY.value = pose.position[1];
-      if (l.positionZ) l.positionZ.value = pose.position[2];
-      if (l.forwardX) l.forwardX.value = pose.forward[0];
-      if (l.forwardY) l.forwardY.value = pose.forward[1];
-      if (l.forwardZ) l.forwardZ.value = pose.forward[2];
-      if (l.upX) l.upX.value = pose.up[0];
-      if (l.upY) l.upY.value = pose.up[1];
-      if (l.upZ) l.upZ.value = pose.up[2];
+    setRoom(room, left, right) {
+      if (!ensureContext()) return;
+      const ears = [new Float32Array(left), new Float32Array(right)];
+      // 512 samples late, as the mixer of the desktop has to be.
+      const click = ctx.createBuffer(2, 512 + ears[0].length, 48000);
+      ears.forEach((samples, ear) => click.copyToChannel(samples, ear, 512));
+      for (const node of rooms[room] ? [rooms[room].gain, rooms[room].sound] : []) node.disconnect();
+      const [gain, sound] = [gainOf(roomGains[room]), ctx.createConvolver()];
+      sound.normalize = false;
+      sound.buffer = click;
+      echoBus().connect(gain).connect(sound).connect(ctx.destination);
+      rooms[room] = { gain, sound };
+    },
+    setOutput(...gains) {
+      roomGains = gains;
+      rooms.forEach(({ gain }, room) => glide(gain.gain, gains[room]));
     },
     resume() {
       if (!background && ensureContext()) unlock();
@@ -2377,7 +2455,6 @@ function createAudioOutput(decoded, statusChanged) {
       if (ctx) {
         const closing = ctx;
         ctx = undefined;
-        masterGain = undefined;
         closing.close().catch(() => {});
       }
     },
@@ -2465,10 +2542,10 @@ export function audioCreate() {
       loads.delete(clipId);
       failures.delete(clipId);
     },
-    playVoice(voiceId, clipId, params) {
+    playVoice(voiceId, clipId, offset, mix) {
       const data = loads.get(clipId) ?? clips.get(clipId);
       if (data === undefined) return false;
-      output.playVoice(voiceId, data, params);
+      output.playVoice(voiceId, data, offset, asByteView(mix).slice().buffer);
       return true;
     },
   });
@@ -2495,35 +2572,24 @@ export function audioUnloadClip(id, clipId) {
   audioInstances.get(id)?.unloadClip(clipId);
 }
 
-export function audioPlayVoice(
-  id, voiceId, clipId, gain, pitch, loop, offset, spatial,
-  posX, posY, posZ, refDistance, maxDistance, rolloff,
-) {
-  return audioInstances.get(id).playVoice(voiceId, clipId, {
-    gain, pitch, loop, offset, spatial, position: [posX, posY, posZ], refDistance, maxDistance, rolloff,
-  });
+export function audioPlayVoice(id, voiceId, clipId, offset, mix) {
+  return audioInstances.get(id).playVoice(voiceId, clipId, offset, mix);
 }
 
-export function audioUpdateVoice(
-  id, voiceId, gain, pitch, loop, spatial,
-  posX, posY, posZ, refDistance, maxDistance, rolloff,
-) {
-  audioInstances.get(id)?.output.updateVoice(voiceId, {
-    gain, pitch, loop, spatial, position: [posX, posY, posZ], refDistance, maxDistance, rolloff,
-  });
+export function audioUpdateVoices(id, changes) {
+  audioInstances.get(id)?.output.updateVoices(asByteView(changes).slice().buffer);
 }
 
 export function audioStopVoice(id, voiceId) {
   audioInstances.get(id)?.output.stopVoice(voiceId);
 }
 
-export function audioSetListener(id, px, py, pz, fx, fy, fz, ux, uy, uz, gain) {
-  audioInstances.get(id)?.output.setListener({
-    position: [px, py, pz],
-    forward: [fx, fy, fz],
-    up: [ux, uy, uz],
-    gain,
-  });
+export function audioSetRoom(id, room, left, right) {
+  audioInstances.get(id)?.output.setRoom(room, asByteView(left).slice().buffer, asByteView(right).slice().buffer);
+}
+
+export function audioSetOutput(id, roomA, roomB) {
+  audioInstances.get(id)?.output.setOutput(roomA, roomB);
 }
 
 export function audioResume(id) {

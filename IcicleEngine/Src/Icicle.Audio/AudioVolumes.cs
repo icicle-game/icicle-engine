@@ -37,13 +37,16 @@ public static class AudioVolumes
     public static AudioBusMultipliers EvaluateMultipliers(World world, Vector3 listenerPosition)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return EvaluateMultipliers(world.Query(Volumes), listenerPosition, now: true);
+        return EvaluateMultipliers(Collect(world.Query(Volumes), now: true), listenerPosition);
     }
 
-    internal static AudioBusMultipliers EvaluateMultipliers(Query volumes, Vector3 listenerPosition, bool now = false)
+    /// <summary>The Volumes with a sound of their own, those that go over others last.</summary>
+    internal static List<PlacedVolume<AudioVolume>> Collect(Query volumes, bool now = false) => VolumeMath.Collect<AudioVolume>(volumes, Read, now);
+
+    internal static AudioBusMultipliers EvaluateMultipliers(List<PlacedVolume<AudioVolume>> volumes, Vector3 listenerPosition)
     {
         var (master, music, sfx, voice, ui) = VolumeMath.Blend(
-            VolumeMath.Collect<AudioVolume>(volumes, Read, now),
+            volumes,
             listenerPosition,
             (Master: 1.0, Music: 1.0, Sfx: 1.0, Voice: 1.0, Ui: 1.0),
             static (gains, audio, weight) => (

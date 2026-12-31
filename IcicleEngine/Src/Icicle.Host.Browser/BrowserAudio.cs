@@ -1,9 +1,10 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Icicle.Core;
 
 namespace Icicle.Host.Browser;
 
-/// <summary>Web Audio <see cref="IHostAudio"/> backend with a context created on first use and HRTF panning. It decodes after <see cref="LoadClip"/> has returned.</summary>
+/// <summary>Web Audio <see cref="IHostAudio"/> backend with a context created on first use. It decodes after <see cref="LoadClip"/> has returned.</summary>
 public sealed class BrowserAudio : IHostAudio
 {
     private readonly IBrowserBridge _bridge;
@@ -55,23 +56,16 @@ public sealed class BrowserAudio : IHostAudio
         _bridge.AudioUnloadClip(_audioId, clipId);
     }
 
-    public void PlayVoice(int voiceId, in AudioVoiceParams p)
+    public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix)
     {
         if (_disposed) return;
-        if (!_bridge.AudioPlayVoice(
-                _audioId, voiceId, p.ClipId, p.Gain, p.Pitch, p.Loop, p.Offset, p.Spatial,
-                p.Position.X, p.Position.Y, p.Position.Z, p.RefDistance, p.MaxDistance, p.Rolloff))
-        {
-            throw new InvalidOperationException($"Web Audio could not start audio voice {voiceId}: clip {p.ClipId} is not loaded.");
-        }
+        if (!_bridge.AudioPlayVoice(_audioId, voiceId, clipId, offset, MemoryMarshal.AsBytes(new ReadOnlySpan<AudioVoiceMix>(in mix))))
+            throw new InvalidOperationException($"Web Audio could not start audio voice {voiceId}: clip {clipId} is not loaded.");
     }
 
-    public void UpdateVoice(int voiceId, in AudioVoiceUpdate p)
+    public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes)
     {
-        if (_disposed) return;
-        _bridge.AudioUpdateVoice(
-            _audioId, voiceId, p.Gain, p.Pitch, p.Loop, p.Spatial,
-            p.Position.X, p.Position.Y, p.Position.Z, p.RefDistance, p.MaxDistance, p.Rolloff);
+        if (!_disposed) _bridge.AudioUpdateVoices(_audioId, MemoryMarshal.AsBytes(changes));
     }
 
     public void StopVoice(int voiceId)
@@ -80,15 +74,14 @@ public sealed class BrowserAudio : IHostAudio
         _bridge.AudioStopVoice(_audioId, voiceId);
     }
 
-    public void SetListener(in AudioListenerPose pose)
+    public void SetRoom(int room, float[] left, float[] right)
     {
-        if (_disposed) return;
-        _bridge.AudioSetListener(
-            _audioId,
-            pose.Position.X, pose.Position.Y, pose.Position.Z,
-            pose.Forward.X, pose.Forward.Y, pose.Forward.Z,
-            pose.Up.X, pose.Up.Y, pose.Up.Z,
-            pose.Gain);
+        if (!_disposed) _bridge.AudioSetRoom(_audioId, room, MemoryMarshal.AsBytes<float>(left), MemoryMarshal.AsBytes<float>(right));
+    }
+
+    public void SetOutput(in AudioOutput output)
+    {
+        if (!_disposed) _bridge.AudioSetOutput(_audioId, output.RoomA, output.RoomB);
     }
 
     public void Resume()

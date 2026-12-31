@@ -267,47 +267,19 @@ public static partial class BrowserInterop
     public static partial void AudioUnloadClip(int audioId, int clipId);
 
     [JSImport("audioPlayVoice", ModuleName)]
-    public static partial bool AudioPlayVoice(
-        int audioId,
-        int voiceId,
-        int clipId,
-        float gain,
-        float pitch,
-        bool loop,
-        float offset,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    public static partial bool AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, [JSMarshalAs<JSType.MemoryView>] Span<byte> mix);
 
-    [JSImport("audioUpdateVoice", ModuleName)]
-    public static partial void AudioUpdateVoice(
-        int audioId,
-        int voiceId,
-        float gain,
-        float pitch,
-        bool loop,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    [JSImport("audioUpdateVoices", ModuleName)]
+    public static partial void AudioUpdateVoices(int audioId, [JSMarshalAs<JSType.MemoryView>] Span<byte> changes);
 
     [JSImport("audioStopVoice", ModuleName)]
     public static partial void AudioStopVoice(int audioId, int voiceId);
 
-    [JSImport("audioSetListener", ModuleName)]
-    public static partial void AudioSetListener(
-        int audioId,
-        float px, float py, float pz,
-        float fx, float fy, float fz,
-        float ux, float uy, float uz,
-        float gain);
+    [JSImport("audioSetRoom", ModuleName)]
+    public static partial void AudioSetRoom(int audioId, int room, [JSMarshalAs<JSType.MemoryView>] Span<byte> left, [JSMarshalAs<JSType.MemoryView>] Span<byte> right);
+
+    [JSImport("audioSetOutput", ModuleName)]
+    public static partial void AudioSetOutput(int audioId, float roomA, float roomB);
 
     [JSImport("audioResume", ModuleName)]
     public static partial void AudioResume(int audioId);
@@ -595,26 +567,13 @@ public static partial class BrowserInterop
             BrowserInterop.AudioLoadClip(audioId, clipId, AsReadOnlyView(bytes));
         public string? AudioTakeClipFailure(int audioId) => BrowserInterop.AudioTakeClipFailure(audioId);
         public void AudioUnloadClip(int audioId, int clipId) => BrowserInterop.AudioUnloadClip(audioId, clipId);
-        public bool AudioPlayVoice(
-            int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-            BrowserInterop.AudioPlayVoice(
-                audioId, voiceId, clipId, gain, pitch, loop, offset, spatial,
-                posX, posY, posZ, refDistance, maxDistance, rolloff);
-        public void AudioUpdateVoice(
-            int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
-            BrowserInterop.AudioUpdateVoice(
-                audioId, voiceId, gain, pitch, loop, spatial,
-                posX, posY, posZ, refDistance, maxDistance, rolloff);
+        public bool AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, ReadOnlySpan<byte> mix) =>
+            BrowserInterop.AudioPlayVoice(audioId, voiceId, clipId, offset, AsReadOnlyView(mix));
+        public void AudioUpdateVoices(int audioId, ReadOnlySpan<byte> changes) => BrowserInterop.AudioUpdateVoices(audioId, AsReadOnlyView(changes));
         public void AudioStopVoice(int audioId, int voiceId) => BrowserInterop.AudioStopVoice(audioId, voiceId);
-        public void AudioSetListener(
-            int audioId,
-            float px, float py, float pz,
-            float fx, float fy, float fz,
-            float ux, float uy, float uz,
-            float gain) =>
-            BrowserInterop.AudioSetListener(audioId, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+        public void AudioSetRoom(int audioId, int room, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+            BrowserInterop.AudioSetRoom(audioId, room, AsReadOnlyView(left), AsReadOnlyView(right));
+        public void AudioSetOutput(int audioId, float roomA, float roomB) => BrowserInterop.AudioSetOutput(audioId, roomA, roomB);
         public void AudioResume(int audioId) => BrowserInterop.AudioResume(audioId);
         public void AudioDispose(int audioId) => BrowserInterop.AudioDispose(audioId);
 

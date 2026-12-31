@@ -283,6 +283,7 @@ public static partial class Publish
             Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-APACHE"),
             Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-MIT"),
             Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "GLFW-Zlib.txt"),
+            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "IRC_Composite-PublicDomain.txt"),
             Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "miniaudio-MIT-0.txt"),
             Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "stb_vorbis-MIT.txt"),
             Path.Combine(repoRoot, "Native", "Text", "Licenses", "FTL.txt"),

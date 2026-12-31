@@ -186,7 +186,6 @@ public sealed class BrowserHostTests
         Assert.Contains("gpuReplayCommands", text, StringComparison.Ordinal);
         Assert.Contains("textProbeFace", text, StringComparison.Ordinal);
         Assert.Contains("icicle.save:", text, StringComparison.Ordinal);
-        Assert.Contains("panningModel = \"HRTF\"", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1590,19 +1589,11 @@ public sealed class BrowserHostTests
         public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) { }
         public string? AudioTakeClipFailure(int audioId) => null;
         public void AudioUnloadClip(int audioId, int clipId) { }
-        public bool AudioPlayVoice(
-            int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => true;
-        public void AudioUpdateVoice(
-            int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
-            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { }
+        public bool AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, ReadOnlySpan<byte> mix) => true;
+        public void AudioUpdateVoices(int audioId, ReadOnlySpan<byte> changes) { }
         public void AudioStopVoice(int audioId, int voiceId) { }
-        public void AudioSetListener(
-            int audioId,
-            float px, float py, float pz,
-            float fx, float fy, float fz,
-            float ux, float uy, float uz,
-            float gain) { }
+        public void AudioSetRoom(int audioId, int room, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) { }
+        public void AudioSetOutput(int audioId, float roomA, float roomB) { }
         public void AudioResume(int audioId) { }
         public void AudioDispose(int audioId) { }
 

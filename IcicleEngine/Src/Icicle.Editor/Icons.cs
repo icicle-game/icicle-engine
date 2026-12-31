@@ -81,6 +81,7 @@ public static class Icons
         "icicle.footIk" => IconName.Skeleton,
         "icicle.rootMotion" => IconName.Translate,
         "icicle.ragdoll" => IconName.Joint,
+        "icicle.soundOcclusion" => IconName.Collider,
         "icicle.ui" => IconName.Layout,
         _ => IconName.Component,
     };

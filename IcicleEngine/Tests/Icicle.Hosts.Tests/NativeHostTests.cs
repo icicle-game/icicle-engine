@@ -805,10 +805,11 @@ public sealed class NativeHostTests : IDisposable
         public int SampleRate => 48000;
         public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) { }
         public void UnloadClip(int clipId) { }
-        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) { }
-        public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) { }
+        public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix) { }
+        public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes) { }
+        public void SetRoom(int room, float[] left, float[] right) { }
+        public void SetOutput(in AudioOutput output) { }
         public void StopVoice(int voiceId) { }
-        public void SetListener(in AudioListenerPose pose) { }
         public void Dispose() => Disposed = true;
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 
 namespace Icicle.Core;
 
@@ -17,42 +18,41 @@ public enum AudioBackendState
     Closed,
 }
 
-public readonly record struct AudioListenerPose(
-    (float X, float Y, float Z) Position,
-    (float X, float Y, float Z) Forward,
-    (float X, float Y, float Z) Up,
-    float Gain);
-
-/// <summary>How a voice starts. A pitch below 0.01 plays as 0.01; the position and the distances count only when it is spatial.</summary>
-public readonly record struct AudioVoiceParams(
-    int ClipId,
-    float Gain,
-    float Pitch,
-    bool Loop,
-    float Offset,
-    bool Spatial,
-    (float X, float Y, float Z) Position = default,
-    float RefDistance = 1f,
-    float MaxDistance = 100f,
-    float Rolloff = 1f);
-
-/// <summary>The whole new state of a voice, by the rules of <see cref="AudioVoiceParams"/>.</summary>
-public readonly record struct AudioVoiceUpdate(
-    float Gain,
+/// <summary>What a voice sounds like from now on. The memory layout is that of the native libraries.</summary>
+/// <param name="Left">Loudness in the left ear, or in both when it is not Spatial: 1 is as recorded.</param>
+/// <param name="Right">Loudness in the right ear.</param>
+/// <param name="Echo">How loud a Spatial voice goes into the rooms.</param>
+/// <param name="Cutoff">The frequency in Hz above which a Spatial voice is dull, also in the rooms.</param>
+/// <param name="Pitch">How fast it plays, from 0.01 to 16: 1 is as recorded.</param>
+/// <param name="Loop">Whether it starts over at its end.</param>
+/// <param name="Spatial">Whether it is mixed down to one channel that comes from somewhere. Otherwise it keeps its channels, and Right, Echo and Cutoff do not count.</param>
+/// <param name="Headphones">Whether a Spatial voice is heard as a head hears it from Direction, as loud as Left, instead of as Left and Right say.</param>
+/// <param name="Direction">Where a voice for headphones comes from, as the ears see it: right, up and back, of length 1.</param>
+public readonly record struct AudioVoiceMix(
+    float Left,
+    float Right,
+    float Echo,
+    float Cutoff,
     float Pitch,
     bool Loop,
     bool Spatial,
-    (float X, float Y, float Z) Position = default,
-    float RefDistance = 1f,
-    float MaxDistance = 100f,
-    float Rolloff = 1f);
+    bool Headphones = false,
+    Vector3 Direction = default);
+
+public readonly record struct AudioVoiceChange(int VoiceId, AudioVoiceMix Mix);
+
+/// <summary>What holds for all voices together.</summary>
+/// <param name="RoomA">How much of what the voices send goes into the first room; what is in it already rings on.</param>
+/// <param name="RoomB">The same for the second room.</param>
+public readonly record struct AudioOutput(float RoomA, float RoomB);
 
 public readonly record struct AudioClipFailure(int ClipId, string Error);
 
 /// <summary>
 /// The Host's audio output. No call waits for sound or for decoding, and calls count in the order they are made: the last load
 /// or unload of a clip wins. The caller picks the ids. After Dispose the state is <see cref="AudioBackendState.Closed"/> and
-/// every call does nothing.
+/// every call does nothing. It carries out what the engine has worked out: where the ears are and what is between them and a
+/// source is not its business.
 /// </summary>
 public interface IHostAudio : IDisposable
 {
@@ -81,16 +81,25 @@ public interface IHostAudio : IDisposable
     /// <summary>Forgets a clip; voices that already started play on. An unknown clip is ignored.</summary>
     void UnloadClip(int clipId);
 
-    /// <summary>Starts a voice in place of the one with the same id. Throws <see cref="InvalidOperationException"/> when the clip is not loaded.</summary>
-    void PlayVoice(int voiceId, in AudioVoiceParams parameters);
+    /// <summary>
+    /// Starts a voice <paramref name="offset"/> seconds into its clip, in place of the one with the same id. Throws
+    /// <see cref="InvalidOperationException"/> when the clip is not loaded.
+    /// </summary>
+    void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix);
 
-    /// <summary>Changes a started voice, also from flat to spatial and back. An unknown voice is ignored.</summary>
-    void UpdateVoice(int voiceId, in AudioVoiceUpdate update);
+    /// <summary>Changes started voices, also from flat to spatial and back; the loudness glides there. An unknown voice is ignored.</summary>
+    void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes);
 
     /// <summary>Stops a voice. An unknown voice is ignored.</summary>
     void StopVoice(int voiceId);
 
-    void SetListener(in AudioListenerPose pose);
+    /// <summary>
+    /// Gives room 0 or 1 another sound: what each ear hears of a click in it, at 48 kHz and equally long for both. The voices are
+    /// heard in it 512 samples late. Until <see cref="SetOutput"/> lets something in, the room is silent.
+    /// </summary>
+    void SetRoom(int room, float[] left, float[] right);
+
+    void SetOutput(in AudioOutput output);
 
     /// <summary>Asks a <see cref="AudioBackendState.Suspended"/> backend to run. A browser agrees only after the player has touched the page.</summary>
     void Resume() { }

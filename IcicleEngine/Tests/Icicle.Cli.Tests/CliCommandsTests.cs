@@ -880,9 +880,11 @@ public sealed class CliCommandsTests : IDisposable
         public uint AudioGetSampleRate(ulong handle) => 48000u;
         public bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data) => true;
         public void AudioUnloadClip(ulong handle, uint clipId) { }
-        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => true;
-        public void AudioUpdateVoice(ulong handle, uint voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { }
+        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float offsetSeconds, in AudioVoiceMix mix) => true;
+        public void AudioUpdateVoices(ulong handle, ReadOnlySpan<AudioVoiceChange> changes) { }
         public void AudioStopVoice(ulong handle, uint voiceId) { }
-        public void AudioSetListener(ulong handle, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) { }
+        public void AudioSetRoom(ulong handle, uint room, ReadOnlySpan<float> left, ReadOnlySpan<float> right) { }
+        public void AudioSetOutput(ulong handle, in AudioOutput output) { }
+        public bool AudioRead(ulong handle, Span<float> both) => false;
     }
 }

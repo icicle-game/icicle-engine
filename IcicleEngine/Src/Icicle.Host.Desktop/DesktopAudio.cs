@@ -8,6 +8,7 @@ public sealed class DesktopAudio : IHostAudio
     private readonly IDesktopNativeAddon _addon;
     private readonly DesktopWindowThread? _thread;
     private ulong _handle;
+    private AudioVoiceChange[] _changes = [];
 
     private DesktopAudio(IDesktopNativeAddon addon, ulong handle, DesktopWindowThread? thread)
     {
@@ -98,56 +99,34 @@ public sealed class DesktopAudio : IHostAudio
     }
 
     /// <summary>Starts a voice; throws when miniaudio cannot start it (a closed backend ignores the call).</summary>
-    public void PlayVoice(int voiceId, in AudioVoiceParams parameters)
+    public void PlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix)
     {
-        if (!TryPlayVoice(voiceId, in parameters) && Volatile.Read(ref _handle) != 0UL)
-            throw new InvalidOperationException($"miniaudio could not start audio voice {voiceId}: clip {parameters.ClipId} is not loaded.");
+        if (!TryPlayVoice(voiceId, clipId, offset, in mix) && Volatile.Read(ref _handle) != 0UL)
+            throw new InvalidOperationException($"miniaudio could not start audio voice {voiceId}: clip {clipId} is not loaded.");
     }
 
     /// <summary>Starts a voice and returns whether playback succeeded (false if clip id is unknown).</summary>
-    public bool TryPlayVoice(int voiceId, in AudioVoiceParams parameters)
+    public bool TryPlayVoice(int voiceId, int clipId, float offset, in AudioVoiceMix mix)
     {
         if (Volatile.Read(ref _handle) == 0UL) return false;
-        var p = parameters;
+        var m = mix;
         return RunOnThread(() =>
         {
             var h = Volatile.Read(ref _handle);
-            if (h == 0UL) return false;
-            return _addon.AudioPlayVoice(
-                h,
-                (uint)voiceId,
-                (uint)p.ClipId,
-                p.Gain,
-                p.Pitch,
-                p.Loop,
-                p.Offset,
-                p.Spatial,
-                p.Position.X, p.Position.Y, p.Position.Z,
-                p.RefDistance,
-                p.MaxDistance,
-                p.Rolloff);
+            return h != 0UL && _addon.AudioPlayVoice(h, (uint)voiceId, (uint)clipId, offset, in m);
         });
     }
 
-    public void UpdateVoice(int voiceId, in AudioVoiceUpdate update)
+    public void UpdateVoices(ReadOnlySpan<AudioVoiceChange> changes)
     {
         if (Volatile.Read(ref _handle) == 0UL) return;
-        var u = update;
+        var count = changes.Length;
+        if (_changes.Length < count) _changes = new AudioVoiceChange[Math.Max(count, _changes.Length * 2)];
+        changes.CopyTo(_changes);
         RunOnThread(() =>
         {
             var h = Volatile.Read(ref _handle);
-            if (h == 0UL) return;
-            _addon.AudioUpdateVoice(
-                h,
-                (uint)voiceId,
-                u.Gain,
-                u.Pitch,
-                u.Loop,
-                u.Spatial,
-                u.Position.X, u.Position.Y, u.Position.Z,
-                u.RefDistance,
-                u.MaxDistance,
-                u.Rolloff);
+            if (h != 0UL) _addon.AudioUpdateVoices(h, _changes.AsSpan(0, count));
         });
     }
 
@@ -161,21 +140,32 @@ public sealed class DesktopAudio : IHostAudio
         });
     }
 
-    public void SetListener(in AudioListenerPose pose)
+    public void SetRoom(int room, float[] left, float[] right)
     {
         if (Volatile.Read(ref _handle) == 0UL) return;
-        var p = pose;
         RunOnThread(() =>
         {
             var h = Volatile.Read(ref _handle);
-            if (h == 0UL) return;
-            _addon.AudioSetListener(
-                h,
-                p.Position.X, p.Position.Y, p.Position.Z,
-                p.Forward.X, p.Forward.Y, p.Forward.Z,
-                p.Up.X, p.Up.Y, p.Up.Z,
-                p.Gain);
+            if (h != 0UL) _addon.AudioSetRoom(h, (uint)room, left, right);
         });
+    }
+
+    public void SetOutput(in AudioOutput output)
+    {
+        if (Volatile.Read(ref _handle) == 0UL) return;
+        var o = output;
+        RunOnThread(() =>
+        {
+            var h = Volatile.Read(ref _handle);
+            if (h != 0UL) _addon.AudioSetOutput(h, in o);
+        });
+    }
+
+    /// <summary>Mixes the next frames into <paramref name="both"/>, left and right in turn, in blocks of 480 of which a rest waits for the next call. Only an output without a sound card does; for any other this returns false.</summary>
+    public bool Read(Span<float> both)
+    {
+        var h = Volatile.Read(ref _handle);
+        return h != 0UL && _addon.AudioRead(h, both);
     }
 
     public void Dispose()

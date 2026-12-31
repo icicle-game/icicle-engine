@@ -19,7 +19,7 @@ public sealed class PackageGraphTests
         ["Icicle.Vrm"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Render"],
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
         ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators", "Icicle.Gpu", "Icicle.Text", "Icicle.UI"],
-        ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Generators"],
+        ["Icicle.Physics"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Audio", "Icicle.Generators"],
         ["Icicle.Physics.Jolt"] = ["Icicle.Core", "Icicle.Physics"],
         ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Animation", "Icicle.Gpu", "Icicle.Render"],
         ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],

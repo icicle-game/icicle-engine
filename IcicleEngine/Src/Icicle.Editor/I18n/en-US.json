@@ -744,6 +744,7 @@
     "icicle.footIk": "Foot IK",
     "icicle.rootMotion": "Root Motion",
     "icicle.ragdoll": "Ragdoll",
+    "icicle.soundOcclusion": "Sound Occlusion",
     "icicle.ui": "Game UI"
   },
   "pluginHints": {
@@ -760,6 +761,7 @@
     "icicle.footIk": "Plants a walking character's feet on slopes and steps.",
     "icicle.rootMotion": "Lets the clips of a figure move its character, so that the feet do not slide.",
     "icicle.ragdoll": "Lets figures fall limp and get up again.",
+    "icicle.soundOcclusion": "Muffles the sounds behind walls and other Colliders.",
     "icicle.ui": "Draws the Game's menus and HUD, and hands them the input."
   },
   "optionHints": {
@@ -1484,6 +1486,7 @@
     "icicle.AudioMixer": "Audio Mixer",
     "icicle.Gravity": "Gravity",
     "icicle.PhysicsSettings": "Physics Settings",
+    "icicle.SoundOcclusion": "Sound Occlusion",
     "icicle.GlobalIllumination": "Global Illumination",
     "icicle.LightmapGI": "Lightmap GI",
     "icicle.Transform": "Transform",
@@ -1721,12 +1724,18 @@
     "refDistance": "Reference Distance",
     "maxDistance": "Max Distance",
     "rolloff": "Rolloff",
+    "doppler": "Doppler",
+    "echo": "Echo",
+    "echoTime": "Echo Time",
+    "echoBrightness": "Echo Brightness",
+    "walls": "Walls",
     "master": "Master",
     "music": "Music",
     "sfx": "SFX",
     "voice": "Voice",
     "ui": "UI",
     "muted": "Muted",
+    "headphones": "Headphones",
     "fovY": "Vertical FOV",
     "near": "Near Clip",
     "far": "Far Clip",

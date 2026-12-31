@@ -122,41 +122,15 @@ public interface IBrowserBridge
     void AudioUnloadClip(int audioId, int clipId);
 
     /// <summary>False when the clip is not loaded.</summary>
-    bool AudioPlayVoice(
-        int audioId,
-        int voiceId,
-        int clipId,
-        float gain,
-        float pitch,
-        bool loop,
-        float offset,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
-    void AudioUpdateVoice(
-        int audioId,
-        int voiceId,
-        float gain,
-        float pitch,
-        bool loop,
-        bool spatial,
-        float posX,
-        float posY,
-        float posZ,
-        float refDistance,
-        float maxDistance,
-        float rolloff);
+    /// <param name="mix">The bytes of an <c>AudioVoiceMix</c>.</param>
+    bool AudioPlayVoice(int audioId, int voiceId, int clipId, float offset, ReadOnlySpan<byte> mix);
+
+    /// <param name="changes">The bytes of each <c>AudioVoiceChange</c>.</param>
+    void AudioUpdateVoices(int audioId, ReadOnlySpan<byte> changes);
     void AudioStopVoice(int audioId, int voiceId);
-    void AudioSetListener(
-        int audioId,
-        float px, float py, float pz,
-        float fx, float fy, float fz,
-        float ux, float uy, float uz,
-        float gain);
+    /// <param name="left">The bytes of 32-bit floats, and as many in <paramref name="right"/>.</param>
+    void AudioSetRoom(int audioId, int room, ReadOnlySpan<byte> left, ReadOnlySpan<byte> right);
+    void AudioSetOutput(int audioId, float roomA, float roomB);
     void AudioResume(int audioId);
     void AudioDispose(int audioId);
 

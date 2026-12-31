@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -17,13 +18,13 @@ public sealed record AudioBusStatus(string Bus, float Gain, bool Muted, float Ef
 
 public sealed record AudioListenerStatus(
     ulong Entity,
-    (float X, float Y, float Z) Position,
-    (float X, float Y, float Z) Forward,
-    (float X, float Y, float Z) Up,
+    Vector3 Position,
+    Vector3 Forward,
+    Vector3 Up,
     int Priority,
     float Gain)
 {
-    private static JsonArray Vec3((float X, float Y, float Z) v) =>
+    private static JsonArray Vec3(Vector3 v) =>
         new((JsonNode?)JsonValue.Create((double)v.X), (JsonNode?)JsonValue.Create((double)v.Y), (JsonNode?)JsonValue.Create((double)v.Z));
 
     public JsonObject ToJson() => new()

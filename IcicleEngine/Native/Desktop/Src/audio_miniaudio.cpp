@@ -12,6 +12,7 @@
 #include "extras/stb_vorbis.c"
 
 #include "audio_miniaudio.h"
+#include "audio_nodes.h"
 
 #include <algorithm>
 #include <cstring>
@@ -33,12 +34,15 @@ struct DecodedClip {
 struct ActiveVoice {
   std::shared_ptr<DecodedClip> clip;
   ma_audio_buffer buffer{};
-  ma_sound sound{};
+  ma_sound sound{};  // Reads the clip, at its pitch and in a loop, and feeds the node.
+  VoiceNode node;
   bool bufferInit = false;
   bool soundInit = false;
+  bool nodeInit = false;
 
   ~ActiveVoice() {
     if (soundInit) ma_sound_uninit(&sound);
+    if (nodeInit) ma_node_uninit(&node, nullptr);
     if (bufferInit) ma_audio_buffer_uninit(&buffer);
   }
 };
@@ -51,9 +55,12 @@ struct NativeAudioInstance {
   std::mutex mu;
   std::unordered_map<uint32_t, std::shared_ptr<DecodedClip>> clips;
   std::unordered_map<uint32_t, std::unique_ptr<ActiveVoice>> voices;
+  std::unique_ptr<RoomsNode> rooms;  // Made with the first room: a game without any mixes nothing for them.
+  NativeAudioOutput output{};
 
   ~NativeAudioInstance() {
     voices.clear();
+    if (rooms) ma_node_uninit(rooms.get(), nullptr);
     clips.clear();
     if (engineInit) ma_engine_uninit(&engine);
   }
@@ -69,17 +76,33 @@ std::shared_ptr<NativeAudioInstance> findAudio(uint64_t handle) {
   return it == g_audioInstances.end() ? nullptr : it->second;
 }
 
-void applyVoiceParams(ma_sound* sound, const NativeAudioVoiceParams& p) {
-  ma_sound_set_volume(sound, std::max(0.0f, p.gain));
-  ma_sound_set_pitch(sound, std::clamp(p.pitch, 0.01f, 16.0f));
-  ma_sound_set_looping(sound, p.loop != 0 ? MA_TRUE : MA_FALSE);
-  ma_sound_set_spatialization_enabled(sound, p.spatial != 0 ? MA_TRUE : MA_FALSE);
-  if (p.spatial != 0) {
-    ma_sound_set_position(sound, p.posX, p.posY, p.posZ);
-    ma_sound_set_min_distance(sound, std::max(0.001f, p.refDistance));
-    ma_sound_set_max_distance(sound, std::max(p.refDistance, p.maxDistance));
-    ma_sound_set_rolloff(sound, std::max(0.0f, p.rolloff));
-  }
+const ma_node_vtable kVoiceTable = {mixVoice, nullptr, 1, 2, 0};
+const ma_node_vtable kRoomsTable = {mixRooms, nullptr, 1, 1, MA_NODE_FLAG_CONTINUOUS_PROCESSING};  // A room rings on without voices.
+
+ma_result initNode(ma_engine* engine, const ma_node_vtable* table, const ma_uint32* channelsIn, const ma_uint32* channelsOut, ma_node_base* node) {
+  ma_node_config config = ma_node_config_init();
+  config.vtable = table;
+  config.pInputChannels = channelsIn;
+  config.pOutputChannels = channelsOut;
+  return ma_node_init(ma_engine_get_node_graph(engine), &config, nullptr, node);
+}
+
+void applyMix(ActiveVoice& voice, const NativeVoiceMix& mix) {
+  voice.node.target.left.store(mix.left, std::memory_order_relaxed);
+  voice.node.target.right.store(mix.right, std::memory_order_relaxed);
+  voice.node.target.echo.store(mix.echo, std::memory_order_relaxed);
+  voice.node.target.cutoff.store(mix.cutoff, std::memory_order_relaxed);
+  voice.node.target.spatial.store(mix.spatial != 0, std::memory_order_relaxed);
+  voice.node.target.headphones.store(mix.headphones != 0, std::memory_order_relaxed);
+  for (int axis = 0; axis < 3; axis++) voice.node.target.direction[axis].store(mix.direction[axis], std::memory_order_relaxed);
+  ma_sound_set_pitch(&voice.sound, mix.pitch);
+  ma_sound_set_looping(&voice.sound, mix.loop != 0 ? MA_TRUE : MA_FALSE);
+}
+
+void applyOutput(NativeAudioInstance& inst) {
+  if (!inst.rooms) return;
+  inst.rooms->targets[0].store(inst.output.roomA, std::memory_order_relaxed);
+  inst.rooms->targets[1].store(inst.output.roomB, std::memory_order_relaxed);
 }
 
 }  // namespace
@@ -88,19 +111,23 @@ uint64_t createNativeAudioEngine(int32_t headlessNull) {
   auto inst = std::make_shared<NativeAudioInstance>();
   ma_engine_config cfg = ma_engine_config_init();
   cfg.channels = 2;
-  cfg.sampleRate = 48000;
+  cfg.sampleRate = static_cast<ma_uint32>(kMixRate);
   cfg.listenerCount = 1;
 #ifdef ICICLE_MOBILE_AUDIO
   cfg.noAutoStart = MA_TRUE;
 #endif
-  if (headlessNull != 0) {
+  // Without a card nothing says how many frames to mix at once, and miniaudio then reads one output of a node to the end before
+  // the other.
+  const auto withoutDevice = [&cfg] {
     cfg.noDevice = MA_TRUE;
-  }
+    cfg.periodSizeInFrames = 480;
+  };
+  if (headlessNull != 0) withoutDevice();
 
   ma_result res = ma_engine_init(&cfg, &inst->engine);
   if (res != MA_SUCCESS && headlessNull == 0) {
     // Graceful fallback when running without an active OS sound daemon.
-    cfg.noDevice = MA_TRUE;
+    withoutDevice();
     res = ma_engine_init(&cfg, &inst->engine);
     inst->isNull = true;
   } else {
@@ -190,11 +217,11 @@ void nativeAudioUnloadClip(uint64_t handle, uint32_t clipId) {
   inst->clips.erase(clipId);
 }
 
-int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudioVoiceParams& p) {
+int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, uint32_t clipId, float offsetSeconds, const NativeVoiceMix* mix) {
   auto inst = findAudio(handle);
-  if (!inst) return 0;
+  if (!inst || !mix) return 0;
   std::lock_guard<std::mutex> lock(inst->mu);
-  auto it = inst->clips.find(p.clipId);
+  auto it = inst->clips.find(clipId);
   if (it == inst->clips.end()) return 0;
 
   // Replace any existing voice with the same ID.
@@ -212,14 +239,20 @@ int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudi
   if (ma_audio_buffer_init(&bufCfg, &voice->buffer) != MA_SUCCESS) return 0;
   voice->bufferInit = true;
 
+  const ma_uint32 clip = 2, heard[2] = {2, 1};
+  if (initNode(&inst->engine, &kVoiceTable, &clip, heard, &voice->node.base) != MA_SUCCESS) return 0;
+  voice->nodeInit = true;
   if (ma_sound_init_from_data_source(
-          &inst->engine, &voice->buffer, 0, nullptr, &voice->sound) != MA_SUCCESS) {
+          &inst->engine, &voice->buffer, MA_SOUND_FLAG_NO_SPATIALIZATION | MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT, nullptr, &voice->sound) != MA_SUCCESS) {
     return 0;
   }
   voice->soundInit = true;
-  applyVoiceParams(&voice->sound, p);
-  if (p.offsetSeconds > 0.0f) {
-    auto frame = static_cast<ma_uint64>(p.offsetSeconds * static_cast<float>(voice->clip->sampleRate));
+  ma_node_attach_output_bus(&voice->sound, 0, &voice->node, 0);
+  ma_node_attach_output_bus(&voice->node, 0, ma_engine_get_endpoint(&inst->engine), 0);
+  if (inst->rooms) ma_node_attach_output_bus(&voice->node, 1, inst->rooms.get(), 0);
+  applyMix(*voice, *mix);
+  if (offsetSeconds > 0.0f) {
+    auto frame = static_cast<ma_uint64>(offsetSeconds * static_cast<float>(voice->clip->sampleRate));
     if (frame < voice->clip->frameCount) {
       ma_sound_seek_to_pcm_frame(&voice->sound, frame);
     }
@@ -229,13 +262,14 @@ int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudi
   return 1;
 }
 
-void nativeAudioUpdateVoice(uint64_t handle, uint32_t voiceId, const NativeAudioVoiceParams& p) {
+void nativeAudioUpdateVoices(uint64_t handle, const NativeVoiceChange* changes, uint32_t count) {
   auto inst = findAudio(handle);
-  if (!inst) return;
+  if (!inst || !changes) return;
   std::lock_guard<std::mutex> lock(inst->mu);
-  auto it = inst->voices.find(voiceId);
-  if (it == inst->voices.end() || !it->second->soundInit) return;
-  applyVoiceParams(&it->second->sound, p);
+  for (uint32_t i = 0; i < count; i++) {
+    auto it = inst->voices.find(changes[i].voiceId);
+    if (it != inst->voices.end()) applyMix(*it->second, changes[i].mix);
+  }
 }
 
 void nativeAudioStopVoice(uint64_t handle, uint32_t voiceId) {
@@ -245,19 +279,36 @@ void nativeAudioStopVoice(uint64_t handle, uint32_t voiceId) {
   inst->voices.erase(voiceId);
 }
 
-void nativeAudioSetListener(
-    uint64_t handle,
-    float px, float py, float pz,
-    float fx, float fy, float fz,
-    float ux, float uy, float uz,
-    float gain) {
+int32_t nativeAudioSetRoom(uint64_t handle, uint32_t room, const float* left, const float* right, uint32_t samples) {
   auto inst = findAudio(handle);
-  if (!inst || !inst->engineInit) return;
+  if (!inst || room > 1 || !left || !right || samples == 0) return 0;
+  auto next = std::make_unique<Room>(left, right, samples);
   std::lock_guard<std::mutex> lock(inst->mu);
-  ma_engine_listener_set_position(&inst->engine, 0, px, py, pz);
-  ma_engine_listener_set_direction(&inst->engine, 0, fx, fy, fz);
-  ma_engine_listener_set_world_up(&inst->engine, 0, ux, uy, uz);
-  ma_engine_set_volume(&inst->engine, std::max(0.0f, gain));
+  if (!inst->rooms) {
+    const ma_uint32 sent = 1, heard = 2;
+    auto rooms = std::make_unique<RoomsNode>();
+    if (initNode(&inst->engine, &kRoomsTable, &sent, &heard, &rooms->base) != MA_SUCCESS) return 0;
+    inst->rooms = std::move(rooms);
+    ma_node_attach_output_bus(inst->rooms.get(), 0, ma_engine_get_endpoint(&inst->engine), 0);
+    for (auto& voice : inst->voices) ma_node_attach_output_bus(&voice.second->node, 1, inst->rooms.get(), 0);
+    applyOutput(*inst);
+  }
+  inst->rooms->set(static_cast<int>(room), std::move(next));
+  return 1;
+}
+
+void nativeAudioSetOutput(uint64_t handle, const NativeAudioOutput* output) {
+  auto inst = findAudio(handle);
+  if (!inst || !output) return;
+  std::lock_guard<std::mutex> lock(inst->mu);
+  inst->output = *output;
+  applyOutput(*inst);
+}
+
+int32_t nativeAudioRead(uint64_t handle, float* out, uint32_t frames) {
+  auto inst = findAudio(handle);
+  if (!inst || !inst->isNull || !out) return 0;
+  return ma_engine_read_pcm_frames(&inst->engine, out, frames, nullptr) == MA_SUCCESS;
 }
 
 }  // namespace icicle::desktop

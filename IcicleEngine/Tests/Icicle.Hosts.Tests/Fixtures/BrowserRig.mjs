@@ -14,13 +14,17 @@ const answer = async (work) => {
 
 // Calls the module where the game runs. JSON carries no bytes, so they travel as base64.
 function gameCall(js) {
+  const own = (data) => Uint8Array.from(Buffer.from(data, "base64")); // Not a part of a buffer that others share.
   const withBytes = {
     inputDrainBin(length) {
       const bytes = new Uint8Array(length);
       const written = js.inputDrainBin(bytes);
       return [written, Buffer.from(bytes.subarray(0, Math.max(0, written))).toString("base64")];
     },
-    audioLoadClip: (id, clip, data) => js.audioLoadClip(id, clip, Uint8Array.from(Buffer.from(data, "base64"))),
+    audioLoadClip: (id, clip, data) => js.audioLoadClip(id, clip, own(data)),
+    audioPlayVoice: (id, voice, clip, offset, mix) => js.audioPlayVoice(id, voice, clip, offset, own(mix)),
+    audioUpdateVoices: (id, changes) => js.audioUpdateVoices(id, own(changes)),
+    audioSetRoom: (id, room, left, right) => js.audioSetRoom(id, room, own(left), own(right)),
     gpuReplayCommands: (data) => js.gpuReplayCommands(Buffer.from(data, "base64")),
     gpuQueueWriteBuffer: (queue, buffer, offset, data) => js.gpuQueueWriteBuffer(queue, buffer, offset, Buffer.from(data, "base64")),
     gpuQueueWriteTexture: (queue, descriptor, data) => js.gpuQueueWriteTexture(queue, descriptor, Buffer.from(data, "base64")),
@@ -204,38 +208,88 @@ function makeAudio() {
     set value(v) {
       if (!Number.isFinite(v)) throw new TypeError("The provided float value is non-finite.");
       this.#v = Math.fround(v);
+      this.glides = false;
+    }
+    // Time stands still here, so a glide has arrived at once.
+    setTargetAtTime(v, when, constant) {
+      if (!(constant > 0)) throw new RangeError("A glide needs time.");
+      this.value = v;
+      this.glides = true;
     }
   }
   // Decodes finish only when asked to, the latest first: a browser promises no order between two of them.
-  const live = new Set(), decodes = [], gains = [];
-  let first = { state: "running", sampleRate: 48000 };
+  const live = new Set(), decodes = [];
+  let first = "running";
   let time = 0; // of every context: it stands still until a test passes some
-  const listener = Object.fromEntries(["position", "forward", "up"].flatMap((v) => ["X", "Y", "Z"].map((axis) => [v + axis, new Param()])));
   class Node {
-    constructor(kind) { this.kind = kind; }
-    connect(node) { this.out = node; return node; }
-    disconnect() { this.out = undefined; }
+    outs = [];
+    constructor(kind, params = {}) { Object.assign(this, { kind, ...params }); }
+    connect(node, output = 0, input = 0) { this.outs.push({ node, input }); return node; }
+    disconnect() { this.outs = []; }
   }
   class Source extends Node {
     playbackRate = new Param();
     start(when, offset) { this.offset = offset; live.add(this); }
     stop() { live.delete(this); }
   }
-  const pathOf = (node) => !node ? [] : [
-    node.kind === "panner" ? `panner(${node.positionX.value},${node.positionY.value},${node.positionZ.value})` : node.kind, ...pathOf(node.out)];
+  // A room as it rings after a click: what each ear hears of it, one after the other.
+  const roomOf = (buffer) => buffer.channels.map((samples) => [...samples]);
+  const mono = (channels) => channels.reduce((sum, c) => sum + c, 0) / channels.length;
+  // Follows a sound of these channels through the nodes, and tells how much of it each ear hears and what it went through.
+  function hear(source, channels) {
+    const heard = { ears: [0, 0], glides: false, cutoff: null, rooms: [], place: null };
+    const visit = (node, input, at) => {
+      switch (node.kind) {
+        case "gain":
+          heard.glides ||= node.gain.glides;
+          at = at.map((c) => c * node.gain.value);
+          break;
+        case "lowpass":
+          if (node.channelCount !== 1 || node.channelCountMode !== "explicit") throw new Error("The filter takes two channels.");
+          heard.cutoff = node.frequency.value;
+          at = [mono(at)];
+          break;
+        case "convolver":
+          if (node.normalize !== false) throw new Error("The browser would make the room as loud as it likes.");
+          heard.rooms.push({ sent: mono(at), click: roomOf(node.buffer) });
+          return;
+        case "merger":
+          at = input === 0 ? [mono(at), 0] : [0, mono(at)];
+          break;
+        case "panner":
+          if (node.panningModel !== "HRTF" || node.rolloffFactor !== 0) throw new Error("The browser would pan, or fade by the distance.");
+          heard.place = [node.positionX.value, node.positionY.value, node.positionZ.value];
+          at = [mono(at)];
+          break;
+        case "destination":
+          heard.ears[0] += at[0];
+          heard.ears[1] += at.at(-1);
+          break;
+      }
+      for (const out of node.outs) visit(out.node, out.input, at);
+    };
+    for (const out of source.outs) visit(out.node, out.input, channels);
+    return heard;
+  }
   return {
     pass: (seconds) => { time += seconds; },
     offsets: () => [...live].map((s) => s.offset),
-    startsAs: (state, sampleRate) => { first = { state, sampleRate }; },
+    startsAs: (state) => { first = state; },
     Context: class {
       get currentTime() { return time; }
-      state = first.state; sampleRate = first.sampleRate; listener = listener; destination = new Node("destination");
-      createGain() {
-        const node = Object.assign(new Node("gain"), { gain: new Param() });
-        gains.push(node);
-        return node;
+      state = first; destination = new Node("destination");
+      constructor({ sampleRate = 44100 } = {}) { this.sampleRate = sampleRate; }
+      createGain() { return new Node("gain", { gain: new Param() }); }
+      createBiquadFilter() { return new Node("lowpass", { frequency: new Param(), Q: new Param() }); }
+      createChannelMerger() { return new Node("merger"); }
+      createPanner() { return new Node("panner", { panningModel: "equalpower", rolloffFactor: 1, positionX: new Param(), positionY: new Param(), positionZ: new Param() }); }
+      createConvolver() { return new Node("convolver"); }
+      createBuffer(channels, length, sampleRate) {
+        if (sampleRate !== this.sampleRate) throw new DOMException("The rates differ.", "NotSupportedError");
+        const buffer = { channels: Array.from({ length: channels }, () => new Float32Array(length)) };
+        buffer.copyToChannel = (samples, channel, start) => buffer.channels[channel].set(samples, start);
+        return buffer;
       }
-      createPanner() { return Object.assign(new Node("panner"), { positionX: new Param(), positionY: new Param(), positionZ: new Param() }); }
       createBufferSource() { return new Source("source"); }
       decodeAudioData(data) {
         const isAudio = Buffer.from(data).toString("latin1", 0, 4) === "RIFF";
@@ -255,9 +309,8 @@ function makeAudio() {
       while (decodes.length) decodes.pop()();
       await new Promise(setImmediate);
     },
-    playing: () => [...live].map((s) => ({ rate: s.playbackRate.value, bytes: s.buffer.bytes, path: pathOf(s.out).join(",") })),
-    distances: () => [...live].map((s) => s.out.out).map((p) => [p.refDistance, p.maxDistance, p.rolloffFactor])[0],
-    // The first gain is the master, which every voice goes through.
-    listener: () => [...Object.values(listener), gains[0].gain].map((p) => p.value),
+    playing: () => [...live].map((s) => ({ rate: s.playbackRate.value, bytes: s.buffer.bytes })),
+    // What the one voice that plays makes of a sound with 1 in its left channel and 0.5 in its right one.
+    heard: () => hear([...live][0], [1, 0.5]),
   };
 }

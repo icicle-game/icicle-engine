@@ -1,0 +1,10 @@
+IRC_Composite_C_R0195: what the left ear hears from 187 directions. Src/audio_heads.h is made from it by Scripts/MakeAudioHeads.py.
+
+The numbers are those of dom/media/webaudio/blink/IRC_Composite_C_R0195-incl.cpp in the source of Mozilla Firefox, which says of them:
+
+    The sample data in the arrays here was derived for Webkit by Chris Rogers
+    through averaging of impulse responses from the IRCAM Listen HRTF Database.
+    The responses here are half the length of the Listen responses.  This
+    sample data has been granted to the Public Domain.
+
+Nothing but the numbers was taken from that file.

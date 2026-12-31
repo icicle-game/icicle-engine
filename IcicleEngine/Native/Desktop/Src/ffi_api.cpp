@@ -276,7 +276,7 @@ ICICLE_API const char* icicle_desktop_get_version() {
     os.imbue(std::locale::classic());
     os << "{"
        << "\"addonVersion\":\"0.3.0\","
-       << "\"ffiAbiVersion\":1,"
+       << "\"ffiAbiVersion\":2,"
        << "\"platform\":" << jsonEscape(platformName()) << ","
        << "\"arch\":" << jsonEscape(archName()) << ","
        << "\"glfwLoaded\":" << (glfwOk ? "true" : "false") << ","
@@ -1039,25 +1039,9 @@ ICICLE_API void icicle_desktop_audio_unload_clip(uint64_t handle, uint32_t clipI
 }
 
 ICICLE_API int32_t icicle_desktop_audio_play_voice(
-    uint64_t handle,
-    uint32_t voiceId,
-    uint32_t clipId,
-    float gain,
-    float pitch,
-    int32_t loop,
-    float offsetSeconds,
-    int32_t spatial,
-    float posX,
-    float posY,
-    float posZ,
-    float refDistance,
-    float maxDistance,
-    float rolloff) {
+    uint64_t handle, uint32_t voiceId, uint32_t clipId, float offsetSeconds, const NativeVoiceMix* mix) {
   try {
-    NativeAudioVoiceParams p{
-        clipId, gain, pitch, loop, offsetSeconds, spatial,
-        posX, posY, posZ, refDistance, maxDistance, rolloff};
-    return nativeAudioPlayVoice(handle, voiceId, p);
+    return nativeAudioPlayVoice(handle, voiceId, clipId, offsetSeconds, mix);
   } catch (const std::exception& ex) {
     setErrNoexcept(ex.what());
     return 0;
@@ -1067,24 +1051,9 @@ ICICLE_API int32_t icicle_desktop_audio_play_voice(
   }
 }
 
-ICICLE_API void icicle_desktop_audio_update_voice(
-    uint64_t handle,
-    uint32_t voiceId,
-    float gain,
-    float pitch,
-    int32_t loop,
-    int32_t spatial,
-    float posX,
-    float posY,
-    float posZ,
-    float refDistance,
-    float maxDistance,
-    float rolloff) {
+ICICLE_API void icicle_desktop_audio_update_voices(uint64_t handle, const NativeVoiceChange* changes, uint32_t count) {
   try {
-    NativeAudioVoiceParams p{
-        0, gain, pitch, loop, 0.0f, spatial,
-        posX, posY, posZ, refDistance, maxDistance, rolloff};
-    nativeAudioUpdateVoice(handle, voiceId, p);
+    nativeAudioUpdateVoices(handle, changes, count);
   } catch (const std::exception& ex) {
     setErrNoexcept(ex.what());
   } catch (...) {
@@ -1102,18 +1071,38 @@ ICICLE_API void icicle_desktop_audio_stop_voice(uint64_t handle, uint32_t voiceI
   }
 }
 
-ICICLE_API void icicle_desktop_audio_set_listener(
-    uint64_t handle,
-    float px, float py, float pz,
-    float fx, float fy, float fz,
-    float ux, float uy, float uz,
-    float gain) {
+ICICLE_API int32_t icicle_desktop_audio_set_room(
+    uint64_t handle, uint32_t room, const float* left, const float* right, uint32_t samples) {
   try {
-    nativeAudioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+    return nativeAudioSetRoom(handle, room, left, right, samples);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
+}
+
+ICICLE_API void icicle_desktop_audio_set_output(uint64_t handle, const NativeAudioOutput* output) {
+  try {
+    nativeAudioSetOutput(handle, output);
   } catch (const std::exception& ex) {
     setErrNoexcept(ex.what());
   } catch (...) {
     setErrNoexcept("Unexpected native exception.");
+  }
+}
+
+ICICLE_API int32_t icicle_desktop_audio_read(uint64_t handle, float* out, uint32_t frames) {
+  try {
+    return nativeAudioRead(handle, out, frames);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
   }
 }
 

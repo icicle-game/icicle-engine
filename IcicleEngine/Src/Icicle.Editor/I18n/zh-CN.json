@@ -744,6 +744,7 @@
     "icicle.footIk": "足部 IK",
     "icicle.rootMotion": "根运动",
     "icicle.ragdoll": "布娃娃",
+    "icicle.soundOcclusion": "声音遮挡",
     "icicle.ui": "游戏界面"
   },
   "pluginHints": {
@@ -760,6 +761,7 @@
     "icicle.footIk": "让行走的角色双脚踩在斜坡和台阶上。",
     "icicle.rootMotion": "让动画带着角色走，双脚不打滑。",
     "icicle.ragdoll": "让人物瘫倒在地，再自己站起来。",
+    "icicle.soundOcclusion": "让墙壁等碰撞体挡住身后的声音。",
     "icicle.ui": "绘制游戏的菜单和 HUD，并把输入交给它们。"
   },
   "optionHints": {
@@ -1484,6 +1486,7 @@
     "icicle.AudioMixer": "混音器",
     "icicle.Gravity": "重力",
     "icicle.PhysicsSettings": "物理设置",
+    "icicle.SoundOcclusion": "声音遮挡",
     "icicle.GlobalIllumination": "全局光照",
     "icicle.LightmapGI": "光照贴图 GI",
     "icicle.Transform": "变换",
@@ -1721,12 +1724,18 @@
     "refDistance": "参考距离",
     "maxDistance": "最大距离",
     "rolloff": "衰减系数",
+    "doppler": "多普勒",
+    "echo": "回声",
+    "echoTime": "回声时长",
+    "echoBrightness": "回声亮度",
+    "walls": "墙壁隔音",
     "master": "主总线",
     "music": "音乐",
     "sfx": "音效",
     "voice": "语音",
     "ui": "界面",
     "muted": "静音",
+    "headphones": "耳机",
     "fovY": "垂直视野",
     "near": "近裁剪面",
     "far": "远裁剪面",

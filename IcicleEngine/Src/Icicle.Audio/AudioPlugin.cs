@@ -55,7 +55,7 @@ public static class AudioPlugin
             var dt = ctx.Resource<TimeData>("time").Dt;
             var mixer = AudioMixer.ReadRow(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")), 0);
 
-            runtime.SyncStepDirect(
+            runtime.SyncStep(
                 dt,
                 in mixer,
                 store,
@@ -65,10 +65,11 @@ public static class AudioPlugin
                 ctx.Query("listeners"),
                 ctx.Query("sources"),
                 ctx.Query("audioVolumes"),
+                ctx.Hierarchy,
                 ctx.MessagesWriter("finished"));
             foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
             {
-                runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f));
+                runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f, play.Spatial ? play.Position : null, play.RefDistance, play.MaxDistance));
             }
         });
 
