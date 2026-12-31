@@ -1,4 +1,9 @@
-# Icicle Engine
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+    <img src="docs/images/logo-light.svg" alt="Icicle Engine" height="96">
+  </picture>
+</h1>
 
 [English](README.md) | **简体中文**
 

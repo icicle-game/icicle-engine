@@ -148,7 +148,7 @@ public static class IconCatalog
 {
     public const int CodePointBase = 0xF0000;
     public const int SizeStride = 0x1000;
-    public const string FontSha256 = "15267632938481208f594fdd5dcabbed7f92aa7c3967522d068cc858afb7b8dd";
+    public const string FontSha256 = "db40ee3a4023342249c2deaefb99b8571d4740de620d8237c52a937e899dc8d6";
 
     public static readonly ImmutableArray<int> Sizes = [12, 14, 16, 20, 32];
 

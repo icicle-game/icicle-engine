@@ -13,7 +13,7 @@ public sealed class IconsTests
         Assert.Equal<int>([12, 14, 16, 20, 32], IconCatalog.Sizes);
         Assert.Equal(0xF0000, IconCatalog.CodePointBase);
         Assert.Equal(0x1000, IconCatalog.SizeStride);
-        Assert.Equal("15267632938481208f594fdd5dcabbed7f92aa7c3967522d068cc858afb7b8dd", IconCatalog.FontSha256);
+        Assert.Equal("db40ee3a4023342249c2deaefb99b8571d4740de620d8237c52a937e899dc8d6", IconCatalog.FontSha256);
 
         Assert.Equal("add", IconCatalog.Names[0]);
         Assert.Equal("add-keyframe", IconCatalog.Names[1]);

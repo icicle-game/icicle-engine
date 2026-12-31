@@ -25,7 +25,7 @@ material = { custom = "material" }
 # ……每个 Icon Name 一行，见下文清单
 ```
 
-  `fill = true` 让该图标的所有元素在描边之外再填充内部，只给 Play 控件、关键帧、录制与未保存圆点用；其余一律只有描边，不做实心或双色变体。
+  `fill = true` 让该图标的所有元素在描边之外再填充内部，只给 Play 控件、关键帧、录制与未保存圆点用；其余一律只有描边，不做实心或双色变体。唯一的例外是标志 `brand`：它是引擎的 logo，不是动作图标。字形是两根实心的冰锥，不分档位；头部把它用白色画在一块蓝色渐变的圆角方块上，颜色在每个主题里都一样。
 
 ## 构建：按名字解析，产出字体与类型化名字表
 
@@ -119,7 +119,7 @@ Icon 控件只接受 `IconSize`，不能任意缩放字形。
 
 | Icon Name | 来源 | | Icon Name | 来源 |
 |---|---|---|---|---|
-| `brand` | 自绘 `icicle`（同时是主菜单按钮） | | `play` | `play`（fill） |
+| `brand` | 自绘的 logo（同时是主菜单按钮） | | `play` | `play`（fill） |
 | `search` | `search` | | `pause` | `pause`（fill） |
 | `command` | `command` | | `stop` | `square`（fill） |
 | `undo` | `undo-2` | | `step` | `step-forward` |

@@ -154,6 +154,16 @@ public static class HeaderView
         return new HeaderYieldResult(width < 1440.0, width < 1200.0, sceneMax, projectMax);
     }
 
+    // The logo has the same colors in every theme.
+    private static readonly UiFill LogoTile = UiGradient.Linear(180.0, [new(0.0, new(0.345, 0.741, 0.969, 1.0)), new(1.0, new(0.102, 0.478, 0.824, 1.0))]);
+
+    private static UiNode Logo(int size) => new()
+    {
+        Key = "logo",
+        Style = new UiStyle { Width = size, Height = size, FlexShrink = 0, Radius = size * 60.0 / 256.0, Background = LogoTile },
+        Children = [EditorControls.IconNode("brand", IconName.Brand, size, new UiStyle { Color = UiColor.White })],
+    };
+
     public static UiNode Build(BuildContext ctx, HeaderViewModel view, HeaderFit fit)
     {
         ArgumentNullException.ThrowIfNull(ctx);
@@ -424,7 +434,7 @@ public static class HeaderView
                 "main-menu",
                 msg.Get(I18nKeys.ShellMainMenu),
                 new UiTooltip(msg.Get(I18nKeys.ShellMainMenu), Shortcut: ctx.CommandTooltip("menu.open").Shortcut),
-                [EditorControls.IconNode("brand", IconName.Brand, t.Size.IconToolbar)],
+                [Logo(t.Size.IconToolbar)],
                 extraStyle: new UiStyle { Width = t.Size.Header, Height = t.Size.Header, Radius = 0, Color = t.Color.Text.Primary },
                 menuHandlers: view.MainMenu),
             new()
