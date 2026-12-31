@@ -32,7 +32,7 @@ struct Looked {
   // Pixels of the View.
   size: vec2u,
 }
-
+{{DrawShaders.MovedTriangle}}
 @group(0) @binding(1) var<uniform> looked: Looked;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
 @group(0) @binding(5) var<storage, read> visible: array<vec2u>;
@@ -49,7 +49,7 @@ struct Looked {
   let inst = instances[entry.x];
   let h = header(inst.material);
   if (h.shading_bin != looked.bin) { return; }
-  let seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / vec2f(size), vec2f(looked.size));
+  @if(!icicle_deform) let seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / vec2f(size), vec2f(looked.size));@if(icicle_deform) let seen = moved_triangle_at(entry.x, inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / vec2f(size), vec2f(looked.size));
   set_time(view.frame.x);
   _ = model::surface(params::load(h.params), surface_input_of(seen, inst, entry.x));
 }

@@ -1182,3 +1182,19 @@ Lets one Joint of a VrmSpringChain swing, as for hair or a skirt. The engine add
 | `tail` | 3 × number, in m |  | Where the end of the Joint is, in the world or, in Center space, relative to the Center Entity. The engine writes it. |
 | `prevTail` | 3 × number, in m |  | Where the end of the Joint was one simulation step earlier, in the same space as Tail. The engine writes it. |
 | `rest` | 4 × number |  | The local rotation the Joint returns to. The engine takes it from the Transform while it is all zeros, so set it to zeros to start over from the present pose. |
+
+## With `[plugins."icicle.water"]`
+
+### icicle.Water
+
+Fills the box of its Volume with water that has waves on top. Rigid Bodies float in it and characters swim. The box lies level: it may only be turned around Y. Where two overlap, the higher surface counts. A PostProcess or a FogVolume on the same Entity is what it looks like from under the waves. Brings `icicle.Volume`, `icicle.InheritedVisibility`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `waveHeight` | number, at least 0, in m | `0.2` | From the deepest trough to the highest crest of all waves together; 0 is a still pond. |
+| `waveLength` | number, at least 0.1, in m | `10` | Length of the longest waves; the others are shorter. |
+| `waveHeading` | number, in rad |  | Where the waves run, as an Entity that is turned that far around Y looks: 0 is along -Z. |
+| `flow` | 2 × number, in m/s |  | The current along X and Z. It takes ripples, foam, bodies and characters with it. |
+| `color` | 3 × number, a color | `[0.012, 0.055, 0.06]` | What deep water looks like in white light. |
+| `clarity` | number, at least 0.01, in m | `8` | How deep one looks into it: from this deep about a third of the light comes back. |
+| `foam` | number, at least 0, in m | `0.4` | How deep the water may be to foam at a shore; 0 is no foam. |

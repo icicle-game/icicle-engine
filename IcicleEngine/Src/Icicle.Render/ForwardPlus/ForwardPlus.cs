@@ -43,8 +43,9 @@ public sealed class ForwardPlusRenderer : IDisposable
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["tonemap"] = "pbrNeutral" });
 
     private const string WireframeWesl = """
-import icicle_draw::{view, vertex};
+import icicle_draw::{view, Varyings};
 import icicle_draw::view_mode::mode_wireframe;
+""" + DrawShaders.Vertex + """
 
 struct Corner {
   @builtin(position) @invariant clip: vec4f,
@@ -67,10 +68,10 @@ struct Corner {
 """;
 
     private static readonly string PrepassEntry = $$"""
-import icicle_draw::{view, vertex, surface_input, Varyings};
+import icicle_draw::{view, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
-{{DrawShaders.AlphaTest}}
+{{DrawShaders.Vertex}}{{DrawShaders.AlphaTest}}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
 }
@@ -89,7 +90,7 @@ struct Prepass {
 """;
 
     private static readonly string OpaqueEntry = $$"""
-import icicle_draw::{view, instances, vertex, surface_input, Varyings};
+import icicle_draw::{view, instances, surface_input, Varyings};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::lightmap::{eval_instance_lightmap, lightmap_density_color};
 import icicle_material_table::header;
@@ -98,7 +99,7 @@ import icicle::gi::{irradiance, lightmap_has_direct, packed_surface};
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
 };
-{{DrawShaders.Shade}}
+{{DrawShaders.Vertex}}{{DrawShaders.Shade}}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
 }
@@ -170,6 +171,7 @@ struct Shaded {
             var snake = MaterialSchema.SnakeCase(model.Id);
             modules[$"./prepass/{snake}.wesl"] = DrawShaders.ModelEntry(model, PrepassEntry);
             modules[$"./opaque/{snake}.wesl"] = DrawShaders.OpaqueModelEntry(model, OpaqueEntry);
+            if (model.DeformReach is not null) modules[$"./moved_wireframe/{snake}.wesl"] = DrawShaders.ModelEntry(model, WireframeWesl);
         }
         return ShaderLibrary.GetOrAdd("icicle_forward_plus", modules);
     }
@@ -238,10 +240,13 @@ struct Shaded {
             {
                 var mode = _opaqueGeometry.GetViewMode(context.Id);
                 if (mode is not (ViewMode.Wireframe or ViewMode.LitWireframe)) return;
-                var pipe = _session.Pipelines.Render(
-                    $"icicle.wireframe/{_session.Tier}",
+                // The lines lie where the surface is, so those of a material that moves vertices move with it.
+                CachedPipeline<IGpuRenderPipeline> PipelineOf(DrawBucketSpec spec) => _session.Pipelines.Render(
+                    spec.Moves ? $"icicle.wireframe/{spec.ModelId}+{string.Join("+", spec.Switches)}/{_session.Tier}" : $"icicle.wireframe/{_session.Tier}",
                     new RenderPipelineRequest(
-                        () => _opaqueGeometry.Link("icicle_forward_plus::wireframe"),
+                        () => spec.Moves
+                            ? _opaqueGeometry.LinkModel("icicle_forward_plus::moved_wireframe", spec.ModelId, spec.Switches)
+                            : _opaqueGeometry.Link("icicle_forward_plus::wireframe"),
                         new RenderPipelineState
                         {
                             Label = "icicle.wireframe",
@@ -274,7 +279,7 @@ struct Shaded {
                     OpaqueGeometry.OpaqueGeometry.PrepassPass,
                     graph.Published<GraphTexture>(PublishedResources.SceneDepth),
                     [graph.Published<GraphTexture>(PublishedResources.SceneColor)],
-                    pipelineOverride: pipe);
+                    pipelines: PipelineOf);
             });
 
         Features =

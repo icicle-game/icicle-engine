@@ -1,0 +1,669 @@
+id = "wa1s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"gallery.Diver" = 1
+"gallery.Hall" = 1
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.Collider" = 1
+"icicle.DirectionalLight" = 1
+"icicle.FogVolume" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+"icicle.Volume" = 1
+"icicle.Water" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+"icicle.WorldStreamingConfig" = 1
+
+[resources."icicle.WorldStreamingConfig"]
+enabled = false
+
+[resources."icicle.GlobalIllumination"]
+enabled = false
+
+[[entities]]
+id = "camera"
+
+[entities.components."gallery.Diver"]
+above = [6.6, 2.3, 4.6]
+aboveAt = [-0.6, 0.15, -5.0]
+below = [4.4, -1.15, -7.4]
+belowAt = [0.2, -0.35, -1.6]
+
+[entities.components."icicle.Camera"]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+fovY = 0.85
+near = 0.03
+far = 400.0
+
+[entities.components."icicle.Transform"]
+translation = [6.6, 2.3, 4.6]
+rotation = [-0.083984, 0.314986, 0.027995, 0.944959]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.93, 0.82]
+intensity = 3.4
+shadowDistance = 45.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.167893, -0.78569, -0.242603, 0.543734]
+
+[[entities]]
+id = "sky"
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+bloomEnabled = 1
+bloomThreshold = 1.2
+bloomIntensity = 0.15
+bloomKnee = 0.5
+ssrEnabled = 1
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.13, 0.3, 0.62]
+horizonColor = [0.62, 0.74, 0.86]
+groundColor = [0.2, 0.22, 0.24]
+ambientIntensity = 1.0
+sunDiscSize = 0.02
+sunDiscIntensity = 30.0
+
+[[entities]]
+id = "water"
+
+[entities.components."icicle.FogVolume"]
+density = 0.16
+color = [0.06, 0.36, 0.38]
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+bloomEnabled = 1
+bloomThreshold = 1.2
+bloomIntensity = 0.15
+bloomKnee = 0.5
+ssrEnabled = 1
+volumetricFog = 1
+volumetricFogDistance = 40.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -15.0, 0.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [60.0, 15.0, 60.0]
+flags = 3
+
+[entities.components."icicle.Water"]
+waveHeight = 0.32
+waveLength = 9.0
+waveHeading = 2.6
+clarity = 5.0
+foam = 0.35
+
+[[entities]]
+id = "shore"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Shore"
+material = "icicle.material:wa4ma1b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "pier"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Pier"
+material = "icicle.material:wa4ma2b5c6"
+
+[entities.components."icicle.Transform"]
+translation = [-1.6, 0.0, 0.0]
+
+[[entities]]
+id = "pier_deck"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.95, 0.12, 7.3]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-1.6, 0.91, -1.65]
+
+[[entities]]
+id = "pier_post_1"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, 3.6]
+
+[[entities]]
+id = "pier_post_2"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, 3.6]
+
+[[entities]]
+id = "pier_post_3"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, 1.2]
+
+[[entities]]
+id = "pier_post_4"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, 1.2]
+
+[[entities]]
+id = "pier_post_5"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, -1.2]
+
+[[entities]]
+id = "pier_post_6"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, -1.2]
+
+[[entities]]
+id = "pier_post_7"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, -3.6]
+
+[[entities]]
+id = "pier_post_8"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, -3.6]
+
+[[entities]]
+id = "pier_post_9"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, -6.0]
+
+[[entities]]
+id = "pier_post_10"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, -6.0]
+
+[[entities]]
+id = "pier_post_11"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, -1.6, -8.4]
+
+[[entities]]
+id = "pier_post_12"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 0.11
+halfHeight = 2.9
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.8, -1.6, -8.4]
+
+[[entities]]
+id = "pier_step_1"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.45, 0.72, -2.2]
+
+[[entities]]
+id = "pier_step_2"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.13, 0.46, -2.2]
+
+[[entities]]
+id = "pier_step_3"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.19, 0.2, -2.2]
+
+[[entities]]
+id = "pier_step_4"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.51, -0.06, -2.2]
+
+[[entities]]
+id = "pier_step_5"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.83, -0.32, -2.2]
+
+[[entities]]
+id = "pier_step_6"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [1.15, -0.58, -2.2]
+
+[[entities]]
+id = "pier_step_7"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.18, 0.1, 0.75]
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [1.47, -0.84, -2.2]
+
+[[entities]]
+id = "stone_1"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-6.6, -0.2, 1.4]
+rotation = [0.0, 0.149438, 0.0, 0.988771]
+scale = [1.0, 1.0, 1.0]
+
+[[entities]]
+id = "stone_2"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-8.2, -0.5, -0.6]
+rotation = [0.0, 0.813416, 0.0, 0.581683]
+scale = [1.5, 1.5, 1.5]
+
+[[entities]]
+id = "stone_3"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-5.2, -0.45, -0.4]
+rotation = [0.0, 0.963558, 0.0, 0.267499]
+scale = [0.6, 0.6, 0.6]
+
+[[entities]]
+id = "stone_4"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [2.3, -0.1, 2.0]
+rotation = [0.0, 0.909297, 0.0, -0.416147]
+scale = [0.5, 0.5, 0.5]
+
+[[entities]]
+id = "stone_5"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [3.1, -0.2, 1.5]
+rotation = [0.0, 0.564642, 0.0, 0.825336]
+scale = [0.32, 0.32, 0.32]
+
+[[entities]]
+id = "stone_6"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 0.75
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Stone"
+material = "icicle.material:wa4ma7b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [8.6, -0.7, -8.5]
+rotation = [0.0, 0.891207, 0.0, 0.453596]
+scale = [1.5, 1.5, 1.5]
+
+[[entities]]
+id = "boat"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.55, 0.32, 1.6]
+density = 265.0
+friction = 0.5
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Hull"
+material = "icicle.material:wa4ma6b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [2.3, 0.15, -5.4]
+rotation = [0.0, 0.342898, 0.0, 0.939373]
+
+[[entities]]
+id = "boat_inside"
+
+[entities.components."icicle.ChildOf"]
+parent = "boat"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Inside"
+material = "icicle.material:wa4ma2b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "crate_light"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+density = 150.0
+friction = 0.5
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Crate"
+material = "icicle.material:wa4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [1.9, 0.4, -0.9]
+rotation = [0.0, 0.198669, 0.0, 0.980067]
+scale = [0.8, 0.8, 0.8]
+
+[[entities]]
+id = "crate_heavy"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+density = 700.0
+friction = 0.5
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Crate"
+material = "icicle.material:wa4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [3.6, 0.1, -2.6]
+rotation = [0.0, 0.522687, 0.0, 0.852525]
+scale = [0.9, 0.7, 0.9]
+
+[[entities]]
+id = "raft"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+density = 350.0
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Box"
+material = "icicle.material:wa4ma2b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [5.6, 0.1, -5.6]
+rotation = [0.0, -0.149438, 0.0, 0.988771]
+scale = [2.2, 0.3, 1.6]
+
+[[entities]]
+id = "raft_crate"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+density = 150.0
+friction = 0.6
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/Crate"
+material = "icicle.material:wa4ma3b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [5.4, 0.55, -5.7]
+rotation = [0.0, 0.099833, 0.0, 0.995004]
+scale = [0.6, 0.6, 0.6]
+
+[[entities]]
+id = "ball"
+
+[entities.components."icicle.Collider"]
+shape = "sphere"
+radius = 1.0
+density = 40.0
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/BallLight"
+material = "icicle.material:wa4ma5b5c6"
+
+[entities.components."icicle.RigidBody"]
+kind = "dynamic"
+
+[entities.components."icicle.Transform"]
+translation = [3.9, 0.6, -0.4]
+rotation = [0.3, 0.1, 0.2, 0.927]
+scale = [0.36, 0.36, 0.36]
+
+[[entities]]
+id = "ball_stripes"
+
+[entities.components."icicle.ChildOf"]
+parent = "ball"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wa3mb6h7fg#mesh/BallColor"
+material = "icicle.material:wa4ma4b5c6"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "hall"
+
+[entities.components."gallery.Hall"]
+order = 10
+title = "Water: what floats, where the shore foams, and what it looks like from below"

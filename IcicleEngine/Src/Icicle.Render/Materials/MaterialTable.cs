@@ -25,6 +25,8 @@ public sealed class MaterialTable : IDisposable
     public const int FirstBucketWord = 3;
     public const int MaxPasses = HeaderWords - FirstBucketWord;
     public const uint NoDrawBucket = 0xffffffffu;
+    /// <summary>The Shading Bin of a material that is blended or drawn by no pass: nothing shades it from the visibility buffer.</summary>
+    private const int NoShadingBin = 0xffff;
 
     public static readonly ShaderLibrary Library = new(
         "icicle_material_table",
@@ -57,6 +59,11 @@ fn header(slot: u32) -> MaterialHeader {
   );
 }
 
+// How many meters the material may move a vertex.
+fn deform_reach(slot: u32) -> f32 {
+  return unpack2x16float((materials[2u * slot].z & 0xfff8u) >> 1u).x;
+}
+
 fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
   let word = 8u * slot + 3u + pass_index;
   return materials[word / 4u][word % 4u];
@@ -71,6 +78,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         ShadingModelDefinition Model,
         uint[] Buckets,
         int ShadingBin,
+        float DeformReach,
         uint[] ParamWords,
         TextureFieldRef[] TextureRefs,
         int[]? ImageIds);
@@ -146,6 +154,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         return false;
     }
 
+    /// <summary>How far the material draws outside its mesh, with the outline and with where it moves vertices; null when it does not say.</summary>
     public OutlineReach? OutlineReachOf(int slot)
     {
         if ((uint)slot >= (uint)_slots.Count) return null;
@@ -161,9 +170,12 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
                 break;
             }
         }
-        if (!outlined) return new OutlineReach(0f, 0f);
-        return entry.Model.OutlineReach?.Invoke(entry.Material.Params);
+        if (!outlined) return new OutlineReach(entry.DeformReach, 0f);
+        return entry.Model.OutlineReach?.Invoke(entry.Material.Params) is { } outline ? outline with { World = outline.World + entry.DeformReach } : null;
     }
+
+    /// <summary>How many meters the material may move a vertex.</summary>
+    public float DeformReachOf(int slot) => (uint)slot < (uint)_slots.Count && _slots[slot] is { } entry ? entry.DeformReach : 0f;
 
     public int Add(MaterialData material)
     {
@@ -340,13 +352,17 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     {
         var header = HeaderWords * slotIndex;
         var rs = slot.Material.RenderState;
-        var reactive = rs.Reactive || slot.ImageIds is not null;
+        var moves = slot.DeformReach > 0f;
+        // Nothing knows where a vertex that the material moves was in the last frame.
+        var reactive = rs.Reactive || slot.ImageIds is not null || moves;
         _packedWords[header] = (uint)baseRow;
         _packedWords[header + 1] = BitConverter.SingleToUInt32Bits(rs.AlphaCutoff);
         _packedWords[header + 2] =
             (rs.Additive ? 1u : 0u) |
-            (rs.DoubleSided ? 2u : 0u) |
+            // Culling asks for it, and cannot know what way a triangle that moves faces.
+            (rs.DoubleSided || moves ? 2u : 0u) |
             (reactive ? 4u : 0u) |
+            (moves ? ReachBits(slot.DeformReach) : 0u) |
             (((uint)slot.ShadingBin & 0xffffu) << 16);
         _packedWords.AsSpan(header + FirstBucketWord, MaxPasses).Fill(NoDrawBucket);
         slot.Buckets.CopyTo(_packedWords, header + FirstBucketWord);
@@ -357,6 +373,9 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         for (var t = 0; t < texRefs.Length; t++)
             _packedWords[paramAt + texRefs[t].Word] = _textures.HandleOf(texRefs[t].Ref);
     }
+
+    /// <summary>A half float without its sign and its last two bits, rounded up.</summary>
+    private static uint ReachBits(float reach) => (((uint)BitConverter.HalfToUInt16Bits((Half)Math.Min(reach, 60_000f)) >> 2) + 1u) << 3;
 
     private Slot CreateSlot(MaterialData material)
     {
@@ -382,13 +401,17 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             buckets[i] = num;
         }
 
-        var activeSwitches = model.CompiledWith(material);
-        var binKey = $"{model.Id}/{string.Join(",", activeSwitches)}";
-        if (!_shadingBinNumbers.TryGetValue(binKey, out var shadingBin))
+        var shadingBin = NoShadingBin;
+        if (material.RenderState.AlphaMode != AlphaMode.Blend && buckets.Any(static bucket => bucket != NoDrawBucket))
         {
-            shadingBin = _shadingBins.Count;
-            _shadingBinNumbers[binKey] = shadingBin;
-            _shadingBins.Add(new ShadingBinSpec(binKey, model.Id, activeSwitches));
+            var activeSwitches = model.CompiledWith(material);
+            var binKey = $"{model.Id}/{string.Join(",", activeSwitches)}";
+            if (!_shadingBinNumbers.TryGetValue(binKey, out shadingBin))
+            {
+                shadingBin = _shadingBins.Count;
+                _shadingBinNumbers[binKey] = shadingBin;
+                _shadingBins.Add(new ShadingBinSpec(binKey, model.Id, activeSwitches));
+            }
         }
 
         var paramWords = new uint[model.Layout.RowCount * 4];
@@ -422,6 +445,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             model,
             buckets,
             shadingBin,
+            model.DeformReach?.Invoke(material.Params) ?? 0f,
             paramWords,
             texRefs is not null ? [.. texRefs] : [],
             imgs is not null ? [.. imgs] : null);

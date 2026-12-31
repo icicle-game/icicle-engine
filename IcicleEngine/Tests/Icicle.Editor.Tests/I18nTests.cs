@@ -25,14 +25,14 @@ public sealed class I18nTests
         ("descriptions", 234),
         ("settings", 57),
         ("projectSettings", 19),
-        ("plugins", 15),
-        ("pluginHints", 15),
+        ("plugins", 17),
+        ("pluginHints", 17),
         ("optionHints", 13),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
         ("console", 14),
-        ("hierarchy", 32),
+        ("hierarchy", 33),
         ("viewport", 126),
         ("fields", 13),
         ("fieldGallery", 21),
@@ -48,8 +48,8 @@ public sealed class I18nTests
         ("vfxPins", 5),
         ("vfxParams", 54),
         ("animGraph", 72),
-        ("components", 88),
-        ("inspectorFields", 442),
+        ("components", 89),
+        ("inspectorFields", 448),
     ];
 
     [Fact]

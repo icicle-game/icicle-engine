@@ -277,6 +277,8 @@ public sealed class OpaqueGeometry : IDisposable
         var modelList = _models.Values.ToArray();
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
         _instances.IsTransparentMaterial = mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null;
+        var deform = modelList.Any(static m => m.DeformReach is not null);
+        _instances.DeformReachOf = deform ? Materials.DeformReachOf : null;
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);
@@ -355,7 +357,8 @@ public sealed class OpaqueGeometry : IDisposable
                 SecondaryPassMask: path.OpaqueEntries is not null ? (1u << 2) : 0u,
                 OutlinePass: 3),
             options.VirtualGeometry,
-            options.FeedbackSink);
+            options.FeedbackSink,
+            deform);
 
         if (path.ShadowPages && VirtualShadow.Fits(_session, _shadowMapSize))
         {
@@ -1025,11 +1028,11 @@ public sealed class OpaqueGeometry : IDisposable
         MaterialPass pass,
         GraphTexture depth,
         IReadOnlyList<GraphTexture>? color = null,
-        CachedPipeline<IGpuRenderPipeline>? pipelineOverride = null,
+        Func<DrawBucketSpec, CachedPipeline<IGpuRenderPipeline>?>? pipelines = null,
         bool revealed = false) =>
         Draw(
             graph, name, pass, new RasterPassDeclaration { Color = color, Depth = depth }, graph.Published<GraphBuffer>(PublishedResources.View),
-            ShadingOf(graph, context, pass), revealed ? 1 : 0, pipelineOverride is null ? null : _ => pipelineOverride);
+            ShadingOf(graph, context, pass), revealed ? 1 : 0, pipelines);
 
     /// <summary>Draws one set of the culled lists: 0 what the first culling pass found, 1 what the second revealed, from 2 on the further squares of the sun's shadow.</summary>
     private void Draw(
@@ -1244,7 +1247,8 @@ public sealed class OpaqueGeometry : IDisposable
         foreach (var bucket in _shadowOrder)
         {
             if (PagePipelineOf(specs[bucket]).Pipeline is not null) ready++;
-            if (specs[bucket].PositionOnly) continue;
+            // Nor do the pages show how a material moves vertices.
+            if (specs[bucket].PositionOnly || specs[bucket].AlphaMode == AlphaMode.Opaque) continue;
             // Holes come from Textures, whose details come and go, and may move.
             images = _models[specs[bucket].ModelId].AsksForTime ? HashCode.Combine(images, _frame.Time) : HashCode.Combine(images, _textures.Revision, _textures.WholeRevision);
         }
@@ -1433,7 +1437,7 @@ public sealed class OpaqueGeometry : IDisposable
         _sortedTransparent.Clear();
         foreach (var (slot, bucket) in _transparentSlots)
         {
-            if (!_instances.TryPick(slot, out var pick) || !pick.MayTouch(planes)) continue;
+            if (!_instances.IsShownIn(slot, context.Id) || !_instances.TryPick(slot, out var pick) || !pick.MayTouch(planes)) continue;
             var viewZ = vfw[2] * pick.Center.X + vfw[6] * pick.Center.Y + vfw[10] * pick.Center.Z + vfw[14];
             if (float.IsNaN(viewZ)) viewZ = 0f;
             _sortedTransparent.Add(new SortedTransparent(pick, bucket, viewZ));

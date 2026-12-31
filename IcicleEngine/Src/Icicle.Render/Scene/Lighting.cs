@@ -552,6 +552,7 @@ public static class LightingComponents
             });
             if (!anyVolume) return everywhere;
             var volumes = VolumeMath.Collect<T>(world.Query(_volumes), ReadRow, now: viewpoint is null);
+            if (viewpoint is not null) volumes = VolumesAtCamera.Place(world, volumes, viewpoint);
             return volumes.Count == 0
                 ? everywhere
                 : VolumeMath.Blend(volumes, viewpoint?.Invoke(), everywhere, (under, over, weight) => (float)weight >= 1f ? over : blend(under ?? new T(), over, (float)weight));
@@ -850,7 +851,7 @@ public static class LightingComponents
             reflectionProbes = probesList.ToArray();
         }
 
-        var (fogVolumes, fogVolumesNotShown) = FogVolumes.Extract(world, hidden, previous?.FogVolumes);
+        var (fogVolumes, fogVolumesNotShown) = FogVolumes.Extract(world, hidden, SamplePos, previous?.FogVolumes);
 
         return new ExtractedLightingData
         {

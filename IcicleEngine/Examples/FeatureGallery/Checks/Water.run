@@ -1,0 +1,74 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+# What floats lies as deep as its density says, give or take the waves.
+[[steps]]
+frame = 240
+call = "world.get_components"
+[steps.params]
+entity = "crate_light"
+components = ["icicle.Transform"]
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [1.9, 0.6] }, { "$approx" = [0.28, 0.25] }, { "$approx" = [-0.9, 0.6] }]
+
+[[steps]]
+frame = 240
+call = "world.get_components"
+[steps.params]
+entity = "crate_heavy"
+components = ["icicle.Transform"]
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [3.6, 0.6] }, { "$approx" = [-0.14, 0.25] }, { "$approx" = [-2.6, 0.6] }]
+
+[[steps]]
+frame = 240
+call = "world.get_components"
+[steps.params]
+entity = "boat"
+components = ["icicle.Transform"]
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [2.3, 0.6] }, { "$approx" = [0.15, 0.25] }, { "$approx" = [-5.4, 0.6] }]
+
+# The crate is still on the raft.
+[[steps]]
+frame = 240
+call = "world.get_components"
+[steps.params]
+entity = "raft_crate"
+components = ["icicle.Transform"]
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$approx" = [5.4, 0.6] }, { "$approx" = [0.5, 0.3] }, { "$approx" = [-5.7, 0.6] }]
+
+[[steps]]
+frame = 240
+call = "render.screenshot"
+[steps.params]
+name = "water-above"
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 90 }, { "$gte" = 110 }, { "$gte" = 110 }, 255]
+
+# Under the waves everything is seen through the water, which takes the red first.
+[[steps]]
+frame = 240
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Space", phase = "down" }, { kind = "key", code = "Space", phase = "up" }]
+
+[[steps]]
+frame = 400
+call = "render.screenshot"
+[steps.params]
+name = "water-below"
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$lte" = 90 }, { "$gte" = 90 }, { "$gte" = 90 }, 255]
+
+[[steps]]
+frame = 400
+call = "screen.read"
+[steps.expect]
+messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }, { key = "gallery.status" }]

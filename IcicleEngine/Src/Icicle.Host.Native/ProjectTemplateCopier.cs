@@ -125,7 +125,7 @@ public static class ProjectTemplateCopier
     /// <summary>The modules a Game writes against.</summary>
     private static readonly string[] GameModules =
     [
-        "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Audio", "Icicle.Cutscenes", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Text",
+        "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Animation", "Icicle.Audio", "Icicle.Cutscenes", "Icicle.Nature", "Icicle.Particles", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Text",
         "Icicle.UI", "Icicle.Vrm",
     ];
 

@@ -87,6 +87,9 @@ public static class ViewMath
         return new Vector3(r.X / r.W, r.Y / r.W, r.Z / r.W);
     }
 
+    /// <summary>Where the plane at the far end begins among the 24 numbers of the frustum planes: depth is 0 there.</summary>
+    internal const int FarPlane = 16;
+
     /// <summary>Writes six normalized inward-facing frustum planes <c>(nx, ny, nz, d)</c> into <paramref name="dst"/> (24 floats).</summary>
     public static void FrustumPlanes(ReadOnlySpan<float> m, Span<float> dst)
     {
@@ -100,7 +103,7 @@ public static class ViewMath
         WritePlane(dst, 4, rw - rx);
         WritePlane(dst, 8, rw + ry);
         WritePlane(dst, 12, rw - ry);
-        WritePlane(dst, 16, rz);
+        WritePlane(dst, FarPlane, rz);
         WritePlane(dst, 20, rw - rz);
     }
 

@@ -57,9 +57,12 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     }
 
     /// <summary>An empty stage in white sunlight that casts shadows.</summary>
-    public static async Task<ScreenSpaceStage> SunlitAsync(string path, Vector3 toSun, params (string Name, object? Value)[] sun)
+    public static Task<ScreenSpaceStage> SunlitAsync(string path, Vector3 toSun, params (string Name, object? Value)[] sun) => SunlitAsync(path, toSun, [], sun);
+
+    /// <summary>An empty stage in white sunlight that casts shadows, with more Plugins.</summary>
+    public static async Task<ScreenSpaceStage> SunlitAsync(string path, Vector3 toSun, PluginRef[] plugins, params (string Name, object? Value)[] sun)
     {
-        var stage = await StartAsync(path, orthographic: false);
+        var stage = await StartAsync(path, orthographic: false, plugins: plugins);
         var turn = LookRotation(-toSun);
         stage.App.World.Insert(stage.Sun, CoreComponents.Transform.Init(("rotation", new[] { turn.X, turn.Y, turn.Z, turn.W })));
         stage.App.World.Insert(stage.Sun, LightingComponents.DirectionalLight.Init([("intensity", 2f), ("castShadows", 1u), .. sun]));
@@ -85,6 +88,14 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     /// <summary>The pixel the camera sees a point of the world at.</summary>
     public (int X, int Y) At(Vector3 world) => PixelOf(world, _view.Eye, _view.Look, orthographic: false);
 
+    /// <summary>The point at a height that the camera sees in the middle of a pixel.</summary>
+    public Vector3 Seen((int X, int Y) pixel, float height)
+    {
+        var half = MathF.Tan(FovY / 2f);
+        var way = Vector3.Transform(new((2f * (pixel.X + 0.5f) / Size - 1f) * half, (1f - 2f * (pixel.Y + 0.5f) / Size) * half, -1f), _view.Look);
+        return _view.Eye + way * (height - _view.Eye.Y) / way.Y;
+    }
+
     public static async Task<ScreenSpaceStage> CreateAsync(
         string path, (float White, float Metallic, float Roughness) floor, (Vector2 Size, Vector3 Color) panel, bool orthographic = false)
     {
@@ -102,15 +113,14 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         });
 
     /// <summary>An empty stage that a Render Path of the plugin <paramref name="game"/> draws.</summary>
-    public static Task<ScreenSpaceStage> DrawnByAsync(string path, PluginDefinition game) => StartAsync(path, orthographic: false, game: game);
+    public static Task<ScreenSpaceStage> DrawnByAsync(string path, PluginDefinition game) => StartAsync(path, orthographic: false, plugins: game);
 
-    private static async Task<ScreenSpaceStage> StartAsync(
-        string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null, PluginDefinition? game = null)
+    private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null, params PluginRef[] plugins)
     {
         var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, .. game is null ? [] : (PluginRef[])[game]],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, .. plugins],
             Host: host,
             Configure: configure));
         await app.StartAsync();
@@ -184,6 +194,13 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         var snapshot = (JsonObject?)await CallRpcAsync(App, "render.graph_snapshot");
         return snapshot!["passes"]!.AsArray().Any(p => p!["id"]!.GetValue<string>().Contains(id, StringComparison.Ordinal));
     }
+
+    /// <summary>The Entity that is drawn at a pixel.</summary>
+    public async Task<string?> PickAsync((int X, int Y) at) =>
+        (await CallRpcAsync(App, "render.pick", new JsonObject { ["x"] = at.X, ["y"] = at.Y }))?["entity"]?.ToJsonString();
+
+    public Task ShowAsync(ViewMode mode) =>
+        CallRpcAsync(App, "render.set_view_mode", new JsonObject { ["camera"] = ValueCodec.EncodeEntityId(_camera), ["mode"] = mode.ToWireName() });
 
     /// <summary>What the pages of the sun's shadow did in the last frame: how many something looks at, were drawn, and are missing.</summary>
     public async Task<(uint Wanted, uint Drawn, uint Missing)> ShadowPagesAsync()

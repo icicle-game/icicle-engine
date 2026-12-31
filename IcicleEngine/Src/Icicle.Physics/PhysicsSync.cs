@@ -91,6 +91,8 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
+    /// <summary>What water does to dynamic bodies in the next physics step, in newtons and newton meters at the center of mass.</summary>
+    public List<(Entity Body, Vector3 Force, Vector3 Torque)> WaterForces { get; } = [];
     public Dictionary<Entity, CharacterTravel> CharacterTravels { get; } = [];
     public List<PlacedVolume<PhysicsVolume>> ActiveVolumes { get; set; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
@@ -178,6 +180,9 @@ public static class PhysicsStep
     internal static Vector3 GravityOf(SystemContext ctx) =>
         GravityValue.Read(PhysicsResources.ConsoleGravity.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("gravity")), 0);
 
+    /// <summary>What pulls in this Step.</summary>
+    internal static Vector3 GravityOf(World world) =>
+        GravityValue.Read(PhysicsResources.ConsoleGravity.Over(world.GetObjectResource(ConsoleValues.Resource)!, world.GetResourceWords(PhysicsResources.Gravity)), 0);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool SameVec3(Vector3 a, float[] last, int off) =>
@@ -668,6 +673,9 @@ public static class PhysicsStep
                     if (f != Vector2.Zero || t != 0f) pw.AddForce(e, new Vector3(f, 0f), new Vector3(0f, 0f, t));
                 }
             });
+
+            foreach (var (body, force, torque) in s.WaterForces) pw.AddForce(body, force, torque);
+            s.WaterForces.Clear();
 
             // One-shot external impulses (cleared after application).
             ctx.Query("impulses").ForEachChunk((chunk, from, to) =>

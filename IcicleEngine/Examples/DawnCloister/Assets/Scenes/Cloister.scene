@@ -19,6 +19,7 @@ format = "icicle.scene@1"
 "icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
 "icicle.Volume" = 1
+"icicle.Water" = 1
 
 [[entities]]
 id = "camera"
@@ -732,8 +733,52 @@ mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
 material = "icicle.material:dc4a0b3c0d"
 
 [entities.components."icicle.Transform"]
-translation = [400.0, -0.42, -16.0]
-scale = [795.0, 0.6, 900.0]
+translation = [4.6, -0.42, -16.0]
+scale = [4.2, 0.6, 900.0]
+
+[[entities]]
+id = "ground_east"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [404.7, -0.42, -16.0]
+scale = [786.0, 0.6, 900.0]
+
+[[entities]]
+id = "ground_south"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.42, 212.75]
+scale = [5.0, 0.6, 442.5]
+
+[[entities]]
+id = "ground_north"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b3c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.42, -244.75]
+scale = [5.0, 0.6, 442.5]
+
+[[entities]]
+id = "pool_floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
+material = "icicle.material:dc4a0b2c0d"
+
+[entities.components."icicle.Transform"]
+translation = [9.2, -0.82, -16.0]
+scale = [5.8, 0.2, 15.8]
 
 [[entities]]
 id = "ground_west"
@@ -760,13 +805,20 @@ scale = [1.35, 0.2, 34.0]
 [[entities]]
 id = "water"
 
-[entities.components."icicle.MeshRenderer"]
-mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
-material = "icicle.material:dc4a0b5c0d"
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [2.5, 0.4, 7.5]
+
+[entities.components."icicle.Water"]
+waveHeight = 0.006
+waveLength = 1.6
+waveHeading = 0.6
+color = [0.012, 0.022, 0.022]
+clarity = 0.6
+foam = 0.0
 
 [entities.components."icicle.Transform"]
-translation = [9.2, -0.14, -16.0]
-scale = [5.0, 0.12, 15.0]
+translation = [9.2, -0.5, -16.0]
 
 [[entities]]
 id = "curb_1"
@@ -776,8 +828,8 @@ mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
 material = "icicle.material:dc4a0b2c0d"
 
 [entities.components."icicle.Transform"]
-translation = [9.2, -0.08, -8.3]
-scale = [5.8, 0.32, 0.4]
+translation = [9.2, -0.42, -8.3]
+scale = [5.8, 1.0, 0.4]
 
 [[entities]]
 id = "curb_2"
@@ -787,8 +839,8 @@ mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
 material = "icicle.material:dc4a0b2c0d"
 
 [entities.components."icicle.Transform"]
-translation = [9.2, -0.08, -23.7]
-scale = [5.8, 0.32, 0.4]
+translation = [9.2, -0.42, -23.7]
+scale = [5.8, 1.0, 0.4]
 
 [[entities]]
 id = "curb_3"
@@ -798,8 +850,8 @@ mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
 material = "icicle.material:dc4a0b2c0d"
 
 [entities.components."icicle.Transform"]
-translation = [6.5, -0.08, -16.0]
-scale = [0.4, 0.32, 15.0]
+translation = [6.5, -0.42, -16.0]
+scale = [0.4, 1.0, 15.0]
 
 [[entities]]
 id = "curb_4"
@@ -809,8 +861,8 @@ mesh = "icicle.mesh:dc3p8q2v6n#mesh/Box"
 material = "icicle.material:dc4a0b2c0d"
 
 [entities.components."icicle.Transform"]
-translation = [11.9, -0.08, -16.0]
-scale = [0.4, 0.32, 15.0]
+translation = [11.9, -0.42, -16.0]
+scale = [0.4, 1.0, 15.0]
 
 [[entities]]
 id = "cypress_1"

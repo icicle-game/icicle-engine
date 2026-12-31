@@ -4,7 +4,7 @@
 
 **A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for Native Desktop (Vulkan / `wgpu-native`, NativeAOT), Web (`.NET 11 browser-wasm` + `navigator.gpu`), and Mobile project exports (Android Vulkan / iOS Metal).**
 
-Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `1,935` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, cross-platform bit-exact deterministic `JoltPhysics v5.7.0` (Native + SIMD128 WASM) and pure C# 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`12` dockable panels, `234` commands, `1,964` `en-US` / `zh-CN` i18n keys), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ![Icicle Engine Editor — Tidal Station in Glacier dark theme](docs/images/editor-glacier-en.webp)
 
@@ -87,7 +87,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **Cliff Gate**: open the gate after two visits to the pressure plates (`Left`/`Right` to move, `Space` to toggle a terrain edit).
 - **Night Watch**: steal the relic and bring it back to the green mat without being caught (`WASD`, arrow keys, or a gamepad stick). Select the guard in the Editor while playing to see which states are active and why they changed.
 - **Dawn Cloister**: six views, each about one group of effects (`Left`/`Right` or `1` to `6`). `Space` turns all of them off to compare, and `` ` `` opens the Dev Console to change them one by one.
-- **Feature Gallery** (`feature-gallery`): nine halls, each about one feature: real-time GI, virtual geometry, particles, reflections, toon shading, animation, world streaming, UI in the world, and a ragdoll.
+- **Feature Gallery** (`feature-gallery`): ten halls, each about one feature: real-time GI, virtual geometry, particles, reflections, toon shading, animation, world streaming, UI in the world, a ragdoll, and water.
 - **Benchmark** (`benchmark`): six stress loads in four tiers. `Left`/`Right` changes the load, `Up`/`Down` the tier.
 - **Crowd**, **Physics Pile**, **Orrery**, **Swarm**: thousands of animated characters, rigid bodies, nested entities, and sprites.
 
@@ -176,10 +176,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | Dual-target `JoltPhysics v5.7.0` (MIT) backend sharing one thin C ABI (`libicicle_jolt` via `[LibraryImport]` + `icicle-jolt.wasm` via `[JSImport]` / `JSType.MemoryView`) |
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, page-cached Texture Streaming, 2D path, Deformer, Toon, Global SDF + DDGI, Lightmap GI, Sun Cascades + Virtual Shadows, Soft Shadows, Decals, PBR layers & Transmission, Height/Volumetric Fog, GTAO + SSIL, SSR, Color Grading/LUT, Depth of Field, Motion Blur, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Particles` | GPU particles, `.vfx` assets, `particles.*` RPCs |
+| `Icicle.Nature` | Water: seas, lakes and ponds with waves, reflections and foam, in which bodies float and characters swim |
 | `Icicle.Vrm` | VRM humanoids: expressions, look-at, spring bones, and materials that expressions drive |
 | `Icicle.Importers` | 100% pure C# JPEG codec, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `234` commands, `1,922` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`12` panels, `234` commands, `1,964` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.Host.Native` | Root-confined `RootFs`, atomic file writes, preference store, template copier, headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |

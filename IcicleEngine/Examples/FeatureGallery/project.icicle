@@ -20,6 +20,8 @@ interpolate = false
 
 [plugins."icicle.ui"]
 
+[plugins."icicle.water"]
+
 [plugins."icicle.render"]
 width = 1280
 height = 720

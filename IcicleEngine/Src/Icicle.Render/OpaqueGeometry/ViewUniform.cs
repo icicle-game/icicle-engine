@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Icicle.Render.Features;
 using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Shaders;
@@ -123,6 +124,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 
         u32[68] = (uint)mode;
         u32[69] = envTextureHandle;
+        u32[70] = ScreenReflections.IsOn(view, postProcess, mode) ? 1u : 0u;
 
         f32[72] = time;
         f32[73] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);

@@ -330,6 +330,7 @@ public static partial class Publish
         "Icicle.Host.Desktop.dll",
         "Icicle.Host.Native.dll",
         "Icicle.Importers.dll",
+        "Icicle.Nature.dll",
         "Icicle.Particles.dll",
         "Icicle.Physics.Jolt.dll",
         "Icicle.Physics.dll",

@@ -22,7 +22,7 @@ public static class DrawShaders
         ModelEntry(model, DecalTiles.LayOverImports + entry + DecalTiles.LayOver(model.HasFunction("decal")));
 
     public static string ModelEntry(ShadingModelDefinition model, string entry) =>
-        $"import {model.Shader.Module} as model;\nimport {model.ParamsLibrary.Name} as params;\n{entry}";
+        $"import {model.Shader.Module} as model;\nimport {model.ParamsLibrary.Name} as params;\n{entry}{(model.DeformReach is null ? "" : Moved)}";
 
     public const string AlphaTest = """
 @if(icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {
@@ -30,6 +30,62 @@ public static class DrawShaders
   if (model::coverage(params::load(h.params), input) < h.alpha_cutoff) { discard; }
 }
 @if(!icicle_alpha_mask) fn alpha_test(input: SurfaceInput, material: u32) {}
+""";
+
+    /// <summary>
+    /// The entries' <c>vertex</c>, and in <see cref="PickedVertex"/> the one for lists picked on the CPU: that of <c>icicle_draw</c>, or, where the material
+    /// has the function <c>deform</c>, that with the vertex moved. The pages of the sun's shadow show the mesh as it is, since they are kept from frame to frame.
+    /// </summary>
+    public const string Vertex = """
+
+@if(!(icicle_deform && !icicle_shadow_pages)) import icicle_draw::vertex;
+@if(icicle_deform && !icicle_shadow_pages) fn vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
+  return moved(icicle_draw::vertex(vertex_index, instance_index, clip_from_world), clip_from_world);
+}
+
+""";
+
+    public const string PickedVertex = """
+
+@if(!icicle_deform) import icicle_draw::picked_vertex;
+@if(icicle_deform) fn picked_vertex(vertex_index: u32, instance_index: u32, clip_from_world: mat4x4f) -> Varyings {
+  return moved(icicle_draw::picked_vertex(vertex_index, instance_index, clip_from_world), clip_from_world);
+}
+
+""";
+
+    private const string Moved = """
+
+@if(icicle_deform) fn moved(in: icicle_draw::Varyings, clip_from_world: mat4x4f) -> icicle_draw::Varyings {
+  if (in.clip.w == 0.0) { return in; }
+  var out = in;
+  let world = icicle_draw::instances[in.slot].world;
+  icicle::frame::set_time(icicle_draw::view.frame.x);
+  icicle::shading::set_eye(icicle_draw::view.camera.xyz);
+  out.world += model::deform(
+    params::load(icicle_material_table::header(in.material).params),
+    icicle::shading::VertexInput(in.world, in.normal, in.uv, in.color, in.slot, vec3f(world[0].w, world[1].w, world[2].w)),
+  );
+  out.clip = clip_from_world * vec4f(out.world, 1.0);
+  return out;
+}
+
+""";
+
+    /// <summary><c>triangle_at</c> of <c>icicle_draw::triangle</c> for the instance in a slot whose material has the function <c>deform</c>, with the corners moved.</summary>
+    public const string MovedTriangle = """
+
+@if(icicle_deform) fn moved_triangle_at(
+  slot: u32, inst: icicle_instance_pool::Instance, cluster_index: u32, index: u32, at: vec2f, size: vec2f,
+) -> icicle_draw::triangle::Triangle {
+  icicle::frame::set_time(icicle_draw::view.frame.x);
+  icicle::shading::set_eye(icicle_draw::view.camera.xyz);
+  let p = params::load(icicle_material_table::header(inst.material).params);
+  let corners = icicle_draw::triangle::corners_of(slot, inst, cluster_index, index);
+  icicle_draw::triangle::move_corners(mat3x3f(model::deform(p, corners[0]), model::deform(p, corners[1]), model::deform(p, corners[2])));
+  return icicle_draw::triangle::triangle_at(inst, cluster_index, index, at, size);
+}
+
 """;
 
     /// <summary>The light a surface sends on once <c>light_surface</c> has set up what arrives: as a neutral surface in the View Mode <c>lighting</c>, else as its Shading Model has it.</summary>
@@ -161,7 +217,7 @@ fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
-  set_time(view.frame.x);
+  set_time(view.frame.x);@if(icicle_deform || icicle_through) icicle::shading::set_eye(view.camera.xyz);
   let n = select(-in.normal, in.normal, front);
   let g = view.frame.z;
   return SurfaceInput(
@@ -210,12 +266,14 @@ fn light_intersects_aabb(idx: u32, bmin: vec3f, bmax: vec3f) -> bool {
 """;
 
     /// <summary>What an entry of the visibility buffer sees at a pixel, rebuilt from the vertices of its triangle.</summary>
+    /// <remarks>Where a line has two halves, a material that moves no vertices compiles the first, with nothing left of the other.</remarks>
     private const string TriangleWesl = """
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_barycentrics::{BaryDeriv, calc_bary_deriv};
 import icicle_draw::{view, world_normal};
 import icicle::shading::SurfaceInput;
+@if(icicle_deform) import icicle::shading::VertexInput;
 
 struct Triangle {
   // Its vertices in the streams that deform, and in those that do not.
@@ -227,15 +285,33 @@ struct Triangle {
   world_ddy: vec3f,
 }
 
+// How far the next `triangle_at` moves each corner.
+@if(icicle_deform) var<private> moved_by: mat3x3f;
+@if(icicle_deform) fn move_corners(by: mat3x3f) { moved_by = by; }
+
+@if(icicle_deform) fn corners_of(slot: u32, inst: Instance, cluster_index: u32, index: u32) -> array<VertexInput, 3> {
+  let c = cluster(cluster_index);
+  let bases = vertex_bases(cluster_index, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+  let origin = vec3f(inst.world[0].w, inst.world[1].w, inst.world[2].w);
+  var out: array<VertexInput, 3>;
+  for (var k = 0u; k < 3u; k++) {
+    let corner = cluster_vertex(c, index * 3u + k);
+    let moving = bases.x + corner;
+    let still = bases.y + corner;
+    out[k] = VertexInput(vec4f(position(moving), 1.0) * inst.world, world_normal(normal(moving), inst.world), uv(still), color(still), slot, origin);
+  }
+  return out;
+}
+
 // Of an instance, where a pixel sees it that lies at the fraction `at` of a View of `size` pixels.
 fn triangle_at(inst: Instance, cluster_index: u32, index: u32, at: vec2f, size: vec2f) -> Triangle {
   let c = cluster(cluster_index);
   let corners = vec3u(cluster_vertex(c, index * 3u), cluster_vertex(c, index * 3u + 1u), cluster_vertex(c, index * 3u + 2u));
   let bases = vertex_bases(cluster_index, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
   let moving = bases.x + corners;
-  let p0 = vec4f(position(moving.x), 1.0) * inst.world;
-  let p1 = vec4f(position(moving.y), 1.0) * inst.world;
-  let p2 = vec4f(position(moving.z), 1.0) * inst.world;
+  @if(!icicle_deform) let p0 = vec4f(position(moving.x), 1.0) * inst.world;@if(icicle_deform) let p0 = vec4f(position(moving.x), 1.0) * inst.world + moved_by[0];
+  @if(!icicle_deform) let p1 = vec4f(position(moving.y), 1.0) * inst.world;@if(icicle_deform) let p1 = vec4f(position(moving.y), 1.0) * inst.world + moved_by[1];
+  @if(!icicle_deform) let p2 = vec4f(position(moving.z), 1.0) * inst.world;@if(icicle_deform) let p2 = vec4f(position(moving.z), 1.0) * inst.world + moved_by[2];
   let b = calc_bary_deriv(
     view.clip_from_world * vec4f(p0, 1.0),
     view.clip_from_world * vec4f(p1, 1.0),
@@ -291,10 +367,10 @@ fn surface_input_of(t: Triangle, inst: Instance, slot: u32) -> SurfaceInput {
 """;
 
     private const string VisRasterEntryWesl = """
-import icicle_draw::{view, vertex, surface_input, Varyings};
+import icicle_draw::{view, surface_input, Varyings};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
-""" + AlphaTest + """
+""" + Vertex + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.clip_from_world);
@@ -414,12 +490,12 @@ fn neutral_lit(input: SurfaceInput, v: vec3f, sun: LightSample) -> vec3f {
 
     private const string ShadowEntryWesl = """
 @if(icicle_shadow_pages) enable clip_distances;
-import icicle_draw::{view, vertex, picked_vertex, surface_input, Varyings};
+import icicle_draw::{view, surface_input, Varyings};
 @if(icicle_shadow_pages) import icicle_draw::visible;
 @if(icicle_shadow_pages) import icicle_shadow_pages::{place_on_map, page_slot_shift};
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
-""" + AlphaTest + """
+""" + Vertex + PickedVertex + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return vertex(v, i, view.light_clip_from_world);
@@ -463,19 +539,19 @@ import icicle::shading::SurfaceInput;
 """;
 
     private const string OutlineEntryWesl = """
-import icicle_draw::{view, instances, vertex, outward, surface_input, Varyings};
+import icicle_draw::{view, instances, outward, surface_input, Varyings};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, outline_world, outline_screen};
 import icicle::gi::lightmap_has_direct;
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
-""" + AlphaTest + "\n" + Shade + """
+""" + Vertex + AlphaTest + "\n" + Shade + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   var out = vertex(v, i, view.clip_from_world);
   if (out.clip.w == 0.0) { return out; }
   let p = params::load(header(out.material).params);
-  let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);
+  @if(!icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot);@if(icicle_deform) let input = VertexInput(out.world, normalize(out.normal), out.uv, out.color, out.slot, vec3f(0.0));
   let extent = model::outline_extent(p, input);
   let n = outward(v, i);
   if (extent.space == outline_world) {
@@ -514,7 +590,7 @@ struct Outline {
 """;
 
     private const string TransparentImportsWesl = """
-import icicle_draw::{view, instances, picked_vertex, surface_input, Varyings};
+import icicle_draw::{view, instances, surface_input, Varyings};
 import icicle_view::{in_fog, fog_volume_before};
 import icicle_draw::surface_light::{light_surface, sun_light};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
@@ -523,7 +599,7 @@ import icicle::shading::{SurfaceInput, LightSample, Transmission};
 import icicle::gi::lightmap_has_direct;
 """;
 
-    private const string TransparentBodyWesl = Shade + """
+    private const string TransparentBodyWesl = PickedVertex + Shade + """
 
 @group(0) @binding(6) var fog_volume: texture_2d_array<f32>;
 @group(0) @binding(7) var fog_sampler: sampler;
@@ -540,8 +616,78 @@ import icicle::gi::lightmap_has_direct;
   return textureSampleLevel(behind, behind_sampler, uv, t.blur * log2(size.x)).rgb * t.tint;
 }
 
-@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+// How many meters it is from a point along `toward` to a depth of the picture; the sky is far behind everything.
+@if(icicle_through) fn meters_to(origin: vec3f, toward: vec3f, depth: f32) -> f32 {
+  let at = view.clip_from_world * vec4f(origin, 1.0);
+  let step = view.clip_from_world * vec4f(toward, 0.0);
+  let nearer = step.z - depth * step.w;
+  return select((depth * at.w - at.z) / nearer, 1e9, depth <= 0.0 || abs(nearer) < 1e-9);
+}
+
+// Where a point is on the picture.
+@if(icicle_through) fn place_of(at: vec3f) -> vec2f {
+  let clip = view.clip_from_world * vec4f(at, 1.0);
+  let half = 0.5 / vec2f(textureDimensions(behind));
+  return clamp(clip.xy / clip.w * vec2f(0.5, -0.5) + 0.5, half, 1.0 - half);
+}
+// What the picture shows where a point is on it.
+@if(icicle_through) fn met_at(at: vec3f) -> vec3f {
+  let eye = view.camera.xyz;
+  let way = normalize(at - eye);
+  return eye + way * meters_to(eye, way, textureLoad(behind, vec2i(place_of(at) * vec2f(textureDimensions(behind))), 0).a);
+}
+
+// Where a ray is on the picture at `t` of its way, near its start in small steps, and the depth of what the picture shows there.
+@if(icicle_through) fn place_on(start: vec3f, way: vec3f, t: f32) -> vec2f {
+  return (start.xy + way.xy * t * t) * vec2f(0.5, -0.5) + 0.5;
+}
+@if(icicle_through) fn depth_behind(start: vec3f, way: vec3f, t: f32) -> f32 {
+  let size = vec2f(textureDimensions(behind));
+  // Between two pixels there is no depth of anything.
+  return textureLoad(behind, vec2i(min(place_on(start, way, t) * size, size - 1.0)), 0).a;
+}
+
+// What the picture behind shows in a direction from a point, and how surely that is what one would see there.
+@if(icicle_through) fn mirrored_at(world: vec3f, toward: vec3f) -> vec4f {
+  const steps = 20.0;
+  let eye = view.camera.xyz;
+  let from_clip = view.clip_from_world * vec4f(world, 1.0);
+  let step_clip = view.clip_from_world * vec4f(toward, 0.0);
+  var reach = 60.0;
+  if (step_clip.w < 0.0) { reach = min(reach, (from_clip.w - 0.1) / -step_clip.w); }
+  let to_clip = from_clip + step_clip * reach;
+  let start = from_clip.xyz / from_clip.w;
+  let way = to_clip.xyz / to_clip.w - start;
+  var last = 0.0;
+  for (var i = 1.0; i <= steps; i += 1.0) {
+    var high = i / steps;
+    if (any(abs(start.xy + way.xy * high * high) > vec2f(1.0))) { break; }
+    if (depth_behind(start, way, high) > start.z + way.z * high * high) {
+      var low = last;
+      for (var k = 0u; k < 5u; k++) {
+        let middle = 0.5 * (low + high);
+        if (depth_behind(start, way, middle) > start.z + way.z * middle * middle) { high = middle; } else { low = middle; }
+      }
+      let at = world + toward * meters_to(world, toward, start.z + way.z * high * high) - eye;
+      // A ray that passes far behind a thing does not end there.
+      if (length(at) - meters_to(eye, normalize(at), depth_behind(start, way, high)) < 1.5) {
+        let edge = 1.0 - abs(start.xy + way.xy * high * high);
+        return vec4f(textureSampleLevel(behind, behind_sampler, place_on(start, way, high), 1.0).rgb, saturate(min(edge.x, edge.y) * 6.0));
+      }
+      high = i / steps;
+    }
+    last = high;
+  }
+  return vec4f(0.0);
+}
+
+@if(!icicle_through) @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
   return picked_vertex(v, i, view.clip_from_world);
+}
+@if(icicle_through) @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  var out = picked_vertex(v, i, view.clip_from_world);
+  if ((instances[out.slot].flags & icicle_instance_pool::instance_past_far) != 0u) { out.clip.z = max(out.clip.z, 0.0); }
+  return out;
 }
 
 fn shade_transparent(in: Varyings, front: bool) -> vec4f {
@@ -558,13 +704,31 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
   if (mode == mode_lighting) { rgb = lit * a; }
   var hides = a;
   @if(icicle_see_through) var through = vec3f(0.0);
-  @if(icicle_see_through) if (mode != mode_lighting) {
+  @if(icicle_see_through && !icicle_through) if (mode != mode_lighting) {
     let world = instances[in.slot].world;
     let volume = abs(dot(world[0].xyz, cross(world[1].xyz, world[2].xyz)));
     let t = model::transmission(s, v, pow(volume, 1.0 / 3.0));
     through = seen_through(in, t);
     // The picture behind has its fog already.
     hides *= 1.0 - max(t.tint.r, max(t.tint.g, t.tint.b));
+  }@if(icicle_through) if (mode != mode_lighting) {
+    let met = met_at(in.world) - in.world;
+    let aside = model::transmission(s, v, 1.0).path * min(abs(dot(met, input.normal)), 2.0);
+    var to = in.world - v * min(length(met), 8.0) + aside;
+    var seen = met_at(to) - in.world;
+    // What is not under the surface is only in the way of the bent view.
+    if (dot(seen, input.normal) > 0.0) {
+      to = in.world;
+      seen = met;
+    }
+    let uv = place_of(to);
+    let toward = model::mirror(s, v);
+    var mirrored = vec4f(0.0);
+    if (view.mode.z != 0u && any(toward != vec3f(0.0))) { mirrored = mirrored_at(in.world, toward); }
+    let body = model::through(s, input, v, seen, mirrored);
+    through = body.left * textureSampleLevel(behind, behind_sampler, uv, 0.0).rgb;
+    rgb += body.light;
+    hides *= 1.0 - max(body.left.r, max(body.left.g, body.left.b));
   }
   rgb = in_fog(view, fog_volume_before(view, fog_volume, fog_sampler, in.world), max(rgb, vec3f(0.0)), hides, in.world, h.additive);
   @if(icicle_see_through) rgb += through;

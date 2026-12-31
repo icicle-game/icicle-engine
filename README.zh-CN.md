@@ -4,7 +4,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`234` 条命令、`1,935` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`234` 条命令、`1,964` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.webp)
 
@@ -86,7 +86,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Cloister 
 - **山门（Cliff Gate）**：两次踩踏不同压力板开启山门（左右键移动，空格键切换地形笔刷编辑）。
 - **守夜人（Night Watch）**：偷走宝物并带回绿色垫子，别被守卫抓住（`WASD`、方向键或手柄摇杆）。在编辑器里播放时选中守卫，可以看到激活的状态和换状态的原因。
 - **晨雾回廊（Dawn Cloister）**：六个视点，各讲一组画面效果（左右键或 `1`–`6` 切换）。空格关掉全部效果做对比，`` ` `` 唤出 Dev Console 逐项调整。
-- **功能陈列馆（`feature-gallery`）**：九个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载、世界中的 UI 和布娃娃。
+- **功能陈列馆（`feature-gallery`）**：十个展厅，每个讲一类功能：实时全局光照、虚拟几何、粒子、反射、卡通渲染、动画、流式加载、世界中的 UI、布娃娃和水。
 - **性能测试（`benchmark`）**：六种负载、四个档位。左右键换负载，上下键换档位。
 - **人群、物理积木、天体仪、群游**（`crowd`、`physics-pile`、`orrery`、`swarm`）：成千上万的动画角色、刚体、层级实体和精灵。
 
@@ -175,10 +175,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
 | `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Particles` | GPU 粒子、`.vfx` 资产、`particles.*` RPC |
+| `Icicle.Nature` | 水：海、湖、池塘，有波浪、倒影和泡沫，物体会浮起来，角色能游泳 |
 | `Icicle.Vrm` | VRM 角色：表情、注视、弹簧骨，以及由表情驱动的材质 |
 | `Icicle.Importers` | 100% 纯 C# JPEG 编解码器、Mipmap、Mesh SDF 烘焙器、MikkTSpace、Meshoptimizer、ClusterDAG、glTF 2.0/GLB 与 VRM 0.x/1.0 导入器 |
 | `Icicle.UI` | 保留式 GPU UI：Oklch 设计令牌、4 套 WCAG 校验主题、135×5 图标、Flexbox 布局、`UiTree`、`BuildBoundary`、`UiPortal`、`VirtualList`、Kawase 背景模糊、2D HUD 与 3D 世界面板 |
-| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`234` 条命令、`1,922` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
+| `Icicle.Editor` | 纯协议自托管 GPU 编辑器（`12` 个面板、`234` 条命令、`1,964` 条 `en-US`/`zh-CN` 本地化词条、`en-XA` 伪本地化，零依赖 `Icicle.Render`） |
 | `Icicle.Host.Native` | 根目录隔离的 `RootFs`、原子文件写入、偏好存储、模板复制器、无头 `AppHost`、`HeadlessRunner`、HTTP/stdio RPC、离线 `ProjectBaker`（`content/*.icpak`）、`ContentPackStore`（仅挂载头部的 CRC-32 校验、统一 `ContentPackIndex`、按需切片读取）、`SplitGameLoader`、`ProjectIds`、Roslyn `.cs` 热重载（`PublishAot=true` 下自动剔除） |
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |

@@ -34,6 +34,11 @@ public sealed record ShadingModelOptions
     public IReadOnlyList<string>? Functions { get; init; }
     public Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates { get; init; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach { get; init; }
+    /// <summary>
+    /// How many meters the function <c>deform</c> may move a vertex of a material with these params. A material for which it is 0 is drawn without
+    /// <c>deform</c>. Virtual shadow maps never move with it, so that they need not be drawn again in every frame.
+    /// </summary>
+    public Func<IReadOnlyDictionary<string, JsonNode?>, float>? DeformReach { get; init; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? GiSurface { get; init; }
 }
 
@@ -61,6 +66,7 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     public IReadOnlyList<string> Functions { get; }
     public Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates { get; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach { get; }
+    public Func<IReadOnlyDictionary<string, JsonNode?>, float>? DeformReach { get; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? GiSurface { get; }
     public MaterialLayout Layout { get; }
     public ShaderLibrary ParamsLibrary { get; }
@@ -81,10 +87,19 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         Functions = options.Functions is null ? [] : [.. options.Functions];
         Participates = options.Participates;
         OutlineReach = options.OutlineReach;
+        DeformReach = options.DeformReach;
         GiSurface = options.GiSurface;
         Layout = layout;
         ParamsLibrary = paramsLibrary;
     }
+
+    /// <summary>The function that moves vertices, and what the shaders of a material that uses it are compiled with.</summary>
+    internal const string Deform = "deform";
+    internal const string DeformCondition = "icicle_deform";
+
+    /// <summary>The function that says what a body shows of the picture behind it, and what the shaders of a model that has it are compiled with.</summary>
+    internal const string Through = "through";
+    internal const string ThroughCondition = "icicle_through";
 
     /// <summary>Whether the shader of the model asks for the time, so that a surface may change while nothing else does.</summary>
     internal bool AsksForTime => _asksForTime ??= Shader.Library.Modules.Values.Any(static source => source.Contains("icicle::frame", StringComparison.Ordinal));
@@ -100,21 +115,24 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         return false;
     }
 
-    /// <summary>What the shaders of <paramref name="material"/> are compiled with: the switches that are on in it, then the parts it uses.</summary>
+    /// <summary>What the shaders of <paramref name="material"/> are compiled with: the switches that are on in it, the parts it uses, and <see cref="Deform"/> if it moves vertices.</summary>
     public string[] CompiledWith(MaterialData material)
     {
-        if (Switches.Count + Parts.Count == 0) return [];
+        if (Switches.Count + Parts.Count == 0 && DeformReach is null) return [];
         bool Uses(ShadingModelPart part) =>
             part.UsedBy.Any(name => material.Params.TryGetValue(name, out var value) && !MaterialCodec.JsonEquals(value, SchemaByName[name].DefaultValue()));
-        return [.. Switches.Where(sw => material.Switches.TryGetValue(sw, out var on) && on), .. Parts.Where(Uses).Select(static part => part.Name)];
+        string[] moves = DeformReach?.Invoke(material.Params) > 0f ? [Deform] : [];
+        return [.. Switches.Where(sw => material.Switches.TryGetValue(sw, out var on) && on), .. Parts.Where(Uses).Select(static part => part.Name), .. moves];
     }
 
-    /// <summary>The link conditions of the model's shaders compiled with <paramref name="active"/> switches and parts.</summary>
+    /// <summary>The link conditions of the model's shaders compiled with what <see cref="CompiledWith"/> says.</summary>
     public IEnumerable<KeyValuePair<string, bool>> ConditionsOf(IReadOnlyList<string>? active)
     {
         var model = MaterialSchema.SnakeCase(Id);
         return Switches.Concat(Parts.Select(static part => part.Name))
-            .Select(name => KeyValuePair.Create($"{model}_{MaterialSchema.SnakeCase(name)}", active is not null && active.Contains(name, StringComparer.Ordinal)));
+            .Select(name => KeyValuePair.Create($"{model}_{MaterialSchema.SnakeCase(name)}", active is not null && active.Contains(name, StringComparer.Ordinal)))
+            .Append(KeyValuePair.Create(DeformCondition, active is not null && active.Contains(Deform, StringComparer.Ordinal)))
+            .Append(KeyValuePair.Create(ThroughCondition, HasFunction(Through)));
     }
 
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
@@ -166,6 +184,13 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
                     throw new InvalidOperationException($"Part \"{part.Name}\" of {options.Id} is used by \"{param}\", which is not one of its params.");
             }
         }
+
+        if (options.Switches?.Contains(Deform, StringComparer.Ordinal) == true || options.Parts?.Any(static part => part.Name == Deform) == true)
+            throw new InvalidOperationException($"{options.Id} has a switch or a part named \"{Deform}\", which is the name of a function.");
+        if ((options.Functions?.Contains(Deform, StringComparer.Ordinal) == true) != (options.DeformReach is not null))
+            throw new InvalidOperationException($"{options.Id} needs both the function \"{Deform}\" and {nameof(options.DeformReach)}, which says how far it moves vertices, or neither.");
+        if (options.Functions?.Contains(Through, StringComparer.Ordinal) == true && options.Parts?.Any(static part => part.Name == ShadingModelPart.Transmission) != true)
+            throw new InvalidOperationException($"{options.Id} has the function \"{Through}\" but no part \"{ShadingModelPart.Transmission}\", so nothing would call it.");
 
         var layout = MaterialLayout.Compute(options.Schema);
         var paramsLib = MaterialSchema.BuildParamsLibrary(options.Id, options.Schema, layout);

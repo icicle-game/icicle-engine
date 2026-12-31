@@ -98,6 +98,7 @@ public sealed class SplitPublishTests : IDisposable
     [InlineData("icicle.nav", "NavPlugin", "Icicle.Physics")]
     [InlineData("icicle.physics.jolt", "JoltPhysicsPlugin", "Icicle.Physics.Jolt")]
     [InlineData("icicle.particles icicle.vrm.materials", "ParticlePlugin VrmMaterialsPlugin", "Icicle.Particles Icicle.Vrm")]
+    [InlineData("icicle.water", "WaterPlugin", "Icicle.Nature")]
     [InlineData("icicle.ui", "UiPlugin", "Icicle.UI Icicle.Text.Fonts")]
     [InlineData("acme.weather", "", "")]
     public void APublishedGameCarriesThePluginsItsProjectTurnsOnAndNoOthers(string on, string plugins, string projects)
@@ -130,7 +131,7 @@ public sealed class SplitPublishTests : IDisposable
     [Theory]
     [InlineData("using Icicle.UI;", "", "Icicle.UI", "\"icicle.ui\", but project.icicle does not turn it on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "", "Icicle.Physics",
-        "\"icicle.nav\" or \"icicle.physics.jolt\" or \"icicle.footIk\" or \"icicle.rootMotion\" or \"icicle.ragdoll\" or \"icicle.soundOcclusion\", but project.icicle does not turn one of them on.")]
+        "\"icicle.nav\" or \"icicle.water\" or \"icicle.physics.jolt\" or \"icicle.footIk\" or \"icicle.rootMotion\" or \"icicle.ragdoll\" or \"icicle.soundOcclusion\", but project.icicle does not turn one of them on.")]
     [InlineData("class Uses { Type _ = typeof(Icicle.Physics.RigidBody); }", "icicle.physics.jolt", null, null)]
     [InlineData("class Uses { Type _ = typeof(Icicle.Render.RenderPlugins); }", "", null, null)]
     public async Task CodeThatUsesAPluginThatIsOffDoesNotPublish(string code, string on, string? project, string? comesWith)

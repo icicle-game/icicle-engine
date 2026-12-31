@@ -32,7 +32,7 @@ public static class Game
     [
         "icicle.scene:h30hrqv6qs", "icicle.scene:jjy7qfqsp1", "icicle.scene:y3wfy40213", "icicle.scene:p8r5q7s3t2",
         "icicle.scene:hac6k7xyb3", "icicle.scene:cr8s1t2v3w", "icicle.scene:ws6s1t2v3w", "icicle.scene:fg7w1v2w3x",
-        "icicle.scene:rd1s1t2v3w",
+        "icicle.scene:rd1s1t2v3w", "icicle.scene:wa1s1t2v3w",
     ];
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
@@ -62,7 +62,7 @@ public static class Game
                     at = (int)hall.Order - 1;
                     screen.Print($"{hall.Order}/{count}  {hall.Title}", key: "gallery.hall", seconds: 0, color: new ScreenColor(1f, 0.86f, 0.62f));
                 }
-                screen.Print($"Left, Right or 1 to {count}: another hall", key: "gallery.keys", seconds: 0);
+                screen.Print("Left, Right or a digit: another hall", key: "gallery.keys", seconds: 0);
 
                 var to = at;
                 if (input.JustPressed("next")) to = (at + 1) % count;
@@ -112,6 +112,7 @@ public static class Game
                 Hall.Definition, Spin.Definition, SpinSystem, VisitSystem(BakeProbes),
                 .. GlobalIllumination.Entries, .. VirtualGeometry.Entries, .. Particles.Entries, .. Reflections.Entries,
                 .. CharacterAnimation.Entries, .. WorldStreaming.Entries, .. WorldUi.Entries, .. RagdollHall.Entries,
+                .. WaterHall.Entries,
             ],
             startSync: (ctx, _) =>
             {
@@ -121,7 +122,8 @@ public static class Game
                 actions.Bind("next", [new KeyBinding("ArrowRight"), new GamepadButtonBinding(GamepadButton.RightBumper)]);
                 actions.Bind("back", [new KeyBinding("ArrowLeft"), new GamepadButtonBinding(GamepadButton.LeftBumper)]);
                 actions.Bind("push", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
-                for (var i = 1; i <= Halls.Length; i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i}")]);
+                // The tenth is on 0.
+                for (var i = 1; i <= Halls.Length; i++) actions.Bind($"hall{i}", [new KeyBinding($"Digit{i % 10}")]);
             },
             disposeSync: (_, _) => bake?.Dispose());
     }

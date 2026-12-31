@@ -83,6 +83,10 @@ Draws the Game's menus and HUD, and hands them the input.
 
 Lets the expressions of VRM characters change colors and textures.
 
+### icicle.water
+
+Draws seas, lakes and ponds with waves, in which things float and characters swim.
+
 ## Plugins that are always on
 
 They take a table only to be given options.

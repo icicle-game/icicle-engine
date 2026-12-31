@@ -12,6 +12,7 @@
     <ProjectReference Include="../../Src/Icicle.Physics/Icicle.Physics.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
     <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../../Src/Icicle.Nature/Icicle.Nature.csproj" />
     <ProjectReference Include="../../Src/Icicle.Particles/Icicle.Particles.csproj" />
     <ProjectReference Include="../../Src/Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../../Src/Icicle.UI/Icicle.UI.csproj" />

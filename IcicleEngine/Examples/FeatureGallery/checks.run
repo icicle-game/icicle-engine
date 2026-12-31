@@ -146,13 +146,13 @@ call = "world.get_components"
 entity = "hall"
 components = ["gallery.Hall"]
 [steps.expect.components."gallery.Hall"]
-order = 1
+order = 10
 
 [[steps]]
 frame = 56
 call = "input.send"
 [steps.params]
-events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
+events = [{ kind = "key", code = "ArrowRight", phase = "down" }, { kind = "key", code = "ArrowRight", phase = "up" }]
 
 [[steps]]
 frame = 62
@@ -161,16 +161,31 @@ call = "world.get_components"
 entity = "hall"
 components = ["gallery.Hall"]
 [steps.expect.components."gallery.Hall"]
-order = 9
+order = 1
 
 [[steps]]
 frame = 62
 call = "input.send"
 [steps.params]
-events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+events = [{ kind = "key", code = "ArrowLeft", phase = "down" }, { kind = "key", code = "ArrowLeft", phase = "up" }]
 
 [[steps]]
 frame = 68
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 10
+
+[[steps]]
+frame = 68
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit5", phase = "down" }, { kind = "key", code = "Digit5", phase = "up" }]
+
+[[steps]]
+frame = 74
 call = "world.get_components"
 [steps.params]
 entity = "hall"
@@ -179,11 +194,26 @@ components = ["gallery.Hall"]
 order = 5
 
 [[steps]]
-frame = 68
+frame = 74
+call = "input.send"
+[steps.params]
+events = [{ kind = "key", code = "Digit0", phase = "down" }, { kind = "key", code = "Digit0", phase = "up" }]
+
+[[steps]]
+frame = 80
+call = "world.get_components"
+[steps.params]
+entity = "hall"
+components = ["gallery.Hall"]
+[steps.expect.components."gallery.Hall"]
+order = 10
+
+[[steps]]
+frame = 80
 call = "render.ready"
 
 [[steps]]
-frame = 70
+frame = 82
 call = "screen.read"
 [steps.expect]
-messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }]
+messages = [{ key = "gallery.hall" }, { key = "gallery.keys" }, { key = "gallery.status" }]

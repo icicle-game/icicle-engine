@@ -17,7 +17,7 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | `night-watch` | [守夜人](#守夜人)：由状态树控制的角色 |
 | `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
 | `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、烘焙光照、画面设置 |
-| `feature-gallery` | 九个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃 |
+| `feature-gallery` | 十个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃、水 |
 | `benchmark` | 六种压力负载，各四档。`icicle bench --stress all` 运行的就是它 |
 | `crowd`、`physics-pile`、`orrery`、`swarm` | 成千上万的动画角色、刚体、层级实体和精灵 |
 
@@ -87,7 +87,7 @@ icicle desktop Cloister --adapter hardware
 | 3 琥珀玻璃 | 折射、吸收、景深 | `AmberGlass.material` 的 `transmissionFactor`、`thicknessFactor`、`attenuationColor`，视点的 `focus` 与 `blur` |
 | 4 漆、青铜、天鹅绒 | 清漆层、各向异性、绒毛 | `Lacquer`、`BrushedBronze`、`Velvet` 三个 `.material` |
 | 5 星盘 | 运动模糊、圆形光源的软阴影 | `environment` 的 `motionBlurEnabled`，`heart` 的 `sourceRadius` |
-| 6 花园 | 高度雾、雾体积、远处清晰的阴影 | `environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance` |
+| 6 花园 | 高度雾、雾体积、远处清晰的阴影、水池 | `environment` 的 `fogHeightFalloff`，`mist` 的 `icicle.FogVolume`，`sun` 的 `shadowDistance`，`water` 的 `icicle.Water` |
 
 空格的做法可以照搬：`plain` 是一个罩住全场、优先级更高的 `icicle.Volume`，带一份没有效果的 `icicle.PostProcess`，把它的 `weight` 从 0 改成 1 就盖住场景的设置。灯放在发光的网格里面时，网格用 `alphaMode = "blend"` 的材质，它不投影，光才照得出来。
 

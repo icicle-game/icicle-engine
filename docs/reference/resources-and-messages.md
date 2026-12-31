@@ -247,6 +247,14 @@ Which Colliders muffle the Spatial sounds behind them.
 
 #### icicle.UiRuntime
 
+### With `[plugins."icicle.water"]`
+
+#### icicle.VolumesAtCamera
+
+#### icicle.water.surface
+
+#### icicle.water.told
+
 ## Messages
 
 What one System tells others.

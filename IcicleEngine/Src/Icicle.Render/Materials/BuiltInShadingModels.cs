@@ -62,13 +62,29 @@ struct Transmission {
   tint: vec3f,
 }
 
+// What a body of water or the like shows of the picture behind it, and the light it sends itself. A Shading Model with a function
+// `through(s: Surface, i: SurfaceInput, v: vec3f, seen: vec3f, mirrored: vec4f) -> Through` is given the way in meters from the
+// surface to what one sees through it, and what lies in the direction that its function `mirror(s: Surface, v: vec3f) -> vec3f` names:
+// the color, and in alpha how surely one sees it there. It needs the part "transmission", of which only the path counts: how far the
+// view is bent aside for each meter that lies between the surface and what one sees.
+struct Through {
+  left: vec3f,
+  light: vec3f,
+}
+
+// `origin` is where the origin of the mesh is in the world; only `deform` has it.
 struct VertexInput {
   position: vec3f,
   normal: vec3f,
   uv0: vec2f,
   color: vec4f,
-  instance: u32,
+  instance: u32,@if(icicle_deform) origin: vec3f,
 }
+
+// Where the camera is, or the light whose shadow is drawn, for a model with a function `deform` or `through`.
+@if(icicle_deform || icicle_through) var<private> at_eye: vec3f;
+@if(icicle_deform || icicle_through) fn eye() -> vec3f { return at_eye; }
+@if(icicle_deform || icicle_through) fn set_eye(at: vec3f) { at_eye = at; }
 
 const outline_none = 0u;
 const outline_world = 1u;

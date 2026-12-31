@@ -39,6 +39,8 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     /// <summary>Textures created with <paramref name="label"/> and not yet disposed.</summary>
     public int LiveTextures(string label) => _liveTexturesByLabel.GetValueOrDefault(label);
     public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
+    /// <summary>The code of every shader module made so far.</summary>
+    public System.Collections.Concurrent.ConcurrentBag<string> Shaders { get; } = [];
     public object Inner => inner;
     public string Label { get => inner.Label; set => inner.Label = value; }
     public IReadOnlySet<string> Features => inner.Features;
@@ -75,6 +77,7 @@ internal sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrapp
     public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor)
     {
         var module = inner.CreateShaderModule(descriptor);
+        Shaders.Add(descriptor.Code);
         Interlocked.Increment(ref _createdModules);
         return new TrackedShaderModule(module, this);
     }

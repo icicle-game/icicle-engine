@@ -156,6 +156,7 @@ import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
 };
 
+{{DrawShaders.MovedTriangle}}
 {{ShadingBinStruct}}
 @group(0) @binding(1) var<uniform> bin_cfg: ShadingBin;
 @group(0) @binding(3) var<storage, read> instances: array<Instance>;
@@ -218,7 +219,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
     is_active = mat_h.shading_bin == bin_cfg.bin;
     if (is_active) {
       let size = vec2f(bin_cfg.size);
-      seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / size, size);
+      @if(!icicle_deform) seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / size, size);@if(icicle_deform) seen = moved_triangle_at(slot, inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / size, size);
     }
   }
 

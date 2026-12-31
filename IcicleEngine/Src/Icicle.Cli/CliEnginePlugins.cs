@@ -5,6 +5,7 @@ using Icicle.Core;
 using Icicle.Cutscenes;
 using Icicle.Host.Native;
 using Icicle.Importers;
+using Icicle.Nature;
 using Icicle.Particles;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
@@ -45,6 +46,7 @@ public static class CliEnginePlugins
         new(typeof(LogicPlugin), LogicPlugin.Instance),
         new(typeof(StateTreePlugin), StateTreePlugin.Instance),
         new(typeof(NavPlugin), NavPlugin.Instance),
+        new(typeof(WaterPlugin), WaterPlugin.Instance),
         new(typeof(JoltPhysicsPlugin), JoltPhysicsPlugin.Instance),
         new(typeof(FootIkPlugin), FootIkPlugin.Plugin),
         new(typeof(RootMotionPlugin), RootMotionPlugin.Plugin),

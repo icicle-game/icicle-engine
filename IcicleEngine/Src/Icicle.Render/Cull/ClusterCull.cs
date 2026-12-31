@@ -101,10 +101,13 @@ public sealed class ClusterCuller : IDisposable
     private const uint FlagEnableCone = 1u << 4;
     private const uint FlagEnableLod = 1u << 5;
 
+    // Where a line of these shaders has two halves, a game whose materials move no vertices compiles the first, with nothing left of the other.
     private static readonly string CullLibShader = $$"""
 import icicle_geometry::{cluster_bounds, cluster_lod, cluster_lod_is_leaf, cluster_lod_is_root, no_page_base};
 import icicle_instance_pool::{Instance, instance_deformed};
 import icicle_material_table::{header, draw_bucket, no_draw_bucket};
+@if(icicle_deform) import icicle_geometry::ClusterBounds;
+@if(icicle_deform) import icicle_material_table::deform_reach;
 
 struct CullUniforms {
   view_from_world: mat4x4f,
@@ -180,6 +183,19 @@ fn sphere_inside(planes: array<vec4f, 6>, sphere: vec4f) -> bool {
     if (dot(p[k].xyz, sphere.xyz) + p[k].w < -sphere.w) { return false; }
   }
   return true;
+}
+
+// With room for where the material moves vertices. The spheres are in the measure of the mesh, the reach is in meters.
+@if(icicle_deform) fn with_reach(inst: Instance) -> Instance {
+  var out = inst;
+  if (inst.bounds.w > 0.0) { out.bounds.w += deform_reach(inst.material) / max(max_world_scale(inst.world), 1e-6); }
+  return out;
+}
+
+@if(icicle_deform) fn bounds_with_reach(c: u32, inst: Instance) -> ClusterBounds {
+  var out = cluster_bounds(c);
+  if (out.sphere.w > 0.0) { out.sphere.w += deform_reach(inst.material) / max(max_world_scale(inst.world), 1e-6); }
+  return out;
 }
 
 fn max_world_scale(w: mat3x4f) -> f32 {
@@ -382,7 +398,7 @@ fn hzb_occluded(
 @compute @workgroup_size(64) fn cull_instances(@builtin(global_invocation_id) id: vec3u) {
   let slot = id.x;
   if (slot >= cull.counts.x) { return; }
-  let inst = instances[slot];
+  @if(!icicle_deform) let inst = instances[slot];@if(icicle_deform) let inst = with_reach(instances[slot]);
   if (inst.cluster_count == 0u) { return; }
   let w = inst.world;
   let scale = max_world_scale(w);
@@ -469,6 +485,7 @@ import icicle_cluster_cull::{
   stat_candidate, stat_pass1, stat_frustum, stat_cone, stat_lod_base, work_occluded_count, work_chunk_count, max_dispatch_x,
   mask_view, mask_shadow, mask_inst_hzb_occluded,
 };
+@if(icicle_deform) import icicle_cluster_cull::{with_reach, bounds_with_reach};
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
@@ -541,7 +558,7 @@ fn streamed_cut(
   if (lid.x >= c_count) { return; }
 
   let c = first_c + lid.x;
-  let inst = instances[slot];
+  @if(!icicle_deform) let inst = instances[slot];@if(icicle_deform) let inst = with_reach(instances[slot]);
   let w = inst.world;
   let scale = max_world_scale(w);
   let is_deformed = (inst.flags & instance_deformed) != 0u;
@@ -551,7 +568,7 @@ fn streamed_cut(
   let enable_cone = (flags & flag_enable_cone) != 0u;
   let enable_occ = (flags & flag_enable_occlusion) != 0u && (flags & flag_hzb_valid) != 0u;
 
-  let cb = cluster_bounds(c);
+  @if(!icicle_deform) let cb = cluster_bounds(c);@if(icicle_deform) let cb = bounds_with_reach(c, inst);
   let lod = cluster_lod(c);
   let is_streamed = !is_deformed && inst.page_base != no_page_base;
   var self_page = 0u;
@@ -698,6 +715,7 @@ import icicle_cluster_cull::{
   CullUniforms, base_of, draw_word_of, max_world_scale, hzb_occluded, flag_is_ortho,
   stat_pass2, stat_hzb, stat_lod_base, work_occluded_count, max_dispatch_x,
 };
+@if(icicle_deform) import icicle_cluster_cull::{with_reach, bounds_with_reach};
 
 @group(0) @binding(0) var<uniform> cull: CullUniforms;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
@@ -722,11 +740,11 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
   let slot = atomicLoad(&work[o]);
   let c = atomicLoad(&work[o + 1u]);
 
-  let inst = instances[slot];
+  @if(!icicle_deform) let inst = instances[slot];@if(icicle_deform) let inst = with_reach(instances[slot]);
   let w = inst.world;
   let scale = max_world_scale(w);
   let is_deformed = (inst.flags & instance_deformed) != 0u;
-  let cb = cluster_bounds(c);
+  @if(!icicle_deform) let cb = cluster_bounds(c);@if(icicle_deform) let cb = bounds_with_reach(c, inst);
   let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
   let ws = select(
     vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale),
@@ -788,6 +806,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly ClusterCullerPassConfig _passes;
     private readonly VirtualGeometryOptions _vg;
     private readonly IPageFeedbackSink? _feedbackSink;
+    private readonly bool _deform;
     private readonly HzbBuilder _hzbBuilder;
     private readonly IGpuBindGroupLayout _stageALayout;
     private readonly IGpuBindGroupLayout _pass1Layout;
@@ -819,7 +838,8 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         InstancePool instances,
         ClusterCullerPassConfig passes,
         VirtualGeometryOptions? virtualGeometry = null,
-        IPageFeedbackSink? feedbackSink = null)
+        IPageFeedbackSink? feedbackSink = null,
+        bool deform = false)
     {
         _session = session;
         _geometry = geometry;
@@ -827,10 +847,13 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         _passes = passes;
         _vg = virtualGeometry ?? new VirtualGeometryOptions();
         _feedbackSink = feedbackSink;
+        _deform = deform;
         _hzbBuilder = new HzbBuilder(session);
 
         var device = session.Device;
         var tier = session.Tier;
+        var variant = deform ? $"deform/{tier}" : $"{tier}";
+        var conditions = new Dictionary<string, bool>(StringComparer.Ordinal) { [ShadingModelDefinition.DeformCondition] = deform };
         var libs = new ShaderLibraries();
         libs.Add(GeometryPool.Library);
         libs.Add(InstancePool.Library);
@@ -845,7 +868,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         _stageALayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
             Label = "icicle.clusterCull.stageA",
-            Entries = [Uni(0), Ro(1), Ro(2), Rw(3), Rw(4), Rw(5), Ro(6), HzbTex(7)],
+            Entries = [Uni(0), Ro(1), Ro(2), Rw(3), Rw(4), Rw(5), Ro(6), HzbTex(7), .. (GpuBindGroupLayoutEntry[])(deform ? [Ro(8)] : [])],
         });
         _pass1Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
@@ -859,12 +882,12 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         });
 
         var stageAPl = _stageAPipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_stageALayout] });
-        var stageAConst = new Dictionary<string, int>(StringComparer.Ordinal) { ["bases_group"] = 0, ["bases_binding"] = 2 };
+        var stageAConst = new Dictionary<string, int>(StringComparer.Ordinal) { ["bases_group"] = 0, ["bases_binding"] = 2, ["materials_group"] = 0, ["materials_binding"] = 8 };
         CachedPipeline<IGpuComputePipeline> StageAPipe(string entry) =>
             session.Pipelines.Compute(
-                $"icicle.clusterCull.{entry}/{tier}",
+                $"icicle.clusterCull.{entry}/{variant}",
                 new ComputePipelineRequest(
-                    () => libs.Link("icicle_cluster_cull::lib", tier, device.Features, constants: stageAConst, entryPoints: [entry]),
+                    () => libs.Link("icicle_cluster_cull::lib", tier, device.Features, conditions, stageAConst, entryPoints: [entry]),
                     new ComputePipelineState
                     {
                         Label = $"icicle.clusterCull.{entry}",
@@ -886,9 +909,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             ["bases_group"] = 0, ["bases_binding"] = 5,
         };
         _pass1Pipe = session.Pipelines.Compute(
-            $"icicle.clusterCull.pass1/{tier}",
+            $"icicle.clusterCull.pass1/{variant}",
             new ComputePipelineRequest(
-                () => libs.Link("icicle_cluster_cull::pass1", tier, device.Features, constants: pass1Const),
+                () => libs.Link("icicle_cluster_cull::pass1", tier, device.Features, conditions, pass1Const),
                 new ComputePipelineState
                 {
                     Label = "icicle.clusterCull.pass1",
@@ -903,9 +926,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             ["bases_group"] = 0, ["bases_binding"] = 4,
         };
         _pass2Pipe = session.Pipelines.Compute(
-            $"icicle.clusterCull.pass2/{tier}",
+            $"icicle.clusterCull.pass2/{variant}",
             new ComputePipelineRequest(
-                () => libs.Link("icicle_cluster_cull::pass2", tier, device.Features, constants: pass2Const),
+                () => libs.Link("icicle_cluster_cull::pass2", tier, device.Features, conditions, pass2Const),
                 new ComputePipelineState
                 {
                     Label = "icicle.clusterCull.pass2",
@@ -1100,6 +1123,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
 
         var resetItems = (uint)Math.Max(bucketCount * (1 + shadowLists), feedbackPages);
         ComputeStage reset = new(_resetPipe, new(Math.Max(1u, (resetItems + 63u) / 64u)));
+        var state = new ViewCullState(
+            draws, visible, cullUniforms, cullDispatch, cullWork, bases, prevWorlds,
+            hzbHist.Previous, hzbHist.Current, hzbDims.Width, hzbDims.Height, hzbDims.MipLevelCount);
         ComputePass.Add(graph, new ComputePassSpec
         {
             Name = "cull_instances",
@@ -1107,17 +1133,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                 ? [reset]
                 : [reset, new(_instPipe, new(((uint)instanceCount + 63u) / 64u)), new(_prep1Pipe, new(1))],
             Layout = _stageALayout,
-            Bindings = new Dictionary<uint, PassBinding>
-            {
-                [0] = GraphAccess.Read(cullUniforms, GraphBufferUsage.Uniform),
-                [1] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                [2] = GraphAccess.Read(bases, GraphBufferUsage.Storage),
-                [3] = GraphAccess.Write(draws, GraphBufferUsage.Storage),
-                [4] = GraphAccess.Write(cullWork, GraphBufferUsage.Storage),
-                [5] = GraphAccess.Write(cullDispatch, GraphBufferUsage.Storage),
-                [6] = GraphAccess.Read(prevWorlds, GraphBufferUsage.Storage),
-                [7] = GraphAccess.Read(hzbHist.Previous, GraphTextureUsage.Sampled),
-            },
+            Bindings = StageABindings(frame, state, hzbHist.Previous),
         });
 
         ComputePass.Add(graph, new ComputePassSpec
@@ -1143,9 +1159,24 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         if (feedbackPages > 0 && _feedbackSink is not null)
             _feedbackSink.RecordFeedbackCopy(graph, frame.ViewId, cullWork, feedbackBaseWord, (uint)feedbackPages);
 
-        return new ViewCullState(
-            draws, visible, cullUniforms, cullDispatch, cullWork, bases, prevWorlds,
-            hzbHist.Previous, hzbHist.Current, hzbDims.Width, hzbDims.Height, hzbDims.MipLevelCount);
+        return state;
+    }
+
+    private Dictionary<uint, PassBinding> StageABindings(ViewCullFrame frame, ViewCullState state, GraphTexture hzb)
+    {
+        var bindings = new Dictionary<uint, PassBinding>
+        {
+            [0] = GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
+            [1] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
+            [2] = GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
+            [3] = GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
+            [4] = GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
+            [5] = GraphAccess.Write(state.CullDispatch, GraphBufferUsage.Storage),
+            [6] = GraphAccess.Read(state.PrevWorlds, GraphBufferUsage.Storage),
+            [7] = GraphAccess.Read(hzb, GraphTextureUsage.Sampled),
+        };
+        if (_deform) bindings[8] = GraphAccess.Read(frame.MaterialBuffer, GraphBufferUsage.Storage);
+        return bindings;
     }
 
     public void SetupMidHzbAndPass2(IGraphBuilder graph, ViewCullFrame frame, ViewCullState state, GraphTexture sceneDepth)
@@ -1175,17 +1206,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             Name = "cull_prep2",
             Stages = empty ? [] : [new(_prep2Pipe, new(1))],
             Layout = _stageALayout,
-            Bindings = new Dictionary<uint, PassBinding>
-            {
-                [0] = GraphAccess.Read(state.CullUniforms, GraphBufferUsage.Uniform),
-                [1] = GraphAccess.Read(frame.InstanceBuffer, GraphBufferUsage.Storage),
-                [2] = GraphAccess.Read(state.Bases, GraphBufferUsage.Storage),
-                [3] = GraphAccess.Write(state.Draws, GraphBufferUsage.Storage),
-                [4] = GraphAccess.Write(state.CullWork, GraphBufferUsage.Storage),
-                [5] = GraphAccess.Write(state.CullDispatch, GraphBufferUsage.Storage),
-                [6] = GraphAccess.Read(state.PrevWorlds, GraphBufferUsage.Storage),
-                [7] = GraphAccess.Read(midHzb, GraphTextureUsage.Sampled),
-            },
+            Bindings = StageABindings(frame, state, midHzb),
         });
 
         ComputePass.Add(graph, new ComputePassSpec

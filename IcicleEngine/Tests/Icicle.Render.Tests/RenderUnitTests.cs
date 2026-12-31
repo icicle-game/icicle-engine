@@ -634,6 +634,57 @@ public sealed class RenderUnitTests
         Assert.Equal("clearcoat,anisotropy", BinOf(("anisotropyStrength", 0.5), ("clearcoatFactor", 1)));
     }
 
+    /// <summary>The bucket of a material whose model may move vertices, in the prepass and where surfaces are shaded, and the bins its table has.</summary>
+    private static (DrawBucketSpec Prepass, DrawBucketSpec? Opaque, MaterialTable Table) DrawnOf(ShadingModelDefinition model, RenderState? state, params (string Name, JsonNode? Value)[] parameters)
+    {
+        using var textures = new TextureTable(new TextureTableEntry(0, 0, SamplerKind.LinearRepeat, new UvRect(0, 0, 1, 1), (1, 1)));
+        var table = new MaterialTable([.. BuiltInShadingModels.All, model], OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+        var material = MaterialData.Create(model, parameters.ToDictionary(static p => p.Name, static p => p.Value, StringComparer.Ordinal), state);
+        table.Add(material);
+        return (DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.PrepassPass, model, material)!, DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.OpaquePass, model, material), table);
+    }
+
+    [Fact]
+    public void OnlyAMaterialThatMovesVerticesHasAProgramOfItsOwnForDepth()
+    {
+        static ShadingModelOptions Model() => new()
+        {
+            Id = "test.swaying",
+            Shader = new(new("test_swaying", new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = "" }), "test_swaying"),
+            Schema = [new("sway", MaterialSchema.Param(FieldSchema.F32, new ParamOptions { Default = JsonValue.Create(0.0) }))],
+        };
+        var model = ShadingModelDefinition.Define(Model() with { Functions = ["deform"], DeformReach = static p => (float)p["sway"]!.GetValue<double>() });
+        var still = DrawnOf(model, null);
+        Assert.Equal("icicle.prepass/icicle.positionOnly/opaque", still.Prepass.Key);
+        Assert.Equal("icicle.opaque/test.swaying/opaque", still.Opaque!.Key);
+        Assert.Equal(0f, still.Table.DeformReachOf(0));
+        var moves = DrawnOf(model, null, ("sway", 0.3));
+        Assert.Equal("icicle.prepass/test.swaying+deform/opaque", moves.Prepass.Key);
+        Assert.Equal("icicle.opaque/test.swaying+deform/opaque", moves.Opaque!.Key);
+        Assert.Equal(0.3f, moves.Table.DeformReachOf(0));
+        Assert.Equal(new OutlineReach(0.3f, 0f), moves.Table.OutlineReachOf(0));
+
+        // One without the other: a mesh that is culled where it is seen, or a promise nobody keeps.
+        Assert.Contains("DeformReach", Assert.Throws<InvalidOperationException>(() => ShadingModelDefinition.Define(Model() with { Functions = ["deform"] })).Message, StringComparison.Ordinal);
+        Assert.Contains("DeformReach", Assert.Throws<InvalidOperationException>(() => ShadingModelDefinition.Define(Model() with { DeformReach = static _ => 1f })).Message, StringComparison.Ordinal);
+        Assert.Contains("transmission", Assert.Throws<InvalidOperationException>(() => ShadingModelDefinition.Define(Model() with { Functions = ["through"] })).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AMaterialThatNoOpaquePassDrawsHasNoShadingBin()
+    {
+        Assert.Empty(DrawnOf(BuiltInShadingModels.Pbr, new RenderState { AlphaMode = AlphaMode.Blend }).Table.ShadingBins);
+        Assert.Single(DrawnOf(BuiltInShadingModels.Pbr, new RenderState { AlphaMode = AlphaMode.Mask }).Table.ShadingBins);
+        Assert.Empty(DrawnOf(
+            ShadingModelDefinition.Define(new ShadingModelOptions
+            {
+                Id = "test.unseen",
+                Shader = new(new("test_unseen", new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = "" }), "test_unseen"),
+                Schema = [],
+                Participates = static (_, _) => false,
+            }), null).Table.ShadingBins);
+    }
+
     [Fact]
     public void SortKey64BitPreservesOrderIncludingNegativeZeroAndNaN()
     {

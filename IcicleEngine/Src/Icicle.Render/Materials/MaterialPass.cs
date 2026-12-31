@@ -36,6 +36,9 @@ public sealed record DrawBucketSpec(
     bool DoubleSided,
     bool Additive = false)
 {
+    /// <summary>Whether the bucket draws vertices where the function <c>deform</c> of the model moves them.</summary>
+    internal bool Moves => Switches.Contains(ShadingModelDefinition.Deform);
+
     /// <summary>Computes the Draw Bucket spec for (<paramref name="pass"/>, <paramref name="model"/>, <paramref name="material"/>), or null if excluded.</summary>
     public static DrawBucketSpec? Of(MaterialPass pass, ShadingModelDefinition model, MaterialData material)
     {
@@ -64,10 +67,11 @@ public sealed record DrawBucketSpec(
         var alphaStr = alphaMode.ToWireName();
         var rsKey = doubleSided ? $"{alphaStr},doubleSided" : alphaStr;
         if (additive) rsKey = $"{rsKey},additive";
-        var posOnly = pass.PositionOnly && alphaMode == AlphaMode.Opaque && !model.HasFunction("deform");
+        var compiledWith = model.CompiledWith(material);
+        var posOnly = pass.PositionOnly && alphaMode == AlphaMode.Opaque && !compiledWith.Contains(ShadingModelDefinition.Deform);
         var modelId = posOnly ? "icicle.positionOnly" : model.Id;
 
-        var switches = posOnly ? [] : model.CompiledWith(material);
+        var switches = posOnly ? [] : compiledWith;
         var program = switches.Length == 0 ? modelId : $"{modelId}+{string.Join("+", switches)}";
         return new DrawBucketSpec(
             $"{pass.Id}/{program}/{rsKey}",

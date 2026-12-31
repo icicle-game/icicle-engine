@@ -72,7 +72,7 @@ fn fog_volume_density(v: FogVolume, world: vec3f) -> f32 {
     private static readonly ColumnField<Vector3> Color = LightingComponents.FogVolume.Schema.Column<Vector3>("color");
 
     /// <summary>The records, <paramref name="previous"/> itself when nothing changed, and how many Volumes were left out.</summary>
-    internal static (byte[] Records, int NotShown) Extract(World world, RenderHiddenState? hidden, byte[]? previous)
+    internal static (byte[] Records, int NotShown) Extract(World world, RenderHiddenState? hidden, Func<Vector3> camera, byte[]? previous)
     {
         var volumes = VolumeMath.Collect<Vector4>(world.Query(Query), (Chunk chunk, int row, out Vector4 fog) =>
         {
@@ -84,6 +84,9 @@ fn fog_volume_density(v: FogVolume, world: vec3f) -> f32 {
             fog = new Vector4(fogColumn.Get(Color, row), fogColumn.Get(Density, row));
             return fog.W != 0f;
         });
+        // Over a surface that is drawn one looks at that and not at the fog under it, wherever along it the camera is.
+        volumes = VolumesAtCamera.Place(world, volumes, camera, static (placed, eye) =>
+            placed with { Volume = placed.Volume with { Weight = (float)placed.WeightAt(new Vector3(placed.Matrix[3], eye.Y, placed.Matrix[11])) } });
         if (volumes.Count == 0) return ([], 0);
 
         var shown = Math.Min(volumes.Count, Most);

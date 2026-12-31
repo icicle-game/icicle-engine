@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
+using Icicle.Render.ForwardPlus;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Pools;
@@ -49,13 +50,21 @@ public readonly record struct InstancePick
     public Vector3 Center { get; init; }
     internal float Radius { get; init; }
     internal float Scale { get; init; }
+    /// <summary>How many meters the Material may move a vertex.</summary>
+    internal float Reach { get; init; }
     internal bool Deformed { get; init; }
+    internal bool PastFar { get; init; }
     internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; init; }
 
     // Nobody knows where vertices are that no deformer posed, and a mesh without a radius says nothing about its size.
-    internal (Vector3 Center, float Radius) Sphere =>
-        Deformed ? PosedSphere?.Invoke(this) ?? (Center, float.PositiveInfinity)
-        : (Center, Radius > 0f ? Radius : float.PositiveInfinity);
+    internal (Vector3 Center, float Radius) Sphere
+    {
+        get
+        {
+            var (center, radius) = Deformed ? PosedSphere?.Invoke(this) ?? (Center, 0f) : (Center, Radius);
+            return (center, radius > 0f ? radius + Reach : float.PositiveInfinity);
+        }
+    }
 
     /// <summary>Whether the Instance may have a part inside six inward planes.</summary>
     public bool MayTouch(ReadOnlySpan<float> planes)
@@ -63,6 +72,7 @@ public readonly record struct InstancePick
         var (center, radius) = Sphere;
         for (var p = 0; p < 24; p += 4)
         {
+            if (PastFar && p == ViewMath.FarPlane) continue;
             if (planes[p] * center.X + planes[p + 1] * center.Y + planes[p + 2] * center.Z + planes[p + 3] < -radius)
                 return false;
         }
@@ -88,6 +98,8 @@ public sealed class InstancePool : IDisposable
     public const uint FlagDeformed = 1u;
     /// <summary>Instance flag bit 1: Decals leave it out.</summary>
     public const uint FlagWithoutDecals = 2u;
+    /// <summary>Instance flag bit 2: drawn beyond the far end of a View as well. Only a Material whose Shading Model has the function <c>through</c> can.</summary>
+    public const uint FlagPastFar = 4u;
     internal const int RecordWords = 32;
     internal const int RecordBytes = RecordWords * 4;
     internal const int PrevWorldWords = 12;
@@ -101,6 +113,7 @@ public sealed class InstancePool : IDisposable
             ["./lib.wesl"] = """
 const instance_deformed = 1u;
 const instance_without_decals = 2u;
+const instance_past_far = 4u;
 
 struct Instance {
   world: mat3x4f,
@@ -144,12 +157,16 @@ struct Instance {
     private readonly HashSet<int> _freedSlots = [];
     private readonly Dictionary<int, int> _clustersByMaterial = [];
     private readonly HashSet<int> _deformedSlots = [];
+    private readonly Dictionary<ulong, string> _onlyIn = [];
     private int _clustersVersion;
     private GrowableBuffer? _records;
     private GrowableBuffer? _prevRecords;
 
     /// <summary>Whether a material slot draws in the transparent pass; set by the OpaqueGeometry drawing this pool so the Deformer skips such draws.</summary>
     internal Func<int, bool>? IsTransparentMaterial { get; set; }
+
+    /// <summary>How many meters a material may move a vertex; set by the OpaqueGeometry drawing this pool if one of its Shading Models can.</summary>
+    internal Func<int, float>? DeformReachOf { get; set; }
 
     /// <summary>The world sphere around a deformed Instance as it is posed; set by the Deformer that poses this pool.</summary>
     internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; set; }
@@ -233,16 +250,19 @@ struct Instance {
         var streamed = !deformed && _words[at + 25] != GeometryPool.NoStreamingPageBase;
         var leaves = _words[at + 23];
         var scale = MathF.Sqrt(MathF.Max(squares.X, MathF.Max(squares.Y, squares.Z)));
+        var material = (int)_words[at + 18];
         pick = new InstancePick
         {
             Slot = slot,
-            Material = (int)_words[at + 18],
+            Material = material,
             FirstCluster = _words[at + 16],
             ClusterCount = streamed || leaves == 0u ? clusters : leaves,
             Center = new Vector3(Vector3.Dot(r0, center) + f32[3], Vector3.Dot(r1, center) + f32[7], Vector3.Dot(r2, center) + f32[11]),
             Radius = f32[15] * scale,
+            Reach = DeformReachOf?.Invoke(material) ?? 0f,
             Scale = scale,
             Deformed = deformed,
+            PastFar = (_words[at + 19] & FlagPastFar) != 0u,
             PosedSphere = PosedSphere,
         };
         return true;
@@ -250,7 +270,7 @@ struct Instance {
 
     private void NoteChange(int slot)
     {
-        if (Watching.Count == 0 || !TryPick(slot, out var pick) || pick.Deformed) return;
+        if (Watching.Count == 0 || !TryPick(slot, out var pick) || pick.Deformed || IsTransparentMaterial?.Invoke(pick.Material) == true) return;
         var (center, radius) = pick.Sphere;
         foreach (var changed in Watching) changed.Add(new(center, radius));
     }
@@ -382,9 +402,19 @@ struct Instance {
         return first;
     }
 
+    /// <summary>
+    /// Leaves the Instances of <paramref name="entity"/>, which are of blended Materials, out of all Views but <paramref name="view"/>, until it is freed.
+    /// </summary>
+    public void ShowOnlyIn(ulong entity, string view) => _onlyIn[entity] = view;
+
+    /// <summary>Whether the View draws what is in the slot, if that is blended.</summary>
+    internal bool IsShownIn(int slot, string view) =>
+        _onlyIn.Count == 0 || _entities[slot] is not { } entity || !_onlyIn.TryGetValue(entity, out var only) || only == view;
+
     public void Free(ulong entity)
     {
         if (!RemoveSlots(entity, out var slots)) return;
+        _onlyIn.Remove(entity);
         for (var s = slots.First; s < slots.First + slots.Count; s++)
             _entities[s] = null;
         _space.Free(slots.First, slots.Count);
