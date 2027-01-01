@@ -67,6 +67,21 @@ public sealed class SharedWorldTests
         Assert.Equal("The System \"game.aim\" takes icicle.InputState, which is another on the machine of each player, and writes game.Course: the Worlds of the players would come apart.", issue.Message);
     }
 
+    /// <summary>It goes back with the Steps, so it is no more of this machine than the World is.</summary>
+    [Fact]
+    public void ASystemThatChangesAnObjectOfAllByTheKeysIsRefused()
+    {
+        var tally = ResourceDefinition.DefineObject<Tally>("game.Tally", state: false);
+        var issue = IssueOf(tally, SystemDefinition.Define("game.count", static _ => { }, new() { ["keys"] = SystemParam.Res(InputPlugin.InputState), ["tally"] = SystemParam.ResMut(tally) }, on: CoreSchedules.Update));
+        Assert.Equal("The System \"game.count\" takes icicle.InputState, which is another on the machine of each player, and writes game.Tally: the Worlds of the players would come apart.", issue.Message);
+    }
+
+    private sealed class Tally : IGoesBack
+    {
+        object IGoesBack.Capture() => 0;
+        void IGoesBack.GoBack(object image) { }
+    }
+
     /// <summary>It is left out when the last Steps are made again, so what it spawned would be gone here alone.</summary>
     [Fact]
     public void ASystemOfOneMachineThatWritesForAllIsRefused()
