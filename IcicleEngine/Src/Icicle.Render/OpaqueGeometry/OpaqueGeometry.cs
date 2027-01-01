@@ -66,13 +66,22 @@ public sealed record DrawBucketState(
     IReadOnlyList<ShaderDiagnostic> Diagnostics,
     int Capacity);
 
-public readonly record struct ShadingBinding(
-    IReadOnlyList<GraphAccess> Reads,
-    Action<IGpuRenderPassEncoder, IPassResources> Bind);
+/// <summary>What a pass reads to shade surfaces, whether it draws them or computes them.</summary>
+/// <param name="Groups">The bind groups from <c>@group(1)</c> on.</param>
+public readonly record struct ShadingBinding(IReadOnlyList<GraphAccess> Reads, Func<IPassResources, IGpuBindGroup[]> Groups)
+{
+    public void Bind(IGpuRenderPassEncoder pass, IPassResources resources)
+    {
+        var groups = Groups(resources);
+        for (var i = 0; i < groups.Length; i++) pass.SetBindGroup((uint)i + 1u, groups[i]);
+    }
 
-public readonly record struct ComputeShadingBinding(
-    IReadOnlyList<GraphAccess> Reads,
-    Action<IGpuComputePassEncoder, IPassResources> Bind);
+    public void Bind(IGpuComputePassEncoder pass, IPassResources resources)
+    {
+        var groups = Groups(resources);
+        for (var i = 0; i < groups.Length; i++) pass.SetBindGroup((uint)i + 1u, groups[i]);
+    }
+}
 
 /// <summary>
 /// Shared opaque geometry pipeline orchestrating <c>icicle.prepass</c>, <c>icicle.shadow</c>,
@@ -934,7 +943,7 @@ public sealed class OpaqueGeometry : IDisposable
 
         if (!IsShaded(pass.Id))
         {
-            return new ShadingBinding(reads, (enc, r) => enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table))));
+            return new ShadingBinding(reads, r => [_pages.GetBindGroup(r.Buffer(table))]);
         }
 
         var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
@@ -950,43 +959,12 @@ public sealed class OpaqueGeometry : IDisposable
         if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
         reads.AddRange(giBind.Reads);
 
-        return new ShadingBinding(reads, (enc, r) =>
-        {
-            enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
-            enc.SetBindGroup(3, giBind.BindGroup(r));
-        });
-    }
-
-    public ComputeShadingBinding ShadingComputeOf(IGraphBuilder graph, ViewContext context)
-    {
-        var table = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
-        var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
-        var lights = graph.TryPublished<GraphBuffer>(PublishedResources.Lights);
-        var localShadows = graph.TryPublished<GraphBuffer>(PublishedResources.LocalShadows);
-        var decals = graph.TryPublished<GraphBuffer>(PublishedResources.Decals);
-        var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
-        var reads = new List<GraphAccess> { GraphAccess.Read(table, GraphBufferUsage.Storage) };
-        reads.AddRange(ImageTargets.ImageReads(
-            graph,
-            context.Id,
-            SampledImages(context, OpaquePass),
-            _views.Views,
-            _views.Targets.Images,
-            _textures.HandleOf));
-        var pages = SunShadow.PagesOf(graph, _session);
-        reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
-        reads.Add(GraphAccess.Read(pages, GraphTextureUsage.Sampled));
-        if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
-        if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
-        if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
-        reads.AddRange(giBind.Reads);
-        return new ComputeShadingBinding(reads, (enc, r) =>
-        {
-            enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
-            enc.SetBindGroup(3, giBind.BindGroup(r));
-        });
+        return new ShadingBinding(reads, r =>
+        [
+            _pages.GetBindGroup(r.Buffer(table)),
+            _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals),
+            giBind.BindGroup(r),
+        ]);
     }
 
     /// <summary>

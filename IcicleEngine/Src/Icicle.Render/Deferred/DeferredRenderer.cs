@@ -607,7 +607,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
                 pass.DispatchWorkgroups((uint)((room + 63) / 64));
             });
 
-        var shading = _opaqueGeometry.ShadingComputeOf(graph, context);
+        var shading = _opaqueGeometry.ShadingOf(graph, context, OpaqueGeometry.OpaqueGeometry.OpaquePass);
         var resolveReads = new List<GraphAccess>
         {
             GraphAccess.Read(viewUniforms, GraphBufferUsage.Uniform),
