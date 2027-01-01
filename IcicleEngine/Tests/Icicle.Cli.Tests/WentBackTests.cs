@@ -73,17 +73,16 @@ public sealed class WentBackTests
         Assert.Empty(SharedWorld.Check(app.Registry));
     }
 
-    [Fact]
-    public async Task AFaceThatColoursGoesOnWithoutWaitingForTheOthers()
+    /// <summary>A game with a face that an expression turns red.</summary>
+    private static async Task<(App App, Action<float> Blush, Func<float> Red)> ShowFaceAsync()
     {
         var act = new Action<World>[1];
-        await using var app = App.Create(new AppOptions(
+        var app = App.Create(new AppOptions(
         [
             TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, MeshRendererPlugin.Plugin, VrmPlugin.Instance, VrmMaterialsPlugin.Plugin,
             new PluginDefinition("test", register: [SystemDefinition.Define("test.act", on: CoreSchedules.Update, run: (World world) => act[0]?.Invoke(world))]),
         ], new Host()));
         await app.StartAsync();
-        var retakes = app.GoOver(8);
         var skin = app.Assets.Create("icicle.material:#skin", MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?> { ["baseColorFactor"] = new JsonArray(0f, 0f, 0f, 1f) }));
         var flat = new VrmRangeMap(1f, 1f);
         var figure = app.Assets.Create("icicle.vrm:#figure", new VrmModelData(
@@ -97,16 +96,55 @@ public sealed class WentBackTests
             weights[0] = how;
             world.Insert(face, VrmComponents.Expressions.Init(("weights", weights)));
         };
+        // As the renderer sees it, which is no System.
         float Red() => app.World.Get<MaterialOverrides>(face) is var overrides && app.Assets.GetData<MaterialData>(overrides.To[0]) is { } own ? own.Params["baseColorFactor"]![0]!.GetValue<float>() : float.NaN;
+        return (app, Blush, Red);
+    }
 
-        Blush(0.1f);
+    [Fact]
+    public async Task AFaceThatColoursGoesOnWithoutWaitingForTheOthers()
+    {
+        var (app, blush, red) = await ShowFaceAsync();
+        await using var closing = app;
+        var retakes = app.GoOver(8);
+        blush(0.1f);
         for (var i = 0; i < 3; i++) retakes.Step(new(1.0 / 60));
-        Assert.Equal(0.1f, Red(), 0.001f);
+        Assert.Equal(0.1f, red(), 0.001f);
         for (var i = 2; i < 9; i++)
         {
-            Blush(i / 10f);
+            blush(i / 10f);
             Assert.True(retakes.Step(new(1.0 / 60) { Take = Take.Guess }));
         }
-        Assert.Equal(0.7f, Red(), 0.001f);
+        Assert.Equal(0.7f, red(), 0.001f);
+    }
+
+    /// <summary>The machines compare their Worlds, and one that had guessed something else shows another colour for a while.</summary>
+    [Fact]
+    public async Task AFaceThatColouredByAWrongGuessIsTheSameInTheWorld()
+    {
+        var ((app, blush, red), (sure, blushThere, _)) = (await ShowFaceAsync(), await ShowFaceAsync());
+        await using var closing = app;
+        await using var closingThere = sure;
+        var (retakes, retakesThere) = (app.GoOver(8), sure.GoOver(8));
+        void Both(Take take)
+        {
+            Assert.True(retakes.Step(new(1.0 / 60) { Take = take }));
+            Assert.True(retakesThere.Step(new(1.0 / 60)));
+            Assert.Equal(WorldHasher.Compute(sure.World).Hash, WorldHasher.Compute(app.World).Hash);
+        }
+        blush(0.1f);
+        blushThere(0.1f);
+        for (var i = 0; i < 3; i++) Both(Take.Final);
+
+        var certain = retakes.Capture(null);
+        blush(0.9f);
+        for (var i = 0; i < 3; i++) Assert.True(retakes.Step(new(1.0 / 60) { Take = Take.Guess }));
+        Assert.Equal(0.9f, red(), 0.001f);
+        retakes.GoBack(certain);
+        blush(0.2f);
+        blushThere(0.2f);
+        for (var i = 0; i < 3; i++) Both(Take.Again);
+        for (var i = 0; i < 2; i++) Both(Take.Final);
+        Assert.Equal(0.2f, red(), 0.001f);
     }
 }

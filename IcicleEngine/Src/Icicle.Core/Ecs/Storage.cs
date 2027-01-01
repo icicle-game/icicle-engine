@@ -367,9 +367,11 @@ public static class StoragePlugin
 
     private static readonly SystemDefinition ReportSystem = SystemDefinition.Define(
         "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, local: true,
-        paramsMap: new() { ["storage"] = SystemParam.Res(Resource), ["log"] = SystemParam.Log() },
+        paramsMap: new() { ["storage"] = SystemParam.Res(Resource), ["log"] = SystemParam.Log(), ["step"] = SystemParam.Res(StepNumber.Resource) },
         run: static ctx =>
         {
+            // The log takes nothing from such a Step.
+            if (ctx.Resource<StepNumber>("step").Plan.Take == Take.Whole) return;
             while (ctx.Resource<HostStorage>("storage").TryTakeFailure(out var failure)) ctx.Logger.Error(failure);
         });
 

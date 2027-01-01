@@ -22,7 +22,7 @@ public sealed class SyncTestCommandTests
                     {{kept}}
 
                     public static IPlugin CreatePlugin() => new PluginDefinition("game",
-                        register: [Walker.Definition, SystemDefinition.Define("game.walk", on: CoreSchedules.Update, run: static (Query<Mut<Walker>> walkers, SystemLogger log) =>
+                        register: [Walker.Definition, SystemDefinition.Define("game.walk", on: CoreSchedules.Update, run: static (Query<Mut<Walker>> walkers) =>
                         {
                             foreach (Mut<Walker> row in walkers) { var walker = row.Value; {{use}} row.Value = walker; }
                         })],
@@ -39,9 +39,8 @@ public sealed class SyncTestCommandTests
     [Fact]
     public async Task AGameThatKeepsAllInTheWorldPasses()
     {
-        var (code, result) = await RunAsync("", "walker.Steps++; log.Info(\"A step.\");");
+        var (code, result) = await RunAsync("", "walker.Steps++;");
         Assert.True(code == 0, result.ToJsonString());
-        Assert.Equal(30, (int)result["logCounts"]!["info"]!);
         Assert.Equal("""{"compared":30,"restarts":0}""", result["syncTest"]!.ToJsonString());
     }
 

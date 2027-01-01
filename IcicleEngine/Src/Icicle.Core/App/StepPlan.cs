@@ -31,7 +31,7 @@ internal enum Take
     Rest = 4,
     /// <summary>
     /// Once more from the beginning, after all went back, also what this machine alone has: every System runs again. What they say was said the
-    /// first time.
+    /// first time. What they ask of the Host they ask again: a save ends with the same content, and a Host starts again for the first who asks.
     /// </summary>
     Whole = 8,
 }

@@ -121,6 +121,29 @@ public sealed class SavingTests
     }
 
     [Fact]
+    public async Task WhatCannotBeSavedIsToldAlsoWhenTheLastStepsArePlayedAgainBeforeThat()
+    {
+        var disk = new SlowDisk { IsFull = true };
+        await using var app = await StartAsync(disk, new PluginDefinition("game"));
+        disk.Open();
+        var storage = app.World.Resource<HostStorage>();
+        var test = new SyncTest(app, 2);
+        for (var step = 0; step < 3; step++)
+        {
+            test.BeforeStep();
+            app.Step(0.1);
+            if (step == 1)
+            {
+                storage.Write("best", "1");
+                await storage.WrittenAsync();
+            }
+            Assert.Null(test.AfterStep());
+        }
+
+        Assert.Equal("\"best\" was not saved: the disk is full", Assert.Single(app.Log.Read().Records, static r => r.Level == LogLevel.Error).Message);
+    }
+
+    [Fact]
     public async Task ASaveThatFailsWhileTheGameClosesIsToldToo()
     {
         List<string> told = [];

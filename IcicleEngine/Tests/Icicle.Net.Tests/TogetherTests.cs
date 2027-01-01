@@ -225,18 +225,23 @@ public sealed class TogetherTests
 
     /// <summary>
     /// A game with one Asset: the jump of player 1 loads it for all, his step to the left releases it for all, and the runners go by what the
-    /// game sees of it. Each machine for itself loads it while L is down and releases it while K is, and hears in <paramref name="heard"/> what happens to it.
+    /// game sees of it. Each machine for itself loads it while L is down, releases it while K is and puts something in its place while R is,
+    /// and hears in <paramref name="heard"/> what happens to it.
     /// </summary>
     private static PluginDefinition OneAsset(List<AssetEventKind> heard) => new("big", requires: [RunnerGame.Plugin], register:
     [
         AssetKindDefinition.DefineSync<string>("big.text", static (bytes, _) => $"{bytes.Length}"),
-        MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["a.big"] = "big" }),
+        MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["a.big"] = "big", ["b.big"] = "another" }),
         SystemDefinition.Define("big.read", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, MessageReader<AssetEvent> events, Query<Mut<Runner>> runners) =>
         {
             if (players[1].Held.HasFlag(PadKeys.Jump)) assets.Load(Big);
             if (players[1].Held.HasFlag(PadKeys.Left)) assets.Release(Big);
             var seen = assets.GetEntries("big.text").Count;
-            if (assets.Lookup(Big) is { } big) seen += 10 * (1 + (int)assets.GetState(big)!.Value);
+            if (assets.Lookup(Big) is { } big)
+            {
+                seen += 10 * (1 + (int)assets.GetState(big)!.Value);
+                seen += 100 * ((assets.GetData<string>(big)?.Length ?? 0) + assets.DependsOn(big).Count);
+            }
             foreach (var one in events) seen += 1000 * (1 + (int)one.Event);
             foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + seen };
         }),
@@ -244,6 +249,7 @@ public sealed class TogetherTests
         {
             if (own.IsKeyDown("KeyL")) assets.Load(Big);
             if (own.IsKeyDown("KeyK")) assets.Release(Big);
+            if (own.IsKeyDown("KeyR")) assets.Replace(Big, "its own", [assets.Load("big.text:b.big")]);
             foreach (var one in events) heard.Add(one.Event);
         }),
     ]);
@@ -251,6 +257,8 @@ public sealed class TogetherTests
     private const string Big = "big.text:a.big";
 
     private static AssetState? StateOf(Machine machine) => machine.App.Assets.GetInfo(Big)?.State;
+
+    private static string? TextOf(Machine machine) => machine.App.Assets.Lookup(Big) is { } big ? machine.App.Assets.GetData<string>(big) : null;
 
     [Theory]
     [InlineData(0)]
@@ -326,6 +334,30 @@ public sealed class TogetherTests
             players[0].Release(key);
             table.Frames(30);
             Assert.Equal((AssetState.Ready, key == "KeyA" ? AssetState.Released : AssetState.Ready), (StateOf(players[0]), StateOf(players[1])));
+        }
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        await AssertTheSameAsync(players);
+    }
+
+    /// <summary>It does so before the game has the Asset, in the very ticks in which the game loads and releases it, and while all use it.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhatOneMachinePutsInThePlaceOfAnAssetIsSeenOnlyThere(int ahead)
+    {
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        var players = table.SitTogether(2, game: OneAsset([]));
+        players[0].Press("KeyR");
+        table.Frames(30);
+        Assert.Equal(("its own", null), (TextOf(players[0]), TextOf(players[1])));
+        foreach (var key in new[] { "Space", "KeyA", "Space" })
+        {
+            players[0].Press(key);
+            table.Frames(30);
+            players[0].Release(key);
+            table.Frames(30);
+            Assert.Equal((AssetState.Ready, key == "KeyA" ? AssetState.Released : AssetState.Ready), (StateOf(players[0]), StateOf(players[1])));
+            Assert.Equal(("its own", key == "KeyA" ? null : "3"), (TextOf(players[0]), TextOf(players[1])));
         }
         Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
         await AssertTheSameAsync(players);
