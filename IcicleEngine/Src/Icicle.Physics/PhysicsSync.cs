@@ -134,7 +134,6 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
     /// <summary>What else pushes dynamic bodies in this physics step, in newtons and newton meters at the center of mass.</summary>
     public List<(Entity Body, Vector3 Force, Vector3 Torque)> Forces { get; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
-    public bool OwnsWorld { get; set; }
     /// <summary>Ground is still loading: bodies are made and placed, but nothing moves, or it would fall through the World.</summary>
     public bool IsWaiting { get; set; }
 
@@ -405,19 +404,6 @@ public static class PhysicsStep
                 ("translation", new[] { translation.X, translation.Y, translation.Z })));
         }
         world.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState)?.Teleports.Request(entity);
-    }
-
-    internal static PhysicsWorld? EnsureWorld(World world, PhysicsSyncState state)
-    {
-        var pw = world.GetObjectResource<PhysicsWorld>(PhysicsResources.World);
-        if (pw is not null) return pw;
-        var backend = world.GetObjectResource<IPhysicsBackend>(PhysicsResources.Backend);
-        if (backend is null) return null;
-        pw = backend.CreateWorld();
-        state.OwnsWorld = true;
-        world.InsertObjectResource(PhysicsResources.World, pw);
-        world.InsertObjectResource<PhysicsQueries>(PhysicsResources.Queries, pw);
-        return pw;
     }
 
     internal static Quaternion NormalizeOrIdentity(Quaternion q)

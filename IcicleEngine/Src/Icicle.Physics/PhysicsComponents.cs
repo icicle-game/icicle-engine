@@ -576,9 +576,6 @@ public static class PhysicsResources
 
     public static ResourceDefinition<PhysicsSettings> PhysicsSettings => global::Icicle.Physics.PhysicsSettings.Definition;
 
-    public static ResourceDefinition Backend { get; } =
-        ResourceDefinition.DefineObject<IPhysicsBackend>("icicle.PhysicsBackend", state: false);
-
     public static ResourceDefinition World { get; } =
         ResourceDefinition.DefineObject<PhysicsWorld>("icicle.PhysicsWorld", state: false);
 

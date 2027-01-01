@@ -58,7 +58,6 @@ public static class PhysicsPlugin
             PhysicsResources.Gravity,
             .. PhysicsResources.ConsoleGravity.Variables,
             PhysicsResources.PhysicsSettings,
-            PhysicsResources.Backend,
             PhysicsResources.World,
             PhysicsResources.Queries,
             PhysicsResources.SyncState,
@@ -81,14 +80,5 @@ public static class PhysicsPlugin
         startSync: static (ctx, _) =>
         {
             ctx.World.InsertObjectResource(PhysicsResources.SyncState, new PhysicsSyncState());
-        },
-        disposeSync: static (ctx, _) =>
-        {
-            var state = ctx.World.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState);
-            if (state is { OwnsWorld: true })
-            {
-                ctx.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World)?.Dispose();
-                state.OwnsWorld = false;
-            }
         });
 }

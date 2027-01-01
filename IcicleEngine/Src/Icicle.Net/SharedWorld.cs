@@ -13,8 +13,8 @@ internal static class SharedWorld
     private static readonly HashSet<string> SameForAll = new(StringComparer.Ordinal)
     {
         "icicle.Assets", "icicle.StartData", "icicle.GameClock", "icicle.WorldStreamingRuntime", "icicle.VolumeOverlapState", "icicle.StateTrees",
-        "icicle.FixedAnimation", "icicle.Cutscenes", "icicle.NavMesh", "icicle.PhysicsBackend", "icicle.PhysicsWorld", "icicle.PhysicsQueries", "icicle.physics.SyncState",
-        "icicle.ragdoll.figures", "icicle.jolt.World", "icicle.water.surface",
+        "icicle.FixedAnimation", "icicle.Cutscenes", "icicle.NavMesh", "icicle.PhysicsWorld", "icicle.PhysicsQueries", "icicle.physics.SyncState",
+        "icicle.ragdoll.figures", "icicle.water.surface",
     };
 
     /// <summary>Messages that are only heard here.</summary>

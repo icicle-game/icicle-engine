@@ -282,7 +282,7 @@ public sealed class PhysicsQueryAndDeterminismTests
     [Fact]
     public void Queries_DeferredNearestResolutionScratchReuseAndShapeCacheEviction_StayDeterministic()
     {
-        using var q = JoltPhysicsBackend.Shared.CreateWorld();
+        using var q = new JoltPhysicsWorld();
 
         // Register higher Entity.Raw in Jolt before lower Entity.Raw at the exact same pose.
         var low = Entity.FromParts(10u, 1u);
@@ -593,7 +593,7 @@ public sealed class PhysicsQueryAndDeterminismTests
     [Fact]
     public void BatchQueries_SmallAndLargeParallelBatches_MatchSingleQueriesBitForBit()
     {
-        using var world = JoltPhysicsBackend.Shared.CreateWorld();
+        using var world = new JoltPhysicsWorld();
 
         var sensor = Entity.FromParts(5u, 1u);
         var tieHigh = Entity.FromParts(25u, 1u);

@@ -5,14 +5,10 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Physics.Jolt;
 
-/// <summary>Factory backend creating Jolt-backed <see cref="JoltPhysicsWorld"/> instances.</summary>
-public sealed class JoltPhysicsBackend : IPhysicsBackend
+/// <summary>The bridge to Jolt that a <see cref="JoltPhysicsWorld"/> without one of its own goes through.</summary>
+public static class JoltPhysicsBackend
 {
     private static IJoltBridge? s_defaultBridge;
-
-    public static JoltPhysicsBackend Shared { get; } = new();
-
-    public string Id => JoltPhysicsPlugin.Name;
 
     /// <summary>Registers the default <see cref="IJoltBridge"/> used by newly created worlds (required on browser WebAssembly).</summary>
     public static void RegisterDefaultBridge(IJoltBridge bridge)
@@ -30,9 +26,6 @@ public sealed class JoltPhysicsBackend : IPhysicsBackend
             throw new InvalidOperationException("Browser Jolt bridge not loaded. Call BrowserJoltBridge.LoadAsync and JoltPhysicsBackend.RegisterDefaultBridge before starting JoltPhysicsPlugin.");
         return NativeJoltBridge.Shared;
     }
-
-    public PhysicsWorld CreateWorld(PhysicsWorldOptions? options = null) =>
-        new JoltPhysicsWorld(options);
 }
 
 /// <summary>
@@ -42,9 +35,6 @@ public sealed class JoltPhysicsBackend : IPhysicsBackend
 public static class JoltPhysicsPlugin
 {
     public const string Name = "icicle.physics.jolt";
-
-    public static ResourceDefinition JoltWorldResource { get; } =
-        ResourceDefinition.DefineObject<JoltPhysicsWorld>("icicle.jolt.World", state: false);
 
     public static PluginDefinition Instance { get; } = new(
         Name,
@@ -63,7 +53,7 @@ public static class JoltPhysicsPlugin
         }),
         registerFactory: static cfg =>
         {
-            var list = new List<IRegistrable?> { JoltWorldResource };
+            var list = new List<IRegistrable?>();
             if (!new JsonFields(cfg).Bool("interpolate"))
             {
                 list.Add(RegistryOverrides.Disable(SystemDefinition.Kind, PhysicsStep.RecordSystemId));
@@ -82,14 +72,12 @@ public static class JoltPhysicsPlugin
                 VelocityIterations: cfg.Integer("velocityIterations"),
                 Substeps: cfg.Integer("substeps"));
             var pw = new JoltPhysicsWorld(opts);
-            ctx.World.InsertObjectResource<IPhysicsBackend>(PhysicsResources.Backend, JoltPhysicsBackend.Shared);
             ctx.World.InsertObjectResource<PhysicsWorld>(PhysicsResources.World, pw);
             ctx.World.InsertObjectResource<PhysicsQueries>(PhysicsResources.Queries, pw);
-            ctx.World.InsertObjectResource(JoltWorldResource, pw);
         },
         disposeSync: static (ctx, _) =>
         {
-            ctx.World.GetObjectResource<JoltPhysicsWorld>(JoltWorldResource)?.Dispose();
+            ctx.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World)?.Dispose();
         });
 
     private static JsonObject Count(string what, int usual, int most = int.MaxValue) => JsonSchemaValidator.IntegerSchema(1, most).WithDefault(usual).WithDescription(what);
