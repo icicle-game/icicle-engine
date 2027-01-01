@@ -256,10 +256,8 @@ public sealed class JoltAbiAndBridgeTests
             Vector3.Zero, Vector3.Zero, 1f, RigidBodyFlags.None,
             BodyDynamicProperties.Default, SurfaceMaterial.Default,
             default, QueryShape2D.Box(0.5f, 0.5f));
-        var hA = world.CreateBody(eA, in box2d);
-        var hB = world.CreateBody(eB, in box2d);
-        Assert.True(world.HasBody(eA, out var queriedA) && queriedA == hA);
-        Assert.Equal(eA, world.EntityOf(hA));
+        world.CreateBody(eA, in box2d);
+        world.CreateBody(eB, in box2d);
 
         var joint = new JointDesc(
             PhysicsJointKind.Hinge, eA, eB, Vector3.Zero, Vector3.Zero,
@@ -272,11 +270,9 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(1, mock.JointMotorUpdateCalls);
         Assert.Equal((-4f, 25f, 1u), mock.LastMotorUpdate);
 
-        // Destroying attached 2D body removes entity-handle mapping and drops associated joint entry cleanly.
+        // Destroying attached 2D body forgets its Entity and drops associated joint entry cleanly.
         world.DestroyBody(eA);
-        Assert.False(world.HasBody(eA, out var missing));
-        Assert.Equal(PhysicsConstants.NoBodyHandle, missing);
-        Assert.Null(world.EntityOf(hA));
+        Assert.False(world.UpsertJoint(jE, in joint));
         Assert.Equal(0, mock.JointDestroyCalls); // Jolt native destroys attached joints during ij_body_destroy.
         world.RemoveJoint(jE);
         Assert.Equal(0, mock.JointDestroyCalls);

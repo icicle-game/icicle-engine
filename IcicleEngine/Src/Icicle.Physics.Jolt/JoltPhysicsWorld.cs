@@ -50,7 +50,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     private readonly int _substeps;
 
     private readonly Dictionary<Entity, uint> _bodies = [];
-    private readonly Dictionary<uint, Entity> _entityByHandle = [];
     private readonly Dictionary<Entity, JointEntry> _joints = [];
     private readonly Dictionary<Entity, CharacterEntry> _characters = [];
     private readonly List<Entity> _deadJointScratch = [];
@@ -137,9 +136,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     private int _jointBuildCount;
     public override int JointBuildCount => _jointBuildCount;
 
-    public override Entity? EntityOf(uint handle) =>
-        _entityByHandle.TryGetValue(handle, out var entity) ? entity : null;
-
     public override void SetGravity(Vector3 gravity)
     {
         ThrowIfDisposed();
@@ -219,7 +215,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
             return PhysicsConstants.NoBodyHandle;
 
         _bodies[entity] = handle;
-        _entityByHandle[handle] = entity;
         _bodyCopy = null;
         return handle;
     }
@@ -227,7 +222,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
     public override void DestroyBody(Entity entity)
     {
         if (_disposed || !_bodies.Remove(entity, out var handle)) return;
-        _entityByHandle.Remove(handle);
         _bodyCopy = null;
 
         // Native ij_body_destroy removes attached constraints; drop mirrored local entries without double-destroying.
@@ -246,14 +240,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         }
 
         _bridge.BodyDestroy(_world, handle);
-    }
-
-    public override bool HasBody(Entity entity, out uint handle)
-    {
-        if (_bodies.TryGetValue(entity, out handle))
-            return true;
-        handle = PhysicsConstants.NoBodyHandle;
-        return false;
     }
 
     public override void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate)
@@ -1255,11 +1241,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         ThrowIfDisposed();
         var was = (Image)image;
         if (!_bridge.WorldGoBack(_world, was.Handle)) throw new InvalidOperationException("Jolt did not go back to the image of its world.");
-        if (_bodyCopy != was.Bodies)
-        {
-            _entityByHandle.Clear();
-            foreach (var (entity, handle) in was.Bodies) _entityByHandle.Add(handle, entity);
-        }
         GoBack(_bodies, ref _bodyCopy, was.Bodies);
         GoBack(_joints, ref _jointCopy, was.Joints);
         GoBack(_characters, ref _characterCopy, was.Characters);
@@ -1288,7 +1269,6 @@ public sealed class JoltPhysicsWorld : PhysicsWorld
         _joints.Clear();
         _characters.Clear();
         _bodies.Clear();
-        _entityByHandle.Clear();
         _deadJointScratch.Clear();
         _bridge.WorldDestroy(_world);
     }

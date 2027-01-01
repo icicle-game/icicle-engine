@@ -1063,6 +1063,35 @@ public sealed class AudioRuntimeAndProtocolTests
         }
     }
 
+    [Fact]
+    public async Task ASoundThatIsNowhereIsReportedAndTheOthersOfItsStepAreHeard()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        void Send()
+        {
+            app.World.Send(new PlaySound(clip));
+            app.World.Send(new PlaySound(clip, new Vector3(0f, float.NaN, 0f)));
+            app.World.Send(new PlaySound(clip, new Vector3(1f, 0f, 0f)));
+        }
+
+        Send();
+        Assert.Contains("The sound \"icicle.audio:a.wav\" was not played: its position is not a finite number", Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString(), StringComparison.Ordinal);
+        Assert.Equal(2, fake.Played.Count);
+
+        // What is wrong in every Step is not hidden by it.
+        app.World.Spawn(new Transform(new Vector3(1000f, 0f, 0f)), new Volume(), AudioComponents.AudioVolume.Init(("echo", float.NaN)));
+        Send();
+        Assert.Contains("its echo, echoTime, echoBrightness or walls is not a finite number", Assert.ThrowsAny<Exception>(() => app.Step(0.1)).ToString(), StringComparison.Ordinal);
+        Assert.Equal(4, fake.Played.Count);
+    }
+
     [Theory]
     [InlineData(1f, 1f, false, "it needs a \"clip\"")]
     [InlineData(0f, 1f, true, "0 is below the Min 0.01 of \"pitch\"")]

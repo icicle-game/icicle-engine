@@ -259,7 +259,7 @@ public static partial class MicroBenchmarkRegistry
         };
 
         var workers = Math.Max(0, threads ?? Math.Max(0, Environment.ProcessorCount - 1));
-        using var world = JoltPhysicsBackend.Shared.CreateWorld(HighCapacityJoltOptions(count, workers));
+        using var world = new JoltPhysicsWorld(HighCapacityJoltOptions(count, workers));
         Populate3dPile(world, count, RigidBodyFlags.CanSleep);
 
         var res = BenchMeasure.RunLoop(
@@ -301,7 +301,7 @@ public static partial class MicroBenchmarkRegistry
         };
 
         var workers = Math.Max(0, threads ?? Math.Max(0, Environment.ProcessorCount - 1));
-        using var world = JoltPhysicsBackend.Shared.CreateWorld(HighCapacityJoltOptions(count, workers));
+        using var world = new JoltPhysicsWorld(HighCapacityJoltOptions(count, workers));
         world.SetGravity(new Vector3(0f, -9.81f, 0f));
 
         var cols = Math.Max(4, (int)Math.Ceiling(Math.Sqrt(count * 1.5)));
@@ -392,7 +392,7 @@ public static partial class MicroBenchmarkRegistry
             _ => (12_000, 50_000, 1, 3),
         };
 
-        using var world = JoltPhysicsBackend.Shared.CreateWorld(HighCapacityJoltOptions(bodyCount, workerThreads: 0));
+        using var world = new JoltPhysicsWorld(HighCapacityJoltOptions(bodyCount, workerThreads: 0));
         var side = Math.Max(2, (int)Math.Ceiling(Math.Cbrt(bodyCount)));
         var layer = side * side;
         var half = (side - 1) * 0.5f;
@@ -512,7 +512,7 @@ public static partial class MicroBenchmarkRegistry
         var iCount = Math.Max(1, iterations ?? defIters);
 
         double singleMeanMs;
-        using (var singleWorld = JoltPhysicsBackend.Shared.CreateWorld(HighCapacityJoltOptions(count, workerThreads: 0)))
+        using (var singleWorld = new JoltPhysicsWorld(HighCapacityJoltOptions(count, workerThreads: 0)))
         {
             Populate3dPile(singleWorld, count, RigidBodyFlags.None);
             for (var w = 0; w < wCount; w++)
@@ -531,7 +531,7 @@ public static partial class MicroBenchmarkRegistry
             singleMeanMs = totalSingle / iCount;
         }
 
-        using var multiWorld = JoltPhysicsBackend.Shared.CreateWorld(HighCapacityJoltOptions(count, workerThreads: workers));
+        using var multiWorld = new JoltPhysicsWorld(HighCapacityJoltOptions(count, workerThreads: workers));
         Populate3dPile(multiWorld, count, RigidBodyFlags.None);
 
         var res = BenchMeasure.RunLoop(

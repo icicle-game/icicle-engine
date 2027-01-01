@@ -17,7 +17,6 @@ public static class PhysicsConstants
     public const uint NoBodyHandle = 0xFFFF_FFFFu;
     /// <summary>Half-thickness along Z when extruding 2D shapes into a 3D solver.</summary>
     public const float PlanarHalfDepth = 0.5f;
-    public const float MinShapeDimension = 1e-4f;
     public const int MaxPolygon2DVertices = 8;
 }
 
@@ -87,11 +86,6 @@ public enum ColliderShape2DKind : uint
 public readonly record struct CollisionLayers(uint Membership = 1u, uint Filter = PhysicsConstants.AllLayers)
 {
     public static CollisionLayers Default => new(1u, PhysicsConstants.AllLayers);
-
-    public bool InteractsWith(in CollisionLayers other) =>
-        (Membership & other.Filter) != 0u && (other.Membership & Filter) != 0u;
-
-    public bool MatchesMask(uint mask) => (Membership & mask) != 0u;
 }
 
 /// <summary>Surface friction, restitution, density, collision layers, and sensor/event flags.</summary>
@@ -103,7 +97,6 @@ public readonly record struct SurfaceMaterial(
     ColliderFlags Flags = ColliderFlags.None)
 {
     public bool IsSensor => (Flags & ColliderFlags.Sensor) != 0;
-    public bool ReportsEvents => (Flags & ColliderFlags.Events) != 0;
 
     public static SurfaceMaterial Default => new(0.2f, 0f, 1000f, CollisionLayers.Default, ColliderFlags.None);
 }
@@ -242,11 +235,7 @@ public readonly record struct RigidBodyDesc(
     SurfaceMaterial Surface,
     QueryShape Shape3D,
     QueryShape2D Shape2D = default,
-    TerrainField? Ground = null)
-{
-    public bool AllowSleeping => (Flags & RigidBodyFlags.CanSleep) != 0;
-    public bool ContinuousCollisionDetection => (Flags & RigidBodyFlags.Ccd) != 0;
-}
+    TerrainField? Ground = null);
 
 /// <summary>Post-step snapshot of a rigid body returned by <see cref="PhysicsWorld.CopyActiveBodyStates"/>.</summary>
 public readonly record struct BodyStateSnapshot(
@@ -329,7 +318,6 @@ public readonly record struct JointDesc(
     float SpringDamping,
     PhysicsJointFlags Flags)
 {
-    public bool HasLimits => MinLimit <= MaxLimit;
     public bool MotorPositionMode => (Flags & PhysicsJointFlags.MotorPosition) != 0;
     public bool FixedToWorld => (Flags & PhysicsJointFlags.FixedToWorld) != 0;
     public bool BodiesCollide => (Flags & PhysicsJointFlags.BodiesCollide) != 0;
@@ -449,16 +437,6 @@ public readonly record struct PhysicsQueryFilter(
     bool IncludeSensors = true)
 {
     public static PhysicsQueryFilter All => new(PhysicsConstants.AllLayers, null, true);
-
-    public bool IsExcluded(Entity entity)
-    {
-        if (Exclude is null) return false;
-        for (var i = 0; i < Exclude.Count; i++)
-        {
-            if (Exclude[i] == entity) return true;
-        }
-        return false;
-    }
 }
 
 /// <summary>What a ray or a shape that moves through the 3D world hits.</summary>

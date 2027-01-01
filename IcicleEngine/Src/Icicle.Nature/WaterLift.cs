@@ -32,7 +32,6 @@ internal static class WaterLift
         before: [PhysicsStep.PrepareSystemId],
         run: static (World world, PhysicsSyncState physics, TimeData time, FixedTimeData fixedTime, Query<RigidBody, Collider, Transform, Velocity> bodies, Query<CharacterController, Transform> characters) =>
         {
-            physics.WaterForces.Clear();
             var waters = WaterBody.Collect(world, now: true);
             if (waters.Count == 0) return;
 
@@ -40,39 +39,25 @@ internal static class WaterLift
             var now = time.Elapsed - fixedTime.Accumulator;
             var gravity = PhysicsStep.GravityOf(world);
             var highest = waters.Max(static w => w.Center.Y + w.Water.WaveHeight);
-            foreach (var (entity, body, collider, place, velocity) in bodies)
+            physics.ForEachMoving(bodies, (entity, body, collider, place, velocity) =>
             {
-                if (body.Kind != RigidBodyKind.Dynamic || HullOf(world, entity, body, collider, place, highest) is not { } hull) continue;
-                Push(entity, hull, velocity, physics.VolumeOverrides.TryGetValue(entity, out var over) ? over.CustomGravity : gravity * body.GravityScale);
-            }
-            foreach (var figure in world.FindObjectResource<LimpFigures>(LimpFigures.Definition)?.All.Values ?? Enumerable.Empty<LimpFigure>())
-            {
-                if (figure.IsReleased) continue;
-                foreach (var part in figure.Parts)
-                {
-                    if (world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!.GetBody(part.Joint) is not { } limb || limb.Translation.Y - part.Shape.HalfHeight - part.Shape.Radius > highest) continue;
-                    var (half, volume) = SizeOf(part.Shape);
-                    Push(part.Joint, Lying(part.Shape.Kind, limb.Translation, limb.Rotation, half, volume, limb.Mass), new Velocity { Linear = limb.Linear, Angular = limb.Angular }, gravity);
-                }
-            }
+                if (HullOf(world, entity, body, collider, place, highest) is not { } hull) return;
+                var acting = physics.DynamicAt(place.Translation, new BodyDynamicProperties(body.GravityScale), collider.Layers);
+                var (force, torque) = Lift(waters, hull, velocity, acting.OverrideGravity ? acting.CustomGravity : gravity * body.GravityScale, now, fixedTime.Step);
+                if (force != Vector3.Zero || torque != Vector3.Zero) physics.Forces.Add((entity, force, torque));
+            });
             foreach (var (entity, character, place) in characters)
             {
                 var (at, high) = (place.Translation, 2f * (character.HalfHeight + character.Radius));
                 if (!WaterBody.TrySurface(waters, at, now, out var surface, out var flow)) continue;
                 var under = Math.Clamp((surface - at.Y) / high + 0.5f, 0f, 1f);
                 if (under == 0f) continue;
-                var pushed = physics.CharacterVolumeForces.GetValueOrDefault(entity);
+                var pushed = physics.CharacterForces.GetValueOrDefault(entity);
                 // The current takes who swims, and nobody who is in the water up to the hips.
                 var carried = Math.Clamp(2f * under / Swims - 1f, 0f, 1f);
-                physics.CharacterVolumeForces[entity] = (
+                physics.CharacterForces[entity] = (
                     pushed.Acceleration - gravity * character.GravityScale * (under / Swims) + new Vector3(flow.X, 0f, flow.Y) * (Hold * under * carried),
                     pushed.Drag + Hold * under);
-            }
-
-            void Push(Entity body, in Hull hull, in Velocity velocity, Vector3 pull)
-            {
-                var (force, torque) = Lift(waters, hull, velocity, pull, now, fixedTime.Step);
-                if (force != Vector3.Zero || torque != Vector3.Zero) physics.WaterForces.Add((body, force, torque));
             }
         });
 

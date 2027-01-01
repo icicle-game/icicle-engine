@@ -76,7 +76,7 @@
 ## Considered Options
 
 - **将 `importers/native` + `libdeflate` + `meshoptimizer` + `mikktspace` 编为 `libicicle_import`**：拒绝。纯 CPU 图像/SDF/网格算法在 .NET 11 下可完全由内存安全的托管 C# + SIMD + `ZLibStream` 实现，双端共享且消除 `__builtin_trap()` 与跨平台 C++ 构建成本。
-- **使用 `JoltPhysicsSharp` 作为物理后端**：拒绝。存在未验证 Owner 的预编译原生二进制供应链风险且无法原生运行于 `browser-wasm`；改用 `BepuPhysics`（纯 C# SIMD、Apache-2.0、SourceLink commit 锁定），同时保留可替换 `IPhysicsBackend` 契约（未来若需 Jolt 可从官方 `jrouwe/JoltPhysics` 源码自行编译接入）。
+- **使用 `JoltPhysicsSharp` 作为物理后端**：拒绝。存在未验证 Owner 的预编译原生二进制供应链风险且无法原生运行于 `browser-wasm`；改用 `BepuPhysics`（纯 C# SIMD、Apache-2.0、SourceLink commit 锁定），同时保留可替换的 `PhysicsWorld`（未来若需 Jolt 可从官方 `jrouwe/JoltPhysics` 源码自行编译接入）。
 - **使用 `HarfBuzzSharp` + `SkiaSharp` 替代 `icicle_text`**：拒绝。体积膨胀约 25 倍且破坏与 `icicle-text.wasm` 的逐像素一致；保留本仓已锁定官方 commit 的 231 行 `icicle_text.c` + FreeType 2.15 + HarfBuzz 15.1。
 - **用 `wesl-rs` 编译原生库链接着色器**：拒绝。全仓仅用极窄 WESL 子集，纯 C# 链接器零原生依赖。
 

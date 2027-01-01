@@ -45,22 +45,23 @@ internal sealed class RagdollFigure
         return app;
     }
 
-    public static RagdollFigure Stand(World world, Vector3 at = default, float scale = 1f, Quaternion? turned = null)
+    /// <summary>A figure <paramref name="scale"/> times as tall, modelled in units of which <paramref name="units"/> make a meter.</summary>
+    public static RagdollFigure Stand(World world, Vector3 at = default, float scale = 1f, Quaternion? turned = null, float units = 1f)
     {
         var player = world.Spawn(
             new Transform(at + new Vector3(0f, Standing * scale, 0f)),
             new CharacterController { Radius = 0.3f * scale, HalfHeight = 0.6f * scale });
-        var figure = world.Spawn(new Transform(new Vector3(0f, -Standing * scale, 0f), turned ?? Quaternion.Identity, new Vector3(scale)), new ChildOf(player), new Ragdoll());
+        var figure = world.Spawn(new Transform(new Vector3(0f, -Standing * scale, 0f), turned ?? Quaternion.Identity, new Vector3(scale / units)), new ChildOf(player), new Ragdoll());
         var made = new RagdollFigure { World = world, Player = player, Figure = figure };
         var places = Parts.ToDictionary(p => p.Name, p => p.Joint);
         foreach (var part in Parts)
         {
             made.Joints[part.Name] = world.Spawn(
-                new Transform(part.Joint - (part.Parent is null ? default : places[part.Parent])),
+                new Transform((part.Joint - (part.Parent is null ? default : places[part.Parent])) * units),
                 new ChildOf(part.Parent is null ? figure : made.Joints[part.Parent]),
                 new RagdollPart
                 {
-                    From = part.From, To = part.To, Radius = part.Radius, Mass = part.Mass,
+                    From = part.From * units, To = part.To * units, Radius = part.Radius * units, Mass = part.Mass,
                     BendMin = part.BendMin * Degree, BendMax = part.BendMax * Degree, Side = part.Side * Degree, Twist = part.Twist * Degree,
                 });
         }
@@ -71,11 +72,14 @@ internal sealed class RagdollFigure
 
     public void Recover() => World.Set(Figure, World.Get<Ragdoll>(Figure) with { Limp = false });
 
-    /// <summary>Where the Joint is shown.</summary>
-    public Vector3 Shown(string joint)
+    /// <summary>Where the Joint is shown, or a point in its space.</summary>
+    public Vector3 Shown(string joint, Vector3 point = default)
     {
         var m = (float[])World.Get(Joints[joint], CoreComponents.GlobalTransform)!["matrix"]!;
-        return new Vector3(m[3], m[7], m[11]);
+        return new Vector3(
+            m[0] * point.X + m[1] * point.Y + m[2] * point.Z + m[3],
+            m[4] * point.X + m[5] * point.Y + m[6] * point.Z + m[7],
+            m[8] * point.X + m[9] * point.Y + m[10] * point.Z + m[11]);
     }
 
     /// <summary>The largest gap in meters between a Joint and where the part above holds it, in the physics.</summary>

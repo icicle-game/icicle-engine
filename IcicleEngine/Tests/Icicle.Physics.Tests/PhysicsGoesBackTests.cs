@@ -104,7 +104,7 @@ public sealed class PhysicsGoesBackTests
     private static string Shown(App app)
     {
         var physics = app.World.GetObjectResource<PhysicsWorld>(PhysicsResources.World)!;
-        return string.Join('\n', physics.GetBodies().Select(body => $"{body} {physics.EntityOf(body.Handle)}")
+        return string.Join('\n', physics.GetBodies().Select(static body => body.ToString())
             .Append((physics.GetStats() with { HeapBytes = 0 }).ToString()).Append(WorldHasher.Compute(app.World).Hash));
     }
 

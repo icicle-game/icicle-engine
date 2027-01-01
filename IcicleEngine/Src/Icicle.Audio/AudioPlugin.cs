@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Icicle.Core;
 
 namespace Icicle.Audio;
@@ -74,6 +75,8 @@ public static class AudioPlugin
             var dt = ctx.Resource<TimeData>("time").Dt;
             var mixer = AudioMixer.ReadRow(AudioResources.Console.Over(ctx.Resource<ConsoleValues>("console"), ctx.ReadResourceWords("mixer")), 0);
 
+            // What is wrong is reported last: it can go on for many Steps, and what is sent meanwhile would all be heard at its end.
+            ExceptionDispatchInfo? wrong = null;
             try
             {
                 runtime.HearStep(
@@ -90,14 +93,22 @@ public static class AudioPlugin
                     ctx.Hierarchy,
                     ctx.Resource<LocalPlayer>("player"));
             }
-            finally
+            catch (Exception error)
             {
-                // Also when it reports something: that can go on for many Steps, and what is sent meanwhile would all be heard at its end.
-                foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
+                wrong = ExceptionDispatchInfo.Capture(error);
+            }
+            foreach (var play in ctx.MessagesReader("plays").Read<PlaySound>())
+            {
+                try
                 {
                     runtime.PlayTransient(new TransientPlayOptions(store, mixer, play.Clip, play.Bus, play.Gain, play.Pitch, Loop: false, Offset: 0f, play.Spatial ? play.Position : null, play.RefDistance, play.MaxDistance));
                 }
+                catch (Exception error)
+                {
+                    wrong ??= ExceptionDispatchInfo.Capture(error);
+                }
             }
+            wrong?.Throw();
         });
 
     /// <summary>

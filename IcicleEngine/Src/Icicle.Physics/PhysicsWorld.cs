@@ -3,7 +3,7 @@ using Icicle.Core;
 
 namespace Icicle.Physics;
 
-/// <summary>Configuration used by an <see cref="IPhysicsBackend"/> when constructing an <see cref="PhysicsWorld"/>.</summary>
+/// <summary>How a <see cref="PhysicsWorld"/> is made.</summary>
 public sealed record PhysicsWorldOptions(
     int MaxBodies = 10240,
     int MaxBodyPairs = 65536,
@@ -141,7 +141,6 @@ public abstract class PhysicsWorld : PhysicsQueries, IGoesBack, IDisposable
     public abstract int WorkerThreads { get; }
     public abstract int JointBuildCount { get; }
 
-    public abstract Entity? EntityOf(uint handle);
     public abstract void SetGravity(Vector3 gravity);
 
     /// <summary>Creates a rigid body and returns its stable handle, or <see cref="PhysicsConstants.NoBodyHandle"/> if rejected.</summary>
@@ -149,7 +148,6 @@ public abstract class PhysicsWorld : PhysicsQueries, IGoesBack, IDisposable
     /// <summary>Whether it has as many bodies as there may be, so that <see cref="CreateBody"/> refuses every other.</summary>
     public abstract bool IsFull { get; }
     public abstract void DestroyBody(Entity entity);
-    public abstract bool HasBody(Entity entity, out uint handle);
 
     public abstract void SetBodyPose(Entity entity, Vector3 position, Quaternion rotation, bool activate);
     public abstract void SetBodyVelocity(Entity entity, Vector3 linear, Vector3 angular, bool activate = true);
@@ -179,11 +177,4 @@ public abstract class PhysicsWorld : PhysicsQueries, IGoesBack, IDisposable
     public abstract void CopyCharacterResults(List<CharacterStepResult> destination);
     /// <summary>Drains contact and sensor transitions since the previous drain, sorted by ascending <c>(A.Raw, B.Raw)</c>.</summary>
     public abstract void DrainEvents(List<ContactEvent> started, List<ContactEndEvent> ended);
-}
-
-/// <summary>Factory contract provided by a concrete physics backend plugin (<c>Provides = "icicle.physics.backend"</c>).</summary>
-public interface IPhysicsBackend
-{
-    string Id { get; }
-    PhysicsWorld CreateWorld(PhysicsWorldOptions? options = null);
 }

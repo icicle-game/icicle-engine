@@ -12,7 +12,7 @@
 
 ## 决策
 
-将引擎物理后端从 `BepuPhysics` 切换为**自官方 MIT 源码锁定编译的 `jrouwe/JoltPhysics v5.7.0`**（commit `cf16769bb0ede9c45d57d06068ff0689e9702f5c`），通过与 `icicle_text` 同模式的**双端薄 C ABI** 对接既有 `IPhysicsBackend` / `IPhysicsWorld` 契约：
+将引擎物理后端从 `BepuPhysics` 切换为**自官方 MIT 源码锁定编译的 `jrouwe/JoltPhysics v5.7.0`**（commit `cf16769bb0ede9c45d57d06068ff0689e9702f5c`），通过与 `icicle_text` 同模式的**双端薄 C ABI** 实现 `PhysicsWorld`：
 
 ### 1. 源码锁定与供应链边界
 - **官方源码**: `https://github.com/jrouwe/JoltPhysics.git`，tag `v5.7.0`，锁定 commit `cf16769bb0ede9c45d57d06068ff0689e9702f5c`（MIT 许可，原样存档于 `IcicleEngine/Native/Jolt/Licenses/JoltPhysics-MIT.txt`）。
