@@ -452,7 +452,7 @@ public sealed partial class SystemDefinition : IDefinedEntry
     /// <summary>The first thing it takes that is another one at each player; null for nothing.</summary>
     internal ResourceDefinition? TakesLocal => Params.Values.FirstOrDefault(static param => param.Resource is { IsLocal: true })?.Resource;
 
-    /// <summary>The first thing it changes for all players; null for nothing. What it does with the whole World is not seen. To ask for an Asset is nothing for all: the store knows who asked.</summary>
+    /// <summary>The first thing it changes for all players; null for nothing. What it does with the whole World, or to an object that it does not ask for as <see cref="ResMut{T}"/>, is not seen. To ask for an Asset is nothing for all: the store knows who asked.</summary>
     internal string? WritesForAll => Params.Values.Select(static param => param switch
     {
         { Kind: SystemParamKind.Commands } => "through Commands",

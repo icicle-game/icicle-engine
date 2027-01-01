@@ -172,7 +172,9 @@ lake.Skater: the Worlds of the players would come apart.
 
 一个从头到尾不变、在每台机器上都一样的对象，例如读好的一张表，在定义里写上 `local: false`，写 World 的 System 就能用它：`ResourceDefinition.DefineObject<Prices>("game.Prices", state: false, local: false)`。
 
-引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
+`Extract` 和 `Render` 里的 System 是每台机器为自己的画面运行的，重走时不再运行，所以也不能改大家共有的东西。
+
+引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，直接要整个 `World` 的 System，以及没有写成 `ResMut` 就被改动的对象。
 
 `GameClock` 不能只在一台机器上停下或变速。要暂停，把它写进输入，让一个 System 使大家一起停。
 
@@ -256,7 +258,7 @@ play.example.com {
 
 ## 找出不同
 
-发布的游戏每秒比较一次。一有不同，这一局就散了，每台机器接着独自玩：`Problem` 是 `WorldsDiffer`，`ProblemText` 写着哪两名玩家、在哪一拍。那时说不出是哪个字段，所以先在自己这里找：
+发布的游戏每秒比较一次。一有不同，这一局就散了，每台机器接着独自玩：`Problem` 是 `WorldsDiffer`，`ProblemText` 写着哪两名玩家、在哪一拍。那时说不出是哪个字段，所以先在自己这里找。比较的是存进场景文件的那些内容：从场景实例里来的实体不在其中，要等它们碰到别的实体才看得出不同。
 
 ```bash
 icicle run Lake --players 2 --script Lake/checks.run --script Lake/Checks/Blue.run

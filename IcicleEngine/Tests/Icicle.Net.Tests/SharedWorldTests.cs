@@ -91,11 +91,23 @@ public sealed class SharedWorldTests
         Assert.Equal("Take `local` out of its definition, or leave the writing to another System.", issue.Hint);
     }
 
+    /// <summary>Those run once for each picture and not when the last Steps are made again, whatever their definition says.</summary>
+    [Theory]
+    [InlineData(CoreSchedules.Extract)]
+    [InlineData(CoreSchedules.Render)]
+    public void ASystemThatWritesForAllWhereThePictureIsMadeIsRefused(string schedule)
+    {
+        var issue = IssueOf(SystemDefinition.Define("game.late", on: schedule, run: static (Query<Runner> runners, Commands commands) => { }));
+        Assert.Equal($"The System \"game.late\" runs in {schedule}, which each machine does for its own picture, and writes through Commands: the Worlds of the players would come apart.", issue.Message);
+        Assert.Equal("Put it into icicle.update, and leave only what shows the World there.", issue.Hint);
+    }
+
     [Fact]
     public async Task ASystemThatOnlyShowsMayReadTheKeysAndObjects()
     {
         await using var table = new Table();
         table.Sit(With(
+            SystemDefinition.Define("game.write", on: CoreSchedules.Extract, run: static (Query<Runner> runners, InputStateStore keys, ScreenPrinter screen) => { }),
             SystemDefinition.Define("game.show", on: CoreSchedules.Update, run: static (InputStateStore keys, Notes notes, ScreenPrinter screen, Query<Runner> runners) => { }),
             SystemDefinition.Define("game.move", on: CoreSchedules.Update, run: static (Players<Pad> players, TimeData time, Rng random, AssetStore assets, Query<Mut<Runner>> runners) => { })));
         table.Frames(3);

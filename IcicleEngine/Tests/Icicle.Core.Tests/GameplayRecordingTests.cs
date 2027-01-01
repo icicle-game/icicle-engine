@@ -167,6 +167,52 @@ public sealed partial class GameplayRecordingTests
         Assert.Empty(runner.LeftOut);
     }
 
+    /// <summary>Assets are there earlier than when it was recorded, for a replay waits for each.</summary>
+    [Fact]
+    public async Task AnAssetThatComesLaterInTheRecordingIsNotToldOfWhenTheRunEndsBefore()
+    {
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        static App Create(Task read) => App.Create(new AppOptions([InspectionPlugin.Instance, new PluginDefinition("game.test", register: [
+            MemoryAssetSource.FromText("game.files", new Dictionary<string, string> { ["slow.bin"] = "abc" }),
+            AssetKindDefinition.DefineAsync<string>("game.text", async (_, _) => { await read; return "ok"; })])]));
+        await using var original = Create(read.Task);
+        await original.StartAsync();
+        var recorder = new GameplayRecorder(original, 0);
+        original.Assets.Load("game.text:slow.bin");
+        for (var step = 0; step < 3; step++) original.Step(.01);
+        read.SetResult();
+        await original.Assets.SettledAsync();
+        original.Step(.01);
+
+        await using var again = Create(Task.CompletedTask);
+        await again.StartAsync();
+        var slow = again.Assets.Load("game.text:slow.bin");
+        var runner = new ScriptRunner(again, recorder.Snapshot(), new RunScriptOptions(GoOn: true));
+        await runner.RunToAsync(2);
+        Assert.Equal(AssetState.Loading, again.Assets.GetState(slow));
+        Assert.Empty(runner.LeftOut);
+        await runner.RunToAsync(4);
+        Assert.Equal((null, AssetState.Ready), (runner.Differs, again.Assets.GetState(slow)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARunThatIsInterruptedOnItsWayStopsThere(bool inACall)
+    {
+        using var interrupt = new CancellationTokenSource();
+        await using var app = App.Create(new AppOptions([InspectionPlugin.Instance]));
+        await app.StartAsync();
+        var script = inACall ? new RunScript(RunScript.CurrentFormat, [new(3, "world.hash"), new(3, "world.hash")]) : new RunScript(RunScript.CurrentFormat, []);
+        var runner = new ScriptRunner(app, script);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runner.RunToAsync(1_000, new ScriptRunnerHooks(AfterStep: step =>
+        {
+            if (step == 3) interrupt.Cancel();
+            return ValueTask.CompletedTask;
+        }), interrupt.Token));
+        Assert.Equal(3, runner.Frame);
+        Assert.All(runner.GetReport().Steps, static call => Assert.Null(call.Error));
+    }
 
     [Fact]
     public async Task OrderedInputAndUnequalStepsRoundTripWithoutPrivateHostData()

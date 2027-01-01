@@ -67,7 +67,7 @@ public sealed class NetPlugin : IPlugin, IPlaysTogether
     public ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default)
     {
         var inputs = ctx.Registry.GetEntries(InputDefinition.Kind);
-        List<BuildIssue> issues = [.. SharedWorld.Check(ctx.Registry)];
+        List<BuildIssue> issues = [.. SharedWorld.Check(ctx.App)];
         if (inputs.Count > 1)
             issues.Add(new("net/inputs", $"The game has the inputs \"{inputs[0].Id}\" and \"{inputs[1].Id}\", and a player has one.", inputs[1].Plugin, inputs[1].Id, InputDefinition.Kind.Id, Hint: "Put the fields of both into one."));
         var fields = new JsonFields(config);

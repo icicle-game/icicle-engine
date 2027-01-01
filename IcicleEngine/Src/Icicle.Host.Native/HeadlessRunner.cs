@@ -649,7 +649,8 @@ public static class HeadlessRunner
             errors.Add(ToRunError(ex, cancellationToken));
             if (!played) thrown = ex;
         }
-        run.End(thrown);
+        // One that was interrupted has not come out in any way.
+        if (thrown is not OperationCanceledException || !cancellationToken.IsCancellationRequested) run.End(thrown);
 
         string? executorKind = null;
         int? threads = null;
