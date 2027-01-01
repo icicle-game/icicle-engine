@@ -316,6 +316,8 @@ public sealed class AppDriver : IRedrawRequest
             _redrawRunId = null;
             try
             {
+                // On a page the frames come on any thread, and the Step that asked for this one may still run.
+                using var turn = _app.BeginTurn();
                 if (Source is { IsShared: true }) _app.DrawAgain(0);
                 else _app.Redraw();
             }
