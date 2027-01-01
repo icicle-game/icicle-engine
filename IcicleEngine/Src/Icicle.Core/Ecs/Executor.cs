@@ -224,6 +224,16 @@ public sealed class ScheduleRuns
         foreach (var run in Systems) if (run.IsLocal && (all || !run.HasMissed)) run.Tell(component, isAdded, entity);
     }
 
+    /// <summary>Gives a Message to the Systems of this machine alone: what it tells is not so for the other players.</summary>
+    internal void Send(MessageDefinition message, ReadOnlySpan<uint> words)
+    {
+        foreach (var run in Systems)
+        {
+            if (!run.IsLocal) continue;
+            foreach (var reader in run.Readers) if (ReferenceEquals(reader.Message, message)) reader.AddLate(words);
+        }
+    }
+
     /// <summary>Has the Systems of this machine alone look at what differed in the comparison with this number when they run next.</summary>
     /// <param name="all"><inheritdoc cref="Tell" path="/param[@name='all']"/></param>
     internal void Look(int comparison, bool all)

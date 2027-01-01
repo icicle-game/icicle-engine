@@ -1,7 +1,16 @@
+using System.Text;
+using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Net;
 
 namespace Icicle.Net.Tests;
+
+[IcicleComponent("big.Sign")]
+public partial struct Sign
+{
+    [IcicleField(AssetKind = "big.text")]
+    public AssetHandle Text;
+}
 
 /// <summary>Several machines that play one game.</summary>
 public sealed class TogetherTests
@@ -134,7 +143,6 @@ public sealed class TogetherTests
     [InlineData(8)]
     public async Task OneWhoReadsAnAssetForLongerHasTheSameWorld(int ahead)
     {
-        const string Big = "big.text:a.big";
         static PluginDefinition Game(Task read) => new("big", requires: [RunnerGame.Plugin], register:
         [
             AssetKindDefinition.DefineAsync<string>("big.text", async (bytes, _) =>
@@ -212,6 +220,178 @@ public sealed class TogetherTests
         Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
         Assert.True(players[1].Runners[1].Place > 30);
         Assert.All(here.SkipWhile(static state => state != AssetState.Ready), static state => Assert.Equal(AssetState.Ready, state));
+        await AssertTheSameAsync(players);
+    }
+
+    /// <summary>
+    /// A game with one Asset: the jump of player 1 loads it for all, his step to the left releases it for all, and the runners go by what the
+    /// game sees of it. Each machine for itself loads it while L is down and releases it while K is, and hears in <paramref name="heard"/> what happens to it.
+    /// </summary>
+    private static PluginDefinition OneAsset(List<AssetEventKind> heard) => new("big", requires: [RunnerGame.Plugin], register:
+    [
+        AssetKindDefinition.DefineSync<string>("big.text", static (bytes, _) => $"{bytes.Length}"),
+        MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["a.big"] = "big" }),
+        SystemDefinition.Define("big.read", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, MessageReader<AssetEvent> events, Query<Mut<Runner>> runners) =>
+        {
+            if (players[1].Held.HasFlag(PadKeys.Jump)) assets.Load(Big);
+            if (players[1].Held.HasFlag(PadKeys.Left)) assets.Release(Big);
+            var seen = assets.GetEntries("big.text").Count;
+            if (assets.Lookup(Big) is { } big) seen += 10 * (1 + (int)assets.GetState(big)!.Value);
+            foreach (var one in events) seen += 1000 * (1 + (int)one.Event);
+            foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + seen };
+        }),
+        SystemDefinition.Define("big.look", on: CoreSchedules.Update, after: ["big.read"], run: (InputStateStore own, AssetStore assets, MessageReader<AssetEvent> events) =>
+        {
+            if (own.IsKeyDown("KeyL")) assets.Load(Big);
+            if (own.IsKeyDown("KeyK")) assets.Release(Big);
+            foreach (var one in events) heard.Add(one.Event);
+        }),
+    ]);
+
+    private const string Big = "big.text:a.big";
+
+    private static AssetState? StateOf(Machine machine) => machine.App.Assets.GetInfo(Big)?.State;
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhatOnlyOneMachineHasLoadedIsNotThereForTheGame(int ahead)
+    {
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        List<AssetEventKind> heard = [];
+        var players = table.SitTogether(2, game: OneAsset(heard));
+        players[0].Press("KeyL");
+        table.Frames(60);
+        Assert.Equal((AssetState.Ready, null), (StateOf(players[0]), StateOf(players[1])));
+        Assert.All(players, static player => Assert.Equal([0f, 0f], player.Runners.Select(static runner => runner.Place)));
+        Assert.Equal([AssetEventKind.Loaded], heard);
+
+        // The game can release only what it has itself.
+        players[0].Press("KeyA");
+        table.Frames(60);
+        players[0].Release("KeyA");
+        Assert.Equal((AssetState.Ready, null), (StateOf(players[0]), StateOf(players[1])));
+        Assert.Equal([AssetEventKind.Loaded], heard);
+
+        players[0].Press("Space");
+        table.Frames(60);
+        Assert.Equal((AssetState.Ready, AssetState.Ready), (StateOf(players[0]), StateOf(players[1])));
+        Assert.Equal([AssetEventKind.Loaded, AssetEventKind.Loaded, AssetEventKind.Loaded], heard);
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        Assert.True(players[1].Runners[1].Place > 1000);
+        await AssertTheSameAsync(players);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task OneMachineReleasesOnlyWhatTheGameDoesNotUse(int ahead)
+    {
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        List<AssetEventKind> heard = [];
+        var players = table.SitTogether(2, game: OneAsset(heard));
+        void Tap(string key)
+        {
+            players[0].Press(key);
+            table.Frames(30);
+            players[0].Release(key);
+            table.Frames(30);
+        }
+        Tap("KeyL");
+        Tap("KeyK");
+        Assert.Equal((AssetState.Released, null), (StateOf(players[0]), StateOf(players[1])));
+        Assert.Equal([AssetEventKind.Loaded, AssetEventKind.Released], heard);
+
+        Tap("Space");
+        Tap("KeyK");
+        Assert.Equal((AssetState.Ready, AssetState.Ready), (StateOf(players[0]), StateOf(players[1])));
+        Assert.Equal(4, heard.Count);
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        await AssertTheSameAsync(players);
+    }
+
+    /// <summary>It asks for it in the very tick in which the game releases it, and in all that follow.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task WhatTheGameReleasesIsGoneForAllThoughOneMachineGoesOnUsingIt(int ahead)
+    {
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        var players = table.SitTogether(2, game: OneAsset([]));
+        players[0].Press("KeyL");
+        foreach (var key in new[] { "Space", "KeyA", "Space" })
+        {
+            players[0].Press(key);
+            table.Frames(30);
+            players[0].Release(key);
+            table.Frames(30);
+            Assert.Equal((AssetState.Ready, key == "KeyA" ? AssetState.Released : AssetState.Ready), (StateOf(players[0]), StateOf(players[1])));
+        }
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        await AssertTheSameAsync(players);
+    }
+
+    /// <summary>Whoever puts a Scene together asks for its base only when it is not there, and that has to be so on every machine.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task ABaseSceneThatOneMachineHadBeforeIsThereInTheSameTickForAll(int ahead)
+    {
+        const string Base = "icicle.scene:base.scene";
+        var game = new PluginDefinition("big", requires: [RunnerGame.Plugin], register:
+        [
+            MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["base.scene"] = "format = \"icicle.scene@1\"\n[[entities]]\nid = \"one\"\n" }),
+            SystemDefinition.Define("big.look", on: CoreSchedules.Update, run: static (InputStateStore own, AssetStore assets) =>
+            {
+                if (own.IsKeyDown("KeyL")) assets.Load(Base);
+            }),
+            SystemDefinition.Define("big.stage", on: CoreSchedules.Update, pinned: true, run: static (World world, Players<Pad> players) =>
+            {
+                if (!players[1].Held.HasFlag(PadKeys.Jump)) return;
+                if (SceneCodec.ResolveSceneDocument(world, new() { ["format"] = "icicle.scene@1", ["base"] = Base }).Status != SceneResolveStatus.Ready) return;
+                foreach (Mut<Runner> runner in Query<Mut<Runner>>.In(world)) runner.Value = runner.Value with { Place = runner.Value.Place + 1 };
+            }),
+        ]);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        var players = table.SitTogether(2, game: game);
+        players[0].Press("KeyL");
+        table.Frames(60);
+        Assert.Equal((AssetState.Ready, null), (players[0].App.Assets.GetInfo(Base)?.State, players[1].App.Assets.GetInfo(Base)?.State));
+        players[0].Press("Space");
+        table.Frames(60);
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        Assert.All(players, static player => Assert.True(player.Runners[1].Place > 30));
+        await AssertTheSameAsync(players);
+    }
+
+    /// <summary>The World is compared with what such an Asset holds, as soon as all have it and no sooner.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(8)]
+    public async Task AnAssetWithoutAFileThatOneMachineHadBeforeCountsTheSameInTheWorld(int ahead)
+    {
+        static uint Load(AssetStore assets) => assets.LoadInline("big.text", new() { ["says"] = "big" });
+        var game = new PluginDefinition("big", requires: [RunnerGame.Plugin], register:
+        [
+            Sign.Definition,
+            AssetKindDefinition.DefineSync<string>("big.text", static (bytes, _) => Encoding.UTF8.GetString(bytes), inline: static (text, _) => (JsonObject)JsonNode.Parse(text)!),
+            SystemDefinition.Define("big.look", on: CoreSchedules.Update, run: static (InputStateStore own, AssetStore assets) =>
+            {
+                if (own.IsKeyDown("KeyL")) Load(assets);
+            }),
+            SystemDefinition.Define("big.put", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, Commands commands) =>
+            {
+                if (players[1].Held.HasFlag(PadKeys.Jump)) commands.Spawn(new Sign { Text = new(Load(assets)) });
+            }),
+        ]);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        var players = table.SitTogether(2, game: game);
+        foreach (var key in new[] { "KeyL", "Space" })
+        {
+            players[0].Press(key);
+            table.Frames(30);
+        }
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
         await AssertTheSameAsync(players);
     }
 

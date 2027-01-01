@@ -63,6 +63,7 @@ internal sealed class Retakes
         (_app, _runs, _most, _spare, _glide) = (app, runs, images, new(images + 2), new(app.World));
         _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(static resource => resource is { IsObject: false, IsLocal: true })];
         runs.Join(this);
+        app.Assets.OwnEvents = new((message, words) => runs.Send(message, words), CoreMessages.AssetEvent);
     }
 
     public bool IsGuess => _take.HasFlag(Take.Guess);
