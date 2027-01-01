@@ -83,7 +83,7 @@ public partial struct CutsceneFinished
 }
 
 /// <summary>What the Cutscenes show now, for the Systems of the game that stand back for them and for the one that draws the text.</summary>
-[IcicleResource("icicle.CutsceneNow", State = false)]
+[IcicleResource("icicle.CutsceneNow", State = false, Local = false)]
 public partial record struct CutsceneNow
 {
     /// <summary>Whether a Cutscene is on, playing or paused.</summary>

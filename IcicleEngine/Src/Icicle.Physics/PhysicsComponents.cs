@@ -577,7 +577,7 @@ public static class PhysicsResources
     public static ResourceDefinition<PhysicsSettings> PhysicsSettings => global::Icicle.Physics.PhysicsSettings.Definition;
 
     public static ResourceDefinition Backend { get; } =
-        ResourceDefinition.DefineObject<IPhysicsBackend>("icicle.PhysicsBackend", state: false);
+        ResourceDefinition.DefineObject<IPhysicsBackend>("icicle.PhysicsBackend", state: false, local: false);
 
     public static ResourceDefinition World { get; } =
         ResourceDefinition.DefineObject<PhysicsWorld>("icicle.PhysicsWorld", state: false);
@@ -586,7 +586,8 @@ public static class PhysicsResources
         ResourceDefinition.DefineObject<PhysicsQueries>(
             "icicle.PhysicsQueries",
             state: false,
-            threadSafe: !OperatingSystem.IsBrowser());
+            threadSafe: !OperatingSystem.IsBrowser(),
+            local: false);
 
     internal static ResourceDefinition<PhysicsSyncState> SyncState { get; } =
         ResourceDefinition.DefineObject<PhysicsSyncState>("icicle.physics.SyncState", state: false);

@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Cutscenes;
 using Icicle.Net;
 using Icicle.Render;
 using Icicle.Render.Materials;
@@ -19,37 +20,57 @@ public sealed class WentBackTests
         public int CoreBudget => 1;
     }
 
+    private static App Create(params PluginDefinition[] more) =>
+        App.Create(new AppOptions([.. CliEnginePlugins.Default.AlwaysOn, .. CliEnginePlugins.Default.Optional.Select(static plugin => PluginRef.From(plugin)), .. more], new Host()));
+
     /// <summary>
-    /// A System that takes something of this machine either belongs to it alone, and is one of <see cref="SharedWorld.LocalSystemsOf"/>:
-    /// then it runs once in each tick and writes nothing that the others have. Or it runs again with everything else, and what it takes
-    /// must not change the World. Whoever adds one decides that here.
+    /// A System that takes something of this machine, or the whole World, either belongs to this machine alone: then it runs once in each
+    /// tick and writes nothing that the others have. Or it runs again with everything else, and what it takes of this machine must not
+    /// change the World. Whoever adds one decides that, and says it here and, where it does not follow from what the System takes, in its definition.
     /// </summary>
     [Fact]
     public async Task EachSystemOfTheEngineIsKnownToBeOfThisMachineOrOfAll()
     {
-        await using var app = App.Create(new AppOptions([.. CliEnginePlugins.Default.AlwaysOn, .. CliEnginePlugins.Default.Optional.Select(static plugin => PluginRef.From(plugin))], new Host()));
-        var local = SharedWorld.LocalSystemsOf(app.Registry);
-        // What goes back with the World is the same for all, but for what holds the input and the picture.
-        string[] ofThisMachine = ["icicle.InputFrame", "icicle.InputState", "icicle.LocalPlayer", "icicle.RenderViews", "icicle.net.LocalInput"];
-        var ofAll = app.GetScheduleReport().Schedules.Where(static schedule => schedule.Id is not (CoreSchedules.Extract or CoreSchedules.Render)).SelectMany(static schedule => schedule.Systems)
-            .Where(system => !local.Contains(system.Id) && app.Registry.GetEntry(SystemDefinition.Kind, system.Id)!.Value.Params.Values.Any(param =>
-                param.Kind == SystemParamKind.World || (param.Resource is { } resource && SharedWorld.IsOfThisMachine(resource) && (!resource.GoesBack || ofThisMachine.Contains(resource.Id)))));
+        await using var app = Create(StoragePlugin.Instance);
         Assert.Equal(
         [
             "icicle.animation.endInvalidPreview",
             "icicle.applyAssetLoads",
+            "icicle.audio.hear: this machine",
             // It hands on what the player is told.
             "icicle.audio.step",
+            "icicle.audio.syncClock: this machine",
+            "icicle.console.input: this machine",
             // They lay the picture over the World, and it is taken off at the end of every Step.
             "icicle.cutscene.camera", "icicle.cutscene.figures", "icicle.cutscene.keys",
             "icicle.cutscene.step",
+            "icicle.input.drain: this machine",
+            "icicle.input.step: this machine",
             "icicle.net.seal",
             // It says what is new since the last picture, which is the last tick alone.
             "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
             "icicle.physics.prepare", "icicle.physics.volumes",
-            "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step", "icicle.streaming.update", "icicle.terrain.ground", "icicle.water.float",
-        ], ofAll.Select(static system => system.Id).Order(StringComparer.Ordinal));
+            "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step",
+            "icicle.storage.report: this machine",
+            "icicle.streaming.update", "icicle.terrain.ground",
+            "icicle.ui.input: this machine",
+            "icicle.views.stepStart: this machine",
+            "icicle.vrm.materials.show: this machine",
+            "icicle.water.float",
+        ], app.GetScheduleReport().Schedules.Where(static schedule => schedule.Id is not (CoreSchedules.Extract or CoreSchedules.Render)).SelectMany(static schedule => schedule.Systems)
+            .Select(system => app.Registry.GetEntry(SystemDefinition.Kind, system.Id)!.Value)
+            .Where(static system => system.IsLocal || system.TakesLocal is not null || system.Params.Values.Any(static param => param.Kind == SystemParamKind.World))
+            .Select(static system => system.IsLocal ? $"{system.Id}: this machine" : system.Id).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>It follows from the Steps, so each player has the same of it.</summary>
+    [Fact]
+    public async Task ASystemMayMoveTheWorldByWhatACutsceneShows()
+    {
+        await using var app = App.Create(new AppOptions([PluginRef.From(NetPlugin.Instance), CutscenePlugin.Instance, new PluginDefinition("game", register:
+            [SystemDefinition.Define("game.wait", on: CoreSchedules.Update, run: static (CutsceneNow now, Query<Mut<Transform>> places) => { })])], new Host()));
+        Assert.Empty(SharedWorld.Check(app.Registry));
     }
 
     [Fact]
@@ -62,7 +83,7 @@ public sealed class WentBackTests
             new PluginDefinition("test", register: [SystemDefinition.Define("test.act", on: CoreSchedules.Update, run: (World world) => act[0]?.Invoke(world))]),
         ], new Host()));
         await app.StartAsync();
-        var retakes = app.GoOver(8, SharedWorld.LocalSystemsOf(app.Registry).Contains, static _ => false);
+        var retakes = app.GoOver(8);
         var skin = app.Assets.Create("icicle.material:#skin", MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?> { ["baseColorFactor"] = new JsonArray(0f, 0f, 0f, 1f) }));
         var flat = new VrmRangeMap(1f, 1f);
         var figure = app.Assets.Create("icicle.vrm:#figure", new VrmModelData(

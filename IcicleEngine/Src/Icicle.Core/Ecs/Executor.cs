@@ -193,13 +193,13 @@ public sealed class ScheduleRuns
     }
 
     /// <summary>Has the Steps go by <paramref name="retakes"/>, for a game that goes back.</summary>
-    internal void Join(Retakes retakes, Func<string, bool> isLocal)
+    internal void Join(Retakes retakes)
     {
         _retakes = retakes;
         foreach (var state in _schedules.Values)
         {
             state.Retakes = retakes;
-            foreach (var run in state.All) run.IsLocal = state.Schedule is CoreSchedules.Extract or CoreSchedules.Render || isLocal(run.Id);
+            foreach (var run in state.All) run.IsLocal = state.Schedule is CoreSchedules.Extract or CoreSchedules.Render || run.System.IsLocal;
         }
     }
 

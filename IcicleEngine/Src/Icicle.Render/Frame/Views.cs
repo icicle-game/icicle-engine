@@ -18,7 +18,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     static ResourceDefinition<RenderViews> IResource<RenderViews>.Definition => Resource;
 
     public static ResourceDefinition<RenderViews> Resource { get; } =
-        ResourceDefinition.DefineObject<RenderViews>("icicle.RenderViews", state: false);
+        ResourceDefinition.DefineObject<RenderViews>("icicle.RenderViews", state: false, local: true);
 
     private sealed record RenderedView(
         int FrameIndex,
@@ -94,8 +94,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     public IReadOnlyList<CameraView> Views => _views;
 
     // Where the pointer is in the World goes by the View it was over.
-    bool IGoesBack.IsLocal => true;
-
     object IGoesBack.Capture() => (_extracted, _views);
 
     void IGoesBack.GoBack(object image) => (_extracted, _views) = ((List<CameraView>, List<CameraView>))image;
@@ -577,6 +575,7 @@ public static class RenderViewsPlugin
     public static SystemDefinition StepStartSystem { get; } = SystemDefinition.Define(
         "icicle.views.stepStart",
         on: CoreSchedules.First,
+        local: true,
         pinned: true,
         paramsMap: new() { ["world"] = SystemParam.World() },
         run: static ctx =>

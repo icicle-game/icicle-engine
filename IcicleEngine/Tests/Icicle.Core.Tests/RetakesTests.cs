@@ -125,7 +125,7 @@ public sealed class RetakesTests
             Host: executor == ExecutorMode.Parallel ? new MultithreadedHost(coreBudget: 6) : null, ExecutorMode: executor));
         await app.StartAsync();
         app.World.InsertObjectResource(Screen.Definition, new Screen());
-        return new() { App = app, Retakes = app.GoOver(8, static id => id is "take.look" or "take.listen", static resource => resource.Id == "take.Looks") };
+        return new() { App = app, Retakes = app.GoOver(8) };
     }
 
     [Theory]
@@ -279,7 +279,7 @@ public sealed class RetakesTests
                 foreach (Mut<Ball> ball in balls) ball.Value = ball.Value with { Height = 99 };
                 commands.Spawn(new Ball { Owner = 7 });
             }),
-            SystemDefinition.Define("take.listen", on: CoreSchedules.Update, before: ["take.play"], run: (Added<Ball> added, Removed<Ball> removed, Query<Ball, Changed<Ball>> changed) =>
+            SystemDefinition.Define("take.listen", on: CoreSchedules.Update, before: ["take.play"], run: (Screen _, Added<Ball> added, Removed<Ball> removed, Query<Ball, Changed<Ball>> changed) =>
             {
                 foreach (var entity in added) Assert.True(balls.Add(entity));
                 foreach (var entity in removed) Assert.True(balls.Remove(entity));
@@ -385,17 +385,22 @@ public sealed class RetakesTests
         }
     }
 
-    /// <summary>A game in which a System called <paramref name="id"/> saves with key 32, and the disk it saves to.</summary>
-    private static async Task<(Game Game, SlowDisk Disk)> StartSavingAsync(Action<HostStorage, uint> save, string id = "take.save")
+    /// <summary>A game in which a System saves with key 32, and the disk it saves to.</summary>
+    private static async Task<(Game Game, SlowDisk Disk)> StartSavingAsync(Action<HostStorage, uint> save)
     {
-        var game = await StartAsync(more: SystemDefinition.Define(id, on: CoreSchedules.Last, run: (TakeInput input, HostStorage storage, TimeData time) =>
+        var game = await StartAsync(more: SystemDefinition.Define("take.save", on: CoreSchedules.Last, run: (TakeInput input, HostStorage storage, TimeData time) =>
         {
             if ((input.Keys & 32) != 0) save(storage, time.Frame * 100 + input.Keys);
         }));
+        return (game, UseSlowDisk(game));
+    }
+
+    private static SlowDisk UseSlowDisk(Game game)
+    {
         var disk = new SlowDisk();
         disk.Open();
         game.App.World.InsertObjectResource<HostStorage>(StoragePlugin.Resource, disk);
-        return (game, disk);
+        return disk;
     }
 
     [Theory]
@@ -460,8 +465,11 @@ public sealed class RetakesTests
     [Fact]
     public async Task WhatOnlyThisMachineHasSavesAtOnce()
     {
-        var (game, disk) = await StartSavingAsync(static (storage, number) => _ = SavingTests.Slots(storage).SaveAsync("volume", number), id: "take.listen");
-        await using var closing = game;
+        await using var game = await StartAsync(more: SystemDefinition.Define("take.volume", on: CoreSchedules.Last, run: (TakeInput input, Screen _, HostStorage storage) =>
+        {
+            if (input.Keys == 32) SavingTests.Slots(storage).SaveAsync("volume", input.Keys);
+        }));
+        var disk = UseSlowDisk(game);
         game.Step(32, Take.Guess);
         await disk.WrittenAsync();
         Assert.Equal([32], disk.Numbers);

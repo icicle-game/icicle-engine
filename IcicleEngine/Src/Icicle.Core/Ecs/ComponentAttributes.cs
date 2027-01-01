@@ -29,6 +29,9 @@ public sealed class IcicleResourceAttribute(string id) : Attribute
 
     /// <summary>Whether it is part of the state of the game, so that saves and the World Hash hold it.</summary>
     public bool State { get; set; } = true;
+
+    /// <summary>Whether it is another one at each player of a game for several. Left out, one that is state is the same for all, and any other is not.</summary>
+    public bool Local { get; set; }
 }
 
 /// <summary>Makes a <c>partial struct</c> a Message, with the same fields a Component may have.</summary>
@@ -36,6 +39,9 @@ public sealed class IcicleResourceAttribute(string id) : Attribute
 public sealed class IcicleMessageAttribute(string id) : Attribute
 {
     public string Id { get; } = id;
+
+    /// <summary>Whether it is only heard or seen, so that in a game for several players one of them alone may be told.</summary>
+    public bool Local { get; set; }
 }
 
 /// <summary>What the Inspector and the schema know of a field beside its type and initial value.</summary>

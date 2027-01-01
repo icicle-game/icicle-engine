@@ -355,9 +355,11 @@ public static class StoragePlugin
         ResourceDefinition.DefineObject<HostStorage>("icicle.Storage", state: false);
 
     private static readonly SystemDefinition ReportSystem = SystemDefinition.Define(
-        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, run: static (HostStorage storage, SystemLogger log) =>
+        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, local: true,
+        paramsMap: new() { ["storage"] = SystemParam.Res(Resource), ["log"] = SystemParam.Log() },
+        run: static ctx =>
         {
-            while (storage.TryTakeFailure(out var failure)) log.Error(failure);
+            while (ctx.Resource<HostStorage>("storage").TryTakeFailure(out var failure)) ctx.Logger.Error(failure);
         });
 
     /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>

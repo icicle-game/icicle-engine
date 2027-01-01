@@ -9,7 +9,7 @@ public sealed class StartData : IResource<StartData>
     /// <summary>The most bytes of <see cref="Data"/>.</summary>
     public const int MaxBytes = 64 * 1024;
 
-    public static ResourceDefinition<StartData> Definition { get; } = ResourceDefinition.DefineObject<StartData>("icicle.StartData", state: false);
+    public static ResourceDefinition<StartData> Definition { get; } = ResourceDefinition.DefineObject<StartData>("icicle.StartData", state: false, local: false);
 
     /// <param name="seed">Decides the random numbers of the game.</param>
     /// <param name="data">What the game wants to know at its start, such as the level or a save; it alone knows what the bytes mean.</param>

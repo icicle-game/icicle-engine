@@ -1149,6 +1149,7 @@ public static class UiPlugin
         @in: [HostInputPlugin.ConsumeSetId],
         after: [HostInputPlugin.DrainSystemId],
         edit: EditPolicy.Run,
+        local: true,
         paramsMap: new() { ["world"] = SystemParam.World(), ["log"] = SystemParam.Log() },
         run: static ctx =>
         {

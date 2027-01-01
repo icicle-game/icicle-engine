@@ -1022,7 +1022,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     internal IHostFiles? HostFiles => _hostFiles;
 
     public static ResourceDefinition<AssetStore> Resource { get; } =
-        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
+        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true, local: false);
 
     public static SystemDefinition ApplyLoadsSystem { get; } = SystemDefinition.Define(
         ApplySystemId,

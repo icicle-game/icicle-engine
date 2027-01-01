@@ -10,14 +10,18 @@ public class MessageDefinition : IDefinedEntry
         "icicle.message",
         [Verb.Add]);
 
-    private protected MessageDefinition(string id, ComponentSchema schema)
+    private protected MessageDefinition(string id, ComponentSchema schema, bool local = false)
     {
         Id = id;
         Schema = schema;
+        IsLocal = local;
     }
 
     public string Id { get; }
     public ComponentSchema Schema { get; }
+
+    /// <summary>Whether it changes nothing for the other players of a game, as what is only heard.</summary>
+    internal bool IsLocal { get; }
 
     /// <summary>The Component whose gain or loss a Lifecycle Message tells; null for a Message that Plugins register.</summary>
     internal ComponentDefinition? Tracks { get; private init; }
@@ -32,8 +36,9 @@ public class MessageDefinition : IDefinedEntry
     public static MessageDefinition Define(string id, ComponentSchema schema) => new(id, schema);
 
     /// <summary>A Message read as a <typeparamref name="T"/>. Without <paramref name="readRow"/> and <paramref name="writeRow"/> its fields have to lie as the schema's do.</summary>
-    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null) where T : unmanaged =>
-        new(id, schema, readRow, writeRow);
+    /// <param name="local">Whether it is only heard or seen, so that in a game for several players one of them alone may be told.</param>
+    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null, bool local = false) where T : unmanaged =>
+        new(id, schema, readRow, writeRow, local);
 
     /// <summary>The words of a Message with these fields; throws when it cannot be sent.</summary>
     internal uint[] WordsOf(IReadOnlyDictionary<string, object?>? values)
@@ -65,7 +70,7 @@ public class MessageDefinition : IDefinedEntry
 /// <summary>Strongly-typed unmanaged POD <see cref="MessageDefinition"/>.</summary>
 public sealed class MessageDefinition<T> : MessageDefinition where T : unmanaged
 {
-    internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow) : base(id, schema)
+    internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow, bool local) : base(id, schema, local)
     {
         Codec = new(schema, readRow, writeRow);
         IsDirect = readRow is null && writeRow is null && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.StrideWords * 4;

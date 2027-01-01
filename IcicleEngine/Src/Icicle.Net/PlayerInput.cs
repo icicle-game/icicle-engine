@@ -225,11 +225,9 @@ public readonly struct Players<T> : ISystemParam<Players<T>> where T : unmanaged
 /// <summary>What the player at this machine does, until it goes into the World with that of the others.</summary>
 internal sealed class LocalInput : IResource<LocalInput>, IGoesBack
 {
-    public static ResourceDefinition<LocalInput> Definition { get; } = ResourceDefinition.DefineObject<LocalInput>("icicle.net.LocalInput", state: false);
+    public static ResourceDefinition<LocalInput> Definition { get; } = ResourceDefinition.DefineObject<LocalInput>("icicle.net.LocalInput", state: false, local: true);
 
     public uint[] Row { get; } = new uint[InputDefinition.MostBytes / 4];
-
-    bool IGoesBack.IsLocal => true;
 
     object IGoesBack.Capture() => Row.Clone();
 

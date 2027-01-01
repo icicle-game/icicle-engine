@@ -27,7 +27,7 @@ public sealed class WentBackTests
         public async Task StartAsync()
         {
             await App.StartAsync();
-            Retakes = App.GoOver(8, static _ => false, static _ => false);
+            Retakes = App.GoOver(8);
         }
 
         /// <summary>Null when the guess came to nothing, which has gone back then.</summary>

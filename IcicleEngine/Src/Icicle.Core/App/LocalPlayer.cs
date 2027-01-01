@@ -6,15 +6,13 @@ namespace Icicle.Core;
 /// </summary>
 public sealed class LocalPlayer : IResource<LocalPlayer>, IGoesBack
 {
-    public static ResourceDefinition<LocalPlayer> Definition { get; } = ResourceDefinition.DefineObject<LocalPlayer>("icicle.LocalPlayer", state: false);
+    public static ResourceDefinition<LocalPlayer> Definition { get; } = ResourceDefinition.DefineObject<LocalPlayer>("icicle.LocalPlayer", state: false, local: true);
 
     /// <summary>The number of the player, 1 when the game is played alone.</summary>
     public uint Number { get; internal set; } = 1;
 
     /// <summary>Whether what is for <paramref name="player"/> is seen and heard at this machine; 0 is for all.</summary>
     public bool Sees(uint player) => player == 0 || player == Number;
-
-    bool IGoesBack.IsLocal => true;
 
     object IGoesBack.Capture() => Number;
 

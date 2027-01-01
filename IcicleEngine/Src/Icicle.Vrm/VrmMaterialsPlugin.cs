@@ -317,6 +317,7 @@ public static class VrmMaterialsPlugin
         on: CoreSchedules.PostUpdate,
         after: [TransformPlugin.PoseSetId, MaterialsSystem.Id],
         edit: EditPolicy.Skip,
+        local: true,
         paramsMap: new()
         {
             ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.Expressions)]),

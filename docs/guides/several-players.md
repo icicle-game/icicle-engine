@@ -168,6 +168,8 @@ The System "lake.aim" takes icicle.InputState, which is another on the machine o
 lake.Skater: the Worlds of the players would come apart.
 ```
 
+一个从头到尾不变、在每台机器上都一样的对象，例如读好的一张表，在定义里写上 `local: false`，写 World 的 System 就能用它：`ResourceDefinition.DefineObject<Prices>("game.Prices", state: false, local: false)`。
+
 引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
 
 `GameClock` 不能只在一台机器上停下或变速。要暂停，把它写进输入，让一个 System 使大家一起停。

@@ -58,13 +58,11 @@ internal sealed class Retakes
     internal readonly record struct Said(string Who, string What, ulong Words = 0);
 
     /// <param name="images">How many images there are at once.</param>
-    /// <param name="isLocal">Which Systems of the game only this machine has: they run once in each Step, and write nothing that the others have too.</param>
-    /// <param name="isLocalResource">Which Resources only such Systems write.</param>
-    public Retakes(App app, ScheduleRuns runs, int images, Func<string, bool> isLocal, Func<ResourceDefinition, bool> isLocalResource)
+    public Retakes(App app, ScheduleRuns runs, int images)
     {
         (_app, _runs, _most, _spare, _glide) = (app, runs, images, new(images + 2), new(app.World));
-        _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(resource => !resource.IsObject && isLocalResource(resource))];
-        runs.Join(this, isLocal);
+        _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(static resource => resource is { IsObject: false, IsLocal: true })];
+        runs.Join(this);
     }
 
     public bool IsGuess => _take.HasFlag(Take.Guess);

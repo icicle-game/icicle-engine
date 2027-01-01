@@ -401,7 +401,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     internal uint SceneSpawns { get; set; }
 
     private readonly object?[] _objectResources;
-    internal IEnumerable<object?> ObjectResources => _objectResources;
+    internal IEnumerable<(ResourceDefinition Definition, object? Object)> ObjectResources => _resourceDense.Where(static entry => entry.Key.IsObject).Select(entry => (entry.Key, _objectResources[entry.Value]));
 
     private sealed class ArchetypeKeyComparer : IEqualityComparer<int[]>, IAlternateEqualityComparer<ReadOnlySpan<int>, int[]>
     {
