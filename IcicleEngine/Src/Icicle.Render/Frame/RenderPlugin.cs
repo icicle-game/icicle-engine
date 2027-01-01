@@ -377,7 +377,17 @@ public static partial class RenderPlugin
             foreach (var (key, reasons) in state.Session.Pipelines.TakeFailures())
                 ctx.Logger.Error($"What the pipeline \"{key}\" draws is missing: {string.Join("; ", reasons.Select(static r => r.Module is null ? r.Message : $"{r.Module} line {r.Line}: {r.Message}"))}");
 
-            if (state.IsDown || !state.Enabled) return;
+            if (state.IsDown)
+            {
+                if (state.FirstPicture is { } waits)
+                {
+                    waits.Wait();
+                    // What asked for a frame before the Game stood still was not heard.
+                    Again();
+                }
+                return;
+            }
+            if (!state.Enabled) return;
 
             foreach (var w in state.Windows.All)
                 w.LastTarget = views.Targets.Windows.TryGetValue(w.Id, out var tex) ? tex : null;
@@ -432,7 +442,11 @@ public static partial class RenderPlugin
             }
             if (state.FirstPicture is { } first)
             {
-                if (overlayTargets.Count > 0 && first.End(state.Session.Pipelines, Again)) state.FirstPicture = null;
+                if (overlayTargets.Count > 0 && first.End(state.Session.Pipelines, Again))
+                {
+                    state.FirstPicture = null;
+                    state.SplashScreen?.Uncover();
+                }
             }
             else if (state.Session.Pipelines.HasPending)
             {
@@ -1175,6 +1189,7 @@ public static partial class RenderPlugin
                         var next = Open(pending.GetAwaiter().GetResult());
                         next.Enabled = state.Enabled;
                         next.Frames = state.Frames;
+                        next.FirstPicture = state.FirstPicture;
                         next.Rebuilding = true;
                         runtime.Current = next;
                         world.InsertObjectResource(Renderer.Resource, next.Renderer);

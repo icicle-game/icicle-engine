@@ -22,12 +22,11 @@ public static class PublishedWebGame
     public static async Task BootAsync(string rootUrl, Func<IPlugin> game, EnginePlugins engine)
     {
         var bridge = await BrowserInterop.CreateBridgeAsync(rootUrl).ConfigureAwait(false);
-        s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
         // The page takes its splash screen away when this is done.
-        await FirstPicture.WholeAsync(s_host.App).ConfigureAwait(false);
+        s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
     }
 
-    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene.</summary>
+    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene. It is done when the first picture is whole.</summary>
     /// <param name="onFailure">Receives the safe failure code of a failed Step or of a second start that failed.</param>
     public static async Task<BrowserAppHost> StartAsync(IBrowserBridge bridge, string rootUrl, Func<IPlugin> game,
         EnginePlugins engine, Action<string>? onFailure)
@@ -72,11 +71,19 @@ public static class PublishedWebGame
             catch (SceneError ex) { throw ex.InScene(startScene); }
         }
 
-        return await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+        Task? whole = null;
+        var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             Create,
             CanvasSelector: "#icicle-canvas",
             Files: content.CreateHostFiles(),
             OnFailure: onFailure,
-            Begin: LoadStartSceneAsync)).ConfigureAwait(false);
+            Begin: async app =>
+            {
+                await LoadStartSceneAsync(app).ConfigureAwait(false);
+                // Not when the Game starts again.
+                whole ??= FirstPicture.WholeAsync(app);
+            })).ConfigureAwait(false);
+        await whole!.ConfigureAwait(false);
+        return host;
     }
 }

@@ -314,14 +314,15 @@ public sealed class DesktopAppHost : IAsyncDisposable
     /// <summary>Drains native window events, routes them through <see cref="InputFocusRouter"/>, and ticks Game Apps then Editor App.</summary>
     public void Frame(double nowMs) => _thread.Invoke(() =>
     {
-        var events = Window.Input.Drain();
-        // What is pressed behind the splash screen is not for the Game.
-        _input.Route(SplashScreen is { Covers: true } ? [] : events);
+        TakeInput();
         if (Window.TakeRepaint())
             AppHost.RequestFrame(_input.Home.AppId);
         var next = Interlocked.Exchange(ref _pendingFrame, null);
         next?.Invoke(nowMs);
     });
+
+    /// <summary>On the window thread: gives the Apps what the window got.</summary>
+    internal void TakeInput() => _input.Route(Window.Input.Drain());
 
     /// <summary>
     /// On the window thread, between frames that presented nothing: with no frame requested, blocks on native window
@@ -534,10 +535,11 @@ public static class DesktopDriver
                 {
                     await splash.HoldAsync(main.Assets.SettledAsync(), () =>
                     {
-                        running.Window.Input.Drain();
+                        // The window notices only so that it is to close.
+                        running.Thread.Invoke(running.TakeInput);
                         return !cancellationToken.IsCancellationRequested && !running.Window.CloseRequested;
                     }).ConfigureAwait(false);
-                    splash.FadeOver(main);
+                    _ = splash.FadeOverAsync(main);
                     AppDriver.Resume(main);
                 }
             }

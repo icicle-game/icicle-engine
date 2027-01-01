@@ -119,7 +119,7 @@ public sealed class PreviewAndPublishTests : IDisposable
                 {
                     game.UseAudio();
                     BuiltInFonts.Register();
-                    return game.StartAsync(root, storage, global::Demo.Game.CreatePlugin(),
+                    return game.StartAsync(root, storage, static () => global::Demo.Game.CreatePlugin(),
                     new EnginePlugins(
                         [
                             RenderPlugins.Default,
@@ -131,10 +131,11 @@ public sealed class PreviewAndPublishTests : IDisposable
                 }
             }
             """, Publish.GenerateMobileBoot("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.audio"], Text: true), "content/base-7.icpak", digest));
-        var ios = Publish.GenerateMobileBoot("new global::Demo.Game()", new PublishFeatures([]), "content/base-7.icpak", digest: null, splash: false);
-        Assert.Contains("return game.StartAsync(root, storage, new global::Demo.Game(),", ios);
+        var ios = Publish.GenerateMobileBoot("new global::Demo.Game()", new PublishFeatures(["icicle.net"]), "content/base-7.icpak", digest: null, splash: false);
+        Assert.Contains("return game.StartAsync(root, storage, static () => new global::Demo.Game(),", ios);
         Assert.Contains("]), splash: false, ct);", ios);
         Assert.DoesNotContain("Digest", ios);
+        Assert.DoesNotContain("Android", ios);
     }
 
     [Fact]
@@ -495,7 +496,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     private const string SoundLicenses = "LICENSES/miniaudio-MIT-0.txt LICENSES/stb_vorbis-MIT.txt ";
     private const string FontLicenses = "LICENSES/Lucide-ISC.txt LICENSES/OFL-1.1-Inter.txt LICENSES/OFL-1.1-JetBrainsMono.txt LICENSES/OFL-1.1-NotoSansSC.txt ";
 
-    /// <summary>What a release has of the engine beside its code, and the calls that make it ready: without any Plugin, and what each Plugin adds. One that is not here adds nothing.</summary>
+    /// <summary>What a release has of the engine beside its code, the calls that make it ready and the permissions: without any Plugin, and what each Plugin adds. One that is not here adds nothing.</summary>
     private static (string Always, Dictionary<string, string> Brought) WhatIsCarried(PublishTarget target) => target switch
     {
         PublishTarget.Desktop => (
@@ -519,6 +520,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
                 ["icicle.audio"] = "icicle_mobile_audio game.UseAudio " + SoundLicenses,
+                ["icicle.net"] = "android.permission.INTERNET",
                 ["icicle.ui"] = "BuiltInFonts.Register " + FontLicenses,
             }),
     };
@@ -563,7 +565,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains(license, error.Message);
     }
 
-    /// <summary>What a release of a Project with these Plugins has of the engine beside its code, and the calls that make it ready.</summary>
+    /// <summary>What a release of a Project with these Plugins has of the engine beside its code, the calls that make it ready and the permissions.</summary>
     private async Task<string[]> CarriedAsync(PublishTarget target, string[] plugins, bool includeFonts = false, string? repoRoot = null, bool build = true)
     {
         var project = CreateMinimalCSharpProject($"carried-{Guid.NewGuid():N}");
@@ -600,7 +602,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             program = await File.ReadAllTextAsync(Path.Combine(result.OutputDir, "MobileBoot.cs"));
             linked = Regex.Matches(await File.ReadAllTextAsync(result.Entry), @"android-arm64/lib(\w+)\.so").Select(static library => library.Groups[1].Value);
         }
-        var calls = Regex.Matches(program, @"(\w+\.(?:Register\w*|LoadAsync|UseAudio))\(").Select(static call => call.Groups[1].Value);
+        var calls = Regex.Matches(program, @"(\w+\.(?:Register\w*|LoadAsync|UseAudio)|android\.permission\.\w+)[(""]").Select(static call => call.Groups[1].Value);
         return
         [
             .. files.Where(static file => file.StartsWith("LICENSES/", StringComparison.Ordinal) || file.StartsWith("icicle-", StringComparison.Ordinal))

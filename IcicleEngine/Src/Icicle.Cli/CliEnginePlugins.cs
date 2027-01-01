@@ -35,7 +35,8 @@ internal enum Releases
 /// <param name="Licenses">The licences of what is in it, as files of the engine.</param>
 /// <param name="Start">The line of the entry point that makes it ready.</param>
 /// <param name="Override">The environment variable that names another copy of the library.</param>
-internal sealed record Part(Releases In, string? File = null, string[]? Licenses = null, string? Start = null, string? Override = null);
+/// <param name="Permission">What the Game may do on Android only when its package says so.</param>
+internal sealed record Part(Releases In, string? File = null, string[]? Licenses = null, string? Start = null, string? Override = null, string? Permission = null);
 
 /// <summary>The engine Plugins of every App a command opens, and all that a published Game carries of the engine.</summary>
 public static class CliEnginePlugins
@@ -107,7 +108,10 @@ public static class CliEnginePlugins
         new(typeof(RagdollPlugin), RagdollPlugin.Plugin),
         new(typeof(SoundOcclusionPlugin), SoundOcclusionPlugin.Plugin),
         new(typeof(NetPlugin), NetPlugin.Instance,
-            [new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-net.js", Start: "await BrowserConnection.LoadAsync(rootUrl).ConfigureAwait(false);")]),
+            [
+                new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-net.js", Start: "await BrowserConnection.LoadAsync(rootUrl).ConfigureAwait(false);"),
+                new(Releases.Mobile, Permission: "android.permission.INTERNET"),
+            ]),
         new(typeof(UiPlugin), UiPlugin.Plugin),
     ];
 

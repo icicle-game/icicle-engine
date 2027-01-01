@@ -305,8 +305,10 @@ public sealed class StartAgainTests : IDisposable
         Assert.Equal(1u, StepsOf(before));
     }
 
-    [Fact]
-    public async Task AWebGameStartsAgainOnTheSameCanvasAndGoesAsOnTheDesktop()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameOnAPageOrAPhoneEndsBeforeItStartsAgainAndGoesAsOnTheDesktop(bool isPhone)
     {
         var bundle = await PublishedGameTests.WriteBundleAsync(Path.Combine(_root, "bundle"));
         var mark = ComponentDefinition.Define("game.Mark", ComponentSchema.Create(("value", FieldSchema.F32), ("kept", FieldSchema.I32)));
@@ -334,35 +336,49 @@ public sealed class StartAgainTests : IDisposable
 
         using var published = await PublishedGame.OpenAsync(new PublishedGameOptions { BundleDir = bundle, Game = Game, SettingsDir = _root, PlayerStorage = _ => new MemoryStorage() });
         await using var desktop = await OpenedLaunch.StartAsync(published.Launch with { Start = new StartData(7, new byte[] { 3 }) });
-        // Every frame of the page comes at the same time, so a Step has no length.
         var expected = HashAfterThree(desktop.App, () => desktop.App.Step(0));
 
-        var bridge = new BrowserHostTests.FakeBrowserBridge();
-        foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
-            bridge.HttpResponses[$"https://cdn.test/game/{file}"] = new BrowserFetchResult(200, "OK", "application/octet-stream", await File.ReadAllBytesAsync(Path.Combine(bundle, file)));
-        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
-            new BrowserFetchResult(200, "OK", "application/json", System.Text.Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
         List<string> failures = [];
-        await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, EnginePlugins.None, failures.Add);
-        var menu = web.App;
-        for (var frame = 0; frame < 5 && asked is null; frame++) bridge.PumpOneFrame(0);
-        Assert.Same(menu, web.App);
-        bridge.PumpOneFrame(0);
+        var bridge = await BrowserHostTests.FakeBrowserBridge.ServingAsync(bundle);
+        await using var phone = new MobileGame();
+        await using var web = isPhone ? null : await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, EnginePlugins.None, failures.Add);
+        if (isPhone)
+        {
+            phone.Lifecycle.SetActive(true);
+            phone.Lifecycle.SetSurfaceReady(true);
+            await phone.StartAsync(bundle, Path.Combine(_root, "player"), Game, EnginePlugins.None, splash: false, default);
+        }
+        App Now() => web?.App ?? phone.App!;
+        // Every frame comes at the same time, so a Step has no length.
+        void Frame()
+        {
+            if (!isPhone) bridge.PumpOneFrame(0);
+            phone.Lifecycle.Frame(0);
+            if (phone.Lifecycle.FailureCode is { } code) failures.Add(code);
+        }
+
+        var menu = Now();
+        for (var frame = 0; frame < 5 && asked is null; frame++) Frame();
+        Assert.Same(menu, Now());
+        Frame();
         await asked!;
 
         Assert.True(menu.IsDisposed);
-        Assert.Single(bridge.AttachedCanvases);
+        if (!isPhone) Assert.Single(bridge.AttachedCanvases);
         // The last frame that the App before had asked for is still to come.
-        for (var frame = 0; frame < 2 && StepsOf(web.App) == 0; frame++) bridge.PumpOneFrame(0);
-        Assert.Equal(expected, HashAfterThree(web.App, () => bridge.PumpOneFrame(0), done: 1));
+        for (var frame = 0; frame < 2 && StepsOf(Now()) == 0; frame++) Frame();
+        Assert.Equal(expected, HashAfterThree(Now(), Frame, done: 1));
         Assert.Empty(failures);
 
         broken = true;
-        var again = web.App.Host.StartAgainAsync(new StartData(1));
-        await Assert.ThrowsAsync<IcicleError>(() => web.App.Host.StartAgainAsync(new StartData(1)));
-        for (var frame = 0; frame < 2; frame++) bridge.PumpOneFrame(0);
+        var last = Now();
+        var again = last.Host.StartAgainAsync(new StartData(1));
+        await Assert.ThrowsAsync<IcicleError>(() => last.Host.StartAgainAsync(new StartData(1)));
+        for (var frame = 0; frame < 2; frame++) Frame();
         await Assert.ThrowsAsync<InvalidOperationException>(() => again);
-        Assert.Equal(["ICICLE-START"], failures);
+        Frame();
+        Assert.Equal("ICICLE-START", Assert.Single(failures.Distinct()));
+        Assert.True(last.IsDisposed);
         Assert.Empty(bridge.AttachedCanvases);
     }
 }

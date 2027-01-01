@@ -5,7 +5,7 @@ namespace Icicle.Render;
 
 /// <summary>
 /// Has a Game stand still after its first Step until its picture is whole: until all that it shows is loaded, and every pipeline that
-/// draws it is built. The Game does not notice how long that takes.
+/// draws it is built. The Game does not notice how long that takes, and what the player does before is not for it.
 /// </summary>
 public sealed class FirstPicture
 {
@@ -17,19 +17,23 @@ public sealed class FirstPicture
     private FirstPicture(App app) => _app = app;
 
     /// <summary>To call before the first Step of <paramref name="app"/>. It is done when the Game goes on, which is at once for a Game that does not render.</summary>
-    /// <param name="goesOn">Runs just before the Game goes on.</param>
-    public static async Task WholeAsync(App app, Action? goesOn = null)
+    public static async Task WholeAsync(App app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        var input = app.World.FindObjectResource<InputFrameStore>(HostInputPlugin.InputFrame);
+        input?.Ignore();
         if (app.World.FindObjectResource<Renderer>(Renderer.Resource) is { } renderer)
         {
             var first = new FirstPicture(app);
             Renderer.StateOf(renderer).FirstPicture = first;
             await first._whole.Task.ConfigureAwait(false);
         }
-        goesOn?.Invoke();
+        input?.Listen();
         AppDriver.Resume(app);
     }
+
+    /// <summary>Has the Game stand still: after its first Step there is no whole picture yet.</summary>
+    internal void Wait() => AppDriver.Pause(_app);
 
     internal void Begin(PipelineCache pipelines) => _pipelines = pipelines.HasPending ? null : pipelines.Entries().Count;
 
@@ -42,7 +46,7 @@ public sealed class FirstPicture
             _whole.SetResult();
             return true;
         }
-        AppDriver.Pause(_app);
+        Wait();
         _ = Task.WhenAll(loaded, pipelines.ReadyAsync()).ContinueWith(_ => again(), TaskScheduler.Default);
         return false;
     }

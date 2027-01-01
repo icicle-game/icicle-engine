@@ -14,17 +14,23 @@ public sealed class SplashScreenGpuTests
 
     private sealed class Window : IPresentationTarget
     {
+        private IGpuDevice? _device;
         public IGpuTexture? Shown { get; private set; }
         public uint Width => 160;
         public uint Height => 90;
         public float ScaleFactor => 1f;
         public GpuTextureFormat Format => GpuTextureFormat.Rgba8Unorm;
-        public void Configure(IGpuDevice device, GpuTextureUsage usage) => Shown ??= device.CreateTexture(new GpuTextureDescriptor
+        public void Configure(IGpuDevice device, GpuTextureUsage usage)
         {
-            Size = new GpuExtent3D(Width, Height, 1),
-            Format = Format,
-            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
-        });
+            if (ReferenceEquals(_device, device)) return;
+            _device = device;
+            Shown = device.CreateTexture(new GpuTextureDescriptor
+            {
+                Size = new GpuExtent3D(Width, Height, 1),
+                Format = Format,
+                Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+            });
+        }
         public void Unconfigure() { }
         public IGpuTexture GetCurrentTexture() => Shown!;
         public void Present() { }
@@ -38,6 +44,8 @@ public sealed class SplashScreenGpuTests
         public bool CanBlock => true;
         public int CoreBudget => 2;
         public IGpu Gpu => gpu;
+        public HostInputQueue Input { get; } = new();
+        IHostInput IHost.Input => Input;
         public string GpuBackend => "vulkan-llvmpipe";
         public IReadOnlyDictionary<string, IPresentationTarget> PresentationTargets { get; } = new Dictionary<string, IPresentationTarget> { ["main"] = window };
     }
@@ -101,39 +109,89 @@ public sealed class SplashScreenGpuTests
     }
 
     [Fact]
-    public async Task TheGameStandsStillBehindItUntilItsFirstPictureIsWhole()
+    public async Task TheGameStandsStillBehindItUntilItsFirstPictureIsWholeAndMissesWhatIsPressedMeanwhile()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var window = new Window();
+        var host = new Host(gpu, window);
         var steps = 0;
-        var game = new PluginDefinition("test.game", register: [SystemDefinition.Define("test.step", _ => steps++, on: CoreSchedules.Update)]);
-        await using var app = App.Create(new AppOptions([RenderPlugins.Default, game], Host: new Host(gpu, window)));
+        var pressed = new List<string>();
+        var game = new PluginDefinition("test.game", requires: [HostInputPlugin.Instance], register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (InputFrameStore input) =>
+        {
+            steps++;
+            pressed.AddRange(input.Events.OfType<KeyInputEvent>().Select(static key => key.Code));
+        })]);
+        await using var app = App.Create(new AppOptions([RenderPlugins.Default, game], Host: host));
         await app.StartAsync();
         app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(("clearColor", new[] { 1f, 1f, 1f, 1f })), CameraComponents.Projection.Init());
         var state = Renderer.StateOf(app);
         var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
-        var whole = new TaskCompletionSource();
-        new SplashScreen(window, state.Session.Device).FadeOver(app, whole.SetResult);
+        void Press(string code) => host.Input.Push(new KeyInputEvent("main", KeyPhase.Down, code, code));
+        Press("BeforeTheStart");
+        var whole = new SplashScreen(window, state.Session.Device).FadeOverAsync(app);
         AppDriver.Start(app, frames.Enqueue);
+        host.Input.Push(new FocusInputEvent("main", false));
 
         async Task<int> CornerAsync() => (await state.Session.ReadTextureAsync(window.Shown!))[0];
         var drawn = 0;
-        for (var clock = System.Diagnostics.Stopwatch.StartNew(); !whole.Task.IsCompleted && clock.Elapsed < TimeSpan.FromMinutes(1); await Task.Delay(1))
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); AppDriver.GetPaused(app) == true || drawn == 0; await Task.Delay(1))
         {
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(1), "The first picture did not become whole.");
+            Press("BehindIt");
             if (!frames.TryDequeue(out var frame)) continue;
             frame(clock.Elapsed.TotalMilliseconds);
             drawn++;
+            if (AppDriver.GetPaused(app) == false) break;
             Assert.InRange(await CornerAsync(), 0, 20);
-            if (!whole.Task.IsCompleted) Assert.Equal(1, steps);
+            Assert.Equal(1, steps);
         }
-        await whole.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        await whole.WaitAsync(TimeSpan.FromSeconds(1));
         Assert.True(drawn > 1, "The first picture needed no pipeline that was still to be built.");
 
+        async Task StepAsync(int until)
+        {
+            for (var i = 0; i < 500 && steps < until; i++, await Task.Delay(1))
+                if (frames.TryDequeue(out var frame)) frame(1000 + i);
+        }
         await Task.Delay(500);
-        for (var i = 0; i < 500 && steps < 3; i++, await Task.Delay(1))
-            if (frames.TryDequeue(out var frame)) frame(1000 + i);
+        await StepAsync(2);
+        Press("AfterIt");
+        await StepAsync(3);
         Assert.InRange(await CornerAsync(), 150, 255);
         Assert.Null(state.SplashScreen);
+        Assert.Equal(["AfterIt"], pressed);
+        Assert.False(app.World.GetObjectResource(HostInputPlugin.InputFrame)!.Focus().Focused);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameWhoseDeviceIsLostWaitsForItsFirstPictureOnTheNext(bool isStarted)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var window = new Window();
+        using var host = new LoseableGpuHost(gpu) { PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = window } };
+        var steps = 0;
+        var game = new PluginDefinition("test.game", register: [SystemDefinition.Define("test.step", _ => steps++, on: CoreSchedules.Update)]);
+        await using var app = App.Create(new AppOptions([RenderPlugins.Default, game], Host: host));
+        await app.StartAsync();
+        app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+        var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+        var whole = FirstPicture.WholeAsync(app);
+        AppDriver.Start(app, frames.Enqueue);
+        if (isStarted && frames.TryDequeue(out var first)) first(0);
+
+        host.CurrentDevice!.TriggerLost();
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); !whole.IsCompleted; await Task.Delay(1))
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromMinutes(1), "The first picture did not become whole.");
+            if (frames.TryDequeue(out var frame)) frame(clock.Elapsed.TotalMilliseconds);
+            if (AppDriver.GetPaused(app) == true) Assert.Equal(1, steps);
+        }
+        Assert.Equal(2, Renderer.LiveOf(app).Session.Generation);
+        for (var i = 0; i < 500 && steps < 3; i++, await Task.Delay(1))
+            if (frames.TryDequeue(out var frame)) frame(1000 + i);
+        Assert.True(steps >= 3, $"The Game stopped after {steps} Steps.");
     }
 
     [Fact]
@@ -153,7 +211,7 @@ public sealed class SplashScreenGpuTests
 
         var bare = await CornerAsync();
         Assert.True(bare > 150, $"The game draws {bare}.");
-        new SplashScreen(window, state.Session.Device).FadeOver(app);
+        _ = new SplashScreen(window, state.Session.Device).FadeOverAsync(app);
         Assert.InRange(await CornerAsync(), 0, bare / 2);
         await Task.Delay(500);
         Assert.Equal(bare, await CornerAsync());

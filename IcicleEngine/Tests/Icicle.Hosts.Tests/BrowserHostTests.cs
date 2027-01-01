@@ -867,15 +867,8 @@ public sealed class BrowserHostTests
             });
             await using var desktop = await Icicle.Host.Native.OpenedLaunch.StartAsync(published.Launch);
             await using var mobile = new Icicle.Host.Native.MobileGame();
-            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game(), engine, splash: false, default);
-            var bridge = new FakeBrowserBridge();
-            foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
-            {
-                bridge.HttpResponses[$"https://cdn.test/game/{file}"] =
-                    new BrowserFetchResult(200, "OK", "application/octet-stream", await File.ReadAllBytesAsync(Path.Combine(bundle, file)));
-            }
-            bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
-                new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
+            await mobile.StartAsync(bundle, Path.Combine(dir, "player"), Game, engine, splash: false, default);
+            var bridge = await FakeBrowserBridge.ServingAsync(bundle);
             await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, engine, onFailure: _ => { });
 
             var order = Order(desktop.App);
@@ -890,6 +883,30 @@ public sealed class BrowserHostTests
         {
             try { Directory.Delete(dir, recursive: true); }
             catch { /* Best-effort cleanup. */ }
+        }
+    }
+
+    [Fact]
+    public async Task WhatIsTypedWhileAWebGameLoadsIsNotForIt()
+    {
+        static byte[] Typed(string text) => [4, 4, 0, 0, 0, .. "main"u8, (byte)text.Length, 0, 0, 0, .. Encoding.ASCII.GetBytes(text)];
+        var dir = Directory.CreateTempSubdirectory("icicle-typed-").FullName;
+        try
+        {
+            var got = new List<string>();
+            IPlugin Game() => new PluginDefinition("test.game", requires: [HostInputPlugin.Instance], register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update,
+                run: (InputFrameStore input) => got.AddRange(input.Events.OfType<TextInputEvent>().Select(static typed => typed.Text)))]);
+            var bridge = await FakeBrowserBridge.ServingAsync(await PublishedGameTests.WriteBundleAsync(Path.Combine(dir, "bundle")));
+            bridge.InputEventsBin = Typed("loading");
+            await using var web = await PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, EnginePlugins.None, onFailure: _ => { });
+            bridge.PumpOneFrame(0);
+            bridge.InputEventsBin = Typed("playing");
+            bridge.PumpOneFrame(16);
+            Assert.Equal(["playing"], got);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
         }
     }
 
@@ -1376,6 +1393,17 @@ public sealed class BrowserHostTests
 
 
         public Dictionary<string, BrowserFetchResult> HttpResponses { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>The page <c>https://cdn.test/game</c> of a published bundle with one pack.</summary>
+        public static async Task<FakeBrowserBridge> ServingAsync(string bundle)
+        {
+            var bridge = new FakeBrowserBridge();
+            foreach (var file in new[] { "project.icicle", "content/base-1.icpak" })
+                bridge.HttpResponses[$"https://cdn.test/game/{file}"] = new BrowserFetchResult(200, "OK", "application/octet-stream", await File.ReadAllBytesAsync(Path.Combine(bundle, file)));
+            bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+                new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1.icpak"])));
+            return bridge;
+        }
 
         public int ProbeVerdictCode { get; set; }
         public bool ThrowTextTrap { get; set; }

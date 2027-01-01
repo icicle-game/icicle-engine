@@ -42,8 +42,10 @@ public static partial class Publish
     public static string GenerateMobileBoot(string gameExpr, PublishFeatures features, string pack, string? digest, bool splash = true)
     {
         var digestConst = digest is null ? string.Empty : $"    internal const string Digest = \"{digest}\";\n";
+        var permissions = digest is null ? string.Empty : string.Concat(CliEnginePlugins.Parts(features, Releases.Mobile)
+            .Where(static part => part.Permission is not null).Select(static part => $"\n[assembly: Android.App.UsesPermission(\"{part.Permission}\")]\n"));
         return $$"""
-            {{Usings(features, "Icicle.Host.Native")}}
+            {{Usings(features, "Icicle.Host.Native")}}{{permissions}}
             namespace Icicle.Published;
 
             internal static class MobileBoot
@@ -52,7 +54,7 @@ public static partial class Publish
             {{digestConst}}
                 internal static Task StartAsync(MobileGame game, string root, string storage, CancellationToken ct)
                 {
-            {{StartLines(features, Releases.Mobile)}}        return game.StartAsync(root, storage, {{gameExpr}},
+            {{StartLines(features, Releases.Mobile)}}        return game.StartAsync(root, storage, static () => {{gameExpr}},
                     {{CliEnginePlugins.PublishedExpression(features, "        ")}}, splash: {{(splash ? "true" : "false")}}, ct);
                 }
             }
