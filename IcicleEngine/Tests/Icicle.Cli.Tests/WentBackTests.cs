@@ -48,7 +48,8 @@ public sealed class WentBackTests
             "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
             "icicle.physics.prepare", "icicle.physics.volumes",
-            "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step", "icicle.streaming.update", "icicle.terrain.ground", "icicle.water.float",
+            "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step", "icicle.streaming.update", "icicle.terrain.ground",
+            "icicle.tiles.colliders", "icicle.tiles.sprites", "icicle.water.float",
         ], ofAll.Select(static system => system.Id).Order(StringComparer.Ordinal));
     }
 

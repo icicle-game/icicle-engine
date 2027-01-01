@@ -68,6 +68,8 @@ public static class PhysicsPlugin
             PhysicsMessages.SensorExited,
             PhysicsSet,
             PhysicsVolumeSet,
+            TileColliders.Definition,
+            TileColliders.UpdateSystem,
             PhysicsVolumes.SyncBlockingVolumesSystem,
             PhysicsVolumes.ApplyPhysicsVolumesSystem,
             PhysicsStep.CollectSystem,
@@ -81,6 +83,7 @@ public static class PhysicsPlugin
         startSync: static (ctx, _) =>
         {
             ctx.World.InsertObjectResource(PhysicsResources.SyncState, new PhysicsSyncState());
+            ctx.World.SetResource(new TileColliders());
         },
         disposeSync: static (ctx, _) =>
         {

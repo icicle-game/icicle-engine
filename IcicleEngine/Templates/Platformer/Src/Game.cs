@@ -4,13 +4,6 @@ using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Render;
 
-/// <summary>The Tile Map that is drawn and stood on. Paint it in the Inspector.</summary>
-[IcicleComponent("game.Level")]
-public partial struct Level
-{
-    [IcicleField(AssetKind = "icicle.tileMap")] public AssetHandle Map;
-}
-
 [IcicleComponent("game.Player")]
 public partial struct Player
 {
@@ -35,28 +28,6 @@ public static class Game
 {
     /// <summary>The pictures side by side in <c>Assets/Sprites/figure.png</c>: standing, four of a run, a jump.</summary>
     private const int Pictures = 6;
-
-    /// <summary>Gives the tiles Sprites and Colliders, and again whatever was painted since.</summary>
-    private static SystemDefinition LevelSystem()
-    {
-        TileSprites? sprites = null;
-        TileColliders? colliders = null;
-        return SystemDefinition.Define(
-            "game.level",
-            on: CoreSchedules.First,
-            run: (World world, AssetStore assets, Query<Level> levels) =>
-            {
-                (TileMap Map, TileSet Set)? found = null;
-                foreach (Level level in levels)
-                {
-                    if (assets.GetData<TileMap>(level.Map) is { } map && assets.GetData<TileSet>(map.TileSetHandle) is { } set) found = (map, set);
-                }
-                if (found is not var (tiles, look)) return;
-                var all = new TileArea(0, 0, tiles.Width, tiles.Height);
-                (sprites ??= new TileSprites(world)).Sync(tiles, look, all);
-                (colliders ??= new TileColliders(world)).Sync(tiles, look, all);
-            });
-    }
 
     private static readonly SystemDefinition WalkSystem = SystemDefinition.Define(
         "game.walk",
@@ -115,7 +86,7 @@ public static class Game
 
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "game",
-        register: [Level.Definition, Player.Definition, Figure.Definition, LevelSystem(), WalkSystem, ShowSystem],
+        register: [Player.Definition, Figure.Definition, WalkSystem, ShowSystem],
         startSync: static (ctx, _) =>
         {
             var actions = ctx.World.Resource<InputActionsStore>();

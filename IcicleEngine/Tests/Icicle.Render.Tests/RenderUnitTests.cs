@@ -118,44 +118,48 @@ public sealed class RenderUnitTests
 
 
     [Fact]
-    public async Task TileSpritesReuseUnchangedChunksAndRetireCulledCells()
+    public async Task ATileMapKeepsTheSpritesOfABlockUntilItIsPaintedOrOutOfItsArea()
     {
         await using var app = App.Create(new AppOptions(
             Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, SpritePlugin.Plugin],
             Host: new MinimalCpuHost()));
         await app.StartAsync();
         var world = app.World;
-        var atlas = new TileSet("Assets/Test.png", [new(1, new(.5f, 0, .5f, 1))], textureHandle: 5);
-        var map = new TileMap(1024, 4, ["Base", "Top"]).Paint(1, new(15, 2, 2, 1), 1);
-        var view = new TileArea(0, 0, 32, 4);
-        var before = world.AliveEntityCount;
-        using var sprites = new TileSprites(world, cellSize: 10);
-        Assert.Equal(2, sprites.Sync(map, atlas, view));
-        app.Step(1.0 / 60);
-        var left = Assert.Single(sprites.Entities(new(1, 0, 0)));
-        var right = Assert.Single(sprites.Entities(new(1, 1, 0)));
-        Assert.True(world.TryGet(left, SpriteComponents.Sprite, out var tile));
-        Assert.Equal(new(.5f, 0f, .5f, 1f), tile.Rect);
-        Assert.Equal(new(10, 10), tile.Size);
-        Assert.Equal(5u, tile.Texture.Value);
+        uint Paint(TileSet atlas) => app.Assets.Create("icicle.tileSet:#set", atlas);
+        var set = Paint(new TileSet("Assets/Test.png", [new(1, new(.5f, 0, .5f, 1))], textureHandle: 5));
+        var map = new TileMap(1024, 4, ["Base", "Top"], tileSetHandle: set).Paint(1, new(15, 2, 2, 1), 1);
+        AssetHandle Draw(TileMap next) => app.Assets.Create("icicle.tileMap:#map", next, [set]);
+        var level = world.Spawn(new Transform(new Vector3(100f, 0f, 0f)) { Scale = new Vector3(10f) }, new TileMapInstance { Map = Draw(map), AreaCenter = new(16f, 2f), AreaSize = new(32f, 4f) });
+        (Entity Entity, Sprite Sprite)[] Tiles()
+        {
+            app.Step(1.0 / 60);
+            var found = new List<(Entity, Sprite, float)>();
+            foreach (var (entity, _, sprite, at) in Query<TileMapPiece, Sprite, GlobalTransform>.In(world)) found.Add((entity, sprite, at.Translation.X));
+            return [.. found.OrderBy(static one => one.Item3).Select(static one => (one.Item1, one.Item2))];
+        }
+
+        var tiles = Tiles();
+        Assert.Equal(2, tiles.Length);
+        var (left, right) = (tiles[0].Entity, tiles[1].Entity);
+        Assert.Equal((new Vector4(.5f, 0f, .5f, 1f), 5u), (tiles[0].Sprite.Rect, tiles[0].Sprite.Texture.Value));
+        Assert.Equal((new Vector3(255f, 25f, 0f), 1), (world.Get<GlobalTransform>(left).Translation, world.Get<Sorting>(left).Order));
         Assert.NotNull(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
-        Assert.Equal(0, sprites.Sync(map, atlas, view));
-        map = map.Paint(1, new(16, 2, 1, 1), 9);
-        Assert.Equal(1, sprites.Sync(map, atlas, view));
-        Assert.True(world.Alive(left));
+        Assert.Equal([left, right], Tiles().Select(static tile => tile.Entity));
+
+        // Only the block that was painted is made anew, and what the Tile Set does not have is magenta.
+        Draw(map = map.Paint(1, new(16, 2, 1, 1), 9));
+        tiles = Tiles();
+        Assert.Equal(left, tiles[0].Entity);
         Assert.False(world.Alive(right));
-        var missing = Assert.Single(sprites.Entities(new(1, 1, 0)));
-        Assert.True(world.TryGet(missing, SpriteComponents.Sprite, out var placeholder));
-        Assert.Equal(new(1, 0, 1, 1), placeholder.Color);
-        atlas = new TileSet(atlas.Texture, [new(9, new(0, 0, 1, 1))], textureHandle: 6);
-        sprites.Sync(map, atlas, new(16, 0, 10, 4));
-        Assert.False(world.Alive(left));
-        Assert.False(world.Alive(missing));
-        Assert.True(world.TryGet(Assert.Single(sprites.Entities(new(1, 1, 0))), SpriteComponents.Sprite, out var reloaded));
-        Assert.Equal(6u, reloaded.Texture.Value);
-        sprites.Dispose();
-        app.Step(1.0 / 60);
-        Assert.Equal(before, world.AliveEntityCount);
+        Assert.Equal(new Vector4(1f, 0f, 1f, 1f), tiles[1].Sprite.Color);
+
+        world.Set(level, world.Get<TileMapInstance>(level) with { AreaCenter = new(20f, 2f), AreaSize = new(8f, 0f) });
+        Assert.Equal(tiles[1].Entity, Assert.Single(Tiles()).Entity);
+        Paint(new TileSet("Assets/Test.png", [new(9, new(0, 0, 1, 1))], textureHandle: 6));
+        Assert.Equal(6u, Assert.Single(Tiles()).Sprite.Texture.Value);
+
+        world.Set(level, world.Get<TileMapInstance>(level) with { Drawn = false });
+        Assert.Empty(Tiles());
         Assert.Null(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
     }
 

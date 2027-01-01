@@ -1708,6 +1708,8 @@
     "icicle.ReflectionProbe": "反射探针",
     "icicle.PostProcess": "后处理",
     "icicle.Sorting": "2D 排序",
+    "icicle.TileMapInstance": "瓦片地图",
+    "icicle.TileMapPiece": "瓦片地图的一部分",
     "icicle.Sprite": "精灵",
     "icicle.ParticleSystem": "粒子系统",
     "icicle.ParticleForceField": "粒子力场",
@@ -1732,6 +1734,11 @@
     "icicle.WorldStreamingConfig": "世界流式加载"
   },
   "inspectorFields": {
+    "icicle.TileMapInstance.map": "瓦片地图",
+    "icicle.TileMapInstance.drawn": "绘制",
+    "icicle.TileMapInstance.solid": "有碰撞",
+    "icicle.TileMapInstance.areaCenter": "活动区域中心",
+    "icicle.TileMapInstance.areaSize": "活动区域大小",
     "icicle.FollowCameraState.mover": "移动者",
     "icicle.FollowCameraState.distance": "期望距离",
     "icicle.FollowCameraState.yaw": "偏航角",

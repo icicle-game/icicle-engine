@@ -1708,6 +1708,8 @@
     "icicle.ReflectionProbe": "Reflection Probe",
     "icicle.PostProcess": "Post Process",
     "icicle.Sorting": "Sorting",
+    "icicle.TileMapInstance": "Tiles",
+    "icicle.TileMapPiece": "Tiles Piece",
     "icicle.Sprite": "Sprite",
     "icicle.ParticleSystem": "Particle System",
     "icicle.ParticleForceField": "Particle Force Field",
@@ -1732,6 +1734,11 @@
     "icicle.WorldStreamingConfig": "World Streaming"
   },
   "inspectorFields": {
+    "icicle.TileMapInstance.map": "Tile Asset",
+    "icicle.TileMapInstance.drawn": "Drawn",
+    "icicle.TileMapInstance.solid": "Solid",
+    "icicle.TileMapInstance.areaCenter": "Area Center",
+    "icicle.TileMapInstance.areaSize": "Area Size",
     "icicle.FollowCameraState.mover": "Mover",
     "icicle.FollowCameraState.distance": "Wanted Distance",
     "icicle.FollowCameraState.yaw": "Yaw",

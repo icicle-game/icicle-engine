@@ -29,6 +29,7 @@ public static class Icons
         ("icicle.LightmapImportanceVolume", IconName.LightPoint),
         ("icicle.Water", IconName.ForceField),
         ("icicle.Terrain", IconName.Grid),
+        ("icicle.TileMapInstance", IconName.Grid),
         ("icicle.Plants", IconName.Mesh),
         ("icicle.Wind", IconName.ForceField),
         ("icicle.FogVolume", IconName.Vfx),
