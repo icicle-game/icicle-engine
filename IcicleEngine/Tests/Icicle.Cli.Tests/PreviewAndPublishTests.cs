@@ -491,7 +491,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Equal(IcicleErrorCodes.InvalidInput, noBakeErr.Code);
     }
 
-    private const string DotnetLicenses = "LICENSES/dotnet-LICENSE.txt LICENSES/dotnet-ThirdPartyNotices.txt ";
+    private const string EngineLicenses = "LICENSES/FidelityFX-FSR-MIT.txt LICENSES/dotnet-LICENSE.txt LICENSES/dotnet-ThirdPartyNotices.txt ";
     private const string WebGpuLicenses = "LICENSES/LICENSE.wgpu-native-APACHE LICENSES/LICENSE.wgpu-native-MIT ";
     private const string TextLicenses = "LICENSES/FTL.txt LICENSES/HarfBuzz-MIT.txt ";
     private const string SoundLicenses = "LICENSES/IRC_Composite-PublicDomain.txt LICENSES/miniaudio-MIT-0.txt LICENSES/stb_vorbis-MIT.txt ";
@@ -501,14 +501,14 @@ public sealed class PreviewAndPublishTests : IDisposable
     private static (string Always, Dictionary<string, string> Brought) WhatIsCarried(PublishTarget target) => target switch
     {
         PublishTarget.Desktop => (
-            "wgpu_native icicle_desktop icicle_text LICENSES/GLFW-Zlib.txt " + DotnetLicenses + WebGpuLicenses + TextLicenses + SoundLicenses,
+            "wgpu_native icicle_desktop icicle_text LICENSES/GLFW-Zlib.txt " + EngineLicenses + WebGpuLicenses + TextLicenses + SoundLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
                 ["icicle.ui"] = "BuiltInFonts.Register " + FontLicenses,
             }),
         PublishTarget.Web => (
-            "icicle-browser.js " + DotnetLicenses,
+            "icicle-browser.js " + EngineLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle-jolt.wasm JoltPhysicsBackend.RegisterDefaultBridge BrowserJoltBridge.LoadAsync LICENSES/JoltPhysics-MIT.txt",
@@ -516,7 +516,7 @@ public sealed class PreviewAndPublishTests : IDisposable
                 ["icicle.ui"] = "icicle-text.wasm BrowserTextBackend.RegisterAsync BuiltInFonts.Register " + TextLicenses + FontLicenses,
             }),
         _ => (
-            "wgpu_native icicle_text " + DotnetLicenses + WebGpuLicenses + TextLicenses,
+            "wgpu_native icicle_text LICENSES/dotnet-android-ThirdPartyNotices.txt " + EngineLicenses + WebGpuLicenses + TextLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
@@ -548,6 +548,12 @@ public sealed class PreviewAndPublishTests : IDisposable
             Assert.Equal(await CarriedAsync(target, ["icicle.ui"]), await CarriedAsync(target, [], includeFonts: true));
     }
 
+    /// <summary>A release with loose Assets imports them while it runs.</summary>
+    [Fact]
+    public async Task AReleaseThatIsNotBakedNamesWhoseCodeImports() =>
+        Assert.Equal(["LICENSES/MikkTSpace-Zlib.txt", "LICENSES/meshoptimizer-MIT.txt"],
+            (await CarriedAsync(PublishTarget.Desktop, [], bake: false)).Except(await CarriedAsync(PublishTarget.Desktop, [])));
+
     [Theory]
     [InlineData(PublishTarget.Desktop, "Native/Desktop/Licenses/GLFW-Zlib.txt")]
     [InlineData(PublishTarget.Web, "Native/Text/Licenses/FTL.txt")]
@@ -555,7 +561,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     public async Task AReleaseWithoutTheLicenceOfWhatItCarriesIsRefusedBeforeAnythingIsBuilt(PublishTarget target, string license)
     {
         var engine = Path.Combine(_tempRoot, "engine");
-        foreach (var folder in new[] { "Src/Icicle.Host.Native/Licenses", "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
+        foreach (var folder in new[] { "Src/Icicle.Host.Native/Licenses", "Src/Icicle.Importers/Licenses", "Src/Icicle.Render/Licenses", "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
         {
             var to = Directory.CreateDirectory(Path.Combine(engine, folder)).FullName;
             foreach (var file in Directory.EnumerateFiles(Path.Combine(Publish.FindRepoRoot()!, folder))) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
@@ -567,7 +573,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     /// <summary>What a release of a Project with these Plugins has of the engine beside its code, the calls that make it ready and the permissions.</summary>
-    private async Task<string[]> CarriedAsync(PublishTarget target, string[] plugins, bool includeFonts = false, string? repoRoot = null, bool build = true)
+    private async Task<string[]> CarriedAsync(PublishTarget target, string[] plugins, bool includeFonts = false, string? repoRoot = null, bool build = true, bool bake = true)
     {
         var project = CreateMinimalCSharpProject($"carried-{Guid.NewGuid():N}");
         foreach (var plugin in plugins) TurnOn(project, plugin);
@@ -584,6 +590,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "carried"),
             Name = "demo",
             IncludeFonts = includeFonts,
+            Bake = bake,
             NativeBuildDir = libraries,
             RepoRoot = repoRoot,
             RunProcess = async (_, args, workDir, ct) =>

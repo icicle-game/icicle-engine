@@ -165,7 +165,7 @@ public sealed class SplashScreenGpuTests
         // It says only once that it is there.
         var pad = Assert.Single(pads);
         Assert.Equal((1, true, GamepadButton.None), (pad.GamepadId, pad.Connected, pad.Buttons));
-        Assert.Equal([0f, 0f], pad.Axes);
+        Assert.All(pad.Axes, static axis => Assert.Equal(0f, axis));
         Assert.False(app.World.GetObjectResource(HostInputPlugin.InputFrame)!.Focus().Focused);
     }
 

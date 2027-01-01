@@ -92,6 +92,29 @@ public sealed class PlayerInputTests
         Assert.True(input.JustPressed("right"));
     }
 
+    /// <summary>A recording keeps the events as they are here.</summary>
+    [Fact]
+    public void WhatIsStillHeldOnAGamepadWhenTheGameListensCountsOnceItWasLetGo()
+    {
+        var host = new HostInputQueue();
+        var frame = new InputFrameStore(host);
+        frame.Ignore();
+        AssertHeard(GamepadButton.None, 0f, GamepadButton.A, 1f);
+        frame.Listen();
+        AssertHeard(GamepadButton.None, 0f, GamepadButton.A, 1f);
+        AssertHeard(GamepadButton.None, 0f, GamepadButton.A, 0.9f);
+        AssertHeard(GamepadButton.B, 0f, GamepadButton.A | GamepadButton.B, 0.8f);
+        AssertHeard(GamepadButton.None, 0f, GamepadButton.None, 0f);
+        AssertHeard(GamepadButton.A, 1f, GamepadButton.A, 1f);
+
+        void AssertHeard(GamepadButton buttons, float axis, GamepadButton held, float pushed)
+        {
+            host.Push(new GamepadInputEvent("main", 1, true, held, [pushed]));
+            var heard = Assert.IsType<GamepadInputEvent>(Assert.Single(frame.Step()));
+            Assert.Equal((true, buttons, axis), (heard.Connected, heard.Buttons, heard.Axes[0]));
+        }
+    }
+
     [Fact]
     public async Task RebindingRoundTripsThroughProfileSettingsAndKeepsAllControllerOptions()
     {

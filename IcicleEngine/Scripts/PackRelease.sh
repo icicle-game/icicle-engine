@@ -78,6 +78,7 @@ done
 mkdir -p "$stage/LICENSES"
 cp "$ROOT/Native/WebGpu/LICENSE.wgpu-native-APACHE" "$ROOT/Native/WebGpu/LICENSE.wgpu-native-MIT" \
    "$ROOT/Native/Desktop/Licenses/"*.txt "$ROOT/Native/Text/Licenses/"*.txt "$ROOT/Native/Jolt/Licenses/"*.txt \
+   "$ROOT"/Src/*/Licenses/*.txt \
    "$stage/LICENSES/"
 printf '%s\n' "$VERSION" > "$stage/VERSION"
 

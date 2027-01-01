@@ -99,6 +99,9 @@ public sealed class AssetsForAllTests
             }
         }
 
+        /// <summary>Releases it with all that only it needs.</summary>
+        public IReadOnlyList<string> ReleaseChain(string name) => AssetReferrers.CascadeRelease(_app.World, RefOf(name));
+
         public ValueTask DisposeAsync() => _app.DisposeAsync();
     }
 
@@ -153,6 +156,15 @@ public sealed class AssetsForAllTests
             await using var machine = await Machine.PlayAsync(steps, plays);
             Assert.Equal((plays, isKept ? "" : "all.thing:b Released"), (plays, string.Join(", ", machine.Seen.Where(static line => line.EndsWith("Released", StringComparison.Ordinal)))));
         }
+    }
+
+    [Theory]
+    [InlineData("| load b; | break, load a, release b")]
+    [InlineData("| load a; | break, reload a")]
+    public async Task WhatAnUnreadableAssetAskedForGoesWithIt(string steps)
+    {
+        await using var machine = await Machine.PlayAsync(steps, Plays.Alone);
+        Assert.Equal(["all.thing:a", "all.thing:b"], machine.ReleaseChain("a"));
     }
 
     [Fact]

@@ -149,6 +149,36 @@ public sealed class FieldShapeTests
         }
     }
 
+    /// <summary>A Component of a game holds this in a rotation that it gave no value.</summary>
+    [Fact]
+    public void WhatIsNoRotationIsShownAsNoTurn()
+    {
+        var shape = new RotationFieldShape();
+        Assert.Equal("0, 0, 0", shape.Text(shape.Shown(JsonNodeHelpers.ArrayOf([0.0, 0.0, 0.0, 0.0]))));
+    }
+
+    /// <summary>The Entities that are selected show one number for an angle that all have, however steep the others are.</summary>
+    [Fact]
+    public void AWholeAngleIsSeenAsThatOneBesideAnySteepness()
+    {
+        foreach (var y in new[] { 0, 30, 45, 60, 75, 80, 85, 88, -89 })
+        foreach (var x in new[] { -171, -37, 30, 77, 143 })
+        foreach (var z in new[] { -113, -20, 0, 21, 169 })
+        {
+            var seen = JsonNodeHelpers.Doubles(new RotationFieldShape().Seen(FileOf(x, y, z)), 3)!;
+            Assert.True(seen.SequenceEqual([x, y, z]), $"{x}, {y}, {z} is seen as {string.Join(", ", seen)}");
+        }
+
+        // As it comes from a file: the angles that are typed are remembered.
+        static JsonNode FileOf(double x, double y, double z)
+        {
+            static (double Sin, double Cos) Half(double degrees) => Math.SinCos(degrees * Math.PI / 360.0);
+            var ((sx, cx), (sy, cy), (sz, cz)) = (Half(x), Half(y), Half(z));
+            double[] q = [sx * cy * cz - cx * sy * sz, cx * sy * cz + sx * cy * sz, cx * cy * sz - sx * sy * cz, cx * cy * cz + sx * sy * sz];
+            return JsonNodeHelpers.ArrayOf(q.Select(static part => ValueCodec.ShortestF32((float)part)));
+        }
+    }
+
     /// <summary>At the poles a rotation is made by many angles. Which were typed is known for the last ones only.</summary>
     [Fact]
     public void ARotationShowsTheAnglesThatWereTypedUntilManyOthersWere()

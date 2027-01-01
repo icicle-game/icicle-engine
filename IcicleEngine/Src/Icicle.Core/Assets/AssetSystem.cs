@@ -1031,9 +1031,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public bool FromCode { get; } = fromCode;
         public bool IsOfThisMachine => Slot.IsOfThisMachine;
 
-        /// <summary>What becomes of an Asset with it. After a failure the earlier data is kept for the next patch of it.</summary>
+        /// <summary>What becomes of an Asset with it. After a failure the earlier data is kept for the next patch of it, with all that either asked for.</summary>
         public Outcome After(Outcome before) => Kind == PendingKind.Release ? new(AssetState.Released)
-            : Error is not null ? before with { State = AssetState.Failed, Error = Error, Warnings = Warnings, Previewed = false }
+            : Error is not null ? before with { State = AssetState.Failed, Error = Error, Warnings = Warnings, DependsOn = [.. before.DependsOn.Union(Deps)], Previewed = false }
             : new(AssetState.Ready) { Data = Data, Warnings = Warnings, DependsOn = [.. Deps.Distinct()], Previewed = Previewed, FromCode = FromCode };
     }
 
