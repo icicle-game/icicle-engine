@@ -70,7 +70,7 @@ public sealed class WentBackTests
     {
         await using var app = App.Create(new AppOptions([PluginRef.From(NetPlugin.Instance), CutscenePlugin.Instance, new PluginDefinition("game", register:
             [SystemDefinition.Define("game.wait", on: CoreSchedules.Update, run: static (CutsceneNow now, Query<Mut<Transform>> places) => { })])], new Host()));
-        Assert.Empty(SharedWorld.Check(app.Registry));
+        Assert.Empty(SharedWorld.Check(app));
     }
 
     /// <summary>A game with a face that an expression turns red.</summary>

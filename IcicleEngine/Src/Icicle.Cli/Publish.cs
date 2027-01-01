@@ -66,6 +66,7 @@ public static partial class Publish
         "content",
         "dist",
         "patches",
+        "release",
         "bin",
         "obj",
     };

@@ -9,9 +9,11 @@ namespace Icicle.Net;
 /// </summary>
 internal static class SharedWorld
 {
-    public static IEnumerable<BuildIssue> Check(IRegistry registry)
+    public static IEnumerable<BuildIssue> Check(App app)
     {
-        foreach (var entry in registry.GetEntries(SystemDefinition.Kind))
+        var ofThePicture = app.GetScheduleReport().Schedules.Where(static schedule => schedule.Id is CoreSchedules.Extract or CoreSchedules.Render)
+            .SelectMany(static schedule => schedule.Systems.Select(system => (system.Id, Schedule: schedule.Id))).ToDictionary(static system => system.Id, static system => system.Schedule);
+        foreach (var entry in app.Registry.GetEntries(SystemDefinition.Kind))
         {
             if (!entry.Enabled || !IsOfTheGame(entry.OverriddenBy ?? entry.Plugin)) continue;
             if (entry.Value is not { WritesForAll: { } written } system) continue;
@@ -24,6 +26,10 @@ internal static class SharedWorld
                         "Keep what it holds in a Component or a Resource. If it is only for the picture or the sound, read it in a System that writes nothing of the game.")
                     : Issue($"takes {local.Id}, which is another on the machine of each player",
                         "Read it in PlayerInput.Define and put what follows from it into the input, or leave the writing to another System.");
+            }
+            else if (ofThePicture.TryGetValue(entry.Id, out var schedule))
+            {
+                yield return Issue($"runs in {schedule}, which each machine does for its own picture", "Put it into icicle.update, and leave only what shows the World there.");
             }
             else if (system.IsLocal)
             {

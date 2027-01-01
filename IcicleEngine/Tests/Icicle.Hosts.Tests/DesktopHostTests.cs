@@ -870,9 +870,13 @@ public sealed class DesktopHostTests
             },
         }, enough.Token);
         Assert.Equal(5, steps.Count);
-        // Half, since the splash screen came up some time before the App had started.
-        Assert.True(steps[0].At - started >= SplashScreen.Shortest / 2, $"It took its first Step at {steps[0].At}, and had started at {started}.");
-        Assert.True(pictures > 0, "The window showed nothing new while the Game waited.");
+        Assert.True(steps[0].At >= SplashScreen.Shortest, $"It took its first Step at {steps[0].At}.");
+        // On a machine that is slow to start the App, the splash screen has been there long enough by then.
+        if (started < SplashScreen.Shortest / 2)
+        {
+            Assert.True(steps[0].At - started >= SplashScreen.Shortest / 2, $"It took its first Step at {steps[0].At}, and had started at {started}.");
+            Assert.True(pictures > 0, "The window showed nothing new while the Game waited.");
+        }
         // However long the first picture took, the Game has not seen it.
         Assert.Equal(0.0, steps[1].Time);
     }

@@ -86,7 +86,7 @@ internal sealed class CutsceneRunner : IGoesBack
         foreach (var entity in _waiting)
         {
             var cutscene = world.Get<Cutscene>(entity);
-            if (LoadedPlan(world, cutscene) is { } plan) ShotCameras.Prepare(world, cutscene, plan.Data);
+            if (LoadedPlan(world, cutscene) is { } plan) _cameras.Prepare(world, cutscene, plan.Data);
         }
         if (_on.Count == 0) _checked.Clear();
         var now = new CutsceneNow();

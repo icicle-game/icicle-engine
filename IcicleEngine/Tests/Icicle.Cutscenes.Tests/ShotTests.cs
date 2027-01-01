@@ -253,6 +253,25 @@ public sealed class ShotTests
         Assert.Equal("second", Moved());
     }
 
+    /// <summary>Whoever has no Camera of their own, for one who is out of the game, looks through the one for all.</summary>
+    /// <param name="isMap">Whether that fills only a part of the window, beside what each player sees.</param>
+    [Theory]
+    [InlineData(false, "one all")]
+    [InlineData(true, "one")]
+    public async Task APlayerWithoutACameraSeesTheShotInTheOneForAll(bool isMap, string shows)
+    {
+        await using var stage = await Stage.StartAsync("duration = 4.0\n[[shots]]\nat = 0.0\nview = \"far\"", world =>
+        {
+            Place(world);
+            world.Despawn(world.FindBySceneId("eye")!.Value);
+            world.Spawn(Stage.Named("one", new Camera { Player = 1 }, new Transform(Home)));
+            world.Spawn(Stage.Named("all", new Camera { Order = 1, Viewport = isMap ? new(0.8f, 0f, 0.2f, 0.2f) : new(0f, 0f, 1f, 1f) }, new Transform(-Home)));
+        });
+        stage.Play();
+        stage.Steps(1);
+        Assert.Equal(shows, string.Join(" ", new[] { "one", "all" }.Where(id => See(stage, id).Place.X == 100f)));
+    }
+
     /// <summary>Two machines of one game, with a Camera for each player and a part of the World that comes in where a shot looks from.</summary>
     /// <param name="hasSource">Whether the game says around what the World is to be there.</param>
     [Theory]

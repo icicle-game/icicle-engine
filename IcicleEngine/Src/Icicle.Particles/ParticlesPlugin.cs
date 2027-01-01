@@ -249,6 +249,8 @@ public static class ParticlePlugin
 
             var bursts = new List<EmitParticles>();
             foreach (var burst in ctx.MessagesReader("bursts").Read<EmitParticles>()) bursts.Add(burst);
+            // What is made again to compare it was told when it was made first.
+            if (world.GetObjectResource<StepNumber>(StepNumber.Resource) is { Plan.Take: Take.Whole }) return;
 
             var extractedFields = new List<ParticleForceFieldInput>();
             var fieldsLeftOut = 0;
@@ -346,7 +348,8 @@ public static class ParticlePlugin
                 double now = system.Time;
                 var began = Math.Max(0.0, now - steps * (double)system.PlayedIn(time.Dt));
                 var (stepCount, elapsed) = (system.StepCount, time.Elapsed);
-                if (ctx.IsEditMode && preview.Active && preview.Entity == entity)
+                // Also while it does not play: an effect that is taken to its own second and back would emit all that lies between.
+                if (ctx.IsEditMode && preview.Entity == entity)
                 {
                     starts |= preview.PendingReset;
                     preview.PendingReset = false;

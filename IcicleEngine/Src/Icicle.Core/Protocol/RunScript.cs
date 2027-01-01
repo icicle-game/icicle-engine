@@ -389,6 +389,8 @@ public sealed class ScriptRunner
                 ["params"] = step.Params?.DeepClone() ?? new JsonObject(),
             };
             var rawResp = await _send(JsonUtil.ToCompactJson(req), cancellationToken).ConfigureAwait(false);
+            // A call that was broken off has an answer too, which says nothing about the game.
+            cancellationToken.ThrowIfCancellationRequested();
             var resp = JsonNode.Parse(rawResp!)!.AsObject();
             if (resp["error"] is JsonObject eo)
             {
@@ -415,6 +417,7 @@ public sealed class ScriptRunner
     {
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);
         await _app.Assets.SettledAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
         if (hooks?.BeforeStep is not null) await hooks.BeforeStep(_done).ConfigureAwait(false);
         var recorded = _recorded is not null && _done < _recorded.Count;
         var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recorded?.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);

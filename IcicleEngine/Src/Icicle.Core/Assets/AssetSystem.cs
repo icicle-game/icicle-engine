@@ -1965,11 +1965,11 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
-    /// <summary>The Assets that have been read and do not come in a Step that lets in only <paramref name="handles"/>.</summary>
-    internal IReadOnlyList<string> LeftOutBy(IReadOnlyList<uint> handles)
+    /// <summary>The Assets that have been read and wait for a Step to come in, without those that <paramref name="comes"/> says will.</summary>
+    internal IReadOnlyList<string> LeftOutBy(Predicate<uint> comes)
     {
         lock (_gate)
-            return [.. _commitQueue.Where(c => c.Kind == PendingKind.Load && c.Generation == c.Slot.Generation && !handles.Contains(c.Slot.Handle)).Select(static c => c.Slot.Ref)];
+            return [.. _commitQueue.Where(c => c.Kind == PendingKind.Load && c.Generation == c.Slot.Generation && !comes(c.Slot.Handle)).Select(static c => c.Slot.Ref)];
     }
 
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>

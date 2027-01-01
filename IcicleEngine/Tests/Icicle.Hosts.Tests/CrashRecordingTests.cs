@@ -336,6 +336,15 @@ public sealed class CrashRecordingTests : IDisposable
             ], same.Notes);
         Assert.Contains("as in the recording", HeadlessRunner.RunResultToJson(same).ToJsonString());
 
+        using var interrupt = new CancellationTokenSource();
+        var broken = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = bundle, GameFactory = _ => Game(each: (step, _) => { if (step == 40) interrupt.Cancel(); }) },
+            ScriptPath = file,
+        }, interrupt.Token);
+        Assert.Equal((130, "icicle.interrupted"), (broken.ExitCode, Assert.Single(broken.Errors).Kind));
+        Assert.Equal(["The recording is of the published build test aot 7: this run can come out different."], broken.Notes);
+
         var other = await PlayAsync(() => Game(each: (step, ctx) => { if (step == 70) ctx.World.Spawn(); }));
         Assert.Contains("The run had gone another way by Step 120.", other.Notes!);
         Assert.Equal(130, other.Frames);
