@@ -46,7 +46,7 @@ _Avoid_: Save, Config, Launch arguments
 _Avoid_: Snapshot, World Image（那只是其中的 World）
 
 **Sync Test**:
-每走一步就倒退几步，用同样的输入再走一遍，比较两次的 World，从而找出留在 World 外面的状态（`icicle run --sync-test`）。从外面来的改变、界面用掉的输入和新到的 Asset 不会再来一遍，之后的比较从头开始。
+每走一步就倒退几步，用同样的输入再走一遍，比较两次的 World，从而找出留在 World 外面的状态（`icicle run --sync-test`）。从外面来的改变、界面用掉的输入和新到的 Asset 不会再来一遍，之后的比较从头开始。只属于这台机器的 System 也再走一遍，但日志和屏幕上的字只有第一遍的。
 _Avoid_: Replay, Determinism test
 
 **Redraw**:

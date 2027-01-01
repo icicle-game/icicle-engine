@@ -999,11 +999,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             ["events"] = SystemParam.WriteMessages(CoreMessages.AssetEvent),
             ["log"] = SystemParam.Log(),
         },
-        run: static ctx =>
-        {
-            var store = Of(ctx.World);
-            store?.ApplyPending(ctx.MessagesWriter("events"), ctx.Logger);
-        });
+        run: static ctx => Of(ctx.World)?.ApplyPending(ctx.MessagesWriter("events"), ctx.Logger, ctx.World.GetObjectResource<StepNumber>(StepNumber.Resource)!.Plan));
 
     [GeneratedRegex(@"^\.(?!(?:import|uid|icicle)$)[a-z][a-z0-9]*$")]
     private static partial Regex AuthoredEndingRegex();
@@ -1932,9 +1928,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     /// <summary>Tells the Systems of this machine alone what happened to an Asset that only it has; null in a game for one.</summary>
     internal MessageWriter? OwnEvents { get; set; }
 
-    /// <summary>What may come at the start of a Step: what every player gets in the same one, and what only this machine asked for.</summary>
-    internal (bool ForAll, bool OfThisMachine) Admits { get; set; } = (true, true);
-
     /// <summary>Waits until every in-flight load/import/decode (including transitive dependencies) has completed.</summary>
     public async Task SettledAsync(CancellationToken cancellationToken = default)
     {
@@ -1950,17 +1943,17 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
-    // Installed only for a recorded Step. Decoding may finish earlier on the replay host.
-    internal IReadOnlyList<uint>? ReplayCommits { get; set; }
-
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
-    public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null)
+    public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null) => ApplyPending(eventWriter, log, default);
+
+    private int ApplyPending(MessageWriter? eventWriter, SystemLogger? log, StepPlan step)
     {
         List<PendingCommit> ready;
         lock (_gate)
         {
             if (_commitQueue.Count == 0) return 0;
-            if (ReplayCommits is { } handles)
+            // Decoding may finish earlier now than in the Step that is repeated.
+            if (step.Assets is { } handles)
             {
                 ready = new(handles.Count);
                 _commitQueue.RemoveAll(static c => c.Generation != c.Slot.Generation);
@@ -1976,7 +1969,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             {
                 // The queue fills as decodes finish, which depends on the machine. Whoever admits Assets
                 // to a full budget must see the same order on every run.
-                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? Admits.OfThisMachine : Admits.ForAll;
+                // An Asset does not go back: one for all waits for a Step that is certain, and one of this machine for one in which its Systems run.
+                var (forAll, ofThisMachine) = (!step.Take.HasFlag(Take.Guess), !step.Take.HasFlag(Take.Again) || step.Take.HasFlag(Take.Rest));
+                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? ofThisMachine : forAll;
                 ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(static c => c.Request)];
                 _commitQueue.RemoveAll(IsAdmitted);
             }

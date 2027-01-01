@@ -36,13 +36,16 @@ public sealed record StepProfileEntry(
     IReadOnlyList<ScheduleProfile> Schedules,
     IReadOnlyList<StepProfileSpan> Spans);
 
-/// <summary>Monotonic Step counter (starts at -1 before first Step; Edit Mode Steps counted too).</summary>
+/// <summary>Monotonic Step counter (starts at -1 before first Step; Edit Mode Steps counted too). One that is made again keeps its number.</summary>
 public sealed class StepNumber
 {
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<StepNumber>("icicle.StepNumber", state: false);
 
     public long Value { get; set; } = -1;
+
+    /// <summary>How the Step that runs now is made. Between two of them there is nothing special about it.</summary>
+    internal StepPlan Plan { get; set; }
 }
 
 /// <summary>Deterministic performance counter readable on a World/App.</summary>

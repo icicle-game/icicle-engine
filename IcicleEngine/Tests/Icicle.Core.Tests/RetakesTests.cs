@@ -103,7 +103,7 @@ public sealed class RetakesTests
         public bool Step(uint keys, Take take = Take.Final, bool draw = true)
         {
             App.World.SetResource(new TakeInput { Keys = keys });
-            return Retakes.Step(Dt, draw, take);
+            return Retakes.Step(new(Dt, draw) { Take = take });
         }
 
         /// <summary>What <see cref="Look"/> would know that sees everything for the first time.</summary>

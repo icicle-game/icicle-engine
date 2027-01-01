@@ -409,7 +409,7 @@ public sealed class BenchAndStressTests : IDisposable
         {
             ["events"] = new JsonArray([.. new[] { "down", "up" }.Select(phase => new JsonObject { ["kind"] = "key", ["code"] = key, ["phase"] = phase })]),
         });
-        void Run(int steps) { for (var i = 1; i <= steps; i++) app.Step(1.0 / 60, draw: i == steps); }
+        void Run(int steps) { for (var i = 1; i <= steps; i++) app.Step(new StepPlan(1.0 / 60, Draw: i == steps)); }
         // The chart on the monitor in front of the visitor is teal while its machine is on, and orange once it is off.
         async Task<bool> ChartIsTeal()
         {

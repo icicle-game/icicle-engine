@@ -181,6 +181,35 @@ public sealed class StepImageTests
     }
 
     [Fact]
+    public async Task PlayingTheLastStepsAgainSaysNothingTwice()
+    {
+        var talk = SystemDefinition.Define("typed.talk", on: CoreSchedules.Update, run: static (TimeData time, SystemLogger log, ScreenPrinter print) =>
+        {
+            if (time.Frame % 5 != 0) return;
+            log.Info($"at {time.Frame}");
+            print.Print($"at {time.Frame}", seconds: 0.1);
+            print.Print($"last at {time.Frame}", key: "last", seconds: 0.1);
+        });
+        await using var app = await StartAsync(more: talk);
+        await using var plain = await StartAsync(more: talk);
+        static string[] LogOf(App app) => [.. app.Log.Read(minLevel: LogLevel.Info).Records.Select(static record => $"{record.Frame}: {record.Message}")];
+        static string[] ShownBy(App app) => [.. app.World.GetObjectResource(ScreenState.Resource)!.Read().Select(static line => line.Text)];
+        static long NumberOf(App app) => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+        var test = new SyncTest(app, 3);
+        for (var step = 0; step < 40; step++)
+        {
+            test.BeforeStep();
+            StepWithInput(app, step);
+            StepWithInput(plain, step);
+            Assert.Null(test.AfterStep());
+            Assert.Equal(ShownBy(plain), ShownBy(app));
+            Assert.Equal(LogOf(plain), LogOf(app));
+            Assert.Equal(NumberOf(plain), NumberOf(app));
+        }
+        Assert.Equal((40, 0, 8), (test.Compared, test.Restarts, LogOf(app).Length));
+    }
+
+    [Fact]
     public async Task WhatASystemKeepsOutsideTheWorldIsFoundByWhatItWrites()
     {
         var kept = new Kept();

@@ -63,7 +63,7 @@ internal sealed class Foresight(PluginContext game, Seat seat, InputDefinition i
     /// <summary>What the players do in the tick that is played now, null for one who plays alone. What this one does may have been read in this very tick.</summary>
     public PlayersInputEvent? Now()
     {
-        if (!_retakes.Next.Take.HasFlag(Take.Guess)) return (PlayersInputEvent?)_retakes.Next.Input;
+        if (!_retakes.IsGuess) return (PlayersInputEvent?)game.App.Plan.Sealed;
         var tick = _guesses[^1].Tick;
         var row = Played < SentUpTo ? _sent[(Played + 1) % _sent.Length] : local.Row;
         (tick[0], tick[1]) = ((byte)input.HereIn(_sealed), (byte)(1 << (int)(seat.Player - 1)));
@@ -120,9 +120,7 @@ internal sealed class Foresight(PluginContext game, Seat seat, InputDefinition i
     private Action PlayAgain(Guess guess, ReadOnlyMemory<byte> data) => () =>
     {
         _retakes.GoBack(guess.Before);
-        _retakes.Next = (Take.Again, InputOf(data));
-        _retakes.Step(Relay.TickSeconds, draw: false, Take.Again);
-        _retakes.Next = default;
+        _retakes.Step(new(Relay.TickSeconds, Draw: false) { Take = Take.Again, Sealed = InputOf(data) });
     };
 
     private void DropLast()
@@ -173,17 +171,14 @@ internal sealed class Foresight(PluginContext game, Seat seat, InputDefinition i
     private bool Make(MakeStep step, bool draw, Take take, PlayersInputEvent? input)
     {
         var tick = Played + 1;
-        var isNew = tick > Seen;
-        if (isNew) Seen = tick;
-        else take |= Take.Again;
-        _retakes.Next = (take, input);
-        try
+        var plan = new StepPlan(Relay.TickSeconds, draw) { Take = take, Sealed = input };
+        if (tick > Seen)
         {
-            if (isNew) step(Relay.TickSeconds, draw);
-            // There is a picture of it already, unless it did not come to that.
-            else _retakes.Step(Relay.TickSeconds, draw && tick == _refused && tick == Seen, take, input);
+            Seen = tick;
+            step(plan);
         }
-        finally { _retakes.Next = default; }
+        // There is a picture of it already, unless it did not come to that.
+        else _retakes.Step(plan with { Draw = draw && tick == _refused && tick == Seen, Take = take | Take.Again });
         return !_retakes.HasFailed;
     }
 

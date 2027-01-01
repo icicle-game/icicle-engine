@@ -1002,6 +1002,8 @@ public sealed class ScheduleRuns
 
         private void WriteEntries(SystemRunState run, List<BufferedLogEntry> list)
         {
+            // All of it was said when the Step was made first.
+            if (World.FindObjectResource<StepNumber>(StepNumber.Resource) is { Plan.Take: Take.Whole }) return;
             // What only this machine has runs once. The others say what they said before the game went back.
             var retakes = run.IsLocal ? null : Retakes;
             // What is said in a guess that came to nothing may be about that, and is said when it is certain.

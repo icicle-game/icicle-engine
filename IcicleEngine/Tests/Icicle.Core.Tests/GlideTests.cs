@@ -72,7 +72,7 @@ public sealed partial class GlideTests
         public void Step(Walker walker, Take take = Take.Final, float dt = Dt)
         {
             App.World.Set(Moves, walker);
-            Assert.True(Retakes.Step(dt, draw: true, take));
+            Assert.True(Retakes.Step(new(dt) { Take = take }));
         }
 
         public ValueTask DisposeAsync() => App.DisposeAsync();
@@ -151,11 +151,11 @@ public sealed partial class GlideTests
         Correct(game, new Walker { Speed = new(0.1f, 0, 0) });
         // It stands still from now on.
         game.App.World.Remove<Walker>(game.Moves);
-        for (var i = 0; i < 60; i++) Assert.True(game.Retakes.Step(Dt, draw: true, Take.Final));
+        for (var i = 0; i < 60; i++) Assert.True(game.Retakes.Step(new(Dt)));
         Assert.Equal(game.There, game.Drawn);
         var told = game.Told;
         Assert.InRange(told, 5, 40);
-        for (var i = 0; i < 10; i++) Assert.True(game.Retakes.Step(Dt, draw: true, Take.Final));
+        for (var i = 0; i < 10; i++) Assert.True(game.Retakes.Step(new(Dt)));
         Assert.Equal(told, game.Told);
     }
 
@@ -229,7 +229,7 @@ public sealed partial class GlideTests
         foreach (var one in new[] { game, plain })
         {
             one.App.World.Remove<Walker>(one.Moves);
-            for (var i = 0; i < 5; i++) Assert.True(one.Retakes.Step(Dt, draw: true, Take.Final));
+            for (var i = 0; i < 5; i++) Assert.True(one.Retakes.Step(new(Dt)));
         }
         Assert.NotEqual(game.There, game.Drawn);
         Assert.Equal(plain.App.World.GetResource(Seen.Definition), game.App.World.GetResource(Seen.Definition));

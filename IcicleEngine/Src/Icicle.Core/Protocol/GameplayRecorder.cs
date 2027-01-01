@@ -323,25 +323,13 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
     /// <summary>Runs the Step after the first <paramref name="done"/>.</summary>
     public void Step(int done, bool draw)
     {
-        if (_assets is null)
-        {
-            app.Step(recording.Deltas[done], draw);
-        }
-        else
-        {
-            var due = _assets.GetValueOrDefault(done) ?? [];
-            var store = app.Assets;
-            long cursor = store.Changes.End;
-            store.ReplayCommits = [.. due.Select(static asset => asset.Handle)];
-            try { app.Step(recording.Deltas[done], draw); }
-            finally { store.ReplayCommits = null; }
-            if (due.Length != 0 || store.Changes.End != cursor)
-            {
-                var changes = store.Changes.ReadSince(cursor).Records;
-                if (!changes.Select(c => new RecordedAsset(done, c.Handle, c.Event)).SequenceEqual(due))
-                    throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {done + 1}.", path: "recording.assets");
-            }
-        }
+        var due = _assets is null ? null : _assets.GetValueOrDefault(done) ?? [];
+        var changes = app.Assets.Changes;
+        long cursor = changes.End;
+        app.Step(new StepPlan(recording.Deltas[done], draw) { Assets = due?.Select(static asset => asset.Handle).ToArray() });
+        if (due is not null && (due.Length != 0 || changes.End != cursor)
+            && !changes.ReadSince(cursor).Records.Select(change => new RecordedAsset(done, change.Handle, change.Event)).SequenceEqual(due))
+            throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {done + 1}.", path: "recording.assets");
         if (Differs is not null || recording.Hashes[done] is not { Length: > 0 } expected) return;
         var actual = WorldHasher.Compute(app.World).Hash;
         if (actual == expected) return;

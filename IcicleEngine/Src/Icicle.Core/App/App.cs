@@ -566,14 +566,17 @@ public sealed class App : IAsyncDisposable
         foreach (var (resource, words) in _startedWith) World.InsertResource(resource, resource.Schema.ReadRecord(words, 0));
     }
 
-    public void Step(double dt) => Step(dt, draw: true);
+    public void Step(double dt) => Step(new StepPlan(dt));
 
-    /// <summary>A Step that leaves out the <c>Render</c> Schedule unless it is to <paramref name="draw"/>: the World comes out the same.</summary>
-    internal void Step(double dt, bool draw)
+    internal void Step(StepPlan plan)
     {
-        if (Retakes is { } retakes) retakes.Step(dt, draw, retakes.Next.Take, retakes.Next.Input);
-        else Step(dt, draw, null);
+        // One that is made again as a whole settles nothing and leaves nothing out.
+        if (Retakes is { } retakes && plan.Take != Take.Whole) retakes.Step(plan);
+        else Make(plan);
     }
+
+    /// <inheritdoc cref="StepNumber.Plan"/>
+    internal StepPlan Plan => _stepNumber.Plan;
 
     /// <summary>Has the App make Steps that it may go back over. To be asked for before the first Step.</summary>
     /// <inheritdoc cref="Retakes(App, ScheduleRuns, int)" path="/param"/>
@@ -582,9 +585,10 @@ public sealed class App : IAsyncDisposable
     /// <summary>What has the App go back over its Steps, null for one that never does.</summary>
     internal Retakes? Retakes { get; private set; }
 
-    /// <summary>False when <paramref name="retakes"/> had it guess, and that came to nothing.</summary>
-    internal bool Step(double dt, bool draw, Retakes? retakes)
+    /// <summary>Makes a Step without asking <see cref="Retakes"/> what is due before it. False when it was a guess that came to nothing.</summary>
+    internal bool Make(StepPlan plan)
     {
+        var (dt, draw) = plan;
         if (Stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
         if (!double.IsFinite(dt) || dt < 0.0)
@@ -596,9 +600,13 @@ public sealed class App : IAsyncDisposable
             throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
         if (World.Shown is not null) History!.Show(null);
         _turns.SystemsRun = true;
+        _stepNumber.Plan = plan;
+        var retakes = Retakes;
         var isEdit = Mode == AppMode.Edit;
-        var isAgain = retakes is { IsAgain: true };
-        var step = isAgain ? _stepNumber.Value : ++_stepNumber.Value;
+        var isAgain = plan.Take.HasFlag(Take.Again);
+        // It has its number, and the time on the screen has passed.
+        var isCounted = isAgain || plan.Take.HasFlag(Take.Whole);
+        var step = isCounted ? _stepNumber.Value : ++_stepNumber.Value;
         var timeWords = World.GetResourceWords(CoreResources.Time);
         var timeFrame = TimeFrame.Read(timeWords, 0);
         var prevScheduleMs = _scheduleMs;
@@ -618,7 +626,7 @@ public sealed class App : IAsyncDisposable
             var sourceDelta = dt;
             if (!isEdit) dt = Clock.Advance(dt);
             var stopped = !isEdit && Clock.Stopped;
-            if (!isAgain) _screen.Step(isEdit ? 0.0 : sourceDelta);
+            if (!isCounted) _screen.Step(isEdit ? 0.0 : sourceDelta);
             if (!isEdit)
             {
                 TimeDt.Write(timeWords, 0, (float)dt);
@@ -727,13 +735,14 @@ public sealed class App : IAsyncDisposable
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
             retakes?.EndPicture();
+            _stepNumber.Plan = default;
             _turns.SystemsRun = false;
             for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();
         }
 
         if (retakes is { HasFailed: true }) return false;
         History?.Record();
-        if (retakes is { IsAgain: true, IsRest: false }) return true;
+        if (isAgain && !plan.Take.HasFlag(Take.Rest)) return true;
         if (isAgain) _runs.MissNone();
         for (var i = 0; i < _stepListeners.Count; i++) _stepListeners[i]();
         return true;

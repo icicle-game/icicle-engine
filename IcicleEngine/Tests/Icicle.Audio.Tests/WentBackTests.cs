@@ -33,7 +33,7 @@ public sealed class WentBackTests : IAsyncLifetime
     {
         var before = _retakes.Capture(null);
         _act = act;
-        Assert.True(_retakes.Step(1.0 / 60, draw: true, take));
+        Assert.True(_retakes.Step(new(1.0 / 60) { Take = take }));
         return before;
     }
 

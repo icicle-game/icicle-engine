@@ -416,8 +416,8 @@ public sealed class ScriptRunner
         var recorded = _recorded is not null && _done < _recorded.Count;
         var draw = (_done + 1) % _drawEvery == 0 || _done + 1 == _recorded?.Count || (_next < _ordered.Length && _ordered[_next].Step.Frame == _done + 1);
         if (recorded) _recorded!.Step(_done, draw);
-        else if (_step is not null) await _step((dt, _) => _app.Step(dt, draw)).ConfigureAwait(false);
-        else _app.Step(_dt, draw);
+        else if (_step is not null) await _step(plan => _app.Step(plan with { Draw = draw })).ConfigureAwait(false);
+        else _app.Step(new StepPlan(_dt, draw));
         _done++;
         if (hooks?.AfterStep is not null) await hooks.AfterStep(_done).ConfigureAwait(false);
         await RunCallsAtAsync(_done, cancellationToken).ConfigureAwait(false);

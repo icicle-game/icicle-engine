@@ -8,8 +8,8 @@ public interface IFramePacing
     bool Ready();
 }
 
-/// <summary>Makes one Step of <paramref name="dt"/> seconds; one that is not drawn leaves the picture as it was.</summary>
-public delegate void MakeStep(double dt, bool draw = true);
+/// <summary>Makes one Step.</summary>
+public delegate void MakeStep(StepPlan step);
 
 /// <summary>Says which Steps a Play App makes, in place of the clock, so that all players of one round make the same.</summary>
 public interface IStepSource

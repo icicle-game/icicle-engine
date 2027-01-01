@@ -58,13 +58,10 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         _taken.Add(index);
     }
 
-    public bool IsTaken(int index) => IsForGameAlone || _taken.Contains(index);
+    public bool IsTaken(int index) => _taken.Contains(index);
 
     /// <summary>Whether anything has used an event of this Step.</summary>
     internal bool IsUsed => _consumed.Count > 0;
-
-    /// <summary>Set while Steps are played again whose events the UI had left alone: it does not see them then.</summary>
-    internal bool IsForGameAlone { get; set; }
 
     /// <summary>
     /// Says that the key at this index was typed as text, so that no recording holds it. The UI does so for its text fields; a
@@ -102,17 +99,23 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     /// <summary>How often <see cref="Events"/> were filled.</summary>
     internal uint Fills { get; private set; }
 
-    public IReadOnlyList<HostInputEvent> Step(IHostInput? sourceOverride = null)
+    /// <summary>Fills <see cref="Events"/> with what has come since the last Step.</summary>
+    /// <param name="again">The events of a Step that is made again, in place of those: the UI had left them alone, and does not see them now.</param>
+    public IReadOnlyList<HostInputEvent> Step(IReadOnlyList<HostInputEvent>? again = null)
     {
         Fills++;
         _consumed.Clear();
         _taken.Clear();
         _typed.Clear();
-        var source = sourceOverride ?? HostInput;
         var batch = new List<HostInputEvent>();
-        if (source is not null) batch.AddRange(source.Drain());
-        if (_queued.Count > 0)
+        if (again is not null)
         {
+            batch.AddRange(again);
+            _taken.UnionWith(Enumerable.Range(0, again.Count));
+        }
+        else
+        {
+            if (HostInput is not null) batch.AddRange(HostInput.Drain());
             batch.AddRange(_queued);
             _queued.Clear();
         }
@@ -125,7 +128,7 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
             var before = Focus(change.Window);
             var focused = change.Focused && !change.Background;
             bool lost = before.Focused && !focused;
-            if (lost) source?.SetPointerLock(change.Window, false);
+            if (lost && again is null) HostInput?.SetPointerLock(change.Window, false);
             _focus[change.Window] = new WindowFocus(focused, change.Background,
                 before.LostFocus || lost, before.RegainedFocus || (!before.Focused && focused),
                 before.EnteredBackground || (!before.Background && change.Background));
@@ -164,8 +167,8 @@ public static class HostInputPlugin
         after: [SceneCodec.SpawnSceneInstancesSystemId],
         edit: EditPolicy.Run,
         pinned: true,
-        paramsMap: new() { ["frame"] = SystemParam.Res(InputFrame) },
-        run: ctx => ctx.Resource<InputFrameStore>("frame").Step());
+        paramsMap: new() { ["frame"] = SystemParam.Res(InputFrame), ["step"] = SystemParam.Res(StepNumber.Resource) },
+        run: ctx => ctx.Resource<InputFrameStore>("frame").Step(ctx.Resource<StepNumber>("step").Plan.Events));
 
     /// <summary>Brings <see cref="InputFrameStore"/>, the raw input events; every game has it without asking.</summary>
     public static PluginDefinition Instance { get; } = new(

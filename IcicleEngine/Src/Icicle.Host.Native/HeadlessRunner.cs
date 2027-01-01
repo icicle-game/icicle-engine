@@ -471,8 +471,6 @@ public static class HeadlessRunner
         {
             if (syncTest is null) return;
             differences = syncTest.AfterStep() ?? [];
-            // The Steps played again have logged it all once more.
-            logCursor = app!.Log.Read(since: logCursor).Cursor;
             if (syncTest.DiffersAt is not { } differs) return;
             var first = differences.Count > 0 ? differences[0] : null;
             throw new IcicleError(IcicleErrorCodes.NotTheSame,
