@@ -253,13 +253,15 @@ public static class ProjectBaker
     }
 
     /// <summary>Imports and collects Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>
+    /// <param name="imported">Told from any thread, after each file, how many are imported and how many there are.</param>
     public static async Task<CollectedContent> CollectContentAsync(
         string dir,
         EnginePlugins? engine = null,
         IPlugin? gamePlugin = null,
         CancellationToken cancellationToken = default,
         Func<string, bool>? includeAsset = null,
-        OpenedProject? openedProject = null)
+        OpenedProject? openedProject = null,
+        Action<int, int>? imported = null)
     {
         var project = openedProject
             ?? await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
@@ -370,6 +372,13 @@ public static class ProjectBaker
             }
 
             var outcomes = new (List<(string Key, byte[] Bytes)>? Assets, List<(string Key, byte[] Bytes)>? Chunks, List<string>? Errors)[files.Count];
+            var done = 0;
+            async Task BakeAtAsync(int index, CancellationToken ct)
+            {
+                outcomes[index] = await BakeOneAsync(files[index], ct).ConfigureAwait(false);
+                imported?.Invoke(Interlocked.Increment(ref done), files.Count);
+            }
+
             if (RuntimeFeature.IsMultithreadingSupported && Environment.ProcessorCount > 1 && files.Count > 1)
             {
                 await Parallel.ForEachAsync(
@@ -379,15 +388,12 @@ public static class ProjectBaker
                         MaxDegreeOfParallelism = Environment.ProcessorCount,
                         CancellationToken = cancellationToken,
                     },
-                    async (index, ct) =>
-                    {
-                        outcomes[index] = await BakeOneAsync(files[index], ct).ConfigureAwait(false);
-                    }).ConfigureAwait(false);
+                    async (index, ct) => await BakeAtAsync(index, ct).ConfigureAwait(false)).ConfigureAwait(false);
             }
             else
             {
                 for (var i = 0; i < files.Count; i++)
-                    outcomes[i] = await BakeOneAsync(files[i], cancellationToken).ConfigureAwait(false);
+                    await BakeAtAsync(i, cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var (localAssets, localChunks, localErrors) in outcomes)
@@ -430,6 +436,7 @@ public static class ProjectBaker
 
     /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
     /// <param name="codeHash">The <see cref="GameSource.Hash"/> of a Game for several players.</param>
+    /// <param name="imported"><inheritdoc cref="CollectContentAsync" path="/param[@name='imported']"/></param>
     public static async Task<BakeResult> BakeAsync(
         string dir,
         string? outDir = null,
@@ -440,7 +447,8 @@ public static class ProjectBaker
         Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
         bool writePackIndex = false,
         OpenedProject? openedProject = null,
-        string? codeHash = null)
+        string? codeHash = null,
+        Action<int, int>? imported = null)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
@@ -453,7 +461,7 @@ public static class ProjectBaker
                 $"\"{dir}\" is not a Project directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
-        var collected = await CollectContentAsync(dir, engine, gamePlugin, cancellationToken, openedProject: project).ConfigureAwait(false);
+        var collected = await CollectContentAsync(dir, engine, gamePlugin, cancellationToken, openedProject: project, imported: imported).ConfigureAwait(false);
         if (collected.Problems.Count > 0)
             return new BakeResult(collected.Problems, 0);
         var code = buildCode is null ? default : await buildCode().ConfigureAwait(false);

@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
+using Icicle.Render;
 using Icicle.Render.Upscale;
 
 namespace Icicle.Hosts.Tests;
@@ -827,6 +829,45 @@ public sealed class DesktopHostTests
         });
         Assert.True(result.Ok);
         Assert.Equal("test.store", Path.GetFileName(root));
+    }
+
+    [Fact]
+    public async Task TheGameTakesItsFirstStepWhenTheSplashScreenHasBeenThereForAWhileAndThenGoesOn()
+    {
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var enough = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var steps = new List<(TimeSpan At, double Time)>();
+        TimeSpan started = default;
+        var clock = Stopwatch.StartNew();
+        var game = new PluginDefinition("test.splash",
+            register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, paramsMap: new() { ["time"] = SystemParam.Res(CoreResources.Time) }, run: ctx =>
+            {
+                steps.Add((clock.Elapsed, ctx.Resource<TimeData>("time").Elapsed));
+                if (steps.Count == 5) enough.Cancel();
+            })],
+            startSync: (ctx, _) =>
+            {
+                started = clock.Elapsed;
+                ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+            });
+        // Nothing but the Game asks for frames: no bound on their number.
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, Engine = new([RenderPlugins.Default], []), GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Width = 160, Height = 100, Headless = true },
+                WatchCode = false,
+                SplashScreen = true,
+            },
+        }, enough.Token);
+        Assert.Equal(5, steps.Count);
+        Assert.True(steps[0].At - started >= SplashScreen.Shortest - TimeSpan.FromSeconds(0.5), $"It started at {started} and took its first Step at {steps[0].At}.");
+        // However long the first picture took, the Game has not seen it.
+        Assert.Equal(0.0, steps[1].Time);
+        Assert.True(result.PresentedFrames > 20, $"The window showed {result.PresentedFrames} pictures.");
     }
 
     [Fact]

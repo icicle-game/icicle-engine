@@ -1,5 +1,6 @@
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Render;
 
 namespace Icicle.Host.Native;
 
@@ -10,6 +11,7 @@ public sealed class MobileGame : IAsyncDisposable
     private OpenedLaunch? _launch;
     private Task<IGpuDevice>? _device;
     private Func<Task<IGpuDevice>>? _create;
+    private SplashScreen? _splash;
     public MobileLifecycle Lifecycle { get; } = new();
     public MobileSurface Surface { get; } = new(OperatingSystem.IsAndroid() ? GpuTextureFormat.Rgba8Unorm : GpuTextureFormat.Bgra8Unorm);
     public App? App { get; private set; }
@@ -44,7 +46,8 @@ public sealed class MobileGame : IAsyncDisposable
     }
 
     /// <summary>Starts the published Game in <paramref name="root"/>; <paramref name="audio"/> plays it through <see cref="MobileAudio"/>.</summary>
-    public async Task StartAsync(string root, string storage, IPlugin game, EnginePlugins engine, bool audio, CancellationToken ct)
+    /// <param name="splash">Whether the logo and the name of the engine are there until the Game has loaded.</param>
+    public async Task StartAsync(string root, string storage, IPlugin game, EnginePlugins engine, bool audio, bool splash, CancellationToken ct)
     {
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
         if (audio) Audio = new MobileAudio(Lifecycle);
@@ -58,6 +61,11 @@ public sealed class MobileGame : IAsyncDisposable
             SettingsDir = RuntimeDirectory ?? storage,
             PlayerStorage = PlayerStorageOf,
         }, ct);
+        if (splash)
+        {
+            _splash = new SplashScreen(Surface, await GetDevice());
+            _splash.Present();
+        }
         var launch = _launch = await OpenedLaunch.OpenAsync(_published.Launch, ct);
         (App, _, _) = await launch.StartAppAsync(new AppStart
         {
@@ -74,6 +82,19 @@ public sealed class MobileGame : IAsyncDisposable
             },
             Adopt = app => launch.LoadStartSceneAsync(app, null, ct),
         }, ct);
+        if (_splash is { } screen)
+        {
+            // What is touched meanwhile is not for the Game.
+            void Ignore() => Lifecycle.Input.Drain();
+            await screen.HoldAsync(App.Assets.SettledAsync(), () =>
+            {
+                Ignore();
+                return !ct.IsCancellationRequested;
+            });
+            ct.ThrowIfCancellationRequested();
+            screen.FadeOver(App, Ignore);
+            _splash = null;
+        }
         Lifecycle.Start(App);
     }
 
@@ -82,6 +103,7 @@ public sealed class MobileGame : IAsyncDisposable
         Lifecycle.Dispose();
         try
         {
+            _splash?.Dispose();
             if (App is not null) await App.DisposeAsync();
         }
         finally

@@ -285,6 +285,14 @@ public abstract class BrowserPageContractTests : IDisposable
     }
 
     [Fact]
+    public void ThePageHearsThatTheGameHasStarted()
+    {
+        Assert.Empty(_node.Page("return started")!.AsArray());
+        _node.Call("reportStarted");
+        Assert.Single(_node.Page("return started")!.AsArray());
+    }
+
+    [Fact]
     public void ADetachedWindowIsLeftAlone()
     {
         _input.DetachWindow("main");

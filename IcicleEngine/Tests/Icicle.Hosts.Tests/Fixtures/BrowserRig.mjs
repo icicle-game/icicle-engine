@@ -92,7 +92,7 @@ function makePage() {
     target.dispatchEvent(event);
     return event;
   };
-  const observers = new Set(), frames = [], pads = [], failures = [];
+  const observers = new Set(), frames = [], pads = [], failures = [], started = [];
   const clipboard = { text: "", failure: null };
   const window = new EventTarget();
   const document = Object.assign(new EventTarget(), {
@@ -153,6 +153,7 @@ function makePage() {
   canvas.rect = { left: 10, top: 20, width: 400, height: 300 };
   document.body = document.activeElement = new Element();
   window.addEventListener("icicle:failure", (e) => failures.push(e.detail));
+  window.addEventListener("icicle:started", () => started.push(failures.length));
   const store = new Map();
   const localStorage = {
     get length() { return store.size; },
@@ -192,7 +193,7 @@ function makePage() {
       performance: { now: audio.now },
     },
     objects: {
-      fire, window, document, canvas, pads, clipboard, localStorage, failures, audio, gpu: recording,
+      fire, window, document, canvas, pads, clipboard, localStorage, failures, started, audio, gpu: recording,
       frame: () => { for (const callback of frames.splice(0)) callback(performance.now()); },
       show(width, height) {
         Object.assign(canvas.rect, { width, height });

@@ -20,6 +20,8 @@ public sealed record DesktopAppHostOptions
     internal Func<string, App, Task>? OnStartedAgain { get; init; }
     /// <inheritdoc cref="NativeAppHostOptions.Paused"/>
     internal bool Paused { get; init; }
+    /// <summary>Whether the window shows the <see cref="Icicle.Render.SplashScreen"/> from when it opens until the first picture of the Game is whole, which stands still until then.</summary>
+    internal bool SplashScreen { get; init; }
     /// <summary>Where the saves of a Project are, by its storage ID.</summary>
     internal Func<string, HostStorage> ProjectStorage { get; init; } = DesktopAppHost.ProjectStorage;
     public ISystemFiles? SystemFiles { get; init; }
@@ -86,6 +88,8 @@ public sealed class DesktopAppHost : IAsyncDisposable
     public DesktopWindow Window { get; }
     public InputFocusRouter InputRouter => _input;
     public DesktopAudio? Audio => _audio;
+    /// <summary>What the window shows before the Game begins.</summary>
+    internal SplashScreen? SplashScreen { get; private init; }
     internal DesktopWindowThread Thread => _thread;
 
     /// <summary>The store of a launch without a Project, named after its Game: the Plugin name, else the <c>.cs</c> stem, else <c>icicle</c>.</summary>
@@ -119,6 +123,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
         NativeAppHost? appHost = null;
         DesktopWindow? window = null;
         DesktopAudio? audio = null;
+        SplashScreen? splash = null;
 
         try
         {
@@ -190,7 +195,12 @@ public sealed class DesktopAppHost : IAsyncDisposable
                         return options.Editor(host);
                     },
                 FixedDt = options.FixedDt,
-                Paused = options.Paused,
+                Paused = options.Paused || options.SplashScreen,
+                OnDevice = !options.SplashScreen ? null : device =>
+                {
+                    splash = new SplashScreen(window.Target, device);
+                    splash.Present();
+                },
                 WatchCode = options.WatchCode,
                 SystemFiles = options.SystemFiles ?? Icicle.Host.Native.SystemFiles.Create(),
                 RequestFrame = cb =>
@@ -272,7 +282,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
 
             var initialApps = appHost.Apps().Select(static a => (a.AppId, a.Instance)).ToArray();
             thread.Invoke(() => input.Retain(initialApps));
-            var created = new DesktopAppHost(appHost, window, audio, input, thread);
+            var created = new DesktopAppHost(appHost, window, audio, input, thread) { SplashScreen = splash };
             lock (handoffGate)
             {
                 Volatile.Write(ref created._pendingFrame, earlyPending);
@@ -285,6 +295,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
         {
             try
             {
+                splash?.Dispose();
                 if (appHost is not null)
                     await appHost.CloseAsync().ConfigureAwait(false);
             }
@@ -303,7 +314,9 @@ public sealed class DesktopAppHost : IAsyncDisposable
     /// <summary>Drains native window events, routes them through <see cref="InputFocusRouter"/>, and ticks Game Apps then Editor App.</summary>
     public void Frame(double nowMs) => _thread.Invoke(() =>
     {
-        _input.Route(Window.Input.Drain());
+        var events = Window.Input.Drain();
+        // What is pressed behind the splash screen is not for the Game.
+        _input.Route(SplashScreen is { Covers: true } ? [] : events);
         if (Window.TakeRepaint())
             AppHost.RequestFrame(_input.Home.AppId);
         var next = Interlocked.Exchange(ref _pendingFrame, null);
@@ -517,6 +530,16 @@ public static class DesktopDriver
             {
                 recording = Record(main);
                 if (options.OnStarted is { } onStarted) await onStarted(running, main).ConfigureAwait(false);
+                if (running.SplashScreen is { } splash)
+                {
+                    await splash.HoldAsync(main.Assets.SettledAsync(), () =>
+                    {
+                        running.Window.Input.Drain();
+                        return !cancellationToken.IsCancellationRequested && !running.Window.CloseRequested;
+                    }).ConfigureAwait(false);
+                    splash.FadeOver(main);
+                    AppDriver.Resume(main);
+                }
             }
             string? failure = null;
             var startTicks = Stopwatch.GetTimestamp();

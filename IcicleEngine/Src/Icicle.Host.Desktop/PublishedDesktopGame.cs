@@ -22,11 +22,12 @@ public static class PublishedDesktopGame
     /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     /// <param name="baked"><see langword="false"/> for a bundle published without baking.</param>
     /// <param name="build">Names this build in the recording that is kept when the Game fails; <see langword="null"/> keeps none.</param>
-    public static Task<int> RunAsync(string[] args, string title, Func<IPlugin>? game, EnginePlugins engine, bool baked = true, string? build = null) =>
-        RunAsync(AppContext.BaseDirectory, args, title, game, engine, baked, build);
+    /// <param name="splash">Whether the window shows the logo and the name of the engine until the Game has loaded; not for a run of a tool or a replay.</param>
+    public static Task<int> RunAsync(string[] args, string title, Func<IPlugin>? game, EnginePlugins engine, bool baked = true, string? build = null, bool splash = true) =>
+        RunAsync(AppContext.BaseDirectory, args, title, game, engine, baked, build, splash);
 
     internal static async Task<int> RunAsync(string bundleDir, string[] args, string title, Func<IPlugin>? game,
-        EnginePlugins engine, bool baked, string? build = null)
+        EnginePlugins engine, bool baked, string? build = null, bool splash = true)
     {
         var known = build is null ? [.. Flags.Where(static flag => flag != Replay)] : Flags;
         if (CliFlagParser.HasHelpFlag(args))
@@ -70,7 +71,8 @@ public static class PublishedDesktopGame
                     return 2;
                 }
             }
-            return await RunGameAsync(bundleDir, args, window.Title ?? title, game, engine, baked, window, flags, identity, replay).ConfigureAwait(false);
+            return await RunGameAsync(bundleDir, args, window.Title ?? title, game, engine, baked, window, flags, identity, replay,
+                splash && !window.Headless && window.MaxFrames is null && window.FixedDt is null).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -83,7 +85,7 @@ public static class PublishedDesktopGame
     }
 
     private static async Task<int> RunGameAsync(string bundleDir, string[] args, string title, Func<IPlugin>? game,
-        EnginePlugins engine, bool baked, WindowLaunch window, PublishedGameFlags flags, PublishedBuild? build, RunScript? replay)
+        EnginePlugins engine, bool baked, WindowLaunch window, PublishedGameFlags flags, PublishedBuild? build, RunScript? replay, bool splash)
     {
         using var cts = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, e) =>
@@ -130,6 +132,7 @@ public static class PublishedDesktopGame
                 FixedDt = window.FixedDt,
                 Upscaler = window.Upscaler ?? "auto",
                 WatchCode = false,
+                SplashScreen = splash && replay is null,
                 Window = new DesktopWindowOptions
                 {
                     Title = title,

@@ -14,6 +14,7 @@
     <InternalsVisibleTo Include="Icicle.Audio" />
     <InternalsVisibleTo Include="Icicle.Host.Native" />
     <InternalsVisibleTo Include="Icicle.Host.Browser" />
+    <InternalsVisibleTo Include="Icicle.Host.Desktop" />
     <InternalsVisibleTo Include="Icicle.Render" />
     <InternalsVisibleTo Include="Icicle.Net.Tests" />
     <InternalsVisibleTo Include="Icicle.Render.Tests" />

@@ -381,6 +381,7 @@ public static partial class RenderPlugin
             foreach (var w in state.Windows.All)
                 w.LastTarget = views.Targets.Windows.TryGetValue(w.Id, out var tex) ? tex : null;
 
+            state.FirstPicture?.Begin(state.Session.Pipelines);
             var advances = !views.Redraws(world);
             int? step = advances && world.GetObjectResource<StepNumber>(CoreResources.StepNumber) is { } sn
                 ? (int)sn.Value
@@ -402,6 +403,11 @@ public static partial class RenderPlugin
             }
             if (overlayTargets.Count > 0)
                 state.ScreenOverlay?.Draw(overlayTargets);
+            if (state.SplashScreen is { } splash && state.Windows.All.FirstOrDefault(static w => w.Presented is not null)?.LastTarget is { } shown && !splash.DrawFading(shown))
+            {
+                splash.Dispose();
+                state.SplashScreen = null;
+            }
 
             foreach (var w in state.Windows.All)
             {
@@ -418,15 +424,18 @@ public static partial class RenderPlugin
                 postFrameHooks.RunAll();
 
             if (converging) world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-            if (state.Session.Pipelines.HasPending)
+            void Again()
             {
-                _ = state.Session.Pipelines.ReadyAsync().ContinueWith(
-                    _ =>
-                    {
-                        views.InputsChanged();
-                        world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-                    },
-                    TaskScheduler.Default);
+                views.InputsChanged();
+                world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+            }
+            if (state.FirstPicture is { } first)
+            {
+                if (overlayTargets.Count > 0 && first.End(state.Session.Pipelines, Again)) state.FirstPicture = null;
+            }
+            else if (state.Session.Pipelines.HasPending)
+            {
+                _ = state.Session.Pipelines.ReadyAsync().ContinueWith(_ => Again(), TaskScheduler.Default);
             }
         });
 

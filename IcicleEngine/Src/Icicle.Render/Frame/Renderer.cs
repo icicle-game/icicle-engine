@@ -289,6 +289,10 @@ internal sealed class RendererState : IDisposable
     public WindowManager Windows { get; }
     public IReadOnlyList<string> Features { get; }
     public ScreenOverlay? ScreenOverlay { get; set; }
+    /// <summary>The first picture of a published Game, while something in it is missing.</summary>
+    public FirstPicture? FirstPicture { get; set; }
+    /// <summary>What covers a published Game until its first picture is whole, and then fades over it.</summary>
+    public SplashScreen? SplashScreen { get; set; }
     public Func<bool>? IsStale { get; set; }
     public Dictionary<string, ScreenLayout> ScreenLayouts { get; }
     public IReadOnlyDictionary<int, IGpuTexture> Images => _images;
@@ -374,6 +378,7 @@ internal sealed class RendererState : IDisposable
         if (_disposed) return;
         _disposed = true;
         ScreenOverlay?.Dispose();
+        SplashScreen?.Dispose();
         foreach (var tex in _images.Values)
         {
             tex.Destroy();

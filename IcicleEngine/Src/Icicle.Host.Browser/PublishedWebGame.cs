@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Text;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Render;
 using Icicle.Text;
 
 namespace Icicle.Host.Browser;
@@ -14,7 +15,7 @@ public static class PublishedWebGame
 {
     private static BrowserAppHost? s_host;
 
-    /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, then starts.</summary>
+    /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, starts, and is done when the first picture is whole.</summary>
     /// <param name="textWasmUrl"><c>icicle-text.wasm</c>, or <see langword="null"/> when the bundle links no text.</param>
     /// <param name="game">Makes the Plugin of the Game, once for each start.</param>
     /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
@@ -28,6 +29,8 @@ public static class PublishedWebGame
             TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
         }
         s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
+        // The page takes its splash screen away when this is done.
+        await FirstPicture.WholeAsync(s_host.App).ConfigureAwait(false);
     }
 
     /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene.</summary>

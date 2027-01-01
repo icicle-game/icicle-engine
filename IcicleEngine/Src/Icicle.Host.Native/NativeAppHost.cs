@@ -106,6 +106,8 @@ public sealed record NativeAppHostOptions
     public string? UserThemesDir { get; init; }
     public Func<string, LentHostOptions>? Lend { get; init; }
     public Action? BeforeDeviceDestroy { get; init; }
+    /// <summary>Gets the GPU device that the Apps share, before the first one starts.</summary>
+    public Action<IGpuDevice>? OnDevice { get; init; }
     public NativeWindowBridge? NativeWindow { get; init; }
     /// <summary>Whether the Host takes up what other programs change in the Project: Game code counts as changed, Assets load again.</summary>
     public bool WatchCode { get; init; } = true;
@@ -278,6 +280,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         var host = new NativeAppHost(opts, keptBase, initial);
         try
         {
+            if (opts.OnDevice is { } onDevice) onDevice(await host.GetSharedGpuDeviceAsync().ConfigureAwait(false));
             if (initial.Opened.HasGame)
             {
                 await host.CreateAsync(new CreateAppRequest

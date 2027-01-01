@@ -405,6 +405,10 @@ _Avoid_: Toast（那是 Editor 界面的提示）, Log Record（那是日志）,
 App 自己画面上的命令行，用 `` ` `` 开关，按名字读写 Console Variable、执行 Console Command；属于机器状态，不属于 World。
 _Avoid_: Console（那是 Editor 看日志的 Panel）, Terminal, Cheat console
 
+**Splash Screen**:
+发布的游戏启动时盖住画面的引擎标志和名称；第一幅画面完整时它才淡出，游戏的时间从这时开始走。
+_Avoid_: Start Screen（那是 Editor 没有打开 Project 时的画面）, Loading screen, Logo
+
 **Console Variable**:
 有名字、类型和取值范围，能在 Dev Console 里读写的一个值。它要么由 Dev Console 自己保存，要么代表别处的一项状态，要么盖在 Scene 的一项设置上面；`reset` 撤销在 Dev Console 里做的改动。
 _Avoid_: CVar, Setting（那是 Scene 或 Project 里存着的）, Flag

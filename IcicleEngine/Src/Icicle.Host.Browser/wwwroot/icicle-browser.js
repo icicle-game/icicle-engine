@@ -93,7 +93,7 @@ const GIVEN_WINDOW = "main";
 
 // What the worker may call on the page.
 const pageCalls = {
-  reportFailure, storageLocal, clipboardReadText, clipboardWriteText, givenCanvasSized,
+  reportFailure, reportStarted, storageLocal, clipboardReadText, clipboardWriteText, givenCanvasSized,
   inputAttach, inputDetach, inputSetImeState, inputSetCursor, inputSetPointerLock, workerAudioCall,
 };
 
@@ -203,6 +203,12 @@ function resolveCanvas(selectorOrId, windowId) {
 export function reportFailure(code) {
   if (page) page.tell("reportFailure", code);
   else globalThis.dispatchEvent(new CustomEvent("icicle:failure", { detail: code }));
+}
+
+/** The game runs: what the page shows while it loads can go. */
+export function reportStarted() {
+  if (page) page.tell("reportStarted");
+  else globalThis.dispatchEvent(new CustomEvent("icicle:started"));
 }
 
 export function envInfo() {
