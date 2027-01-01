@@ -320,13 +320,14 @@ public sealed class CrashRecordingTests : IDisposable
         var bundle = await BundleAsync();
         await RunAsync(bundle, () => Game(failsAt: 130), ["--frames", "200"]);
         var file = Assert.Single(Kept());
-        Task<RunResult> PlayAsync(PluginDefinition game) => HeadlessRunner.RunHeadlessAsync(new RunOptions
+        Task<RunResult> PlayAsync(Func<PluginDefinition> game) => HeadlessRunner.RunHeadlessAsync(new RunOptions
         {
-            Launch = new AppLaunchInputs { GamePath = bundle, GamePlugin = game },
+            Launch = new AppLaunchInputs { GamePath = bundle, GameFactory = _ => game() },
             ScriptPath = file,
+            HashEvery = 50,
         });
 
-        var same = await PlayAsync(Game(failsAt: 130));
+        var same = await PlayAsync(() => Game(failsAt: 130));
         Assert.Equal((3, 129), (same.ExitCode, same.Frames));
         Assert.Equal(
             [
@@ -335,9 +336,17 @@ public sealed class CrashRecordingTests : IDisposable
             ], same.Notes);
         Assert.Contains("as in the recording", HeadlessRunner.RunResultToJson(same).ToJsonString());
 
-        var other = await PlayAsync(Game(each: (step, ctx) => { if (step == 70) ctx.World.Spawn(); }));
+        var other = await PlayAsync(() => Game(each: (step, ctx) => { if (step == 70) ctx.World.Spawn(); }));
         Assert.Contains("The run had gone another way by Step 120.", other.Notes!);
         Assert.Equal(130, other.Frames);
+
+        // Both have left the recording by Step 120, and are played again up to where they part.
+        var third = await PlayAsync(() => Game(each: (step, ctx) => { if (step is 70 or 124) ctx.World.Spawn(); }));
+        var parted = await HeadlessRunner.DiffRunsAsync(other, third);
+        Assert.Equal(124, parted.Frame);
+        Assert.NotEmpty(parted.Differences!);
+        var ended = await HeadlessRunner.DiffRunsAsync(same, await PlayAsync(() => Game()));
+        Assert.Equal((130, "The first run ended at frame 129 and failed, the second at frame 130."), (ended.Frame, ended.Note));
     }
 
     [Theory]

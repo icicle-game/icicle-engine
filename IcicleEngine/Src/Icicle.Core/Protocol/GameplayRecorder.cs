@@ -317,13 +317,14 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
 
     public int Count => recording.Deltas.Count;
 
-    /// <summary>The first Step, counted from 1, after which the World was not the one recorded; null while there is none.</summary>
+    /// <summary>The first Step, counted from 1, after which the World or its Assets were not those recorded; null while there is none.</summary>
     public int? Differs { get; private set; }
 
     /// <summary>Runs the Step after the first <paramref name="done"/>.</summary>
     public void Step(int done, bool draw)
     {
-        if (_assets is null)
+        // Where a changed Game goes another way, the handles of the recording are those of other Assets.
+        if (_assets is null || (Differs is not null && recording.Machine is null))
         {
             app.Step(recording.Deltas[done], draw);
         }
@@ -339,7 +340,10 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
             {
                 var changes = store.Changes.ReadSince(cursor).Records;
                 if (!changes.Select(c => new RecordedAsset(done, c.Handle, c.Event)).SequenceEqual(due))
-                    throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {done + 1}.", path: "recording.assets");
+                {
+                    if (!goOn) throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Asset results diverged at Step {done + 1}.", path: "recording.assets");
+                    Differs ??= done + 1;
+                }
             }
         }
         if (Differs is not null || recording.Hashes[done] is not { Length: > 0 } expected) return;

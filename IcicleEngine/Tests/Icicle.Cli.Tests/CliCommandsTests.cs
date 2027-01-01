@@ -551,7 +551,7 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
-    public async Task DesktopRecordingReplaysTimeSeedAndDetectsChangedSource()
+    public async Task ARunOfARecordingIsComparedWithTheSameAfterTheGameChanged()
     {
         var source = WriteCounterGame("RecordGame.cs");
         var path = Path.Combine(_tempRoot, "record.run");
@@ -563,22 +563,41 @@ public sealed class CliCommandsTests : IDisposable
         var recorded = Icicle.Core.Protocol.RunScriptCodec.Read(text).Recording!;
         Assert.Equal(4, recorded.Deltas.Count);
         Assert.All(recorded.Deltas, value => Assert.Equal(.02, value));
-        Assert.NotEmpty(recorded.Build);
-        var (replay, output, errors) = await ExecAsync(["run", source, "--script", path, "--executor", "parallel", "--threads", "2"],
-            options: PureEcsOptions());
-        Assert.True(replay == 0, output + errors);
-        var result = JsonNode.Parse(output)!;
-        Assert.Equal(4, result["frames"]!.GetValue<int>());
-        Assert.Equal(123, result["seed"]!.GetValue<int>());
-        Assert.Equal(recorded.Hashes[^1], result["worldHash"]!.GetValue<string>());
+
+        async Task<JsonNode> RunAsync(string report)
+        {
+            var (code, output, errors) = await ExecAsync(["run", source, "--script", path, "--executor", "parallel", "--threads", "2",
+                "--hash-every", "3", "--report", Path.Combine(_tempRoot, report)], options: PureEcsOptions());
+            Assert.True(code == 0, output + errors);
+            return JsonNode.Parse(output)!;
+        }
+        async Task<JsonNode> DiffAsync(string with) =>
+            JsonNode.Parse((await ExecAsync(["diff", Path.Combine(_tempRoot, "before.json"), Path.Combine(_tempRoot, with)], options: PureEcsOptions())).Stdout)!;
+
+        var before = await RunAsync("before.json");
+        Assert.Equal(4, before["frames"]!.GetValue<int>());
+        Assert.Equal(123, before["seed"]!.GetValue<int>());
+        Assert.Equal(recorded.Hashes[^1], before["worldHash"]!.GetValue<string>());
+        Assert.Null(before["notes"]);
+
+        // Another build that plays the same.
         await File.AppendAllTextAsync(source, "\n// New build\n");
-        var (changed, badOutput, _) = await ExecAsync(["run", source, "--script", path], options: PureEcsOptions());
-        Assert.NotEqual(0, changed);
-        Assert.Contains("recording.build", badOutput);
+        var same = await RunAsync("same.json");
+        Assert.Contains("the code or the engine", Assert.Single(same["notes"]!.AsArray())!.GetValue<string>());
+        Assert.True((await DiffAsync("same.json"))["ok"]!.GetValue<bool>());
+
+        await File.WriteAllTextAsync(source, (await File.ReadAllTextAsync(source)).Replace("rng + 1u", "rng + 2u"));
+        var other = await RunAsync("other.json");
+        Assert.Equal("The run had gone another way by Step 1.", other["notes"]!.AsArray()[^1]!.GetValue<string>());
+        var diff = await DiffAsync("other.json");
+        Assert.Equal((1, 3), (diff["exitCode"]!.GetValue<int>(), diff["frame"]!.GetValue<int>()));
+        // The game that made the first is gone.
+        Assert.Null(diff["differences"]);
+        Assert.Contains("has changed since", diff["note"]!.GetValue<string>());
     }
 
     [Fact]
-    public async Task ARecordingIsBoundToTheContentPackTheGameMountsAndNotToTheLooseAssets()
+    public async Task ARecordingGoesByTheContentPackTheGameMountsAndNotByTheLooseAssets()
     {
         var project = Path.Combine(_tempRoot, "packed");
         TestProject.Write(project, await File.ReadAllTextAsync(WriteCounterGame("PackedGame.cs")));
@@ -604,10 +623,11 @@ public sealed class CliCommandsTests : IDisposable
         await File.WriteAllTextAsync(note, "a loose edit no player of the pack sees");
         var (same, sameOut, _) = await ExecAsync(["run", project, "--script", path], options: PureEcsOptions());
         Assert.True(same == 0, sameOut);
+        Assert.Null(JsonNode.Parse(sameOut)!["notes"]);
         await BakeAsync("two");
         var (changed, changedOut, _) = await ExecAsync(["run", project, "--script", path], options: PureEcsOptions());
-        Assert.NotEqual(0, changed);
-        Assert.Contains("recording.content", changedOut);
+        Assert.True(changed == 0, changedOut);
+        Assert.Contains("the assets", Assert.Single(JsonNode.Parse(changedOut)!["notes"]!.AsArray())!.GetValue<string>());
     }
 
     [Fact]

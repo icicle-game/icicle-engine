@@ -103,6 +103,37 @@ public sealed partial class GameplayRecordingTests
         Assert.False(copy.Assets.HasPendingWork);
     }
 
+    [Theory]
+    [InlineData(false, AssetState.Ready)]
+    [InlineData(true, AssetState.Loading)]
+    public async Task AGameThatGoesAnotherWayGetsItsAssetsWhenTheyAreReadyUnlessItIsThePublishedOne(bool published, AssetState comes)
+    {
+        static App Create() => App.Create(new AppOptions([InspectionPlugin.Instance, new PluginDefinition("game.test", register: [
+            MemoryAssetSource.FromText("game.files", new Dictionary<string, string> { ["old.bin"] = "abc", ["new.bin"] = "def" }),
+            AssetKindDefinition.DefineSync("game.text", static (_, _) => "ok")])]));
+        await using var original = Create();
+        await original.StartAsync();
+        var recorder = new GameplayRecorder(original, 0);
+        original.Assets.Load("game.text:old.bin");
+        for (var step = 0; step < 4; step++)
+        {
+            await original.Assets.SettledAsync();
+            original.Step(.01);
+        }
+        var script = recorder.Snapshot();
+        if (published) script = script with { Recording = script.Recording! with { Machine = new("", "", "", "", 1) } };
+
+        await using var changed = Create();
+        await changed.StartAsync();
+        var runner = new ScriptRunner(changed, script, new RunScriptOptions(GoOn: true));
+        await runner.StepFrameAsync();
+        Assert.Equal(1, runner.Differs);
+        var other = changed.Assets.Load("game.text:new.bin");
+        await runner.StepFrameAsync();
+
+        Assert.Equal(comes, changed.Assets.GetState(other));
+    }
+
 
     [Fact]
     public async Task OrderedInputAndUnequalStepsRoundTripWithoutPrivateHostData()

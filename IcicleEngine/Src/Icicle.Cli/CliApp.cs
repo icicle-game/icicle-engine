@@ -386,6 +386,7 @@ public static class CliApp
             ["frame"] = divergence.Frame,
             ["differences"] = WorldDifferencesToJson(divergence.Differences),
         };
+        if (divergence.Note is not null) obj["note"] = divergence.Note;
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(obj)).ConfigureAwait(false);
         return exitCode;
     }
@@ -403,13 +404,10 @@ public static class CliApp
         var reportA = Path.Combine(fullA, "report.json");
         var reportB = Path.Combine(fullB, "report.json");
 
-        int? partedFrame = null;
-        IReadOnlyList<WorldDifference>? worldDiffs = [];
+        var divergence = new RunDivergence(null, []);
         if (File.Exists(reportA) && File.Exists(reportB))
         {
-            var div = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, engine, wrapHost, ct).ConfigureAwait(false);
-            partedFrame = div.Frame;
-            worldDiffs = div.Differences;
+            divergence = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, engine, wrapHost, ct).ConfigureAwait(false);
         }
         else if (File.Exists(reportA) != File.Exists(reportB))
         {
@@ -451,16 +449,17 @@ public static class CliApp
             });
         }
 
-        var ok = partedFrame is null && !shotMismatch;
+        var ok = divergence.Frame is null && !shotMismatch;
         var exitCode = ok ? 0 : 1;
         var obj = new JsonObject
         {
             ["ok"] = ok,
             ["exitCode"] = exitCode,
-            ["frame"] = partedFrame,
-            ["differences"] = WorldDifferencesToJson(worldDiffs),
+            ["frame"] = divergence.Frame,
+            ["differences"] = WorldDifferencesToJson(divergence.Differences),
             ["shots"] = shotDiffs,
         };
+        if (divergence.Note is not null) obj["note"] = divergence.Note;
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(obj)).ConfigureAwait(false);
         return exitCode;
     }
