@@ -12,7 +12,7 @@ using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Editor.Themes;
 
-/// <summary>All 15 diagnostic codes reported when parsing and resolving user theme TOML files.</summary>
+/// <summary>The diagnostic codes reported when parsing and resolving user theme TOML files.</summary>
 public enum ThemeDiagnosticCode
 {
     Syntax,

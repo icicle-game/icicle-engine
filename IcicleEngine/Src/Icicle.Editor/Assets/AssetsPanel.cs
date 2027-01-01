@@ -376,7 +376,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         return path;
     }
 
-    /// <summary>Registers all 24 browser-owned <c>assets.*</c> commands into <paramref name="commands"/>.</summary>
+    /// <summary>Registers the browser-owned <c>assets.*</c> commands into <paramref name="commands"/>.</summary>
     public void Register(EditorCommandRegistry commands)
     {
         ArgumentNullException.ThrowIfNull(commands);

@@ -14,7 +14,7 @@ public enum PanelHome
     Center,
 }
 
-/// <summary>Canonical string identifiers for all 12 built-in Editor panels.</summary>
+/// <summary>Canonical string identifiers for the built-in Editor panels.</summary>
 public static class PanelIds
 {
     public const string Hierarchy = "hierarchy";
@@ -50,7 +50,7 @@ public sealed record PanelSpec(
     }
 }
 
-/// <summary>Catalog of all 12 Editor panels in shortcut order.</summary>
+/// <summary>Catalog of the Editor panels in shortcut order.</summary>
 public static class PanelCatalog
 {
     /// <summary>App id edited by the Editor.</summary>

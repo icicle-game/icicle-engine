@@ -233,7 +233,7 @@ public static partial class RegistryRules
     [GeneratedRegex(@"^[a-z][a-z0-9]*(\.[A-Za-z0-9_]+)*$")]
     public static partial Regex PluginNameRegex();
 
-    /// <summary>The 25 engine-reserved namespaces that only <c>icicle.*</c> Plugins may add entries under.</summary>
+    /// <summary>The engine-reserved namespaces that only <c>icicle.*</c> Plugins may add entries under.</summary>
     public static IReadOnlyList<string> ReservedNamespaces { get; } =
     [
         "rpc",

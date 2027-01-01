@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 
 namespace Icicle.UI.Icons;
 
-/// <summary>All 135 bundled UI icons in the exact glyph order of the icon font.</summary>
+/// <summary>The bundled UI icons in the exact glyph order of the icon font.</summary>
 public enum IconName
 {
     Add = 0,

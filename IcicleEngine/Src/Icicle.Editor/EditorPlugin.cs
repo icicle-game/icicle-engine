@@ -54,7 +54,7 @@ public sealed record EditorPluginOptions(
     ILayoutStore? AnimGraph = null);
 
 /// <summary>
-/// The Plugin of the Editor App: assembles all 12 panels, shell chrome, menus, palette,
+/// The Plugin of the Editor App: assembles all panels, shell chrome, menus, palette,
 /// settings modal, Editor commands, and <c>editor.*</c> JSON-RPC inspection methods.
 /// Communicates with hosted Game Apps strictly through <see cref="EditorPluginOptions.Connect"/>.
 /// </summary>

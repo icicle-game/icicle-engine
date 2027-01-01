@@ -307,7 +307,7 @@ public struct IcicleDesktopEvent
     public double Dy;
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 42 <c>icicle_desktop_*</c> C ABI exports.</summary>
+/// <summary><c>[LibraryImport]</c> bindings for the <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
@@ -318,57 +318,6 @@ public static unsafe partial class DesktopNativeBindings
 
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
-
-    /// <summary>All 42 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
-    public static IReadOnlyList<string> ExportedSymbols { get; } =
-    [
-        // General / Probe (8)
-        "icicle_desktop_abi_version",
-        "icicle_desktop_offer_restart",
-        "icicle_desktop_set_env",
-        "icicle_desktop_last_error",
-        "icicle_desktop_last_reason",
-        "icicle_desktop_get_version",
-        "icicle_desktop_probe_vulkan",
-        "icicle_desktop_probe_upscalers",
-        // Window / Input (18 + 1 gamepad)
-        "icicle_desktop_create_window",
-        "icicle_desktop_destroy_window",
-        "icicle_desktop_get_window_metrics_bin",
-        "icicle_desktop_set_window_size",
-        "icicle_desktop_minimize_window",
-        "icicle_desktop_toggle_maximize_window",
-        "icicle_desktop_restore_window",
-        "icicle_desktop_set_window_fullscreen",
-        "icicle_desktop_get_window_state",
-        "icicle_desktop_start_window_drag",
-        "icicle_desktop_get_clipboard_text",
-        "icicle_desktop_set_clipboard_text",
-        "icicle_desktop_poll_events_bin",
-        "icicle_desktop_wait_events",
-        "icicle_desktop_post_empty_event",
-        "icicle_desktop_set_ime_state",
-        "icicle_desktop_set_cursor",
-        "icicle_desktop_set_pointer_lock",
-        "icicle_desktop_poll_gamepads",
-        // Upscaler (3)
-        "icicle_desktop_create_upscaler_context",
-        "icicle_desktop_evaluate_upscaler_bin",
-        "icicle_desktop_destroy_upscaler_context",
-        // Audio / miniaudio (12)
-        "icicle_desktop_audio_create",
-        "icicle_desktop_audio_destroy",
-        "icicle_desktop_audio_get_state",
-        "icicle_desktop_audio_get_sample_rate",
-        "icicle_desktop_audio_load_clip",
-        "icicle_desktop_audio_unload_clip",
-        "icicle_desktop_audio_play_voice",
-        "icicle_desktop_audio_update_voices",
-        "icicle_desktop_audio_stop_voice",
-        "icicle_desktop_audio_set_room",
-        "icicle_desktop_audio_set_output",
-        "icicle_desktop_audio_read",
-    ];
 
     /// <summary>Environment variables mirrored to native CRT before upscaler probe/init (includes both ICICLE_FSR_DLL and ICICLE_FSR3_DLL).</summary>
     public static IReadOnlyList<string> UpscalerEnvKeys { get; } =

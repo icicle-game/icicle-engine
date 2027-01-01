@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace Icicle.Editor.Commands;
 
-/// <summary>All 16 Editor context keys exposed to When Clauses.</summary>
+/// <summary>The Editor context keys exposed to When Clauses.</summary>
 public static class ContextKeyNames
 {
     public const string FocusedPanel = "focusedPanel";
@@ -110,7 +110,7 @@ public readonly record struct ContextValue
     public static implicit operator ContextValue(string value) => FromString(value);
 }
 
-/// <summary>Typed snapshot of all 16 Editor context keys.</summary>
+/// <summary>Typed snapshot of all Editor context keys.</summary>
 public readonly record struct EditorContextSnapshot(
     string FocusedPanel = "none",
     bool TextInputFocus = false,

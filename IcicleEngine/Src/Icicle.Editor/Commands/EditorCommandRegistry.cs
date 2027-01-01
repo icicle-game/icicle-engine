@@ -212,8 +212,8 @@ public sealed record CommandOutcome(
 }
 
 /// <summary>
-/// Registry and executor for Editor commands, enforcing canonical command ids, the 28 declared
-/// namespaces / 17 categories, immediate When Clause parsing, canonical shortcut validation,
+/// Registry and executor for Editor commands, enforcing canonical command ids, the declared
+/// namespaces and categories, immediate When Clause parsing, canonical shortcut validation,
 /// non-blocking interactive prompts, and automatic undo grouping.
 /// </summary>
 public sealed partial class EditorCommandRegistry
@@ -227,9 +227,9 @@ public sealed partial class EditorCommandRegistry
     [GeneratedRegex(@"^[a-z][a-z0-9]*(\.[a-z0-9]+(-[a-z0-9]+)*){1,2}$", RegexOptions.CultureInvariant)]
     private static partial Regex CommandIdRegex();
 
-    /// <summary>All 28 declared command namespaces mapped to their 17 categories (<c>help</c> is reserved).</summary>
+    /// <summary>The declared command namespaces mapped to their categories (<c>help</c> is reserved).</summary>
     public static readonly FrozenDictionary<string, string> Namespaces =
-        new Dictionary<string, string>(28, StringComparer.Ordinal)
+        new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["palette"] = "help",
             ["menu"] = "help",
@@ -262,7 +262,7 @@ public sealed partial class EditorCommandRegistry
             ["lightmap"] = "lightmap",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    /// <summary>All 18 distinct Editor command categories.</summary>
+    /// <summary>The distinct Editor command categories.</summary>
     public static readonly ImmutableArray<string> Categories =
         [.. Namespaces.Values.Distinct(StringComparer.Ordinal)];
 

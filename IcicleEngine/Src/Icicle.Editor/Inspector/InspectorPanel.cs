@@ -43,7 +43,7 @@ public sealed record InspectorPanelOptions(
 /// <summary>
 /// Dynamic schema-driven Inspector panel for single/multi-entity component editing, Scene resources,
 /// authored files (<see cref="AuthoredFile"/>),
-/// <c>.png</c> texture dimension/preview display, lock-to-target, and all 10 <c>inspector.*</c> commands.
+/// <c>.png</c> texture dimension/preview display, lock-to-target, and the <c>inspector.*</c> commands.
 /// </summary>
 public sealed partial class InspectorPanel : IEditorPanel
 {
@@ -518,7 +518,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         ];
     }
 
-    /// <summary>Registers all 10 <c>inspector.*</c> commands into <paramref name="commands"/>.</summary>
+    /// <summary>Registers the <c>inspector.*</c> commands into <paramref name="commands"/>.</summary>
     public void Register(EditorCommandRegistry commands)
     {
         ArgumentNullException.ThrowIfNull(commands);

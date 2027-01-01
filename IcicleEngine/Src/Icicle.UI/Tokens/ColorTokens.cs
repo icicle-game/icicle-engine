@@ -3,7 +3,7 @@ using System.Collections.Immutable;
 
 namespace Icicle.UI.Tokens;
 
-/// <summary>All 55 semantic color tokens addressed by dot-path in themes and tooling.</summary>
+/// <summary>The semantic color tokens, addressed by dot-path in themes and tooling.</summary>
 public enum ColorTokenName
 {
     SurfaceApp,
@@ -77,7 +77,7 @@ public enum ColorTokenName
     Scrim,
 }
 
-/// <summary>Dot-path mapping for all 55 <see cref="ColorTokenName"/> values.</summary>
+/// <summary>Dot-path mapping for all <see cref="ColorTokenName"/> values.</summary>
 public static class ColorTokenNames
 {
     public static readonly ImmutableArray<ColorTokenName> All =
@@ -352,7 +352,7 @@ public readonly record struct ContrastCheck(
 /// <summary>Derived <see cref="ColorTokens"/> and their 34 WCAG contrast measurements.</summary>
 public readonly record struct DerivedColors(ColorTokens Color, ImmutableArray<ContrastCheck> Contrast);
 
-/// <summary>Derives all 55 semantic color tokens from <see cref="ThemeSeeds"/> and checks all 34 WCAG floors.</summary>
+/// <summary>Derives the semantic color tokens from <see cref="ThemeSeeds"/> and checks the WCAG floors.</summary>
 public static class ColorTokenDerivation
 {
     private static readonly (ColorTokenName Fg, ColorTokenName Bg, double Floor)[] Floors =
