@@ -1032,7 +1032,7 @@ public sealed class IoTests : IDisposable
 
         Assert.Empty(ProjectTemplateCopier.ListProjectTemplates(Path.Combine(baseDir, "missing")));
 
-        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "release/app", "bin/Debug/a.dll", "obj/Debug/a.cache");
+        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "release/app", "patches/patch-1.icpak", "bin/Debug/a.dll", "obj/Debug/a.cache");
         await Seed(Path.Combine(templates, "2d"), "project.icicle");
         await File.WriteAllTextAsync(Path.Combine(templates, "README.md"), "ignore");
 
@@ -1120,6 +1120,7 @@ public sealed class IoTests : IDisposable
         Assert.Contains("obj/\n", gitignore, StringComparison.Ordinal);
         Assert.Contains("dist/\n", gitignore, StringComparison.Ordinal);
         Assert.Contains("release/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("patches/\n", gitignore, StringComparison.Ordinal);
     }
 
     [Fact]

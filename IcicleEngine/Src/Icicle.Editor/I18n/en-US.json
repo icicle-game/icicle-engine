@@ -368,7 +368,7 @@
     "patchModeAssets": "Assets Only",
     "patchModeAssetsHint": "Compare the assets with a base release; the only way for native and web releases",
     "patchModeSelective": "Selective Pack",
-    "patchModeSelectiveHint": "Specific assets or .dll assemblies",
+    "patchModeSelectiveHint": "Named assets or .dll assemblies, compared with no release",
     "patchBaseIn": "Use “{path}” as base",
     "patchAssetsInput": "Asset paths or folders (comma-separated, optional)",
     "patchAssembliesInput": "Assembly .dll names (comma-separated, optional)",

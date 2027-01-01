@@ -95,7 +95,7 @@ public sealed record SyncTestResult(int Compared, int Restarts, int? DiffersAt, 
 /// <param name="Note">Why it cannot.</param>
 public sealed record RunDivergence(int? Frame, IReadOnlyList<WorldDifference>? Differences, string? Note = null);
 
-/// <summary>Deterministic headless App runner with script execution, golden image checks, exit codes 0..4, and run diffing.</summary>
+/// <summary>Deterministic headless App runner with script execution, golden image checks, the exit codes of <see cref="RunHeadlessAsync"/>, and run diffing.</summary>
 public static class HeadlessRunner
 {
     private static readonly HashSet<string> InputErrorKinds = new(StringComparer.Ordinal)
@@ -449,7 +449,12 @@ public static class HeadlessRunner
 
         /// <summary>Has the recording say how the run came out.</summary>
         /// <param name="thrown">What ended it, null when it ran to its end.</param>
-        public void End(Exception? thrown) => _replay?.End(Runner is null ? 0 : Runner.Frame + (thrown is null ? 0 : 1), Runner?.Differs, thrown);
+        public void End(Exception? thrown)
+        {
+            _replay?.End(Runner is null ? 0 : Runner.Frame + (thrown is null ? 0 : 1), Runner?.Differs, thrown);
+            if (Notes is not null && Runner?.LeftOut is { Count: > 0 } left)
+                Notes.Add($"The recording does not say when {string.Join(", ", left)} came, so the game waited for it to the end.");
+        }
 
         private IEnumerable<RunScriptStep> ShotSteps()
         {
@@ -485,7 +490,7 @@ public static class HeadlessRunner
     /// <summary>
     /// Runs the Game or Project headlessly without ever throwing, returning structured results and exit code
     /// <c>0</c> (ok), <c>1</c> (expect/golden failure), <c>2</c> (invalid input/script/scene), <c>3</c> (runtime error),
-    /// or <c>4</c> (GPU error).
+    /// <c>4</c> (GPU error), or <c>130</c> (interrupted).
     /// </summary>
     public static async Task<RunResult> RunHeadlessAsync(
         RunOptions options,

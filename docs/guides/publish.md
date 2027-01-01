@@ -60,6 +60,10 @@ icicle patch Trail --base Trail/release/Trail-web --out Patches --assets-only # 
 
 网页版得到两个文件，`patch-<时间>.icpak` 和新的 `packs.json`，都放到服务器的 `content/` 里，先传补丁，再传 `packs.json`。网页只加载 `packs.json` 里列出的包。
 
+每发一个补丁，把同样的文件也放进自己留着的那份发布的 `content/`，下一个补丁再和它对比。漏了这一步，网页版新的 `packs.json` 就不列前一个补丁；桌面版里上次改过、这次改回去的素材，玩家那里会停在上次的样子。
+
+只装点名的几样东西时可以不写 `--base`。这时没有东西可以对比，命令不知道那份发布能不能用这个补丁，也不写 `packs.json`。
+
 `split` 的代码和素材一起放在 `content/base-<时间>.icpak` 里，所以补丁能换代码。`aot` 和网页版的代码编译在程序里，改了代码要重新发布。下面几种情况也要重新发布，`icicle patch --base` 会拒绝并说明原因：
 
 - 改了 `project.icicle` 里的插件。

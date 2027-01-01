@@ -180,7 +180,7 @@ public record PatchProjectRequest
     public bool AssetsOnly { get; init; }
 
     public static RequestSettings<PatchProjectRequest> Settings { get; } = new RequestSettings<PatchProjectRequest>(new())
-        .Text("basePath", "base", "<path>", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (optional when using --asset/--assembly/--delete)", static r => r.BasePath, static (r, v) => r with { BasePath = v })
+        .Text("basePath", "base", "<path>", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (may be left out with --asset/--assembly/--delete; then nothing checks that the release can take the patch)", static r => r.BasePath, static (r, v) => r with { BasePath = v })
         .Text("outPath", "out", "<path>", "Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path; <projectDir>/patches by default", static r => r.OutPath, static (r, v) => r with { OutPath = v })
         .Texts("assets", "asset", "<path|dir/>", "Asset file path or directory prefix to include selectively (repeatable; rejects .cs source files)", static r => r.IncludeAssets, static (r, v) => r with { IncludeAssets = v })
         .Texts("assemblies", "assembly", "<Name.dll>", "Compiled customer assembly (*.dll) to include selectively at assembly granularity (repeatable)", static r => r.IncludeAssemblies, static (r, v) => r with { IncludeAssemblies = v })

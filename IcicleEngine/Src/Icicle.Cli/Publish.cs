@@ -65,6 +65,7 @@ public static partial class Publish
         ".icicle",
         "content",
         "dist",
+        "patches",
         "bin",
         "obj",
     };

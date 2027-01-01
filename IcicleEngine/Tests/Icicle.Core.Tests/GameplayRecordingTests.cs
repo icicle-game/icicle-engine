@@ -134,6 +134,39 @@ public sealed partial class GameplayRecordingTests
         Assert.Equal(comes, changed.Assets.GetState(other));
     }
 
+    /// <summary>Nothing of the World shows it, so the run comes out the same while the game waits.</summary>
+    [Fact]
+    public async Task AnAssetThatTheRecordingDoesNotNameIsToldOf()
+    {
+        static App Create() => App.Create(new AppOptions([InspectionPlugin.Instance, new PluginDefinition("game.test", register: [
+            MemoryAssetSource.FromText("game.files", new Dictionary<string, string> { ["old.bin"] = "abc", ["new.bin"] = "def" }),
+            AssetKindDefinition.DefineSync("game.text", static (_, _) => "ok")])]));
+        await using var original = Create();
+        await original.StartAsync();
+        var recorder = new GameplayRecorder(original, 0);
+        original.Assets.Load("game.text:old.bin");
+        for (var step = 0; step < 4; step++)
+        {
+            await original.Assets.SettledAsync();
+            original.Step(.01);
+        }
+
+        await using var changed = Create();
+        await changed.StartAsync();
+        changed.Assets.Load("game.text:old.bin");
+        var added = changed.Assets.Load("game.text:new.bin");
+        var runner = new ScriptRunner(changed, recorder.Snapshot(), new RunScriptOptions(GoOn: true));
+        await runner.RunToAsync(4);
+
+        Assert.Equal((null, AssetState.Loading), (runner.Differs, changed.Assets.GetState(added)));
+        Assert.Equal(["game.text:new.bin"], runner.LeftOut);
+
+        // After the recording it comes.
+        await runner.StepFrameAsync();
+        Assert.Equal(AssetState.Ready, changed.Assets.GetState(added));
+        Assert.Empty(runner.LeftOut);
+    }
+
 
     [Fact]
     public async Task OrderedInputAndUnequalStepsRoundTripWithoutPrivateHostData()

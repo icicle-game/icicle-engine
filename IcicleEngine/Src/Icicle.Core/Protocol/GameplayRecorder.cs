@@ -320,6 +320,9 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
     /// <summary>The first Step, counted from 1, after which the World or its Assets were not those recorded; null while there is none.</summary>
     public int? Differs { get; private set; }
 
+    /// <summary>The Assets that were there for the last Step and did not come, for the recording does not say so.</summary>
+    public IReadOnlyList<string> LeftOut { get; private set; } = [];
+
     /// <summary>Runs the Step after the first <paramref name="done"/>.</summary>
     public void Step(int done, bool draw)
     {
@@ -327,7 +330,9 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
         var due = _assets is null || (Differs is not null && recording.Machine is null) ? null : _assets.GetValueOrDefault(done) ?? [];
         var changes = app.Assets.Changes;
         long cursor = changes.End;
-        app.Step(new StepPlan(recording.Deltas[done], draw) { Assets = due?.Select(static asset => asset.Handle).ToArray() });
+        var handles = due?.Select(static asset => asset.Handle).ToArray();
+        LeftOut = handles is null ? [] : app.Assets.LeftOutBy(handles);
+        app.Step(new StepPlan(recording.Deltas[done], draw) { Assets = handles });
         if (due is not null && (due.Length != 0 || changes.End != cursor)
             && !changes.ReadSince(cursor).Records.Select(change => new RecordedAsset(done, change.Handle, change.Event)).SequenceEqual(due))
         {

@@ -1943,6 +1943,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
+    /// <summary>The Assets that have been read and do not come in a Step that lets in only <paramref name="handles"/>.</summary>
+    internal IReadOnlyList<string> LeftOutBy(IReadOnlyList<uint> handles)
+    {
+        lock (_gate)
+            return [.. _commitQueue.Where(c => c.Kind == PendingKind.Load && c.Generation == c.Slot.Generation && !handles.Contains(c.Slot.Handle)).Select(static c => c.Slot.Ref)];
+    }
+
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
     public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null) => ApplyPending(eventWriter, log, default);
 
