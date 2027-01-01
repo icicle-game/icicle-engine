@@ -665,9 +665,18 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public void TheStandardNamesAreTheMethodsOfAHostThatHandlesEverything()
+    {
+        Func<JsonFields, ValueTask<JsonNode?>> unused = static _ => default;
+        var handlers = new HostHandlers { Apps = unused, Project = unused };
+        foreach (var handler in typeof(HostHandlers).GetProperties()) handler.SetValue(handlers, unused);
+
+        Assert.Equal(HostMethods.StandardNames, HostMethods.Create(handlers).Select(static method => method.Id));
+    }
+
+    [Fact]
     public async Task HostMethodsProtocolClientAndEndpointFileWorkCorrectly()
     {
-        Assert.Equal(17, HostMethods.StandardNames.Count);
         Assert.Equal(".icicle/endpoint.json", ProtocolClient.EndpointFileName);
 
         var ep = new EndpointFile(EndpointFile.CurrentFormat, "http://127.0.0.1:4321", ["main", "editor"]);

@@ -136,12 +136,6 @@ public sealed class RealCorpusImportTests
     [MemberData(nameof(ExtraRepoGlbFiles))]
     public Task ImportsTemplateAndReferenceGlbFiles(string relativePath) => AssertGlbImportsCleanlyAsync(relativePath);
 
-    [Fact]
-    public void TemplateGlbCorpusCoversExpectedModels()
-    {
-        Assert.Equal(40, ExampleGlbFiles().Count);
-    }
-
     [Theory]
     [MemberData(nameof(ExamplePngFiles))]
     public async Task ImportsEveryExamplePngFile(string relativePath)

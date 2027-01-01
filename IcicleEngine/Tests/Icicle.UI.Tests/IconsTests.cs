@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Icicle.Text;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
 
@@ -6,45 +9,26 @@ namespace Icicle.UI.Tests;
 public sealed class IconsTests
 {
     [Fact]
-    public void CatalogHasAll135IconsInExactOrderAndFiveSizeTiers()
+    public void TheCatalogNamesEveryIconAndTheBundledFont()
     {
-        Assert.Equal(135, IconCatalog.Names.Length);
-        Assert.Equal(135, Enum.GetValues<IconName>().Length);
         Assert.Equal<int>([12, 14, 16, 20, 32], IconCatalog.Sizes);
         Assert.Equal(0xF0000, IconCatalog.CodePointBase);
         Assert.Equal(0x1000, IconCatalog.SizeStride);
-        Assert.Equal("db40ee3a4023342249c2deaefb99b8571d4740de620d8237c52a937e899dc8d6", IconCatalog.FontSha256);
+        Assert.Equal(IconCatalog.FontSha256, Convert.ToHexStringLower(SHA256.HashData(BundledFonts.ReadBytes("icicle-icons.ttf"))));
 
-        Assert.Equal("add", IconCatalog.Names[0]);
-        Assert.Equal("add-keyframe", IconCatalog.Names[1]);
-        Assert.Equal("material", IconCatalog.Names[58]);
-        Assert.Equal("play", IconCatalog.Names[74]);
-        Assert.Equal("search", IconCatalog.Names[91]);
-        Assert.Equal("window-restore", IconCatalog.Names[134]);
-
-        var values = Enum.GetValues<IconName>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < values.Length; i++)
+        Assert.Equal<string>(Enum.GetNames<IconName>().Select(JsonNamingPolicy.KebabCaseLower.ConvertName), IconCatalog.Names);
+        Assert.All(Enum.GetValues<IconName>(), static icon =>
         {
-            Assert.Equal(i, (int)values[i]);
-            var kebab = values[i].ToKebabName();
-            Assert.Equal(IconCatalog.Names[i], kebab);
-            Assert.True(seen.Add(kebab));
-            Assert.True(IconCatalog.TryParse(kebab, out var parsed));
-            Assert.Equal(values[i], parsed);
-        }
-
+            Assert.True(IconCatalog.TryParse(icon.ToKebabName(), out var parsed));
+            Assert.Equal(icon, parsed);
+        });
         Assert.False(IconCatalog.TryParse("does-not-exist", out _));
     }
 
     [Fact]
-    public void IconCodePointMapsToPlane15BySizeStrideAndNameIndex()
+    public void TheFontHasAGlyphForEveryIconAtEachSizeAndNoOther()
     {
-        Assert.Equal(0xF0000, UiIcons.IconCodePoint(IconName.Add, 12));
-        Assert.Equal(0xF1001, UiIcons.IconCodePoint(IconName.AddKeyframe, 14));
-        Assert.Equal(0xF4086, UiIcons.IconCodePoint(IconName.WindowRestore, 32));
-
-        var allCodePoints = new HashSet<int>();
+        var font = BundledFonts.ReadBytes("icicle-icons.ttf");
         for (var s = 0; s < IconCatalog.Sizes.Length; s++)
         {
             var size = IconCatalog.Sizes[s];
@@ -52,10 +36,10 @@ public sealed class IconsTests
             {
                 var cp = UiIcons.IconCodePoint((IconName)n, size);
                 Assert.Equal(0xF0000 + s * 0x1000 + n, cp);
-                Assert.True(allCodePoints.Add(cp));
+                Assert.True(SfntInspector.SfntCovers(font, 0, (uint)cp), $"The font has no {IconCatalog.Names[n]} at {size}.");
             }
+            Assert.False(SfntInspector.SfntCovers(font, 0, (uint)(0xF0000 + s * 0x1000 + IconCatalog.Names.Length)));
         }
-        Assert.Equal(135 * 5, allCodePoints.Count);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => UiIcons.IconCodePoint(IconName.Add, 18));
         Assert.Throws<ArgumentOutOfRangeException>(() => UiIcons.IconCodePoint((IconName)999, 16));
@@ -70,7 +54,7 @@ public sealed class IconsTests
     }
 
     [Fact]
-    public void IconToneColorMapsAll12TonesToSemanticTokens()
+    public void IconToneColorMapsEveryToneToASemanticToken()
     {
         var t = DesignTokens.Resolve(Themes.BuiltinTheme(Themes.DefaultThemeId)!);
         var c = t.Color;
@@ -104,6 +88,7 @@ public sealed class IconsTests
             c.Play.Running,
             c.Play.Paused,
         ];
+        Assert.Equal(Enum.GetValues<IconTone>(), tones);
         Assert.Equal(expected, tones.Select(tone => UiIcons.IconToneColor(t, tone)).ToArray());
     }
 }

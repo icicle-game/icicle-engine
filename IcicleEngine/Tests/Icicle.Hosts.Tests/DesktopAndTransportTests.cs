@@ -1,7 +1,9 @@
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Host.Desktop;
@@ -10,7 +12,7 @@ using Icicle.Host.Native;
 namespace Icicle.Hosts.Tests;
 
 [Collection(NativeWindowCollection.Name)]
-public sealed class DesktopAndTransportTests : IDisposable
+public sealed partial class DesktopAndTransportTests : IDisposable
 {
     private readonly string _tempRoot;
 
@@ -46,25 +48,25 @@ public sealed class DesktopAndTransportTests : IDisposable
             """);
     }
 
+    [GeneratedRegex(@"\bICICLE_API [^(]*?\b(icicle_desktop_\w+)\(")]
+    private static partial Regex ExportedFunction();
+
     [Fact]
-    public void DesktopNativeAddon_ExportsAll42SymbolsAndRemovesLegacyExports()
+    public void TheDesktopLibraryExportsTheFunctionsThatTheEngineImportsAndNoOther()
     {
-        var handle = DesktopNativeBindings.EnsureLoaded();
-        Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(42, DesktopNativeBindings.ExportedSymbols.Count);
-        Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
-
-        foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
-            Assert.True(NativeLibrary.TryGetExport(handle, symbol, out var addr) && addr != 0, $"Missing export: {symbol}");
-
-        string[] removed =
+        string[] imported =
         [
-            "icicle_desktop_get_window_metrics",
-            "icicle_desktop_poll_events",
-            "icicle_desktop_evaluate_upscaler",
+            "icicle_desktop_abi_version", // looked up by its name, before any other is called
+            .. typeof(DesktopNativeBindings).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .Select(static method => method.Name).Where(static name => name.StartsWith("icicle_desktop_", StringComparison.Ordinal)),
         ];
-        foreach (var legacy in removed)
-            Assert.False(NativeLibrary.TryGetExport(handle, legacy, out _), $"Legacy export still present: {legacy}");
+        var exported = Directory.GetFiles(Path.Combine(TestBytes.FindRepoRoot(), "Native", "Desktop", "Src"), "*.cpp")
+            .SelectMany(static file => ExportedFunction().Matches(File.ReadAllText(file)))
+            .Select(static match => match.Groups[1].Value);
+        Assert.Equal(exported.Order(StringComparer.Ordinal), imported.Order(StringComparer.Ordinal));
+
+        var library = DesktopNativeBindings.EnsureLoaded();
+        Assert.All(imported, name => Assert.True(NativeLibrary.TryGetExport(library, name, out _), name));
     }
 
     /// <summary>Its functions would take the parameters of this engine for something else.</summary>

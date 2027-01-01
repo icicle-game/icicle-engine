@@ -77,14 +77,17 @@ public sealed class FoundationAndProtocolTests
         var info = EditorThemes.ThemeInfo(glacier);
         Assert.NotNull(info.Seeds);
         Assert.NotNull(info.Tokens);
-        Assert.Equal(55, info.Tokens!.Count);
+        var tokens = Enum.GetValues<ColorTokenName>().Select(static t => t.ToDotPath()).ToArray();
+        Assert.Equal(tokens, info.Tokens.Keys);
         Assert.All(info.Tokens.Values, v => Assert.Matches("^#[0-9a-f]{8}$", v));
         Assert.NotNull(info.Contrast);
-        Assert.Equal(34, info.Contrast.Value.Length);
+        Assert.Equal(
+            ColorTokenDerivation.Derive(glacier.Definition!.Seeds).Contrast.Select(static c => (c.Fg.ToDotPath(), c.Bg.ToDotPath())),
+            info.Contrast.Value.Select(static c => (c.Fg, c.Bg)));
 
         var json = info.ToJson();
         Assert.Equal("glacier", json["id"]!.GetValue<string>());
-        Assert.Equal(55, ((JsonObject)json["tokens"]!).Count);
+        Assert.Equal(tokens, ((JsonObject)json["tokens"]!).Select(static t => t.Key));
 
         var broken = catalog.First(e => e.Id == "broken-one");
         var brokenAvail = EditorThemes.AvailableTheme(broken);

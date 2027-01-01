@@ -58,7 +58,7 @@ public sealed class UserThemeCodecTests
     }
 
     [Fact]
-    public void All15DiagnosticCodesAreProducedWithExpectedSeveritiesAndPaths()
+    public void EveryDiagnosticCodeIsProducedWithExpectedSeveritiesAndPaths()
     {
         var seen = new HashSet<ThemeDiagnosticCode>();
 
@@ -104,7 +104,6 @@ public sealed class UserThemeCodecTests
             }
         }
 
-        Assert.Equal(15, ThemeDiagnosticCodeExtensions.All.Length);
         Assert.Equal(ThemeDiagnosticCodeExtensions.All.ToHashSet(), seen);
 
         var cycA = Find(catalog, "cyc-a");

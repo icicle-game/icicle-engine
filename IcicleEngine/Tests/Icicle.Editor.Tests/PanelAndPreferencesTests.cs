@@ -9,10 +9,9 @@ namespace Icicle.Editor.Tests;
 public sealed class PanelAndPreferencesTests
 {
     [Fact]
-    public void PanelCatalogDefinesAll12PanelsWithExactSpecs()
+    public void PanelCatalogDefinesThePanelsWithExactSpecs()
     {
         Assert.Equal("main", PanelCatalog.EditedApp);
-        Assert.Equal(12, PanelCatalog.All.Length);
         Assert.Equal<string>(
             [
                 "hierarchy", "viewport", "game", "inspector", "assets",
@@ -52,9 +51,10 @@ public sealed class PanelAndPreferencesTests
         }
 
         Assert.False(PanelCatalog.IsKnown("nonexistent"));
-        Assert.Equal(1, PanelCatalog.All.Count(static p => !p.Closable));
-        Assert.Equal(2, PanelCatalog.All.Count(static p => p.Bare));
-        Assert.Equal(4, PanelCatalog.All.Count(static p => p.FollowsPlay));
+        static IEnumerable<string> Which(Func<PanelSpec, bool> holds) => PanelCatalog.All.Where(holds).Select(static p => p.Id);
+        Assert.Equal(["viewport"], Which(static p => !p.Closable));
+        Assert.Equal(["viewport", "game"], Which(static p => p.Bare));
+        Assert.Equal(["hierarchy", "inspector", "anim-graph", "profiler"], Which(static p => p.FollowsPlay));
     }
 
     [Fact]

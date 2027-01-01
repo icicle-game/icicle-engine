@@ -57,7 +57,6 @@ public sealed class SfntAndFontsTests
     public void BundledManifestMatchesEmbeddedFontBytesSha256AndAxes()
     {
         var manifest = BundledFonts.ReadManifest();
-        Assert.Equal(4, manifest.Count);
         Assert.Equal(
             ["Inter.ttf", "JetBrainsMono.ttf", "NotoSansSC-GB2312.ttf", "icicle-icons.ttf"],
             manifest.Select(m => m.File).ToArray());

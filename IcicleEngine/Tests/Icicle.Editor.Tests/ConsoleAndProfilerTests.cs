@@ -92,7 +92,7 @@ public sealed class ConsoleAndProfilerTests
         await rig.SettleAsync();
         await CopyAsync();
         Assert.Equal("[error] audio: underrun", await rig.Surface!.PasteAsync());
-        Assert.Equal(2, panel.Actions(Context())!.Count);
+        Assert.Equal(["console-sources", "console-clear"], panel.Actions(Context()).Select(static a => a.Key));
     }
 
     [Fact]
@@ -309,7 +309,7 @@ public sealed class ConsoleAndProfilerTests
 
         // Explicit clear command works.
         Assert.True((await registry.RunAsync("profiler.clear")).Ok);
-        Assert.Equal(3, panel.Actions(Context())!.Count);
+        Assert.Equal(["profiler-record", "profiler-pass-timing", "profiler-clear"], panel.Actions(Context()).Select(static a => a.Key));
     }
 
     [Fact]

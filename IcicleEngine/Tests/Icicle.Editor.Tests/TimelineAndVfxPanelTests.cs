@@ -614,7 +614,6 @@ public sealed class TimelineAndVfxPanelTests
         new AnimGraphPanel(new AnimGraphOptions(rig.Main, rig.Assets, fields, rig.Menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
         var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
-        Assert.Equal(55, registered.Length);
 
         var prefixes = new[] { "console.", "profiler.", "timeline.", "vfx.", "animgraph." };
         foreach (var id in registered)

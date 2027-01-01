@@ -37,7 +37,7 @@ public sealed class ThemeEditorAndGalleryTests
     }
 
     [Fact]
-    public async Task ThemeEditorEditsDraftComputes34ContrastChecksSavesRevertsAndDiscards()
+    public async Task ThemeEditorEditsDraftShowsEveryContrastCheckSavesRevertsAndDiscards()
     {
         var baseTheme = UiThemes.BuiltinTheme("glacier")!;
         var active = baseTheme with { Id = "custom-sky", Name = "Custom Sky", Source = ThemeSource.User };
@@ -82,7 +82,9 @@ public sealed class ThemeEditorAndGalleryTests
         var built = panel.Build(CreateBuildContext(panel.Shown()));
         var report = FindByKey(built, "report");
         Assert.NotNull(report);
-        Assert.Equal(34, report.Children!.Count);
+        Assert.Equal(
+            ColorTokenDerivation.Derive(active.Seeds).Contrast.Select(static c => $"{c.Fg.ToDotPath()}|{c.Bg.ToDotPath()}").Order(StringComparer.Ordinal),
+            report.Children!.Select(static row => row.Key!).Order(StringComparer.Ordinal));
 
         // Toggle mode to Light -> draft becomes unsaved.
         var lightRadio = FindByKey(built, "light");
@@ -174,7 +176,7 @@ public sealed class ThemeEditorAndGalleryTests
     }
 
     [Fact]
-    public void FieldGalleryRendersAllSixLooksAndStaysCleanAcrossMemoFrames()
+    public void FieldGalleryRendersTheSameFieldsInEveryLookAndStaysCleanAcrossMemoFrames()
     {
         UiSurface? surface = null;
         FieldGalleryPanel? gallery = null;
@@ -206,10 +208,8 @@ public sealed class ThemeEditorAndGalleryTests
         Assert.Equal("field-gallery", root.Key);
         var lookKeys = root.Children!.Select(static c => c.Key ?? string.Empty).ToArray();
         Assert.Equal(["normal", "hover", "focus", "modified", "disabled", "mixed"], lookKeys);
-        foreach (var col in root.Children!)
-        {
-            // Heading + 11 field rows.
-            Assert.Equal(12, col.Children!.Count);
-        }
+        static string[] FieldsOf(UiNode look) => [.. look.Children!.Skip(1).Select(row => row.Key![(look.Key!.Length + 1)..])]; // after the heading
+        Assert.Contains("name", FieldsOf(root.Children![0]));
+        Assert.All(root.Children!, look => Assert.Equal(FieldsOf(root.Children![0]), FieldsOf(look)));
     }
 }
