@@ -109,11 +109,12 @@ public static class HeadlessRunner
 
     private static readonly RunScript EmptyScript = new(RunScript.CurrentFormat, []);
 
-    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 1 a check that failed, 3 runtime error.</summary>
+    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 1 a check that failed, 130 interrupted, 3 runtime error.</summary>
     public static int ExitCodeOf(string kind) => kind switch
     {
         IcicleErrorCodes.Gpu => 4,
         IcicleErrorCodes.NotTheSame => 1,
+        IcicleErrorCodes.Interrupted => 130,
         _ => InputErrorKinds.Contains(kind) ? 2 : 3,
     };
 
@@ -134,9 +135,10 @@ public static class HeadlessRunner
     }
 
     /// <summary>Formats any exception into the standard CLI JSON error envelope and exit code.</summary>
-    public static (int ExitCode, string Json) FormatCliError(Exception ex)
+    /// <param name="cancellationToken">What interrupts the command.</param>
+    public static (int ExitCode, string Json) FormatCliError(Exception ex, CancellationToken cancellationToken = default)
     {
-        var err = ToRunError(ex);
+        var err = ToRunError(ex, cancellationToken);
         var exitCode = ExitCodeOf(err.Kind);
         var envelope = new JsonObject
         {
@@ -285,7 +287,7 @@ public static class HeadlessRunner
         {
             text = await File.ReadAllTextAsync(path, Encoding.UTF8, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
@@ -383,11 +385,12 @@ public static class HeadlessRunner
             ReadOnly = inputs.BoolOrNull("readOnly") ?? false,
         };
 
-    public static RunError ToRunError(Exception ex)
+    public static RunError ToRunError(Exception ex, CancellationToken cancellationToken = default)
     {
         var err = ex switch
         {
             IcicleError ie => ie,
+            OperationCanceledException when cancellationToken.IsCancellationRequested => new IcicleError(IcicleErrorCodes.Interrupted, "Interrupted before it was done."),
             SceneError se => new IcicleError(
                 IcicleErrorCodes.InvalidScene,
                 $"Invalid Scene: {se.Message}.",
@@ -640,7 +643,7 @@ public static class HeadlessRunner
         }
         catch (Exception ex)
         {
-            errors.Add(ToRunError(ex));
+            errors.Add(ToRunError(ex, cancellationToken));
             if (!played) thrown = ex;
         }
         run.End(thrown);

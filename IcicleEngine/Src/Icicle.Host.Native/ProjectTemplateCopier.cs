@@ -44,7 +44,7 @@ public sealed record CopyProjectTemplateResult
 
 /// <summary>
 /// Discovers and copies Project Templates across prioritized root directories, filtering build/tooling
-/// outputs and turning monorepo examples into standalone Projects.
+/// outputs and turning those of the engine into standalone Projects.
 /// </summary>
 public static class ProjectTemplateCopier
 {
@@ -55,22 +55,9 @@ public static class ProjectTemplateCopier
         ".icicle",
         "dist",
         "release",
-        "node_modules",
         "bin",
         "obj",
         "Golden",
-        "__golden__",
-    };
-
-    private static readonly HashSet<string> MonorepoOnlyTopLevel = new(StringComparer.Ordinal)
-    {
-        "package.json",
-        "vite.config.ts",
-        "tsconfig.json",
-        "tsconfig.workspace.json",
-        "scripts",
-        "__golden__",
-        ".tsbuild",
     };
 
     private const string GitAttributesContent =
@@ -162,8 +149,7 @@ public static class ProjectTemplateCopier
 
     /// <summary>
     /// Lists sorted Project Template names across <paramref name="roots"/> (earlier roots take
-    /// precedence), skipping directories that contain <c>package.json</c> or a <c>*.csproj</c>
-    /// without <c>project.icicle</c>.
+    /// precedence), skipping directories that contain a <c>*.csproj</c> without <c>project.icicle</c>.
     /// </summary>
     public static IReadOnlyList<string> ListProjectTemplates(IReadOnlyList<string> roots)
     {
@@ -205,8 +191,8 @@ public static class ProjectTemplateCopier
     /// <summary>
     /// Copies Project Template <paramref name="template"/> from prioritized <paramref name="roots"/>
     /// into <paramref name="targetDir"/>, rejecting unknown/escaping names and non-empty destinations.
-    /// Monorepo examples (containing <c>package.json</c> or <c>*.csproj</c>) are stripped to standalone
-    /// Projects and populated with <c>.gitattributes</c>, <c>.gitignore</c>, and <c>.vscode/settings.json</c>.
+    /// One with a <c>*.csproj</c>, which builds it within the engine, gets a standalone one instead, and
+    /// <c>.gitattributes</c>, <c>.gitignore</c>, <c>AGENTS.md</c> and <c>.vscode/settings.json</c>.
     /// </summary>
     public static async Task<CopyProjectTemplateResult> CopyProjectTemplateAsync(
         IReadOnlyList<string> roots,
@@ -228,10 +214,9 @@ public static class ProjectTemplateCopier
             return CopyProjectTemplateResult.NotEmpty();
 
         var hasCsproj = HasTopLevelCsproj(source);
-        var stripMonorepo = File.Exists(Path.Combine(source, "package.json")) || hasCsproj;
 
         Directory.CreateDirectory(dest);
-        CopyDirectoryFiltered(source, dest, isRootLevel: true, stripMonorepo, cancellationToken);
+        CopyDirectoryFiltered(source, dest, isRootLevel: true, cancellationToken);
 
         var projectFile = Path.Combine(dest, ProjectManifestCodec.FileName);
         if (File.Exists(projectFile))
@@ -245,15 +230,12 @@ public static class ProjectTemplateCopier
             }
         }
 
-        if (stripMonorepo)
+        if (hasCsproj)
         {
             await WriteStandaloneFileAsync(dest, ".gitattributes", GitAttributesContent, cancellationToken).ConfigureAwait(false);
             await WriteStandaloneFileAsync(dest, ".gitignore", GitIgnoreContent, cancellationToken).ConfigureAwait(false);
             await WriteStandaloneFileAsync(dest, Path.Combine(".vscode", "settings.json"), VsCodeSettingsContent, cancellationToken).ConfigureAwait(false);
-        }
 
-        if (hasCsproj)
-        {
             var projectName = SanitizeProjectFileName(Path.GetFileName(dest));
             var engineRoot = FindEngineRoot(source);
             await WriteStandaloneFileAsync(dest, $"{projectName}.csproj", BuildStandaloneCsproj(engineRoot), cancellationToken).ConfigureAwait(false);
@@ -391,7 +373,7 @@ public static class ProjectTemplateCopier
     }
 
     private static bool IsTemplateDir(string dir) =>
-        (!File.Exists(Path.Combine(dir, "package.json")) && !HasTopLevelCsproj(dir)) ||
+        !HasTopLevelCsproj(dir) ||
         File.Exists(Path.Combine(dir, ProjectManifestCodec.FileName));
 
     private static bool HasTopLevelCsproj(string dir) =>
@@ -409,7 +391,6 @@ public static class ProjectTemplateCopier
         string sourceDir,
         string destDir,
         bool isRootLevel,
-        bool stripMonorepo,
         CancellationToken cancellationToken)
     {
         foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
@@ -418,14 +399,14 @@ public static class ProjectTemplateCopier
             var name = entry.Name;
             if (ExcludedDirectories.Contains(name))
                 continue;
-            if (isRootLevel && stripMonorepo && IsMonorepoOnlyEntry(name, entry is FileInfo))
+            if (isRootLevel && entry is FileInfo && name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
                 continue;
 
             var targetPath = Path.Combine(destDir, name);
             if (entry is DirectoryInfo)
             {
                 Directory.CreateDirectory(targetPath);
-                CopyDirectoryFiltered(entry.FullName, targetPath, isRootLevel: false, stripMonorepo, cancellationToken);
+                CopyDirectoryFiltered(entry.FullName, targetPath, isRootLevel: false, cancellationToken);
             }
             else if (entry is FileInfo)
             {
@@ -433,10 +414,6 @@ public static class ProjectTemplateCopier
             }
         }
     }
-
-    private static bool IsMonorepoOnlyEntry(string name, bool isFile) =>
-        MonorepoOnlyTopLevel.Contains(name) ||
-        (isFile && name.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase));
 
     private static async Task WriteStandaloneFileAsync(
         string destRoot,

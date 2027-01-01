@@ -10,7 +10,7 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 
 编辑器里选**文件 ▸ 发布项目…**，在一个窗口里选好平台、打包方式、名称和位置。发布时窗口显示做到哪一步、完成了多少。选“在后台继续”就能接着编辑，状态栏上的进度条可以点回来。在终端里运行 `icicle publish` 时，同样的进度显示在一行里。
 
-都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。手机版见[移动工程](mobile.md)。
+都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。中途失败或被打断时，原来的成品保持不变，命令的退出码不是 0（被打断是 130），所以写在 `icicle publish … &&` 后面的上传命令不会执行。手机版见[移动工程](mobile.md)。
 
 发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。
 

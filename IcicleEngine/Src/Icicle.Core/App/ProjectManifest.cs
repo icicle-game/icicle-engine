@@ -313,7 +313,7 @@ public static partial class ProjectManifestCodec
 
         string text;
         try { text = await read(FileName).ConfigureAwait(false); }
-        catch (Exception ex) { throw Bad("Project Manifest", FileName, ex, NoProjectManifestHint); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { throw Bad("Project Manifest", FileName, ex, NoProjectManifestHint); }
 
         var manifest = FromToml(text);
         AssetManifest? packed = null;
@@ -327,7 +327,7 @@ public static partial class ProjectManifestCodec
             {
                 // No packaged content output; run from source.
             }
-            catch (Exception ex) when (baked)
+            catch (Exception ex) when (baked && ex is not OperationCanceledException)
             {
                 throw Bad("Content Pack", $"{AssetManifest.ContentDirName}/*{ContentPack.FileExtension}", ex, "Run bake again to write it anew.");
             }

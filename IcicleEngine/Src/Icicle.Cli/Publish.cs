@@ -65,12 +65,8 @@ public static partial class Publish
         ".icicle",
         "content",
         "dist",
-        "node_modules",
         "bin",
         "obj",
-        "package.json",
-        "bun.lock",
-        "tsconfig.json",
     };
 
     private static readonly string[] DesktopBaseEngineProjects =
@@ -1037,10 +1033,7 @@ public static partial class Publish
         var repoRoot = prepared.RepoRoot;
         var profile = options.Profile;
         var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
-        var browserJs = FindWebAsset(repoRoot,
-            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-browser.js"),
-            Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate icicle-browser.js in the repository.");
+        var browserJs = EngineFile(repoRoot, Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"));
 
         var codeDir = prepared.CodeDir;
         var sources = prepared.Sources;
@@ -1091,19 +1084,11 @@ public static partial class Publish
         File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
         if (includeText)
         {
-            var textWasm = FindWebAsset(repoRoot,
-                Path.Combine("Native", "Wasm", "icicle-text.wasm"),
-                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
-            File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
+            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-text.wasm")), Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
         }
         if (includeJolt)
         {
-            var joltWasm = FindWebAsset(repoRoot,
-                Path.Combine("Native", "Wasm", "icicle-jolt.wasm"),
-                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-jolt.wasm"))
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-jolt.wasm in the repository.");
-            File.Copy(joltWasm, Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
+            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-jolt.wasm")), Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
         }
 
         await File.WriteAllTextAsync(
@@ -1183,15 +1168,10 @@ public static partial class Publish
         return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
     }
 
-    private static string? FindWebAsset(string repoRoot, params string[] relativeCandidates)
+    private static string EngineFile(string repoRoot, string relativePath)
     {
-        foreach (var rel in relativeCandidates)
-        {
-            var full = Path.Combine(repoRoot, rel);
-            if (File.Exists(full))
-                return full;
-        }
-        return null;
+        var path = Path.Combine(repoRoot, relativePath);
+        return File.Exists(path) ? path : throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot locate {relativePath} in the repository.");
     }
 
     private static void AppendSourceIncludes(StringBuilder sb, string codeDir, IReadOnlyList<string> sourceFiles)
@@ -1310,7 +1290,17 @@ public static partial class Publish
             ?? throw new IcicleError("icicle.build_failed", $"Could not start \"{fileName}\".");
         var stdoutTask = ReadAsync(proc.StandardOutput, onLine, ct);
         var stderrTask = ReadAsync(proc.StandardError, null, ct);
-        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // It would go on writing into a folder that is being deleted.
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         return new PublishProcessResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
     }
 

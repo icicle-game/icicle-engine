@@ -916,6 +916,25 @@ public sealed class PreviewAndPublishTests : IDisposable
     }
 
     [Fact]
+    public async Task ABuildThatIsInterruptedEndsWithAllThatItStarted()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var beat = Path.Combine(_tempRoot, "beat");
+        using var stop = new CancellationTokenSource();
+        var build = Publish.DefaultProcessRunner("sh", ["-c", "for i in $(seq 300); do echo >> beat; sleep 0.02; done & wait"], _tempRoot, stop.Token);
+        while (!File.Exists(beat))
+            await Task.Delay(10);
+
+        await stop.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => build);
+
+        var written = new FileInfo(beat).Length;
+        await Task.Delay(300);
+        Assert.Equal(written, new FileInfo(beat).Length);
+    }
+
+    [Fact]
     public async Task UnbakedDesktopRepublishIntoProjectDirDoesNotCopyPreviousReleaseIntoNewOne()
     {
         var projDir = CreateMinimalCSharpProject("unbaked-in-place");

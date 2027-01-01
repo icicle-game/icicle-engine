@@ -58,28 +58,29 @@ public static class CliApp
         string ArgsUsage,
         string Summary,
         IReadOnlyList<FlagSpec>? Flags,
-        Func<IReadOnlyList<string>, CliIo, CliAppOptions, CancellationToken, Task<int>> Handler);
+        Func<IReadOnlyList<string>, CliIo, CliAppOptions, CancellationToken, Task<int>> Handler,
+        bool RunsUntilStopped = false);
 
     private static readonly CommandDef[] CommandList =
     [
         new("run", "<Game.cs | projectDir> [flags]", "Runs a Game headless and prints its Run Result.", Launch.RunFlags, RunCommandAsync),
-        new("serve", "<Game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync),
+        new("serve", "<Game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync, RunsUntilStopped: true),
         new("rpc", "<method> [params JSON] [flags]", "Calls one method of a served App.", Launch.RpcFlags, RpcCommandAsync),
         new("schema", "<Game.cs | projectDir> [flags]", "Prints a Game's Registry, Scene, and RPC schemas.", Launch.SchemaFlags, SchemaCommandAsync),
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
         new("publish", "[projectDir] [flags]", "Publishes a desktop or web bundle, or exports an Android or iOS project.", Launch.PublishFlags, PublishCommandAsync),
         new("patch", "[projectDir] [flags]", "Generates an incremental merged .icpak patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
-        new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
-        new("relay", "[flags]", "Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.", Launch.RelayFlags, RelayCommandAsync),
+        new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync, RunsUntilStopped: true),
+        new("relay", "[flags]", "Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.", Launch.RelayFlags, RelayCommandAsync, RunsUntilStopped: true),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
-        new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync),
-        new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync),
+        new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync, RunsUntilStopped: true),
+        new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync, RunsUntilStopped: true),
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
         new("bench", "[Game.cs | projectDir] [flags]", "Runs micro-benchmarks and/or end-to-end Project stress benchmarks and emits JSON/Markdown reports.", Launch.BenchFlags, BenchCommandAsync),
-        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url <endpoint> [projectDir | Game.cs].", McpCli.Flags, McpCommandAsync),
+        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url <endpoint> [projectDir | Game.cs].", McpCli.Flags, McpCommandAsync, RunsUntilStopped: true),
     ];
 
     private static readonly Dictionary<string, CommandDef> Commands =
@@ -178,13 +179,13 @@ public static class CliApp
             await io.Stderr.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             return exitCode;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && Commands.GetValueOrDefault(name) is { RunsUntilStopped: true })
         {
             return 0;
         }
         catch (Exception ex)
         {
-            var (exitCode, json) = HeadlessRunner.FormatCliError(ex);
+            var (exitCode, json) = HeadlessRunner.FormatCliError(ex, cancellationToken);
             await io.Stdout.WriteAsync(json).ConfigureAwait(false);
             await io.Stdout.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             return exitCode;

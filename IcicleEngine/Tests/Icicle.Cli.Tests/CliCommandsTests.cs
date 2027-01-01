@@ -773,6 +773,27 @@ public sealed class CliCommandsTests : IDisposable
         Assert.Equal(0, await task);
     }
 
+    [Theory]
+    [InlineData(130, "run", "--frames", "5")]
+    [InlineData(130, "bake")]
+    [InlineData(130, "publish", "--target", "desktop")]
+    [InlineData(130, "patch", "--asset", "assets/textures/dot.png")]
+    [InlineData(0, "preview", "--port", "0")]
+    [InlineData(0, "serve", "--http", "0")]
+    public async Task OnlyACommandThatRunsUntilItIsStoppedIsDoneWhenItIsInterrupted(int exitCode, string command, params string[] flags)
+    {
+        var projDir = CreateProject("interrupted");
+
+        var (code, stdout, _) = await ExecAsync([command, projDir, .. flags], options: PureEcsOptions(), ct: new CancellationToken(canceled: true));
+
+        Assert.True(exitCode == code, $"{code}: {stdout}");
+        if (exitCode == 0) return;
+        var said = JsonNode.Parse(stdout)!;
+        Assert.False((bool)said["ok"]!);
+        Assert.Equal(130, (int)said["exitCode"]!);
+        Assert.Equal("icicle.interrupted", (string?)said["errors"]![0]!["kind"]);
+    }
+
     private string WriteCounterGame(string fileName)
     {
         var path = Path.Combine(_tempRoot, fileName);

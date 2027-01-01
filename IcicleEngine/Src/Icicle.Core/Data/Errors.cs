@@ -25,6 +25,8 @@ public static class IcicleErrorCodes
     public const string Conflict = "icicle.conflict";
     /// <summary>The same Steps played twice came out different.</summary>
     public const string NotTheSame = "icicle.not_the_same";
+    /// <summary>What was asked for was stopped before it was done.</summary>
+    public const string Interrupted = "icicle.interrupted";
 
     public static int GetJsonRpcCode(string code) => code switch
     {
