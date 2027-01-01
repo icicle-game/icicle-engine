@@ -59,9 +59,8 @@ public sealed partial class NativeStorage : HostStorage
         return Path.Combine(linuxBase, "icicle", safe);
     }
 
-    public override async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(key);
         var name = FileNameOf(key);
         string text;
         try
@@ -80,18 +79,16 @@ public sealed partial class NativeStorage : HostStorage
             : throw new InvalidDataException($"Storage file '{name}' holds a different key with the same SHA-256 hash.");
     }
 
-    public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(value);
         Directory.CreateDirectory(_root);
         var name = FileNameOf(key);
         var content = IsHashedName(name) ? $"{key.Length.ToString(CultureInfo.InvariantCulture)}:{key}{value}" : value;
         await AtomicFile.WriteWholeAsync(Path.Combine(_root, name), Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
     }
 
-    public override async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
-        string? backupKey = null, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask<bool> ReplaceAsync(string key, string? expected, string value,
+        string? backupKey, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(_root);
@@ -108,17 +105,16 @@ public sealed partial class NativeStorage : HostStorage
         }
         using (lease)
         {
-            if (await GetAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
+            if (await ReadAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
             if (backupKey is not null && expected is not null)
-                await SetAsync(backupKey, expected, cancellationToken).ConfigureAwait(false);
-            await SetAsync(key, value, cancellationToken).ConfigureAwait(false);
+                await PutAsync(backupKey, expected, cancellationToken).ConfigureAwait(false);
+            await PutAsync(key, value, cancellationToken).ConfigureAwait(false);
             return true;
         }
     }
 
-    public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(key);
         cancellationToken.ThrowIfCancellationRequested();
         var file = Path.Combine(_root, FileNameOf(key));
         try
@@ -133,9 +129,8 @@ public sealed partial class NativeStorage : HostStorage
         return ValueTask.CompletedTask;
     }
 
-    public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(prefix);
         cancellationToken.ThrowIfCancellationRequested();
         if (!Directory.Exists(_root))
             return ValueTask.FromResult<IReadOnlyList<string>>([]);

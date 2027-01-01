@@ -104,35 +104,25 @@ internal sealed class PlayerSide(bool open)
         }
     }
 
-    internal sealed class Storage(PlayerSide side, HostStorage host) : HostStorage
+    internal sealed class Storage : HostStorage
     {
-        internal HostStorage Host => host;
-        public override string Backend => host.Backend;
-        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) => host.GetAsync(key, cancellationToken);
-        public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => host.KeysAsync(prefix, cancellationToken);
-
-        public override ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
+        public Storage(PlayerSide side, HostStorage host)
         {
-            Save(key);
-            return host.TryReplaceAsync(key, expected, value, backupKey, cancellationToken);
+            Host = host;
+            Asked = key =>
+            {
+                if (!side._open) throw new IcicleError(IcicleErrorCodes.BadState, "The game plays again what has been, and saves nothing.");
+                side.Saved?.Invoke(key);
+            };
         }
 
-        public override ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
-        {
-            Save(key);
-            return host.SetAsync(key, value, cancellationToken);
-        }
-
-        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
-        {
-            Save(key);
-            return host.RemoveAsync(key, cancellationToken);
-        }
-
-        private void Save(string key)
-        {
-            if (!side._open) throw new IcicleError(IcicleErrorCodes.BadState, $"\"{key}\" is not saved while the game plays again what has been.");
-            side.Saved?.Invoke(key);
-        }
+        internal HostStorage Host { get; }
+        public override string Backend => Host.Backend;
+        protected internal override ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken) => Host.ReadAsync(key, cancellationToken);
+        protected internal override ValueTask PutAsync(string key, string value, CancellationToken cancellationToken) => Host.PutAsync(key, value, cancellationToken);
+        protected internal override ValueTask<bool> ReplaceAsync(string key, string? expected, string value, string? backupKey, CancellationToken cancellationToken) =>
+            Host.ReplaceAsync(key, expected, value, backupKey, cancellationToken);
+        protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => Host.DeleteAsync(key, cancellationToken);
+        protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => Host.ListAsync(prefix, cancellationToken);
     }
 }

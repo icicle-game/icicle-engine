@@ -53,28 +53,28 @@ public sealed class RecordingReplay(RunRecording recording, Action<string> said)
             }
         }
 
-        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+        protected internal override ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
         {
             Read(key, $"the save \"{key}\"");
-            return _written.GetAsync(key, cancellationToken);
+            return _written.ReadAsync(key, cancellationToken);
         }
 
-        public override ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+        protected internal override ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
         {
             lock (_known) _known.Add(key);
-            return _written.SetAsync(key, value, cancellationToken);
+            return _written.PutAsync(key, value, cancellationToken);
         }
 
-        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+        protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken)
         {
             lock (_known) _known.Add(key);
-            return _written.RemoveAsync(key, cancellationToken);
+            return _written.DeleteAsync(key, cancellationToken);
         }
 
-        public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+        protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken)
         {
             Read(prefix + "*", "the names of the saves");
-            return _written.KeysAsync(prefix, cancellationToken);
+            return _written.ListAsync(prefix, cancellationToken);
         }
     }
 }

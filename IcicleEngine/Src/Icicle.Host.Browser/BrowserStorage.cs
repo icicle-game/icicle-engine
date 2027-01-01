@@ -22,7 +22,7 @@ public sealed class BrowserStorage : HostStorage
 
     public override string Backend => "localStorage";
 
-    public override async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -35,8 +35,8 @@ public sealed class BrowserStorage : HostStorage
         }
     }
 
-    public override async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value,
-        string? backupKey = null, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask<bool> ReplaceAsync(string key, string? expected, string value,
+        string? backupKey, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -49,7 +49,7 @@ public sealed class BrowserStorage : HostStorage
         }
     }
 
-    public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -62,7 +62,7 @@ public sealed class BrowserStorage : HostStorage
         }
     }
 
-    public override async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override async ValueTask DeleteAsync(string key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         try
@@ -75,7 +75,7 @@ public sealed class BrowserStorage : HostStorage
         }
     }
 
-    public override async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    protected internal override async ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string json;

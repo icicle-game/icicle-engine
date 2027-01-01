@@ -126,13 +126,20 @@ internal sealed class Retakes
 
     /// <inheritdoc cref="WhenCertain(Action)"/>
     /// <returns>Ends with what <paramref name="act"/> returns, and never when it turned out not to happen.</returns>
-    public static Task WhenCertain(Func<Task> act)
+    public static Task<T> WhenCertain<T>(Func<Task<T>> act)
     {
         if (_guessing is null) return act();
-        var done = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<Task<T>>(TaskCreationOptions.RunContinuationsAsynchronously);
         WhenCertain(() => done.SetResult(act()));
         return done.Task.Unwrap();
     }
+
+    /// <inheritdoc cref="WhenCertain{T}(Func{Task{T}})"/>
+    public static Task WhenCertain(Func<Task> act) => WhenCertain(async () =>
+    {
+        await act().ConfigureAwait(false);
+        return true;
+    });
 
     /// <summary>All that the next Step goes by and the other machines have too. The memory of images that are given back serves again.</summary>
     public StepImage Capture(StepImage? previous) => _app.Capture(previous, _spare, ofAll: true);

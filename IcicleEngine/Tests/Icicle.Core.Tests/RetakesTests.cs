@@ -91,13 +91,6 @@ public sealed class RetakesTests
             }
         });
 
-    // Key 32 saves.
-    private static readonly SystemDefinition Save = SystemDefinition.Define("take.save", on: CoreSchedules.Last,
-        run: static (TakeInput input, HostStorage storage, TimeData time) =>
-        {
-            if ((input.Keys & 32) != 0) storage.Write($"save {time.Frame}", $"{input.Keys}");
-        });
-
     private sealed class Game : IAsyncDisposable
     {
         public required App App { get; init; }
@@ -128,7 +121,7 @@ public sealed class RetakesTests
     private static async Task<Game> StartAsync(ExecutorMode executor = ExecutorMode.Single, params SystemDefinition[] more)
     {
         var app = App.Create(new AppOptions(
-            [new PluginDefinition("take", register: [Ball.Definition, TakeInput.Definition, Thrown.Definition, Screen.Definition, Looks.Definition, Play, Rise, Look, Save, .. more], requires: [StoragePlugin.Instance])],
+            [new PluginDefinition("take", register: [Ball.Definition, TakeInput.Definition, Thrown.Definition, Screen.Definition, Looks.Definition, Play, Rise, Look, .. more], requires: [StoragePlugin.Instance])],
             Host: executor == ExecutorMode.Parallel ? new MultithreadedHost(coreBudget: 6) : null, ExecutorMode: executor));
         await app.StartAsync();
         app.World.InsertObjectResource(Screen.Definition, new Screen());
@@ -392,37 +385,86 @@ public sealed class RetakesTests
         }
     }
 
-    [Fact]
-    public async Task ASaveGoesOutOnceItsStepIsCertain()
+    /// <summary>A game in which a System called <paramref name="id"/> saves with key 32, and the disk it saves to.</summary>
+    private static async Task<(Game Game, SlowDisk Disk)> StartSavingAsync(Action<HostStorage, uint> save, string id = "take.save")
     {
-        await using var game = await StartAsync();
-        var storage = game.App.World.Resource<HostStorage>();
-        async Task<string[]> Saved()
+        var game = await StartAsync(more: SystemDefinition.Define(id, on: CoreSchedules.Last, run: (TakeInput input, HostStorage storage, TimeData time) =>
         {
-            await storage.WrittenAsync();
-            return [.. (await storage.KeysAsync()).Order(StringComparer.Ordinal)];
+            if ((input.Keys & 32) != 0) save(storage, time.Frame * 100 + input.Keys);
+        }));
+        var disk = new SlowDisk();
+        disk.Open();
+        game.App.World.InsertObjectResource<HostStorage>(StoragePlugin.Resource, disk);
+        return (game, disk);
+    }
+
+    [Theory]
+    [MemberData(nameof(SavingTests.AllWays), MemberType = typeof(SavingTests))]
+    public async Task ASaveGoesOutOnceItsStepIsCertain(string way)
+    {
+        var (game, disk) = await StartSavingAsync((storage, number) => SavingTests.Save(way, storage, number));
+        await using var closing = game;
+        async Task<int[]> Saved()
+        {
+            await disk.WrittenAsync();
+            return disk.Numbers;
         }
 
         game.Step(32);
-        Assert.Equal(["save 0"], await Saved());
+        Assert.Equal((int[])[32], await Saved());
         var images = new List<StepImage>();
         foreach (var keys in new uint[] { 32, 0, 32 })
         {
             images.Add(game.Retakes.Capture(images.LastOrDefault()));
             game.Step(keys, Take.Guess);
         }
-        Assert.Equal(["save 0"], await Saved());
+        Assert.Equal((int[])[32], await Saved());
         // The first was right, and of the others it was the second that saved.
         var input = new FocusInputEvent("main", true);
         game.Retakes.Settle(1, input);
-        Assert.Equal(["save 0", "save 1"], await Saved());
+        Assert.Equal((int[])[32, 132], await Saved());
         game.Retakes.GoBack(images[1]);
         game.Retakes.Settle(2, input);
         game.Step(33, Take.Again);
         game.Step(0, Take.Again | Take.Guess);
         game.Retakes.Settle(3, input);
-        Assert.Equal(["save 0", "save 1", "save 2"], await Saved());
-        Assert.Equal("33", await storage.GetAsync("save 2"));
+        Assert.Equal((int[])[32, 132, 233], await Saved());
+    }
+
+    [Fact]
+    public async Task WhatAGuessSavesAfterItHasLoadedGoesOutOnceItsStepIsCertain()
+    {
+        List<Task> asked = [];
+        var (game, disk) = await StartSavingAsync((storage, number) =>
+        {
+            async Task RaiseAsync()
+            {
+                var saves = SavingTests.Slots(storage);
+                if ((await saves.LoadAsync("best").ConfigureAwait(false))?.Data is null or 0) await saves.SaveAsync("best", number).ConfigureAwait(false);
+            }
+            asked.Add(RaiseAsync());
+        });
+        await using var closing = game;
+        var before = game.Retakes.Capture(null);
+        game.Step(32, Take.Guess);
+        await Task.WhenAny(asked[0], Task.Delay(100));
+        Assert.Empty(disk.Written);
+        game.Retakes.GoBack(before);
+        game.Step(33, Take.Again | Take.Guess);
+        game.Retakes.Settle(0, null);
+        await asked[1];
+        Assert.False(asked[0].IsCompleted);
+        Assert.Equal([33], disk.Numbers);
+    }
+
+    [Fact]
+    public async Task WhatOnlyThisMachineHasSavesAtOnce()
+    {
+        var (game, disk) = await StartSavingAsync(static (storage, number) => _ = SavingTests.Slots(storage).SaveAsync("volume", number), id: "take.listen");
+        await using var closing = game;
+        game.Step(32, Take.Guess);
+        await disk.WrittenAsync();
+        Assert.Equal([32], disk.Numbers);
     }
 
     [Fact]
