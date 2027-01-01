@@ -22,5 +22,6 @@
     <InternalsVisibleTo Include="Icicle.Net.Tests" />
     <InternalsVisibleTo Include="Icicle.Render.Tests" />
     <InternalsVisibleTo Include="Icicle.Audio.Tests" />
+    <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
   </ItemGroup>
 </Project>

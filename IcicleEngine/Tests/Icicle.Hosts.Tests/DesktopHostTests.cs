@@ -586,6 +586,40 @@ public sealed class DesktopHostTests
         Assert.Equal(string.Empty, await mainIn.ReadClipboardAsync());
     }
 
+    /// <summary>A gamepad says nothing by itself while nothing changes on it.</summary>
+    [Fact]
+    public void AnAppThatGetsTheFocusKnowsTheGamepadsAndWhatIsHeldOnThemCountsOnceItWasLetGo()
+    {
+        var router = new InputFocusRouter("main", new HostInputQueue(), static (_, _) => null);
+        var input = router.InputFor("main");
+        router.Retain([("main", "first")]);
+        Assert.Equal((GamepadButton.A, 1f), Heard(GamepadButton.A, 1f));
+
+        router.Retain([("main", "again")]);
+        Assert.Equal((GamepadButton.None, 0f), Told());
+        Assert.Equal((GamepadButton.None, 0f), Heard(GamepadButton.A, 0.9f));
+        Assert.Equal((GamepadButton.B, 0f), Heard(GamepadButton.A | GamepadButton.B, 0.8f));
+        Assert.Equal((GamepadButton.None, 0f), Heard(GamepadButton.None, 0f));
+        Assert.Equal((GamepadButton.A, 1f), Heard(GamepadButton.A, 1f));
+
+        router.Route([new GamepadInputEvent("main", 1, false, GamepadButton.None, new float[6])]);
+        _ = input.Drain();
+        router.Retain([("main", "once more")]);
+        Assert.Empty(input.Drain().OfType<GamepadInputEvent>());
+
+        (GamepadButton, float) Heard(GamepadButton buttons, float axis)
+        {
+            router.Route([new GamepadInputEvent("main", 1, true, buttons, [axis, 0, 0, 0, 0, 0])]);
+            return Told();
+        }
+        (GamepadButton, float) Told()
+        {
+            var pad = Assert.Single(input.Drain().OfType<GamepadInputEvent>());
+            Assert.Equal((1, true), (pad.GamepadId, pad.Connected));
+            return (pad.Buttons, pad.Axes[0]);
+        }
+    }
+
     [Fact]
     public void DesktopUpscaler_AutoSkipsBuiltinVulkanCompute_ExplicitNeverSilentDowngrades_AndVulkanInterop()
     {
@@ -867,26 +901,55 @@ public sealed class DesktopHostTests
         Assert.Equal(0.0, steps[1].Time);
     }
 
-    [Fact]
-    public async Task AGameThatStartsAgainWhileItWaitsForItsFirstPictureGoesOn()
+    private sealed class EndlessFiles : IAssetSource
+    {
+        public string Id => "test.endless";
+        public string Prefix => "endless/";
+        public async Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return [];
+        }
+    }
+
+    /// <param name="atOnce">Whether it does while the splash screen is still held, and not only while it waits for its first picture.</param>
+    /// <param name="loads">Whether the next App starts for longer than the splash screen is held.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AGameThatStartsAgainBeforeItsFirstPictureWaitsForThatOfTheNextAppAndGoesOn(bool atOnce, bool loads)
     {
         var addon = DesktopNativeAddon.Load();
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
         using var enough = new CancellationTokenSource(TimeSpan.FromMinutes(1));
         var steps = 0;
-        App app = null!;
+        var waits = false;
+        App? first = null, next = null;
         async Task StartAgainAsync()
         {
-            while (AppDriver.GetPaused(app) != true) await Task.Yield();
-            await app.Host.StartAgainAsync(new StartData(1, new byte[] { 1 }));
+            while (!atOnce && AppDriver.GetPaused(first!) != true) await Task.Yield();
+            await first!.Host.StartAgainAsync(new StartData(1, new byte[] { 1 }));
         }
         IPlugin Game() => new PluginDefinition("test.again",
-            register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (StartData start) =>
+            register: [new EndlessFiles(), SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (StartData start, TimeData time) =>
             {
-                if (start.Data.IsEmpty) _ = StartAgainAsync();
-                else if (++steps == 5) enough.Cancel();
+                if (start.Data.IsEmpty)
+                {
+                    if (time.Frame != 0) return;
+                    // So that its own picture is never whole.
+                    if (!loads) first!.Assets.Load("icicle.material:endless/Red.material");
+                    if (!atOnce) _ = StartAgainAsync();
+                    return;
+                }
+                if (++steps == 1) waits = next!.AwaitsPicture;
+                if (steps == 5) enough.Cancel();
             })],
-            startSync: (ctx, _) => ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init()));
+            start: async (ctx, _, cancel) =>
+            {
+                ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+                if (loads && !ctx.World.Resource<StartData>().Data.IsEmpty) await Task.Delay(SplashScreen.Shortest * 1.25, cancel);
+            });
         await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
             Host = new DesktopAppHostOptions
@@ -897,13 +960,20 @@ public sealed class DesktopHostTests
                 WatchCode = false,
                 SplashScreen = true,
             },
-            OnStarted = (_, started) =>
+            OnStarted = (host, started) =>
             {
-                app = started;
+                if (first is null)
+                {
+                    first = started;
+                    if (atOnce) _ = StartAgainAsync();
+                }
+                else next = started;
                 return Task.CompletedTask;
             },
         }, enough.Token);
         Assert.Equal(5, steps);
+        // With a long start the picture of the first App was there already.
+        if (!loads) Assert.True(waits, "The splash screen does not cover the next App.");
     }
 
     [Fact]

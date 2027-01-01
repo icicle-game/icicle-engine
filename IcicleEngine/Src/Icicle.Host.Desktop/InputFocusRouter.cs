@@ -13,7 +13,8 @@ public sealed record InputFocus(string AppId, string Window, InputFocusRect? Rec
 /// (defaulting to <c>(presenter, "main")</c>), scaling pointer/wheel/drop coordinates to the target
 /// Window Texture, swallowing <c>Shift+F1</c> to return focus home, returning focus on outside pointer
 /// press or target App disposal, lifting held inputs and IME state on blur, and caching per-App
-/// cursor, IME, and pointer-lock outputs while sharing the system clipboard.
+/// cursor, IME, and pointer-lock outputs while sharing the system clipboard. An App that gets the focus is told which gamepads
+/// are there, and what is held on them counts for it once it was let go.
 /// </summary>
 public sealed class InputFocusRouter
 {
@@ -28,6 +29,9 @@ public sealed class InputFocusRouter
     private readonly Dictionary<string, HostOutput> _outputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<HostInputEvent>> _queues = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HeldInputTracker> _held = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, GamepadInputEvent> _gamepads = [];
+    // What has been held on them since the App got the focus.
+    private readonly Dictionary<int, GamepadSnapshot> _gamepadsHeld = [];
     private Dictionary<string, string> _instances = new(StringComparer.Ordinal);
     private InputFocus _focus;
     private bool _windowFocused = true;
@@ -65,6 +69,11 @@ public sealed class InputFocusRouter
         {
             if (ev is FocusInputEvent fe)
                 _windowFocused = fe.Focused;
+            if (ev is GamepadInputEvent pad)
+            {
+                if (pad.Connected) _gamepads[pad.GamepadId] = pad;
+                else if (_gamepads.Remove(pad.GamepadId)) _gamepadsHeld.Remove(pad.GamepadId);
+            }
 
             if (IsHandback(ev))
             {
@@ -159,6 +168,12 @@ public sealed class InputFocusRouter
     private void Deliver(HostInputEvent ev)
     {
         var mapped = MapEvent(ev);
+        if (mapped is GamepadInputEvent pad && _gamepadsHeld.ContainsKey(pad.GamepadId))
+        {
+            var (buttons, axes) = (pad.Buttons, GamepadTracker.NormalizeAxes(pad.Axes));
+            InputStateStore.LeaveOutHeld(_gamepadsHeld, pad.GamepadId, ref buttons, axes);
+            mapped = pad with { Buttons = buttons, Axes = axes };
+        }
         if (TrackerFor(_focus.AppId).Track(mapped))
             QueueFor(_focus.AppId).Add(mapped);
     }
@@ -179,6 +194,11 @@ public sealed class InputFocusRouter
         Show(_outputs.GetValueOrDefault(next.AppId, DefaultOutput));
         if (_windowFocused)
             QueueFor(next.AppId).Add(new FocusInputEvent(next.Window, true));
+        foreach (var (id, pad) in _gamepads)
+        {
+            _gamepadsHeld[id] = new GamepadSnapshot(id, pad.Buttons, GamepadTracker.NormalizeAxes(pad.Axes));
+            Deliver(pad);
+        }
     }
 
     private void Show(HostOutput next)

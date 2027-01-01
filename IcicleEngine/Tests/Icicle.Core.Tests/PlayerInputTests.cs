@@ -115,6 +115,33 @@ public sealed class PlayerInputTests
         }
     }
 
+    /// <summary>A game that waits for its first picture is drawn again and again before its next Step.</summary>
+    [Fact]
+    public async Task WhoHasTheFocusAndWhichGamepadsAreThereReachesTheNextStepThoughTheGameIsDrawnBefore()
+    {
+        var host = new HostInputQueue();
+        await using var app = App.Create(new AppOptions([InputPlugin.Instance], Host: new MultithreadedHost(input: host)));
+        await app.StartAsync();
+        var frame = app.World.Resource<InputFrameStore>();
+        frame.Ignore();
+        app.Step(0);
+        host.Push(
+            new FocusInputEvent("main", false),
+            new GamepadInputEvent("main", 1, true, GamepadButton.None, [0f]),
+            new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w"));
+        app.Redraw();
+        frame.Listen();
+        app.Redraw();
+
+        app.Step(0);
+        Assert.Equal((false, true), (frame.Focus().Focused, frame.Focus().LostFocus));
+        Assert.NotNull(app.World.Resource<InputStateStore>().Gamepad(1));
+        Assert.Equal(2, frame.Events.Count);
+
+        app.Step(0);
+        Assert.Empty(frame.Events);
+    }
+
     [Fact]
     public async Task RebindingRoundTripsThroughProfileSettingsAndKeepsAllControllerOptions()
     {

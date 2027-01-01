@@ -224,7 +224,7 @@ public sealed class App : IAsyncDisposable
 
     /// <summary>What <see cref="AppDriver.Pause(App)"/> or its undoing last said while the App had no Driver.</summary>
     internal bool? PausedUndriven { get; set; }
-    /// <summary>Whether it waits for its first picture, until it runs again. Nobody has paused it then, whatever its Driver says.</summary>
+    /// <summary>Whether it stands still until its first picture is whole. Nobody has paused it then, whatever its Driver says.</summary>
     internal bool AwaitsPicture { get; set; }
     public bool Stepping => _turns.SystemsRun;
     public bool IsDisposed => _turns.Closed;
@@ -767,6 +767,7 @@ public sealed class App : IAsyncDisposable
         using var turn = _turns.Begin();
         if (_state != LifecycleState.Started || !_ranStartup) return false;
         _turns.SystemsRun = true;
+        _stepNumber.IsRedraw = true;
         var savedSystemMs = _systemMs;
         _systemMs = _systemMsScratch;
         _systemMs.Clear();
@@ -788,6 +789,7 @@ public sealed class App : IAsyncDisposable
         finally
         {
             if (onlyDraws) Retakes?.EndPicture();
+            _stepNumber.IsRedraw = false;
             _systemMs = savedSystemMs;
             _turns.SystemsRun = false;
             for (var i = 0; i < _systemsRunListeners.Count; i++) _systemsRunListeners[i]();
