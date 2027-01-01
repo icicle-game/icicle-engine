@@ -337,7 +337,7 @@ public static class ProjectBaker
                         mappers,
                         k => store.FindKind(k)?.BakedVersion ?? 0).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     return (null, null, [$"\"{file}\" failed to import: {ex.Message}"]);
                 }

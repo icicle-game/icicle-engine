@@ -225,10 +225,11 @@ public static class CliApp
             var json = $"{JsonUtil.ToCompactJson(report)}\n";
             if (parsed.ReportFile is not null)
             {
+                // An interrupted run has a result as well.
                 await AtomicFile.WriteWholeAsync(
                     Path.GetFullPath(parsed.ReportFile),
                     Utf8NoBom.GetBytes(json),
-                    ct).ConfigureAwait(false);
+                    CancellationToken.None).ConfigureAwait(false);
             }
             await io.Stdout.WriteAsync(json).ConfigureAwait(false);
             return exitCode;

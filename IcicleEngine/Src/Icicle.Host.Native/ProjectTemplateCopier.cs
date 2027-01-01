@@ -55,6 +55,7 @@ public static class ProjectTemplateCopier
         ".icicle",
         "dist",
         "release",
+        "patches",
         "bin",
         "obj",
         "Golden",
@@ -86,7 +87,8 @@ public static class ProjectTemplateCopier
         "bin/\n" +
         "obj/\n" +
         "dist/\n" +
-        "release/\n";
+        "release/\n" +
+        "patches/\n";
 
     private const string VsCodeSettingsContent =
         "{\n" +

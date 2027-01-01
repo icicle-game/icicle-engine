@@ -368,7 +368,7 @@
     "patchModeAssets": "仅资产",
     "patchModeAssetsHint": "只对比资产；原生版和网页版只能用这种",
     "patchModeSelective": "选择性打包",
-    "patchModeSelectiveHint": "指定资产或 .dll 程序集",
+    "patchModeSelectiveHint": "只装点名的资产或 .dll 程序集，不和任何发布对比",
     "patchBaseIn": "使用“{path}”作为基准",
     "patchAssetsInput": "资产路径或目录（逗号分隔，可选）",
     "patchAssembliesInput": "程序集 .dll 名称（逗号分隔，可选）",

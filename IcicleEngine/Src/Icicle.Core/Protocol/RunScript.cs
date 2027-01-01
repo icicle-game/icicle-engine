@@ -373,6 +373,9 @@ public sealed class ScriptRunner
     /// <inheritdoc cref="RecordedSteps.Differs"/>
     public int? Differs => _recorded?.Differs;
 
+    /// <inheritdoc cref="RecordedSteps.LeftOut"/>
+    internal IReadOnlyList<string> LeftOut => _recorded is not null && _done <= _recorded.Count ? _recorded.LeftOut : [];
+
     private async Task RunCallsAtAsync(int target, CancellationToken cancellationToken)
     {
         while (_next < _ordered.Length && _ordered[_next].Step.Frame == target)

@@ -838,6 +838,7 @@ public sealed class DesktopHostTests
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
         using var enough = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var steps = new List<(TimeSpan At, double Time)>();
+        var started = TimeSpan.Zero;
         DesktopWindow? window = null;
         var pictures = 0;
         var clock = Stopwatch.StartNew();
@@ -864,11 +865,13 @@ public sealed class DesktopHostTests
             {
                 window = host.Window;
                 pictures = window.Presentation.PresentedFrames;
+                started = clock.Elapsed;
                 return Task.CompletedTask;
             },
         }, enough.Token);
         Assert.Equal(5, steps.Count);
-        Assert.True(steps[0].At >= SplashScreen.Shortest, $"It took its first Step at {steps[0].At}.");
+        // Half, since the splash screen came up some time before the App had started.
+        Assert.True(steps[0].At - started >= SplashScreen.Shortest / 2, $"It took its first Step at {steps[0].At}, and had started at {started}.");
         Assert.True(pictures > 0, "The window showed nothing new while the Game waited.");
         // However long the first picture took, the Game has not seen it.
         Assert.Equal(0.0, steps[1].Time);

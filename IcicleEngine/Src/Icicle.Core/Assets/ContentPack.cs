@@ -1282,13 +1282,13 @@ public static class ContentPackPatch
         if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
         {
             selector = default;
-            error = $"Invalid asset path \"{raw}\".";
+            error = $"is no path of an Asset: \"{raw}\"";
             return false;
         }
         if (IsCodeSourcePath(norm, codeDirRel))
         {
             selector = default;
-            error = $"Code cannot be packaged per source file (\"{raw}\"); select compiled assemblies with --assembly <Name.dll> instead.";
+            error = $"takes no source file (\"{raw}\"): code goes into a patch by its compiled assembly, --assembly <Name.dll>";
             return false;
         }
         selector = new ContentPackAssetSelector(raw!, norm, dirOnly);
@@ -1302,13 +1302,13 @@ public static class ContentPackPatch
         if (trimmed.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
         {
             name = string.Empty;
-            error = $"Code cannot be packaged per source file (\"{raw}\"); pass a compiled assembly name ending in .dll.";
+            error = $"takes no source file (\"{raw}\"), but a compiled assembly, <Name.dll>";
             return false;
         }
         if (!AssetManifest.IsSafeAssemblyName(trimmed))
         {
             name = string.Empty;
-            error = $"Invalid assembly name \"{raw}\" (expected <Name>.dll).";
+            error = $"is no name of an assembly, <Name.dll>: \"{raw}\"";
             return false;
         }
         name = trimmed;
@@ -1330,7 +1330,7 @@ public static class ContentPackPatch
             if (IsCodeSourcePath(norm, codeDirRel))
             {
                 entry = string.Empty;
-                error = $"Code cannot be tombstoned per source file (\"{raw}\"); specify a compiled assembly name ending in .dll.";
+                error = $"takes no source file (\"{raw}\"), but a compiled assembly, <Name.dll>";
                 return false;
             }
             entry = norm;
@@ -1338,7 +1338,7 @@ public static class ContentPackPatch
             return true;
         }
         entry = string.Empty;
-        error = $"Invalid delete entry \"{raw}\".";
+        error = $"is neither an Asset nor an assembly: \"{raw}\"";
         return false;
     }
 
@@ -1349,7 +1349,7 @@ public static class ContentPackPatch
         for (var i = 0; i < raw.Count; i++)
         {
             if (!TryParseAssetSelector(raw[i], codeDirRel, out result[i], out var err))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"An Asset of a patch {err}.");
         }
         return result;
     }
@@ -1360,7 +1360,7 @@ public static class ContentPackPatch
         foreach (var item in raw)
         {
             if (!TryParseAssemblySelector(item, out var name, out var err))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"An assembly of a patch {err}.");
             set.Add(name);
         }
         return set;
@@ -1372,7 +1372,7 @@ public static class ContentPackPatch
         foreach (var item in raw)
         {
             if (!TryParseDeleteSelector(item, codeDirRel, out var entry, out var err))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"An entry to delete {err}.");
             set.Add(entry);
         }
         return set;

@@ -370,7 +370,8 @@ public sealed class PatchCommandTests : IDisposable
         // 5. Code per-.cs file is rejected fail-closed across --asset, --assembly, and --delete.
         var badCsAsset = await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b1.icpak"), "--asset", "Src/SampleGame.cs"], cliOpts);
         Assert.NotEqual(0, badCsAsset.Code);
-        Assert.Contains("--assembly", badCsAsset.Stdout, StringComparison.Ordinal);
+        Assert.Equal("--asset takes no source file (\"Src/SampleGame.cs\"): code goes into a patch by its compiled assembly, --assembly <Name.dll>.",
+            (string?)JsonNode.Parse(badCsAsset.Stdout)!["errors"]![0]!["message"]);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b2.icpak"), "--asset", "Src/"], cliOpts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b3.icpak"), "--assembly", "SampleGame.cs"], cliOpts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b4.icpak"), "--delete", "Src/SampleGame.cs"], cliOpts)).Code);

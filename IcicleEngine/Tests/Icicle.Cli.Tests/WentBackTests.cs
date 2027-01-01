@@ -51,7 +51,7 @@ public sealed class WentBackTests
             // It says what is new since the last picture, which is the last tick alone.
             "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
-            "icicle.physics.begin", "icicle.physics.prepare", "icicle.physics.volumes",
+            "icicle.physics.begin", "icicle.physics.prepare",
             "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step",
             "icicle.storage.report: this machine",
             "icicle.streaming.update", "icicle.terrain.ground",

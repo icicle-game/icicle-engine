@@ -794,6 +794,19 @@ public sealed class CliCommandsTests : IDisposable
         Assert.Equal("icicle.interrupted", (string?)said["errors"]![0]!["kind"]);
     }
 
+    [Fact]
+    public async Task ARunThatIsInterruptedWritesItsReportOverAnOlderOne()
+    {
+        var report = Path.Combine(_tempRoot, "report.json");
+        await File.WriteAllTextAsync(report, "the one before");
+
+        var (code, stdout, _) = await ExecAsync(["run", CreateProject("reported"), "--frames", "5", "--report", report], options: PureEcsOptions(), ct: new CancellationToken(canceled: true));
+
+        Assert.Equal(130, code);
+        Assert.Equal(stdout, await File.ReadAllTextAsync(report));
+        Assert.Equal(130, (int)JsonNode.Parse(stdout)!["exitCode"]!);
+    }
+
     private string WriteCounterGame(string fileName)
     {
         var path = Path.Combine(_tempRoot, fileName);
