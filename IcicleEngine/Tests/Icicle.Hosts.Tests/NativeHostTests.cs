@@ -753,7 +753,7 @@ public sealed class NativeHostTests : IDisposable
             locks!.SetPointerLock("main", true);
             if (!again) return;
             Assert.False(heard!.Heard);
-            Assert.Throws<IcicleError>(() => { _ = saveTo!.SetAsync("slot", "again"); });
+            Assert.IsType<IcicleError>(saveTo!.SetAsync("slot", "again").AsTask().Exception?.InnerException);
         });
         var capture = new PluginDefinition("test.game", requires: [HostInputPlugin.Instance, game], startSync: (ctx, _) =>
             (saveTo, locks, heard) = (ctx.Host.Storage, ctx.Host.Input, ctx.Host.Audio));
@@ -1535,18 +1535,39 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("two", await Storage().GetAsync("test"));
     }
 
-    private sealed class DiskThatTakesItsTime : HostStorage
+    private sealed class DiskThatTakesItsTime(int readMs = 0) : HostStorage
     {
         private readonly MemoryStorage _disk = new();
         public override string Backend => "slow";
-        public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default) => _disk.GetAsync(key, cancellationToken);
-        public override async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+        protected override async ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
+        {
+            await Task.Delay(readMs, cancellationToken);
+            return await _disk.GetAsync(key, cancellationToken);
+        }
+        protected override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
         {
             await Task.Delay(300, cancellationToken);
             await _disk.SetAsync(key, value, cancellationToken);
         }
-        public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default) => _disk.RemoveAsync(key, cancellationToken);
-        public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default) => _disk.KeysAsync(prefix, cancellationToken);
+        protected override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => _disk.RemoveAsync(key, cancellationToken);
+        protected override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => _disk.KeysAsync(prefix, cancellationToken);
+    }
+
+    [Fact]
+    public async Task WhatAGameSavesWhileItPlaysAgainIsNotSavedLaterEither()
+    {
+        List<string> saved = [];
+        var disk = new DiskThatTakesItsTime(readMs: 300);
+        var side = new PlayerSide(open: false) { Saved = saved.Add };
+        var storage = side.Of(new LentHostOptions { Storage = disk }).Storage!;
+        // Its turn comes only after the App has become the one of the player.
+        _ = storage.GetAsync("slot");
+        storage.Write("slot", "again");
+        side.Open();
+        storage.Write("best", "12");
+        await storage.WrittenAsync();
+        Assert.Equal(["best"], await disk.KeysAsync());
+        Assert.Equal(["best"], saved);
     }
 
     [Fact]

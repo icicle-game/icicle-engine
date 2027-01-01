@@ -22,7 +22,7 @@ internal sealed class Foresight(PluginContext game, Seat seat, InputDefinition i
 
     private readonly World _world = game.World;
     private readonly AssetStore _assets = game.App.Assets;
-    private readonly Retakes _retakes = game.App.GoOver(most + 1, SharedWorld.LocalSystemsOf(game.Registry).Contains, static resource => !resource.IsState && RegistryRules.NamespaceOf(resource.Id) != "icicle");
+    private readonly Retakes _retakes = game.App.GoOver(most + 1);
     // One for each tick that was played and is not sealed, the oldest first.
     private readonly List<Guess> _guesses = [];
     private readonly Stack<Guess> _spare = [];

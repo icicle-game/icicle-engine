@@ -166,7 +166,7 @@ public sealed class StepHistory
         }
         var script = _recorder!.Snapshot((int)step);
         string[] hashes = [.. script.Recording!.Hashes];
-        hashes[^1] = WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash;
+        hashes[^1] = WorldHasher.Compute(_app.World).Hash;
         _ran = 0;
         return script with { Recording = script.Recording with { Hashes = hashes } };
     }

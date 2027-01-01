@@ -190,71 +190,6 @@ public class ProtocolClient
         }
     }
 
-    public async Task NotifyAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default)
-    {
-        if (_direct is not null)
-        {
-            try { await _direct.CallNodeAsync(method, parameters, cancellationToken).ConfigureAwait(false); }
-            catch (IcicleError) { /* JSON-RPC notifications suppress error responses */ }
-            return;
-        }
-        var req = new JsonObject
-        {
-            ["jsonrpc"] = "2.0",
-            ["method"] = method,
-            ["params"] = parameters?.DeepClone() ?? new JsonObject(),
-        };
-        await _send!(JsonUtil.ToCompactJson(req), cancellationToken).ConfigureAwait(false);
-    }
-
-    public async Task<IReadOnlyList<JsonNode?>> BatchAsync(
-        IReadOnlyList<(string Method, JsonObject? Params)> calls,
-        CancellationToken cancellationToken = default)
-    {
-        if (calls.Count == 0) return [];
-        if (_direct is not null)
-        {
-            var directResults = new JsonNode?[calls.Count];
-            for (var i = 0; i < calls.Count; i++)
-            {
-                directResults[i] = await _direct.CallNodeAsync(calls[i].Method, calls[i].Params, cancellationToken).ConfigureAwait(false);
-            }
-            return directResults;
-        }
-        var arr = new JsonArray();
-        var ids = new long[calls.Count];
-        for (var i = 0; i < calls.Count; i++)
-        {
-            ids[i] = Interlocked.Increment(ref _nextId);
-            arr.Add((JsonNode?)new JsonObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["id"] = ids[i],
-                ["method"] = calls[i].Method,
-                ["params"] = calls[i].Params?.DeepClone() ?? new JsonObject(),
-            });
-        }
-        var raw = await _send!(JsonUtil.ToCompactJson(arr), cancellationToken).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(raw)) return new JsonNode?[calls.Count];
-        var respArr = JsonNode.Parse(raw) as JsonArray
-            ?? throw new IcicleError(IcicleErrorCodes.ParseError, "JSON-RPC batch response was not an array.");
-
-        var byId = new Dictionary<long, JsonObject>(respArr.Count);
-        foreach (var item in respArr)
-        {
-            if (item is JsonObject ro && JsonSchemaValidator.TryGetInt64(ro["id"], out var rid))
-                byId[rid] = ro;
-        }
-        var results = new JsonNode?[calls.Count];
-        for (var i = 0; i < calls.Count; i++)
-        {
-            if (!byId.TryGetValue(ids[i], out var ro)) continue;
-            if (ro["error"] is JsonObject eo) throw ParseErrorObject(eo);
-            results[i] = ro["result"];
-        }
-        return results;
-    }
-
     public Task<JsonNode?> DiscoverAsync(CancellationToken ct = default) => CallAsync("rpc.discover", null, ct);
     public Task<JsonNode?> AppInfoAsync(CancellationToken ct = default) => CallAsync("app.info", null, ct);
     public Task<JsonNode?> WorldHashAsync(bool detail = false, CancellationToken ct = default) =>
@@ -282,7 +217,3 @@ public class ProtocolClient
         return new IcicleError(kind, msg, data is null ? null : (JsonObject)data.DeepClone(), hint, path, cands, rpcCode);
     }
 }
-
-/// <summary>Read-only inspection client wrapper refusing non-read invocations locally via discovered metadata or server enforcement.</summary>
-public sealed class ReadOnlyClient(App app, TimeSpan? timeout = null)
-    : ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)), timeout);

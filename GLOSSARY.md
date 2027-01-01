@@ -96,7 +96,7 @@ _Avoid_: Prefix, Scope（npm scope 是另一回事）, Package
 _Avoid_: Patch, Hook, Monkey-patch, Shadowing
 
 **Plugin Group**:
-一组有序、可以整体加入 App 的 Plugin；使用方可以去掉、替换或重新配置其中的成员。Plugin Group 本身不是 Plugin。
+一组有序、整体加入 App 的 Plugin，本身不是 Plugin。
 _Avoid_: Bundle, Preset, DefaultPlugins（那是一个具体的组）
 
 **Backend**:
@@ -1309,7 +1309,7 @@ _Avoid_: Mouse capture, Keyboard focus（那是界面控件的焦点）, Input t
 
 **Save Slot**:
 游戏命名空间内的一份版本化进度或设置，由 `SaveStore<T>` 读写。缺失返回空值，版本过高、迁移失败、损坏和并发冲突通过 `SaveSlotException.Failure` 区分。读操作不会回写迁移结果。普通写入先校验新旧内容，再按预期旧值替换，保留上一份有效内容。读取和迁移委托应当无副作用。用 `RestorePreviousAsync` 恢复快照，`ResetAsync` 显式替换不可读记录，`RemoveAsync` 显式删除主记录和恢复副本。
-内存使用同一实例内的锁，桌面使用同目录文件锁和原子替换，浏览器在页面同步比较并写入，支持 Web Locks 时可协调同源标签页。无 Web Locks 时只保证同一页面及其 Worker。自定义后端的默认实现需要单写入者。直接操作底层键值、删除与写入交错、跨键事务以及旧客户端读取之后在别处进行的同版本编辑不受保护。
+内存使用同一实例内的锁，桌面使用同目录文件锁和原子替换，浏览器在页面同步比较并写入，支持 Web Locks 时可协调同源标签页。无 Web Locks 时只保证同一页面及其 Worker。自定义后端的默认实现需要单写入者。一个 App 里的读写按先后排队。几个进程或标签页之间，直接操作底层键值、删除与写入交错、跨键事务以及旧客户端读取之后在别处进行的同版本编辑不受保护。
 
 **Host Input**:
 由 Host 向 App 提供的规范化指针、滚轮、键盘、文本与输入法组合事件拉取接口，以及光标、输入法候选框、指针锁定的回传通道和系统剪贴板的读写；其中的焦点事件指 OS 窗口（浏览器里是页面）的焦点，App 得到或失去 Input Focus 时也发。

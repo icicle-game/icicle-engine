@@ -10,14 +10,18 @@ public class MessageDefinition : IDefinedEntry
         "icicle.message",
         [Verb.Add]);
 
-    private protected MessageDefinition(string id, ComponentSchema schema)
+    private protected MessageDefinition(string id, ComponentSchema schema, bool local = false)
     {
         Id = id;
         Schema = schema;
+        IsLocal = local;
     }
 
     public string Id { get; }
     public ComponentSchema Schema { get; }
+
+    /// <summary>Whether it changes nothing for the other players of a game, as what is only heard.</summary>
+    internal bool IsLocal { get; }
 
     /// <summary>The Component whose gain or loss a Lifecycle Message tells; null for a Message that Plugins register.</summary>
     internal ComponentDefinition? Tracks { get; private init; }
@@ -32,8 +36,9 @@ public class MessageDefinition : IDefinedEntry
     public static MessageDefinition Define(string id, ComponentSchema schema) => new(id, schema);
 
     /// <summary>A Message read as a <typeparamref name="T"/>. Without <paramref name="readRow"/> and <paramref name="writeRow"/> its fields have to lie as the schema's do.</summary>
-    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null) where T : unmanaged =>
-        new(id, schema, readRow, writeRow);
+    /// <param name="local">Whether it is only heard or seen, so that in a game for several players one of them alone may be told.</param>
+    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null, bool local = false) where T : unmanaged =>
+        new(id, schema, readRow, writeRow, local);
 
     /// <summary>The words of a Message with these fields; throws when it cannot be sent.</summary>
     internal uint[] WordsOf(IReadOnlyDictionary<string, object?>? values)
@@ -65,7 +70,7 @@ public class MessageDefinition : IDefinedEntry
 /// <summary>Strongly-typed unmanaged POD <see cref="MessageDefinition"/>.</summary>
 public sealed class MessageDefinition<T> : MessageDefinition where T : unmanaged
 {
-    internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow) : base(id, schema)
+    internal MessageDefinition(string id, ComponentSchema schema, ReadRow<T>? readRow, WriteRow<T>? writeRow, bool local) : base(id, schema, local)
     {
         Codec = new(schema, readRow, writeRow);
         IsDirect = readRow is null && writeRow is null && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.StrideWords * 4;
@@ -604,7 +609,7 @@ public sealed unsafe class MessageReader
     /// <summary>Where to read when there are late ones: all of them, and then the window.</summary>
     private ReadOnlySpan<nint> WithLate(out int count)
     {
-        var stride = Math.Max(1, _message.Schema.StrideWords);
+        var stride = Stride;
         count = _late!.Count / stride + (int)(_to - _from);
         if (_all.Length < count * stride) _all = GC.AllocateUninitializedArray<uint>(Math.Max(64, 2 * count * stride), pinned: true);
         _late.CopyTo(_all);
@@ -615,13 +620,16 @@ public sealed unsafe class MessageReader
 
     private void Iterate() => (WasIterated, _cursor) = (true, _to);
 
+    /// <summary>A Message without fields has a word too.</summary>
+    private int Stride => Math.Max(1, _message.Schema.StrideWords);
+
     public IEnumerable<Dictionary<string, object?>> Read()
     {
         Iterate();
         var window = _store.Read(_message, _from, _to);
         if (_late is not { Count: > 0 } late) return window;
-        var words = late.ToArray();
-        return Enumerable.Range(0, words.Length / _message.Schema.StrideWords).Select(i => _message.Schema.ReadRecord(words, i * _message.Schema.StrideWords)).Concat(window);
+        var (words, stride) = (late.ToArray(), Stride);
+        return Enumerable.Range(0, words.Length / stride).Select(i => _message.Schema.ReadRecord(words, i * stride)).Concat(window);
     }
 
     public TypedMessageEnumerable<T> Read<T>() where T : unmanaged
@@ -645,7 +653,7 @@ public sealed unsafe class MessageReader
 
     public long DrainCount()
     {
-        var count = _store.Count(_message, _from, _to) + (_late?.Count ?? 0) / Math.Max(1, _message.Schema.StrideWords);
+        var count = _store.Count(_message, _from, _to) + (_late?.Count ?? 0) / Stride;
         Iterate();
         return count;
     }

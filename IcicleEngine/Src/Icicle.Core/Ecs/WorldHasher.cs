@@ -163,8 +163,7 @@ public static class WorldHasher
             int slot,
             int row,
             HashScratch scratch,
-            AssetStore? store,
-            Func<uint, string>? resolver)
+            AssetStore? store)
         {
             if (c.IsObject)
             {
@@ -178,22 +177,21 @@ public static class WorldHasher
             if (c.IsTag) return;
             var col = chunk.GetColumn(slot);
             var stride = col.StrideWords;
-            WritePodWords(c.Schema, col.Words.Slice(row * stride, stride), scratch, store, resolver, forResource: false);
+            WritePodWords(c.Schema, col.Words.Slice(row * stride, stride), scratch, store, forResource: false);
         }
 
         public void WriteResourceForHash(
             ResourceDefinition r,
             World world,
             HashScratch scratch,
-            AssetStore? store,
-            Func<uint, string>? resolver)
+            AssetStore? store)
         {
             if (r.IsObject)
             {
                 WriteText(JsonUtil.ToCompactJson(ValueCodec.EncodeObject(r.Serializer, world.GetRawResource(r), r.Id)));
                 return;
             }
-            WritePodWords(r.Schema, world.GetResourceWords(r), scratch, store, resolver, forResource: true);
+            WritePodWords(r.Schema, world.GetResourceWords(r), scratch, store, forResource: true);
         }
 
         private void WritePodWords(
@@ -201,7 +199,6 @@ public static class WorldHasher
             ReadOnlySpan<uint> srcWords,
             HashScratch scratch,
             AssetStore? store,
-            Func<uint, string>? resolver,
             bool forResource)
         {
             var stride = schema.StrideWords;
@@ -240,7 +237,7 @@ public static class WorldHasher
                 else
                 {
                     var handle = _buf[off] ^ leaf.Mask0;
-                    refs.Add(ResolveAssetHandle(handle, store, resolver));
+                    refs.Add(ResolveAssetHandle(handle, store));
                     _buf[off] = leaf.Mask0;
                 }
             }
@@ -277,13 +274,11 @@ public static class WorldHasher
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static string ResolveAssetHandle(uint handle, AssetStore? store, Func<uint, string>? resolver)
+        private static string ResolveAssetHandle(uint handle, AssetStore? store)
         {
             if (handle == 0u) return string.Empty;
-            if (resolver is not null) return resolver(handle) ?? string.Empty;
-            if (store is not null) return store.ResolveCanonicalForHash(handle) ?? string.Empty;
-            throw new InvalidOperationException(
-                $"WorldHasher encountered non-zero Asset handle {handle} without an assetRefResolver.");
+            return store?.ResolveCanonicalForHash(handle)
+                ?? throw new InvalidOperationException($"The World has Asset handle {handle} and no AssetStore.");
         }
     }
 
@@ -920,7 +915,6 @@ public static class WorldHasher
         World world,
         CachedCoverage cached,
         AssetStore? store,
-        Func<uint, string>? resolver,
         HashScratch scratch)
     {
         CollectCoveredInto(world, scratch);
@@ -979,7 +973,7 @@ public static class WorldHasher
             {
                 var (ci, slot) = archSlots[slotStart + k];
                 writer.WriteU32((uint)ci);
-                writer.WriteComponentForRecord(covComps[ci], e, chunk!, slot, row, scratch, store, resolver);
+                writer.WriteComponentForRecord(covComps[ci], e, chunk!, slot, row, scratch, store);
             }
             writer.WriteU32((uint)ranks[i]);
 
@@ -997,24 +991,22 @@ public static class WorldHasher
         uint[][] Records,
         int[][] Targets,
         int[] Order,
-        int[] Position,
-        Func<uint, string>? Resolver);
+        int[] Position);
 
-    internal static CanonicalSnapshot ComputeCanonical(World world, Func<uint, string>? assetRefResolver = null)
+    internal static CanonicalSnapshot ComputeCanonical(World world)
     {
         ArgumentNullException.ThrowIfNull(world);
         var cached = GetCachedCoverage(world.Registry);
         var store = cached.HasAssetStore
             ? world.GetObjectResource<AssetStore>(AssetStore.Resource)
             : null;
-        var resolver = assetRefResolver ?? (store is not null ? store.ResolveCanonicalForHash : null);
 
         var scratch = _scratch;
         _scratch = null;
         scratch ??= new HashScratch();
         try
         {
-            ComputeCore(world, cached, store, assetRefResolver, scratch);
+            ComputeCore(world, cached, store, scratch);
 
             var n = scratch.EntityCount;
             var entities = new List<Entity>(n);
@@ -1054,7 +1046,7 @@ public static class WorldHasher
 
             var order = n == 0 ? [] : scratch.Order.AsSpan(0, n).ToArray();
             var position = n == 0 ? [] : scratch.Cls.AsSpan(0, n).ToArray();
-            return new CanonicalSnapshot(cached.Coverage, entities, entityIndex, records, targets, order, position, resolver);
+            return new CanonicalSnapshot(cached.Coverage, entities, entityIndex, records, targets, order, position);
         }
         finally
         {
@@ -1064,11 +1056,10 @@ public static class WorldHasher
     }
 
     /// <summary>
-    /// Computes the canonical 16-hex-character FNV-1a 64-bit hash of <paramref name="world"/>.
-    /// Pass <paramref name="assetRefResolver"/> to map non-zero Asset handles to their canonical
-    /// reference string or anonymous inline JSON representation; when omitted, uses the World's <see cref="AssetStore"/> if present.
+    /// Computes the canonical 16-hex-character FNV-1a 64-bit hash of <paramref name="world"/>. An Asset counts by its reference, or by
+    /// its content when it has none, and not by its handle.
     /// </summary>
-    public static WorldHashResult Compute(World world, Func<uint, string>? assetRefResolver = null)
+    public static WorldHashResult Compute(World world)
     {
         ArgumentNullException.ThrowIfNull(world);
         var cached = GetCachedCoverage(world.Registry);
@@ -1081,7 +1072,7 @@ public static class WorldHasher
         scratch ??= new HashScratch();
         try
         {
-            ComputeCore(world, cached, store, assetRefResolver, scratch);
+            ComputeCore(world, cached, store, scratch);
 
             var n = scratch.EntityCount;
             var covComps = cached.Components;
@@ -1134,7 +1125,7 @@ public static class WorldHasher
                 var r = covRes[ri];
                 writer.WriteText(r.Id);
                 writer.WriteU32((uint)r.Version);
-                writer.WriteResourceForHash(r, world, scratch, store, assetRefResolver);
+                writer.WriteResourceForHash(r, world, scratch, store);
             }
             hasher.Update(MemoryMarshal.AsBytes(writer.WrittenSpan));
 

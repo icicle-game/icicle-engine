@@ -387,7 +387,7 @@ public sealed class PatchCommandTests : IDisposable
         {
             Assert.False(set.Index.ContainsAsset("Assets/UI/icon.txt"));
             Assert.True(set.Index.ContainsAsset("Assets/UI/hud.txt"));
-            await Assert.ThrowsAsync<InvalidDataException>(() => set.Index.ReadAssemblyAsync("Demo.Shared.dll"));
+            Assert.DoesNotContain("Demo.Shared.dll", (await set.Index.ReadAllAssembliesAsync()).Keys);
         }
     }
 

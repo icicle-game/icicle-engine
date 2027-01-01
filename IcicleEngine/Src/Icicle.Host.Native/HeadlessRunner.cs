@@ -463,7 +463,7 @@ public static class HeadlessRunner
         {
             if (app is not null && options.HashEvery is int every and > 0 && frame % every == 0)
             {
-                hashes.Add(new FrameHash(frame, WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash));
+                hashes.Add(new FrameHash(frame, WorldHasher.Compute(app.World).Hash));
             }
         }
 
@@ -587,7 +587,7 @@ public static class HeadlessRunner
             }
 
             RecordHash(runner.Frame);
-            endHash = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash);
+            endHash = WorldHasher.Compute(app.World);
 
             if (options.ExpectHash is not null)
             {
@@ -773,12 +773,12 @@ public static class HeadlessRunner
                 {
                     var appA = startedA.App;
                     var appB = startedB.App;
-                    var hashA = WorldHasher.Compute(appA.World, appA.Assets.ResolveCanonicalForHash).Hash;
-                    var hashB = WorldHasher.Compute(appB.World, appB.Assets.ResolveCanonicalForHash).Hash;
+                    var hashA = WorldHasher.Compute(appA.World).Hash;
+                    var hashB = WorldHasher.Compute(appB.World).Hash;
                     if (!string.Equals(hashA, hashB, StringComparison.Ordinal))
                     {
-                        var detailA = SceneCodec.GetWorldDetail(appA.World, appA.Assets.ResolveCanonicalForHash);
-                        var detailB = SceneCodec.GetWorldDetail(appB.World, appB.Assets.ResolveCanonicalForHash);
+                        var detailA = SceneCodec.GetWorldDetail(appA.World);
+                        var detailB = SceneCodec.GetWorldDetail(appB.World);
                         return new RunDivergence(frame, SceneCodec.DiffWorlds(detailA, detailB));
                     }
                 }

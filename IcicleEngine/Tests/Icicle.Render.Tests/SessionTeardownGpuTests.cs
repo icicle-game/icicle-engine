@@ -414,7 +414,7 @@ public sealed class SessionTeardownGpuTests
                     steps++;
                 }
                 await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot.png" });
-                return (steps, WorldHasher.Compute(app.World, h => app.Assets.GetInfo(h)?.Ref ?? string.Empty).Hash, host.Images["shot.png"].Pixels);
+                return (steps, WorldHasher.Compute(app.World).Hash, host.Images["shot.png"].Pixels);
             }
             finally
             {

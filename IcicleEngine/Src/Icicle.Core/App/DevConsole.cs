@@ -503,6 +503,7 @@ public static class DevConsolePlugin
         after: [HostInputPlugin.DrainSystemId],
         edit: EditPolicy.Run,
         pinned: true,
+        local: true,
         paramsMap: new() { ["world"] = SystemParam.World() },
         run: static ctx => ctx.World.GetObjectResource(DevConsole.Resource)!.Step(ctx.World.GetObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)!));
 

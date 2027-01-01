@@ -4,71 +4,147 @@ using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
 
-/// <summary>Host-provided key-value persistence for save data and player settings.</summary>
+/// <summary>
+/// Host-provided key-value persistence for save data and player settings. However a Game saves, here, with a <see cref="SaveStore{T}"/>
+/// or through a <see cref="PlayerStorage"/>, all is done in the order it was asked for, loading too, so a load gives what was saved
+/// before it. The game does not close before all is out, and what cannot be saved is an error in the log. In a game for several players
+/// it is done once the Step is certain in which it was asked for, and never when that Step turns out otherwise; only a System that goes
+/// by this machine alone saves at once. So a System never blocks on it.
+/// </summary>
 public abstract class HostStorage : IResource<HostStorage>
 {
     static ResourceDefinition<HostStorage> IResource<HostStorage>.Definition => StoragePlugin.Resource;
 
-    private readonly Lock _writing = new();
-    private Task _written = Task.CompletedTask;
-    private readonly Queue<string> _failures = [];
+    /// <summary>What was asked for, one after the other. A storage and its parts have one.</summary>
+    private sealed class Line
+    {
+        public readonly Lock Gate = new();
+        public readonly Queue<string> Failures = [];
+        public Task Last = Task.CompletedTask;
+        public Action<string>? Asked;
+    }
+
+    private readonly Line _line;
+
+    protected HostStorage() => _line = new();
+
+    /// <summary>A part of <paramref name="whole"/>, which is waited for and tells what failed for both.</summary>
+    private protected HostStorage(HostStorage whole) => _line = whole._line;
 
     public abstract string Backend { get; }
 
-    /// <summary>
-    /// Writes without waiting, which is how a System saves. Values go out in the order they were written, the game does not close
-    /// before they are out, and one that cannot be written is an error in the log.
-    /// </summary>
-    public void Write(string key, string value)
+    /// <summary>Called with the key as soon as something is to be saved. What it throws refuses it.</summary>
+    internal Action<string> Asked { set => _line.Asked = value; }
+
+    /// <summary>Saves without waiting, which is how a System saves.</summary>
+    public void Write(string key, string value) => _ = SetAsync(key, value);
+
+    /// <summary>Ends when everything asked for so far is done.</summary>
+    public async Task WrittenAsync()
     {
-        ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(value);
-        Retakes.WhenCertain(() =>
-        {
-            lock (_writing) _written = WriteAfterAsync(_written, key, value);
-        });
+        Task last;
+        lock (_line.Gate) last = _line.Last;
+        await last.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
-    private async Task WriteAfterAsync(Task before, string key, string value)
-    {
-        await before.ConfigureAwait(false);
-        try
-        {
-            await SetAsync(key, value).ConfigureAwait(false);
-        }
-        catch (Exception error)
-        {
-            lock (_writing) _failures.Enqueue($"\"{key}\" was not saved: {error.Message}");
-        }
-    }
-
-    /// <summary>Ends when everything written so far is out.</summary>
-    public Task WrittenAsync()
-    {
-        lock (_writing) return _written;
-    }
-
-    /// <summary>What could not be written and nobody was told yet, one at a time.</summary>
+    /// <summary>What could not be saved and the log was not told yet, one at a time.</summary>
     internal bool TryTakeFailure([NotNullWhen(true)] out string? failure)
     {
-        lock (_writing) return _failures.TryDequeue(out failure);
+        lock (_line.Gate) return _line.Failures.TryDequeue(out failure);
     }
 
-    /// <summary>Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.</summary>
-    public virtual async ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
+    /// <summary>Does something when its turn comes.</summary>
+    /// <param name="key">What is saved, null for what only reads.</param>
+    /// <param name="done">What it is then, for the log when it fails.</param>
+    internal Task<T> InTurnAsync<T>(string? key, Func<ValueTask<T>> act, string done = "saved") => Retakes.WhenCertain(() =>
     {
-        if (await GetAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
-        if (backupKey is not null && expected is not null)
-            await SetAsync(backupKey, expected, cancellationToken).ConfigureAwait(false);
-        await SetAsync(key, value, cancellationToken).ConfigureAwait(false);
-        return true;
+        lock (_line.Gate)
+        {
+            var turn = RunAsync(_line.Last, key, act, done);
+            _line.Last = turn;
+            return turn;
+        }
+    });
+
+    private async Task<T> RunAsync<T>(Task before, string? key, Func<ValueTask<T>> act, string done)
+    {
+        try
+        {
+            try { if (key is not null) _line.Asked?.Invoke(key); }
+            finally { await before.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
+            return await act().ConfigureAwait(false);
+        }
+        catch (Exception error) when (key is not null)
+        {
+            lock (_line.Gate) _line.Failures.Enqueue($"\"{key}\" was not {done}: {error.Message}");
+            throw;
+        }
     }
 
     /// <summary>The value kept under <paramref name="key"/>, or null. A Game reads what it needs in the <c>start</c> of its Plugin.</summary>
-    public abstract ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default);
-    public abstract ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default);
-    public abstract ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default);
-    public abstract ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default);
+    public ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return new(InTurnAsync(null, () => ReadAsync(key, cancellationToken)));
+    }
+
+    /// <summary>Saves, and ends when it is out.</summary>
+    public ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(value);
+        return new(InTurnAsync(key, async () =>
+        {
+            await PutAsync(key, value, cancellationToken).ConfigureAwait(false);
+            return true;
+        }));
+    }
+
+    /// <summary>Saves if <paramref name="expected"/> is what is kept, and then keeps that under <paramref name="backupKey"/>. False when it is not.</summary>
+    public ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(value);
+        return new(InTurnAsync(key, () => ReplaceAsync(key, expected, value, backupKey, cancellationToken)));
+    }
+
+    public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return new(InTurnAsync(key, async () =>
+        {
+            await DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+            return true;
+        }, "removed"));
+    }
+
+    public ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        return new(InTurnAsync(null, () => ListAsync(prefix, cancellationToken)));
+    }
+
+    // What a store says of itself: how it reads and writes one value, now that its turn has come.
+
+    /// <summary>The value under <paramref name="key"/>, or null.</summary>
+    protected internal abstract ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken);
+
+    protected internal abstract ValueTask PutAsync(string key, string value, CancellationToken cancellationToken);
+
+    /// <summary>Puts a value in the place of the one that is expected. A store that others write to as well overrides this, so that none of them comes between.</summary>
+    protected internal virtual async ValueTask<bool> ReplaceAsync(string key, string? expected, string value, string? backupKey, CancellationToken cancellationToken)
+    {
+        if (await ReadAsync(key, cancellationToken).ConfigureAwait(false) != expected) return false;
+        if (backupKey is not null && expected is not null)
+            await PutAsync(backupKey, expected, cancellationToken).ConfigureAwait(false);
+        await PutAsync(key, value, cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    protected internal abstract ValueTask DeleteAsync(string key, CancellationToken cancellationToken);
+
+    /// <summary>The keys that begin with <paramref name="prefix"/>, in ordinal order.</summary>
+    protected internal abstract ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken);
 }
 
 /// <summary>Deterministic in-memory <see cref="HostStorage"/> implementation.</summary>
@@ -78,39 +154,27 @@ public sealed class MemoryStorage : HostStorage
 
     public override string Backend => "memory";
 
-    public override ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) return ValueTask.FromResult(_map.GetValueOrDefault(key));
     }
 
-    public override ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_map)
-        {
-            if (_map.GetValueOrDefault(key) != expected) return ValueTask.FromResult(false);
-            if (backupKey is not null && expected is not null) _map[backupKey] = expected;
-            _map[key] = value;
-            return ValueTask.FromResult(true);
-        }
-    }
-
-    public override ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    protected internal override ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) _map[key] = value;
         return ValueTask.CompletedTask;
     }
 
-    public override ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map) _map.Remove(key);
         return ValueTask.CompletedTask;
     }
 
-    public override ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         lock (_map)
@@ -179,23 +243,26 @@ public sealed class SaveStore<T>
     public ValueTask<SaveSlot<T>> ResetAsync(string slot, T data, CancellationToken cancellationToken = default) =>
         WriteAsync(slot, data, reset: true, cancellationToken);
 
-    private async ValueTask<SaveSlot<T>> WriteAsync(string slot, T data, bool reset, CancellationToken cancellationToken)
+    private ValueTask<SaveSlot<T>> WriteAsync(string slot, T data, bool reset, CancellationToken cancellationToken)
     {
         var key = _prefix + slot;
-        var previous = await _storage.GetAsync(key, cancellationToken).ConfigureAwait(false);
-        if (previous is not null && !reset) Decode(slot, previous);
-        var savedAt = _now();
-        var envelope = new JsonObject
+        var saved = new SaveSlot<T>(_version, _now(), data);
+        // The game may change its data before the turn of this comes.
+        var json = JsonUtil.ToCompactJson(new JsonObject
         {
             ["version"] = _version,
-            ["savedAt"] = savedAt,
+            ["savedAt"] = saved.SavedAt,
             ["data"] = _serialize(data),
-        };
-        var json = JsonUtil.ToCompactJson(envelope);
+        });
         Decode(slot, json);
-        if (!await _storage.TryReplaceAsync(key, previous, json, reset ? null : BackupKey(key), cancellationToken).ConfigureAwait(false))
-            throw new SaveSlotException(slot, SaveFailure.Conflict, "changed during the save.");
-        return new SaveSlot<T>(_version, savedAt, data);
+        return new(_storage.InTurnAsync(key, async () =>
+        {
+            var previous = await _storage.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+            if (previous is not null && !reset) Decode(slot, previous);
+            if (!await _storage.ReplaceAsync(key, previous, json, reset ? null : BackupKey(key), cancellationToken).ConfigureAwait(false))
+                throw new SaveSlotException(slot, SaveFailure.Conflict, "changed during the save.");
+            return saved;
+        }));
     }
 
     /// <summary>
@@ -240,28 +307,36 @@ public sealed class SaveStore<T>
     private static string BackupKey(string key) => "icicle-previous/" + Convert.ToHexStringLower(System.Text.Encoding.UTF8.GetBytes(key));
 
     /// <summary>Restore the last readable version, if present. An upgrade still requires a compatible reader.</summary>
-    public async ValueTask<SaveSlot<T>?> RestorePreviousAsync(string slot, CancellationToken cancellationToken = default)
+    public ValueTask<SaveSlot<T>?> RestorePreviousAsync(string slot, CancellationToken cancellationToken = default)
     {
         var key = _prefix + slot;
-        var current = await _storage.GetAsync(key, cancellationToken).ConfigureAwait(false);
-        if (current is not null)
+        return new(_storage.InTurnAsync(key, async ValueTask<SaveSlot<T>?> () =>
         {
-            try { Decode(slot, current); }
-            catch (SaveSlotException ex) when (ex.Failure == SaveFailure.Corrupt) { }
-        }
-        var previous = await _storage.GetAsync(BackupKey(key), cancellationToken).ConfigureAwait(false);
-        if (previous is null) return null;
-        var restored = Decode(slot, previous);
-        if (!await _storage.TryReplaceAsync(key, current, previous, cancellationToken: cancellationToken).ConfigureAwait(false))
-            throw new SaveSlotException(slot, SaveFailure.Conflict, "changed during recovery.");
-        return restored;
+            var current = await _storage.ReadAsync(key, cancellationToken).ConfigureAwait(false);
+            if (current is not null)
+            {
+                try { Decode(slot, current); }
+                catch (SaveSlotException ex) when (ex.Failure == SaveFailure.Corrupt) { }
+            }
+            var previous = await _storage.ReadAsync(BackupKey(key), cancellationToken).ConfigureAwait(false);
+            if (previous is null) return null;
+            var restored = Decode(slot, previous);
+            if (!await _storage.ReplaceAsync(key, current, previous, backupKey: null, cancellationToken).ConfigureAwait(false))
+                throw new SaveSlotException(slot, SaveFailure.Conflict, "changed during recovery.");
+            return restored;
+        }, "restored"));
     }
 
-    public async ValueTask RemoveAsync(string slot, CancellationToken cancellationToken = default)
+    /// <summary>Removes the slot and what was kept of it for <see cref="RestorePreviousAsync"/>.</summary>
+    public ValueTask RemoveAsync(string slot, CancellationToken cancellationToken = default)
     {
         var key = _prefix + slot;
-        await _storage.RemoveAsync(BackupKey(key), cancellationToken).ConfigureAwait(false);
-        await _storage.RemoveAsync(key, cancellationToken).ConfigureAwait(false);
+        return new(_storage.InTurnAsync(key, async () =>
+        {
+            await _storage.DeleteAsync(BackupKey(key), cancellationToken).ConfigureAwait(false);
+            await _storage.DeleteAsync(key, cancellationToken).ConfigureAwait(false);
+            return true;
+        }, "removed"));
     }
 
     public async ValueTask<IReadOnlyList<string>> ListSlotsAsync(CancellationToken cancellationToken = default)
@@ -280,9 +355,11 @@ public static class StoragePlugin
         ResourceDefinition.DefineObject<HostStorage>("icicle.Storage", state: false);
 
     private static readonly SystemDefinition ReportSystem = SystemDefinition.Define(
-        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, run: static (HostStorage storage, SystemLogger log) =>
+        "icicle.storage.report", on: CoreSchedules.Last, edit: EditPolicy.Run, local: true,
+        paramsMap: new() { ["storage"] = SystemParam.Res(Resource), ["log"] = SystemParam.Log() },
+        run: static ctx =>
         {
-            while (storage.TryTakeFailure(out var failure)) log.Error(failure);
+            while (ctx.Resource<HostStorage>("storage").TryTakeFailure(out var failure)) ctx.Logger.Error(failure);
         });
 
     /// <summary>The host's storage as it is: for a host that already keeps one store per Project.</summary>

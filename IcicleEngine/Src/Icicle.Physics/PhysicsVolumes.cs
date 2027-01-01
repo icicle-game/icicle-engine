@@ -126,6 +126,7 @@ public static class PhysicsVolumes
         on: CoreSchedules.FixedUpdate,
         @in: [PhysicsPlugin.PhysicsVolumeSetId],
         edit: EditPolicy.Skip,
+        local: false,
         paramsMap: new()
         {
             ["state"] = SystemParam.Res(PhysicsResources.SyncState),

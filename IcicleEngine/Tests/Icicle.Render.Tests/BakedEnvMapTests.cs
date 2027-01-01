@@ -261,7 +261,7 @@ public sealed class BakedEnvMapTests
 
         Assert.Equal("icicle.envMap", RenderAssets.EnvMap.Id);
         Assert.Equal(1, RenderAssets.EnvMap.BakedVersion);
-        var encoded = RenderAssets.EnvMap.Encode!(baked);
+        var encoded = BakedEnvMapCodec.Encode(baked);
         var handle = app.Assets.Create("icicle.envMap:test_sky", BakedEnvMapCodec.Decode(encoded));
         app.Step(1.0 / 60.0);
 

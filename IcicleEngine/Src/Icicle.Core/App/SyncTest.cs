@@ -107,7 +107,7 @@ public sealed class SyncTest
     }
 
     // For objects that the game changes in place, which an image does not copy.
-    private string Hash() => WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash;
+    private string Hash() => WorldHasher.Compute(_app.World).Hash;
 
     /// <summary>Every Entity and Resource there is, also those that the World Hash leaves out because the engine works them out or a Scene has them.</summary>
     private WorldDetail Detail()

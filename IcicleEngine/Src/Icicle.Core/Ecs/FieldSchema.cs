@@ -418,86 +418,6 @@ public sealed class FieldSchema
             itemWordOffset: wordAt);
     }
 
-    private static FieldSchema MakeIntVector(int count)
-    {
-        var align = count == 2 ? 8 : 16;
-        var json = new JsonObject
-        {
-            ["type"] = "array",
-            ["items"] = I32.JsonSchema,
-            ["minItems"] = count,
-            ["maxItems"] = count,
-        };
-        return new FieldSchema(
-            FieldKind.Vector,
-            align,
-            count * 4,
-            json,
-            (words, at, value) =>
-            {
-                if (value is int[] ia)
-                {
-                    for (var i = 0; i < count; i++) words[at + i] = unchecked((uint)ia[i]);
-                    return;
-                }
-                if (value is IList list)
-                {
-                    for (var i = 0; i < count; i++) words[at + i] = unchecked((uint)ToInt(list[i]!));
-                    return;
-                }
-                throw new ArgumentException($"Expected int sequence of length {count}.");
-            },
-            (words, at) =>
-            {
-                var result = new int[count];
-                for (var i = 0; i < count; i++) result[i] = unchecked((int)words[at + i]);
-                return result;
-            },
-            element: I32,
-            elementCount: count,
-            itemWordOffset: static i => i);
-    }
-
-    private static FieldSchema MakeUIntVector(int count)
-    {
-        var align = count == 2 ? 8 : 16;
-        var json = new JsonObject
-        {
-            ["type"] = "array",
-            ["items"] = U32.JsonSchema,
-            ["minItems"] = count,
-            ["maxItems"] = count,
-        };
-        return new FieldSchema(
-            FieldKind.Vector,
-            align,
-            count * 4,
-            json,
-            (words, at, value) =>
-            {
-                if (value is uint[] ua)
-                {
-                    for (var i = 0; i < count; i++) words[at + i] = ua[i];
-                    return;
-                }
-                if (value is IList list)
-                {
-                    for (var i = 0; i < count; i++) words[at + i] = ToUInt(list[i]!);
-                    return;
-                }
-                throw new ArgumentException($"Expected uint sequence of length {count}.");
-            },
-            (words, at) =>
-            {
-                var result = new uint[count];
-                for (var i = 0; i < count; i++) result[i] = words[at + i];
-                return result;
-            },
-            element: U32,
-            elementCount: count,
-            itemWordOffset: static i => i);
-    }
-
     private static FieldSchema MakeMatrix(int columns, int rows)
     {
         var colAlign = rows == 2 ? 8 : 16;
@@ -513,16 +433,9 @@ public sealed class FieldSchema
     public static FieldSchema Vec2f { get; } = MakeFloatComposite(FieldKind.Vector, 2, 8, 8, static i => i);
     public static FieldSchema Vec3f { get; } = MakeFloatComposite(FieldKind.Vector, 3, 16, 12, static i => i);
     public static FieldSchema Vec4f { get; } = MakeFloatComposite(FieldKind.Vector, 4, 16, 16, static i => i);
-    public static FieldSchema Vec2i { get; } = MakeIntVector(2);
-    public static FieldSchema Vec3i { get; } = MakeIntVector(3);
-    public static FieldSchema Vec4i { get; } = MakeIntVector(4);
-    public static FieldSchema Vec2u { get; } = MakeUIntVector(2);
-    public static FieldSchema Vec3u { get; } = MakeUIntVector(3);
-    public static FieldSchema Vec4u { get; } = MakeUIntVector(4);
 
     public static FieldSchema Mat2x2f { get; } = MakeMatrix(2, 2);
     public static FieldSchema Mat2x3f { get; } = MakeMatrix(2, 3);
-    public static FieldSchema Mat2x4f { get; } = MakeMatrix(2, 4);
     public static FieldSchema Mat3x2f { get; } = MakeMatrix(3, 2);
     public static FieldSchema Mat3x3f { get; } = MakeMatrix(3, 3);
     public static FieldSchema Mat3x4f { get; } = MakeMatrix(3, 4);

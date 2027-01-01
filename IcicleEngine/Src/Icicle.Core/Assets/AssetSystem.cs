@@ -101,7 +101,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
         AssetLook? look = null,
         int bakedVersion = 0,
         Func<object, JsonNode?>? describe = null,
-        Func<object, byte[]>? encode = null,
         Func<object, IRegistry, JsonObject>? inline = null,
         Func<JsonNode?, IRegistry, byte[]>? author = null,
         Func<object, IEnumerable<string>>? dependencies = null,
@@ -115,7 +114,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
         Look = look;
         BakedVersion = bakedVersion;
         Describe = describe;
-        Encode = encode;
         Inline = inline;
         Author = author;
         Dependencies = dependencies;
@@ -130,7 +128,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
     public AssetLook? Look { get; }
     public int BakedVersion { get; }
     public Func<object, JsonNode?>? Describe { get; }
-    public Func<object, byte[]>? Encode { get; }
     public Func<object, IRegistry, JsonObject>? Inline { get; }
     public Func<JsonNode?, IRegistry, byte[]>? Author { get; }
     public Func<object, IEnumerable<string>>? Dependencies { get; }
@@ -149,7 +146,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
         AssetLook? look = null,
         int bakedVersion = 0,
         Func<T, JsonNode?>? describe = null,
-        Func<T, byte[]>? encode = null,
         Func<T, IRegistry, JsonObject>? inline = null,
         Func<JsonNode?, IRegistry, byte[]>? author = null,
         Func<T, IEnumerable<string>>? dependencies = null,
@@ -162,7 +158,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
             look,
             bakedVersion,
             describe is null ? null : o => describe((T)o),
-            encode is null ? null : o => encode((T)o),
             inline is null ? null : (o, reg) => inline((T)o, reg),
             author,
             dependencies is null ? null : o => dependencies((T)o),
@@ -177,7 +172,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
         AssetLook? look = null,
         int bakedVersion = 0,
         Func<T, JsonNode?>? describe = null,
-        Func<T, byte[]>? encode = null,
         Func<T, IRegistry, JsonObject>? inline = null,
         Func<JsonNode?, IRegistry, byte[]>? author = null,
         Func<T, IEnumerable<string>>? dependencies = null) where T : notnull =>
@@ -189,7 +183,6 @@ public sealed class AssetKindDefinition : IDefinedEntry
             look,
             bakedVersion,
             describe is null ? null : o => describe((T)o),
-            encode is null ? null : o => encode((T)o),
             inline is null ? null : (o, reg) => inline((T)o, reg),
             author,
             dependencies is null ? null : o => dependencies((T)o),
@@ -242,7 +235,6 @@ public sealed class MemoryAssetSource : IAssetSource
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, byte[]> _files = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, byte[]> _chunks = new(StringComparer.Ordinal);
     private readonly List<Action<IReadOnlyList<string>>> _watchers = [];
 
     public MemoryAssetSource(
@@ -283,11 +275,6 @@ public sealed class MemoryAssetSource : IAssetSource
     public void SetBytes(string relativePath, byte[] bytes)
     {
         lock (_gate) _files[relativePath] = (byte[])bytes.Clone();
-    }
-
-    public void SetChunk(string relativePath, byte[] bytes)
-    {
-        lock (_gate) _chunks[relativePath] = (byte[])bytes.Clone();
     }
 
     public bool TryGetText(string relativePath, out string text)
@@ -380,14 +367,6 @@ public sealed class MemoryAssetSource : IAssetSource
                 return Task.FromException(new NotFoundError($"No file \"{relativePath}\"."));
         }
         return Task.CompletedTask;
-    }
-
-    public Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        lock (_gate)
-        {
-            return Task.FromResult(_chunks.TryGetValue(relativePath, out var data) ? (byte[])data.Clone() : null);
-        }
     }
 
     private sealed class Unsub(Action dispose) : IDisposable
@@ -713,23 +692,6 @@ public static class ImportCache
         return (result, false);
     }
 
-    public static async Task<ImportResult> ReimportToCacheAsync(
-        string path,
-        ImporterDefinition importer,
-        Func<string, Task<byte[]>> read,
-        IReadOnlyList<MaterialMapperDefinition> materialMappers,
-        Func<string, int> bakedVersion,
-        IHostFiles? files,
-        Action<string> warn)
-    {
-        var result = await ImportPipeline.ImportAssetAsync(importer, path, read, materialMappers, bakedVersion).ConfigureAwait(false);
-        if (files is not null && result.Key.Length > 0)
-        {
-            await WriteRecordAndChunksAsync(path, importer, result, files, warn).ConfigureAwait(false);
-        }
-        return result;
-    }
-
     private static async Task WriteRecordAndChunksAsync(
         string path,
         ImporterDefinition importer,
@@ -1022,7 +984,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     internal IHostFiles? HostFiles => _hostFiles;
 
     public static ResourceDefinition<AssetStore> Resource { get; } =
-        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
+        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true, local: false);
 
     public static SystemDefinition ApplyLoadsSystem { get; } = SystemDefinition.Define(
         ApplySystemId,
@@ -1055,19 +1017,17 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         List<string>? warnings = null,
         List<uint>? deps = null,
         bool previewed = false,
-        byte[]? encoded = null,
         bool fromCode = false)
     {
         public PendingKind Kind { get; } = kind;
         public AssetSlot Slot { get; } = slot;
         public int Generation { get; } = generation;
-        public long Request { get; } = request;
+        public long Request { get; set; } = request;
         public object? Data { get; } = data;
         public string? Error { get; } = error;
         public List<string> Warnings { get; } = warnings ?? [];
         public List<uint> Deps { get; } = deps ?? [];
         public bool Previewed { get; } = previewed;
-        public byte[]? Encoded { get; } = encoded;
         public bool FromCode { get; } = fromCode;
         public bool IsOfThisMachine => Kind == PendingKind.Load && Slot.IsOfThisMachine;
     }
@@ -1104,15 +1064,18 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
         public int AppliedGeneration { get; set; }
         /// <summary>Position of this Asset's latest load among all requests to the store.</summary>
-        public long Request { get; private set; }
+        public long Request { get; set; }
         /// <summary>Whether only Systems that no other player has asked for it, so that it may come in any Step.</summary>
         public bool IsOfThisMachine { get; set; }
+        /// <summary>Whether every player has it. What only this machine has asked for may be ready here, and not for the others.</summary>
+        public bool IsForAll { get; set; }
+        /// <summary>A System that every player has does not see that it is ready before it is for all.</summary>
+        public AssetState StateSeen => State == AssetState.Ready && !IsForAll && Retakes.IsOfThisMachine == false ? AssetState.Loading : State;
         public object? Data
         {
             get => Volatile.Read(ref _data);
             set => Volatile.Write(ref _data, value);
         }
-        public byte[]? Encoded { get; set; }
         public string? Error { get; set; }
         public List<string> Warnings { get; set; } = [];
         public HashSet<uint> DependsOn { get; set; } = [];
@@ -1121,7 +1084,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
 
-        public void Ask(long request) => (Request, IsOfThisMachine) = (request, Retakes.IsOfThisMachine);
+        public void Ask(long request) => (Request, IsOfThisMachine) = (request, Retakes.IsOfThisMachine == true);
         public int GenerationBeforeRelease { get; set; }
 
         /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
@@ -1207,7 +1170,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     private readonly List<PendingCommit> _commitQueue = [];
     private readonly HashSet<Task> _inflight = [];
     private readonly Dictionary<string, Task<(ImportResult Result, bool Cached)>> _fileImports = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<uint, byte[]> _encodedPages = new();
     private uint _nextHandle = 1;
     private long _requests;
     private readonly LoadJobs _jobs = new();
@@ -1616,9 +1578,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (FindSlotLocked(canonical, kind, path) is { } existing)
             {
-                existing.IsOfThisMachine &= Retakes.IsOfThisMachine;
                 if (existing.PendingRelease) ReacquireChainLocked(existing);
                 else if (existing.State is AssetState.Failed or AssetState.Released) RetryLocked(existing);
+                if (Retakes.IsOfThisMachine != true) ShareLocked(existing);
                 return existing.Handle;
             }
 
@@ -1626,6 +1588,37 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             StartLoadLocked(slot);
             return slot.Handle;
         }
+    }
+
+    /// <summary>
+    /// Notes that what every player has asks for it. If it is there for this machine alone, it comes once more with all that it depends on, in the
+    /// Step in which the others get it.
+    /// </summary>
+    private void ShareLocked(AssetSlot slot)
+    {
+        if (!slot.IsOfThisMachine || slot.IsForAll)
+        {
+            slot.IsOfThisMachine = false;
+            return;
+        }
+        Retakes.RefuseGuess();
+        (slot.Request, slot.IsOfThisMachine) = (++_requests, false);
+        if (slot.QueuedCommit is { } queued) queued.Request = slot.Request;
+        else if (slot.State is AssetState.Failed or AssetState.Released) RetryLocked(slot);
+        // Otherwise it is being read.
+        else if (slot.AppliedGeneration == slot.Generation)
+        {
+            slot.QueuedCommit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: slot.Data, warnings: slot.Warnings,
+                deps: [.. slot.DependsOn], previewed: slot.Previewed);
+            _commitQueue.Add(slot.QueuedCommit);
+        }
+        ShareDepsLocked(slot);
+    }
+
+    private void ShareDepsLocked(AssetSlot slot)
+    {
+        foreach (var dep in slot.QueuedCommit?.Deps ?? [])
+            if (TryGetSlotLockFree(dep) is { } child) ShareLocked(child);
     }
 
     private AssetSlot RegisterSlotLocked(string kind, string path)
@@ -1764,6 +1757,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             {
                 if (existing.PendingRelease) Retakes.RefuseGuess();
                 RevokeReleaseLocked(existing);
+                if (Retakes.IsOfThisMachine != true) ShareLocked(existing);
                 return existing.Handle;
             }
         }
@@ -1777,14 +1771,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         var canonical = CanonicalRef(reference);
         var (kindId, path) = AssetReference.Parse(canonical);
         var kind = FindKind(kindId);
-        var encoded = kind?.Encode is not null ? kind.Encode(data) : null;
         var deps = dependencies is null ? new List<uint>() : [.. dependencies.Where(static h => h != 0u)];
 
         uint handle;
         lock (_gate)
         {
             var slot = BeginUpdateLocked(canonical, kindId, path);
-            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, encoded: encoded, fromCode: true);
+            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, fromCode: true);
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
             handle = slot.Handle;
@@ -1858,7 +1851,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             catch (Exception ex) { throw IcicleError.InvalidParams("patch", $"is invalid: {ex.Message}"); }
             BeginUpdateLocked(slot!);
             var deps = (kind.Dependencies?.Invoke(next) ?? []).Select(Load).Distinct().ToList();
-            commit = new Decoded(next, kind.Encode?.Invoke(next), deps, []).CommitTo(slot!, slot!.Generation, previewed: true);
+            commit = new Decoded(next, deps, []).CommitTo(slot!, slot!.Generation, previewed: true);
         }
         EnqueueLoad(commit);
         return commit.Slot.Handle;
@@ -1978,13 +1971,12 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                 {
                     slot.PendingRelease = false;
                     slot.State = AssetState.Released;
+                    slot.IsForAll = false;
                     slot.Data = null;
-                    slot.Encoded = null;
                     slot.Error = null;
                     slot.Warnings = [];
                     slot.DependsOn.Clear();
                     slot.Previewed = false;
-                    _encodedPages.TryRemove(slot.Handle, out _);
                     eventName = "released";
                 }
                 else
@@ -1992,6 +1984,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                     if (item.Error is not null)
                     {
                         slot.State = AssetState.Failed;
+                        slot.IsForAll = false;
                         slot.Error = item.Error;
                         slot.Warnings = item.Warnings;
                         slot.Previewed = false;
@@ -1999,16 +1992,15 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                     }
                     else
                     {
-                        var wasReady = slot.State == AssetState.Ready;
+                        var isForAll = slot.IsForAll || !item.IsOfThisMachine;
+                        var wasReady = slot.State == AssetState.Ready && slot.IsForAll == isForAll;
+                        slot.IsForAll = isForAll;
                         slot.Data = item.Data;
-                        slot.Encoded = item.Encoded;
                         slot.Error = null;
                         slot.Warnings = item.Warnings;
                         slot.DependsOn = [.. item.Deps];
                         slot.Previewed = item.Previewed;
-                        if (item.Encoded is not null) _encodedPages[slot.Handle] = item.Encoded;
-                        else _encodedPages.TryRemove(slot.Handle, out _);
-                        // Publish Ready state after payload/encoded bytes so lock-free GetState readers never observe stale data.
+                        // Publish Ready state after the payload so lock-free GetState readers never observe stale data.
                         slot.State = AssetState.Ready;
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
@@ -2039,13 +2031,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     /// <summary>The loaded Asset, or null while it loads, after it failed, and when it is of another type.</summary>
     public T? GetData<T>(uint handle) where T : class =>
-        TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
+        TryGetSlotLockFree(handle) is { } slot && slot.StateSeen == AssetState.Ready
             ? slot.Data as T
             : null;
 
     /// <summary>The loaded Asset whatever its type, or null while it loads and after it failed.</summary>
     public object? GetData(uint handle) =>
-        TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
+        TryGetSlotLockFree(handle) is { } slot && slot.StateSeen == AssetState.Ready
             ? slot.Data
             : null;
 
@@ -2063,7 +2055,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     /// <summary>Returns the current <see cref="AssetState"/> of <paramref name="handle"/>, or <see langword="null"/> if unknown.</summary>
     public AssetState? GetState(AssetHandle handle) =>
-        TryGetSlotLockFree(handle.Value)?.State;
+        TryGetSlotLockFree(handle.Value)?.StateSeen;
 
     /// <summary>What the Asset is called in Scenes: its kind and its Asset Id, or its path without one; null for a handle that was never given out.</summary>
     public string? GetRef(uint handle) =>
@@ -2071,10 +2063,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     internal string? GetKind(uint handle) =>
         TryGetSlotLockFree(handle)?.Kind;
-
-    /// <summary>Thread-safe access to encoded asset payload written for kinds supplying <see cref="AssetKindDefinition.Encode"/>.</summary>
-    public byte[]? GetEncodedBytes(uint handle) =>
-        TryGetSlotLockFree(handle) is { } slot && _encodedPages.TryGetValue(slot.Handle, out var bytes) ? bytes : null;
 
     /// <summary>How far the Asset is and what went wrong; null for 0 and for a handle that was never given out.</summary>
     public AssetInfo? GetInfo(uint handle)
@@ -2124,7 +2112,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     /// Resolves a non-zero Asset handle to the canonical string hashed by <see cref="WorldHasher"/>
     /// (inline compact JSON for anonymous inlineable assets, otherwise canonical ref string).
     /// </summary>
-    public string ResolveCanonicalForHash(uint handle)
+    internal string ResolveCanonicalForHash(uint handle)
     {
         if (handle == 0u) return string.Empty;
         lock (_gate)
@@ -2326,7 +2314,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             id = AssetId.IsValid(file) ? file : Index.IdOf(file);
         }
         JsonNode? details = null;
-        if (slot.State == AssetState.Ready && slot.Data is not null && _kinds.TryGetValue(slot.Kind, out var kind) && kind.Describe is not null)
+        if (slot.StateSeen == AssetState.Ready && slot.Data is not null && _kinds.TryGetValue(slot.Kind, out var kind) && kind.Describe is not null)
         {
             details = kind.Describe(slot.Data);
         }
@@ -2335,7 +2323,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             slot.Ref,
             slot.Kind,
             PathOf(slot.Path),
-            slot.State,
+            slot.StateSeen,
             slot.Generation,
             slot.Error,
             [.. slot.Warnings],
@@ -2415,7 +2403,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             var kind = FindKind(slot.Kind) ?? throw new InvalidOperationException($"Unknown Asset Kind \"{slot.Kind}\".");
             var (path, bytes) = await ReadSlotAsync(slot, generation, reload, warnings).ConfigureAwait(false);
             job.Decode();
-            commit = (await DecodeAsync(kind, path, bytes, warnings).ConfigureAwait(false)).CommitTo(slot, generation);
+            commit = (await DecodeAsync(kind, path, bytes, warnings, slot).ConfigureAwait(false)).CommitTo(slot, generation);
         }
         catch (Exception ex)
         {
@@ -2455,29 +2443,32 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             : throw new NotFoundError($"Importer \"{importer.Id}\" produced no {(sub.Length == 0 ? "primary Asset" : $"sub-asset \"#{sub}\"")} for \"{file}\".");
     }
 
-    private sealed record Decoded(object Data, byte[]? Encoded, List<uint> Deps, List<string> Warnings)
+    private sealed record Decoded(object Data, List<uint> Deps, List<string> Warnings)
     {
         public PendingCommit CommitTo(AssetSlot slot, int generation, bool previewed = false) =>
-            new(PendingKind.Load, slot, generation, slot.Request, data: Data, warnings: Warnings, deps: Deps, previewed: previewed, encoded: Encoded);
+            new(PendingKind.Load, slot, generation, slot.Request, data: Data, warnings: Warnings, deps: Deps, previewed: previewed);
     }
 
-    private async Task<Decoded> DecodeAsync(AssetKindDefinition kind, string path, byte[] bytes, List<string> warnings)
+    private async Task<Decoded> DecodeAsync(AssetKindDefinition kind, string path, byte[] bytes, List<string> warnings, AssetSlot? slot = null)
     {
         var deps = new List<uint>();
-        uint Depend(uint handle)
+        // What it depends on is asked for by whoever asks for it.
+        uint Ask(Func<uint> load) => slot is null ? load() : Retakes.On(slot.IsOfThisMachine, load);
+        uint Depend(Func<uint> load)
         {
+            var handle = Ask(load);
             deps.Add(handle);
             return handle;
         }
-        var ctx = new AssetContext(path, _registry, reference => Depend(Load(reference)), warnings.Add,
-            (inlineKind, inlineJson) => Depend(LoadInline(inlineKind, inlineJson)));
+        var ctx = new AssetContext(path, _registry, reference => Depend(() => Load(reference)), warnings.Add,
+            (inlineKind, inlineJson) => Depend(() => LoadInline(inlineKind, inlineJson)));
         var data = await kind.DecodeAsync(bytes, ctx).ConfigureAwait(false);
         foreach (var reference in kind.Dependencies?.Invoke(data) ?? [])
         {
-            var handle = Load(reference);
+            var handle = Ask(() => Load(reference));
             if (!deps.Contains(handle)) deps.Add(handle);
         }
-        return new Decoded(data, kind.Encode?.Invoke(data), deps, warnings);
+        return new Decoded(data, deps, warnings);
     }
 
     // The hook runs inside load tasks and watcher callbacks, where a throw would go unobserved.
@@ -2495,6 +2486,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             if (_disposed || slot.LoadGeneration != commit.Generation) return;
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
+            if (!slot.IsOfThisMachine) ShareDepsLocked(slot);
         }
         Wake();
     }
@@ -2508,7 +2500,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             _disposed = true;
             subs = _watches.Count > 0 ? [.. _watches.Values] : null;
             _commitQueue.Clear();
-            _encodedPages.Clear();
         }
         if (subs is not null)
         {

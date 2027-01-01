@@ -70,8 +70,8 @@ public sealed class LogicGraphTests
         }
         Pause(app, a);
         Pause(code, b);
-        Assert.Equal(WorldHasher.Compute(code.World, code.Assets.ResolveCanonicalForHash).Hash,
-            WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(WorldHasher.Compute(code.World).Hash,
+            WorldHasher.Compute(app.World).Hash);
         foreach (bool inside in new[] { false, true, true, false, true, false })
         {
             void Step(App host, Entity target)
@@ -83,8 +83,8 @@ public sealed class LogicGraphTests
             }
             Step(app, a);
             Step(code, b);
-            Assert.Equal(WorldHasher.Compute(code.World, code.Assets.ResolveCanonicalForHash).Hash,
-                WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            Assert.Equal(WorldHasher.Compute(code.World).Hash,
+                WorldHasher.Compute(app.World).Hash);
         }
         Assert.True((bool)app.World.Get(a, LogicPlugin.State)!["open"]!);
         source.SetText("Assets/Door.logic", Asset(3));

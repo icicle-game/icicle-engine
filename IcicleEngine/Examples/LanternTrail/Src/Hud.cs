@@ -119,7 +119,7 @@ internal sealed partial class Trail
                     text: option.Text, size: small ? 16 : 18, color: i == 0 ? Ink : Cream, action: option.Action);
             }
         }
-        if (_warning != "" || !_writer.IsCompleted)
+        if (_warning != "" || Saving)
             Add("save", (w - 208) / 2, h - 27, 208, 25, Ink, text: _warning != "" ? T(_warning) : T("saving"), size: 14);
         return new UiNode { Key = "trail", Children = nodes };
     }

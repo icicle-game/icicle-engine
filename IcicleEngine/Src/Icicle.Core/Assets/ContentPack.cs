@@ -155,7 +155,6 @@ public sealed record ContentPackHeader(
     uint FileCrc32)
 {
     public long PayloadOffset => checked((long)ContentPack.HeaderSize + TocLength);
-    public long TotalLength => checked(PayloadOffset + PayloadLength);
 }
 
 /// <summary>Parsed self-describing asset table (<c>icicle.contentPack@2</c>) stored immediately after the 40-byte <c>.icpak</c> header.</summary>
@@ -1027,9 +1026,6 @@ public sealed class ContentPackIndex
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);
 
-    public bool TryGetAsset(string assetPath, out ResolvedPackEntry entry) =>
-        _assets.TryGetValue(assetPath, out entry);
-
     public Task<byte[]> ReadAssetAsync(string assetPath, CancellationToken cancellationToken = default) =>
         _assets.TryGetValue(assetPath, out var entry)
             ? entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken)
@@ -1039,16 +1035,6 @@ public sealed class ContentPackIndex
         _chunks.TryGetValue(chunkPath, out var entry)
             ? await entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken).ConfigureAwait(false)
             : null;
-
-    public async Task<byte[]> ReadAssemblyAsync(string assemblyName, CancellationToken cancellationToken = default)
-    {
-        if (!_assemblies.TryGetValue(assemblyName, out var entry))
-            throw new InvalidDataException($"Assembly \"{assemblyName}\" was not found in any mounted content pack.");
-        var bytes = await entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken).ConfigureAwait(false);
-        if (bytes.LongLength != entry.Slice.Length)
-            throw new InvalidDataException($"Assembly \"{assemblyName}\" size mismatch.");
-        return bytes;
-    }
 
     public async Task<Dictionary<string, byte[]>> ReadAllAssembliesAsync(CancellationToken cancellationToken = default)
     {

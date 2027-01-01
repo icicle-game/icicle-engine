@@ -28,9 +28,9 @@ internal sealed class Retakes
     [ThreadStatic]
     private static Retakes? _guessing;
 
-    /// <summary>Whether the System on this thread is one that only this machine has.</summary>
+    /// <summary>Whether the System on this thread is one that only this machine has; null for what is no System of a game that goes over its Steps.</summary>
     [field: ThreadStatic]
-    public static bool IsOfThisMachine { get; private set; }
+    public static bool? IsOfThisMachine { get; private set; }
 
     private readonly App _app;
     private readonly ScheduleRuns _runs;
@@ -58,13 +58,11 @@ internal sealed class Retakes
     internal readonly record struct Said(string Who, string What, ulong Words = 0);
 
     /// <param name="images">How many images there are at once.</param>
-    /// <param name="isLocal">Which Systems of the game only this machine has: they run once in each Step, and write nothing that the others have too.</param>
-    /// <param name="isLocalResource">Which Resources only such Systems write.</param>
-    public Retakes(App app, ScheduleRuns runs, int images, Func<string, bool> isLocal, Func<ResourceDefinition, bool> isLocalResource)
+    public Retakes(App app, ScheduleRuns runs, int images)
     {
         (_app, _runs, _most, _spare, _glide) = (app, runs, images, new(images + 2), new(app.World));
-        _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(resource => !resource.IsObject && isLocalResource(resource))];
-        runs.Join(this, isLocal);
+        _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(static resource => resource is { IsObject: false, IsLocal: true })];
+        runs.Join(this);
     }
 
     public bool IsGuess => _take.HasFlag(Take.Guess);
@@ -126,13 +124,20 @@ internal sealed class Retakes
 
     /// <inheritdoc cref="WhenCertain(Action)"/>
     /// <returns>Ends with what <paramref name="act"/> returns, and never when it turned out not to happen.</returns>
-    public static Task WhenCertain(Func<Task> act)
+    public static Task<T> WhenCertain<T>(Func<Task<T>> act)
     {
         if (_guessing is null) return act();
-        var done = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var done = new TaskCompletionSource<Task<T>>(TaskCreationOptions.RunContinuationsAsynchronously);
         WhenCertain(() => done.SetResult(act()));
         return done.Task.Unwrap();
     }
+
+    /// <inheritdoc cref="WhenCertain{T}(Func{Task{T}})"/>
+    public static Task WhenCertain(Func<Task> act) => WhenCertain(async () =>
+    {
+        await act().ConfigureAwait(false);
+        return true;
+    });
 
     /// <summary>All that the next Step goes by and the other machines have too. The memory of images that are given back serves again.</summary>
     public StepImage Capture(StepImage? previous) => _app.Capture(previous, _spare, ofAll: true);
@@ -239,31 +244,41 @@ internal sealed class Retakes
     {
         IsOfThisMachine = true;
         try { system.RunBody(context, slices); }
-        finally { IsOfThisMachine = false; }
+        finally { IsOfThisMachine = null; }
+    }
+
+    /// <summary>Does for a System what it has asked for, on any thread.</summary>
+    public static T On<T>(bool isOfThisMachine, Func<T> act)
+    {
+        var before = IsOfThisMachine;
+        IsOfThisMachine = isOfThisMachine;
+        try { return act(); }
+        finally { IsOfThisMachine = before; }
     }
 
     /// <summary>Runs a System that all machines have.</summary>
     public void Try(SystemDefinition system, SystemContext context, IReadOnlyList<QuerySlice>? slices)
     {
-        if (!IsGuess)
+        if (IsGuess)
         {
-            system.RunBody(context, slices);
-            return;
+            if (_hasFailed) return;
+            _guessing = this;
         }
-        if (_hasFailed) return;
-        _guessing = this;
+        IsOfThisMachine = false;
         try { system.RunBody(context, slices); }
         // When it is no guess any more, it fails again and is reported.
-        catch (Exception) { _hasFailed = true; }
-        finally { _guessing = null; }
+        catch (Exception) when (IsGuess) { _hasFailed = true; }
+        finally { (_guessing, IsOfThisMachine) = (null, null); }
     }
 
     /// <summary>Does what Systems have asked for with <see cref="Commands"/>.</summary>
     public void Try(Commands commands)
     {
-        if (_hasFailed) return;
+        if (IsGuess && _hasFailed) return;
+        IsOfThisMachine = false;
         try { commands.Replay(_app.World); }
-        catch (Exception) { _hasFailed = true; }
+        catch (Exception) when (IsGuess) { _hasFailed = true; }
+        finally { IsOfThisMachine = null; }
     }
 
     /// <summary>Whether this is new; if it was said before the game went back, it is not.</summary>

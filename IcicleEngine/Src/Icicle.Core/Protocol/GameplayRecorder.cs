@@ -294,7 +294,7 @@ public sealed class GameplayRecorder
         _steps.Hashes.Add(Failure is null ? Hash(_steps.Done - 1) : "");
     }
 
-    private string Hash(int step) => (step + 1) % _hashEvery == 0 ? WorldHasher.Compute(_app.World, _app.Assets.ResolveCanonicalForHash).Hash : "";
+    private string Hash(int step) => (step + 1) % _hashEvery == 0 ? WorldHasher.Compute(_app.World).Hash : "";
 
     private void RecordAssets(int step)
     {
@@ -343,7 +343,7 @@ internal sealed class RecordedSteps(App app, RunRecording recording, bool goOn)
             }
         }
         if (Differs is not null || recording.Hashes[done] is not { Length: > 0 } expected) return;
-        var actual = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+        var actual = WorldHasher.Compute(app.World).Hash;
         if (actual == expected) return;
         if (!goOn)
             throw new IcicleError(IcicleErrorCodes.InvalidScript, $"Recording diverged at Step {done + 1}. Expected {expected}, got {actual}.", path: $"recording.hashes[{done}]");

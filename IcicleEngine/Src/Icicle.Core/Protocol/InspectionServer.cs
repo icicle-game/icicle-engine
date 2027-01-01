@@ -132,9 +132,6 @@ public sealed class InspectionServer
     /// <summary>Monotonic stamp combining RPC/step/structural mutations, log cursor, and world tick.</summary>
     public long ChangeVersion => unchecked(Volatile.Read(ref _changeVersion) + _app.Log.End + _app.World.Tick);
 
-    /// <summary>Explicitly advances <see cref="ChangeVersion"/>.</summary>
-    public void BumpChangeVersion() => Interlocked.Increment(ref _changeVersion);
-
     /// <summary>Creates a direct in-process transport bypassing JSON string serialization and parsing.</summary>
     public IVersionedRpcTransport CreateDirectTransport(InspectionServeOptions? options = null) =>
         CreateDirectAdapter(options);

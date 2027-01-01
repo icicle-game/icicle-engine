@@ -49,23 +49,20 @@ public static class RenderAssets
                 obj["morphTargets"] = arr;
             }
             return obj;
-        },
-        encode: static mesh => BakedMeshCodec.Encode(mesh));
+        });
 
     public static AssetKindDefinition Texture { get; } = AssetKindDefinition.DefineSync<BakedTexture>(
         "icicle.texture",
         decode: static (bytes, _) => BakedTextureCodec.Decode(bytes),
         look: new AssetLook("Texture", "texture", "texture"),
         bakedVersion: 3,
-        describe: static tex => new JsonObject { ["width"] = tex.SourceSize.Width, ["height"] = tex.SourceSize.Height },
-        encode: static tex => BakedTextureCodec.Encode(tex));
+        describe: static tex => new JsonObject { ["width"] = tex.SourceSize.Width, ["height"] = tex.SourceSize.Height });
 
     public static AssetKindDefinition EnvMap { get; } = AssetKindDefinition.DefineSync<BakedEnvMap>(
         "icicle.envMap",
         decode: static (bytes, _) => BakedEnvMapCodec.Decode(bytes),
         look: new AssetLook("Environment", "texture", "texture"),
-        bakedVersion: 1,
-        encode: static env => BakedEnvMapCodec.Encode(env));
+        bakedVersion: 1);
 
     public static AssetKindDefinition BakedLighting { get; } = AssetKindDefinition.DefineSync<BakedLighting>(
         "icicle.bakedLighting",
@@ -78,8 +75,7 @@ public static class RenderAssets
         decode: static (bytes, _) => Features.ColorLut.Decode(bytes),
         look: new AssetLook("Color LUT", "texture", "texture"),
         bakedVersion: 1,
-        describe: static lut => new JsonObject { ["size"] = lut.Size },
-        encode: static lut => lut.Encode());
+        describe: static lut => new JsonObject { ["size"] = lut.Size });
 
     public static AssetKindDefinition Material { get; } = AssetKindDefinition.DefineSync<MaterialData>(
         "icicle.material",

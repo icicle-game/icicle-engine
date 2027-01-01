@@ -342,7 +342,7 @@ public sealed class DesktopAudioMixTests : IDisposable
             // The first Steps load the clip and fade in.
             if (step >= 50) both.AddRange(mixed);
         }
-        return ([.. both.Where(static (_, i) => i % 2 == 0)], [.. both.Where(static (_, i) => i % 2 == 1)], WorldHasher.Compute(app.World, handle => app.Assets.GetInfo(handle)?.Ref ?? string.Empty).Hash);
+        return ([.. both.Where(static (_, i) => i % 2 == 0)], [.. both.Where(static (_, i) => i % 2 == 1)], WorldHasher.Compute(app.World).Hash);
     }
 
     [Fact]

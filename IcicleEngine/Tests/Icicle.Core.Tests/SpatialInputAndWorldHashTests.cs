@@ -212,6 +212,21 @@ public sealed class SpatialInputAndWorldHashTests
         }
     }
 
+    private static void AddAssets(RegistryBuilder registry)
+    {
+        registry.Add("icicle.app", ResourceDefinition.Kind, AssetStore.Resource);
+        registry.Add("icicle.app", AssetKindDefinition.Kind, AssetKindDefinition.DefineSync<string>("icicle.mesh", static (_, _) => ""));
+    }
+
+    /// <summary>Gives a World a store, and returns the handle that a mesh has in it which comes after some others.</summary>
+    private static uint LoadMesh(World world, string reference, int after = 0)
+    {
+        var assets = new AssetStore(world.Registry);
+        world.InsertObjectResource(AssetStore.Resource, assets);
+        for (var i = 0; i < after; i++) assets.Load($"icicle.mesh:other{i}");
+        return assets.Load(reference);
+    }
+
     [Fact]
     public void WorldHashIsIndependentOfAllocationHistoryRefinesSymmetricGraphsAndExcludesDerived()
     {
@@ -236,14 +251,16 @@ public sealed class SpatialInputAndWorldHashTests
             rb.Add("game", ComponentDefinition.Kind, uncoveredObj);
             rb.Add("game", ResourceDefinition.Kind, stateRes);
             rb.Add("game", ResourceDefinition.Kind, transientRes);
+            AddAssets(rb);
             return rb.Build();
         }
 
         // World A: clean allocation order with a symmetric 3-cycle + distinct derived/transient values.
         using var wA = new World(MakeReg());
-        var a1 = wA.Spawn(tag.Init(("v", 1)), derived.Init(("c", 111)), mesh.Init(("h", 1u)));
-        var a2 = wA.Spawn(tag.Init(("v", 1)), mesh.Init(("h", 1u)));
-        var a3 = wA.Spawn(tag.Init(("v", 1)), mesh.Init(("h", 1u)));
+        var meshA = LoadMesh(wA, "icicle.mesh:cube");
+        var a1 = wA.Spawn(tag.Init(("v", 1)), derived.Init(("c", 111)), mesh.Init(("h", meshA)));
+        var a2 = wA.Spawn(tag.Init(("v", 1)), mesh.Init(("h", meshA)));
+        var a3 = wA.Spawn(tag.Init(("v", 1)), mesh.Init(("h", meshA)));
         wA.Insert(a1, link.Init(("to", a2)));
         wA.Insert(a2, link.Init(("to", a3)));
         wA.Insert(a3, link.Init(("to", a1)));
@@ -254,14 +271,16 @@ public sealed class SpatialInputAndWorldHashTests
 
         // World B: churn entity indices/generations first, different handle number mapped to same asset ref.
         using var wB = new World(MakeReg());
+        var meshB = LoadMesh(wB, "icicle.mesh:cube", after: 3);
+        Assert.NotEqual(meshA, meshB);
         for (var i = 0; i < 7; i++)
         {
             var junk = wB.Spawn(tag.Init(("v", i)));
             wB.Despawn(junk);
         }
-        var b1 = wB.Spawn(tag.Init(("v", 1)), derived.Init(("c", 999)), mesh.Init(("h", 42u)));
-        var b2 = wB.Spawn(tag.Init(("v", 1)), mesh.Init(("h", 42u)));
-        var b3 = wB.Spawn(tag.Init(("v", 1)), mesh.Init(("h", 42u)));
+        var b1 = wB.Spawn(tag.Init(("v", 1)), derived.Init(("c", 999)), mesh.Init(("h", meshB)));
+        var b2 = wB.Spawn(tag.Init(("v", 1)), mesh.Init(("h", meshB)));
+        var b3 = wB.Spawn(tag.Init(("v", 1)), mesh.Init(("h", meshB)));
         wB.Insert(b1, link.Init(("to", b2)));
         wB.Insert(b2, link.Init(("to", b3)));
         wB.Insert(b3, link.Init(("to", b1)));
@@ -270,14 +289,14 @@ public sealed class SpatialInputAndWorldHashTests
         wB.InsertResource(stateRes, ("pts", 50));
         wB.InsertResource(transientRes, ("tmp", 777));
 
-        var hA = WorldHasher.Compute(wA, h => h == 1u ? "icicle.mesh:cube" : "");
-        var hB = WorldHasher.Compute(wB, h => h == 42u ? "icicle.mesh:cube" : "");
+        var hA = WorldHasher.Compute(wA);
+        var hB = WorldHasher.Compute(wB);
         Assert.Equal(hA.Hash, hB.Hash);
         Assert.Equal(["game.Opaque"], hA.Uncovered);
 
         // Changing graph topology changes hash.
         wB.Insert(b3, link.Init(("to", b2)));
-        var hB2 = WorldHasher.Compute(wB, h => h == 42u ? "icicle.mesh:cube" : "");
+        var hB2 = WorldHasher.Compute(wB);
         Assert.NotEqual(hA.Hash, hB2.Hash);
 
         // Changing sibling rank changes hash.
@@ -520,6 +539,7 @@ public sealed class SpatialInputAndWorldHashTests
             rb.Add("game", ComponentDefinition.Kind, label);
             rb.Add("game", ResourceDefinition.Kind, score);
             rb.Add("game", ResourceDefinition.Kind, focus);
+            AddAssets(rb);
             return rb.Build();
         }
 
@@ -663,7 +683,7 @@ public sealed class SpatialInputAndWorldHashTests
         using var wDeep = new World(MakeReg());
         var deadRef = wDeep.Spawn(val.Init(("v", 999)));
         wDeep.Despawn(deadRef);
-        var chainRoot = wDeep.Spawn(val.Init(("v", 0)), label.Init("root"), mesh.Init(("h", 5u)));
+        var chainRoot = wDeep.Spawn(val.Init(("v", 0)), label.Init("root"), mesh.Init(("h", 1u)));
         var cur = chainRoot;
         for (var depth = 1; depth <= 64; depth++)
         {
@@ -682,8 +702,8 @@ public sealed class SpatialInputAndWorldHashTests
         wDeep.InsertResource(score, ("pts", 42));
         wDeep.InsertResource(focus, ("target", cur));
         Assert.Throws<InvalidOperationException>(() => WorldHasher.Compute(wDeep));
-        string DeepResolver(uint h) => h == 5u ? "icicle.mesh:deep" : "";
-        var hDeep = WorldHasher.Compute(wDeep, DeepResolver).Hash;
+        Assert.Equal(1u, LoadMesh(wDeep, "icicle.mesh:deep"));
+        var hDeep = WorldHasher.Compute(wDeep).Hash;
         var detail = SceneCodec.GetWorldDetail(wFrucht);
         Assert.Equal(12, detail.Entities.Count);
 
@@ -699,24 +719,34 @@ public sealed class SpatialInputAndWorldHashTests
     }
 
     [Fact]
-    public async Task WorldHashSupportsReentrantResolverAndConcurrentThreads()
+    public async Task WorldsAreHashedWithinOneAnotherAndOnSeveralThreads()
     {
         var val = ComponentDefinition.Define("game.Val", ComponentSchema.Create(("v", FieldSchema.I32)));
         var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
         var mesh = ComponentDefinition.Define("game.Mesh", ComponentSchema.Create(("h", FieldSchema.AssetRef("icicle.mesh"))));
+        Action? whileSaving = null;
+        var label = ComponentDefinition.DefineObject<string>("game.Label", serializer: new ValueSerializer<string>(
+            text =>
+            {
+                whileSaving?.Invoke();
+                return JsonValue.Create(text);
+            },
+            static node => node!.GetValue<string>()));
 
         IRegistry MakeReg()
         {
             var rb = new RegistryBuilder();
             rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
+            rb.Add("game", ComponentDefinition.Kind, label);
             rb.Add("game", ComponentDefinition.Kind, val);
             rb.Add("game", ComponentDefinition.Kind, link);
             rb.Add("game", ComponentDefinition.Kind, mesh);
+            AddAssets(rb);
             return rb.Build();
         }
 
         using var wOuter = new World(MakeReg());
-        var o1 = wOuter.Spawn(val.Init(("v", 1)), mesh.Init(("h", 9u)));
+        var o1 = wOuter.Spawn(val.Init(("v", 1)), label.Init("outer"), mesh.Init(("h", LoadMesh(wOuter, "icicle.mesh:outer"))));
         var o2 = wOuter.Spawn(val.Init(("v", 2)), link.Init(("to", o1)), CoreComponents.ChildOf.Init(("parent", o1)));
         wOuter.Insert(o1, link.Init(("to", o2)));
 
@@ -725,18 +755,14 @@ public sealed class SpatialInputAndWorldHashTests
         var i2 = wInner.Spawn(val.Init(("v", 44)), link.Init(("to", i1)));
         wInner.Insert(i1, link.Init(("to", i2)));
 
-        var expectedOuter = WorldHasher.Compute(wOuter, h => h == 9u ? "icicle.mesh:outer" : "").Hash;
+        var expectedOuter = WorldHasher.Compute(wOuter).Hash;
         var expectedInner = WorldHasher.Compute(wInner).Hash;
 
-        // Reentrant call from inside assetRefResolver on the same thread.
         string? observedInner = null;
-        var reentrantOuter = WorldHasher.Compute(wOuter, h =>
-        {
-            observedInner = WorldHasher.Compute(wInner).Hash;
-            return h == 9u ? "icicle.mesh:outer" : "";
-        }).Hash;
+        whileSaving = () => observedInner = WorldHasher.Compute(wInner).Hash;
+        Assert.Equal(expectedOuter, WorldHasher.Compute(wOuter).Hash);
         Assert.Equal(expectedInner, observedInner);
-        Assert.Equal(expectedOuter, reentrantOuter);
+        whileSaving = null;
 
         // Concurrent hashing of two distinct worlds across threads.
         using var barrier = new Barrier(2);
@@ -745,7 +771,7 @@ public sealed class SpatialInputAndWorldHashTests
             barrier.SignalAndWait();
             for (var iter = 0; iter < 32; iter++)
             {
-                Assert.Equal(expectedOuter, WorldHasher.Compute(wOuter, h => h == 9u ? "icicle.mesh:outer" : "").Hash);
+                Assert.Equal(expectedOuter, WorldHasher.Compute(wOuter).Hash);
             }
         });
         var t2 = Task.Run(() =>

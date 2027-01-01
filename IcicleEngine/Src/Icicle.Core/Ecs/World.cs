@@ -56,7 +56,6 @@ public readonly unsafe struct ColumnView
     /// the World at once.
     /// </summary>
     public Span<float> Floats => new(_ptr, _capacity * StrideWords);
-    public Span<int> Ints => new(_ptr, _capacity * StrideWords);
     internal float* FloatPointer => (float*)_ptr;
     internal uint* WordPointer => (uint*)_ptr;
 
@@ -401,7 +400,7 @@ public sealed unsafe partial class World : Hierarchy, IDisposable, ISystemParam<
     internal uint SceneSpawns { get; set; }
 
     private readonly object?[] _objectResources;
-    internal IEnumerable<object?> ObjectResources => _objectResources;
+    internal IEnumerable<(ResourceDefinition Definition, object? Object)> ObjectResources => _resourceDense.Where(static entry => entry.Key.IsObject).Select(entry => (entry.Key, _objectResources[entry.Value]));
 
     private sealed class ArchetypeKeyComparer : IEqualityComparer<int[]>, IAlternateEqualityComparer<ReadOnlySpan<int>, int[]>
     {

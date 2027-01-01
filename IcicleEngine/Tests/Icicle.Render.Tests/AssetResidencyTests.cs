@@ -19,7 +19,7 @@ public sealed class AssetResidencyTests
             Assets = new AssetStore(App.Assemble(
             [
                 new PluginDefinition("icicle.residency_test", register: [RenderAssets.Texture, RenderAssets.Material]),
-                new PluginDefinition("test.residency", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = RenderAssets.Texture.Encode!(Wrap(1024)) })]),
+                new PluginDefinition("test.residency", register: [new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = BakedTextureCodec.Encode(Wrap(1024)) })]),
             ]).Registry);
             _session = GpuSession.CreateBorrowed(_device);
             _pages = new TexturePages(
@@ -123,7 +123,7 @@ public sealed class AssetResidencyTests
     [InlineData("released")]
     public async Task ARenamedTextureLeavesItsOldKeyToTheTextureNowNamedThat(string ev)
     {
-        var source = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = RenderAssets.Texture.Encode!(Wrap(4)) });
+        var source = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["assets/a.tex"] = BakedTextureCodec.Encode(Wrap(4)) });
         var registry = App.Assemble(
         [
             new PluginDefinition("icicle.residency_test", register: [RenderAssets.Texture]),

@@ -77,8 +77,6 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
 
     public bool IsTyped(int index) => _typed.Contains(index);
 
-    bool IGoesBack.IsLocal => true;
-
     object IGoesBack.Capture()
     {
         var copy = new InputFrameStore();
@@ -153,7 +151,7 @@ public static class HostInputPlugin
     public const string DrainSystemId = "icicle.input.drain";
 
     public static ResourceDefinition<InputFrameStore> InputFrame { get; } =
-        ResourceDefinition.DefineObject<InputFrameStore>("icicle.InputFrame", state: false);
+        ResourceDefinition.DefineObject<InputFrameStore>("icicle.InputFrame", state: false, local: true);
 
     public static SystemSetDefinition ConsumeSet { get; } = new(ConsumeSetId);
 
@@ -301,8 +299,6 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
     public Axis2dBinding? Axis2dOf(string name) =>
         _axes2d.TryGetValue(name, out var axis) ? axis : null;
 
-    public IReadOnlyList<string> ActionNames() => [.. _actions.Keys];
-
     internal Dictionary<string, List<InputBinding>>.KeyCollection Names => _actions.Keys;
 
     internal IReadOnlyCollection<string> Axis2dNames => _axes2d.Keys;
@@ -410,8 +406,6 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     private uint _generation;
     public InputDevice LastDevice { get; private set; }
     private readonly Dictionary<int, GamepadSnapshot> _maskedPads = [];
-
-    bool IGoesBack.IsLocal => true;
 
     object IGoesBack.Capture()
     {
@@ -787,7 +781,7 @@ public static class InputPlugin
         ResourceDefinition.DefineObject<InputActionsStore>("icicle.InputActions", state: false);
 
     public static ResourceDefinition<InputStateStore> InputState { get; } =
-        ResourceDefinition.DefineObject<InputStateStore>("icicle.InputState", state: false);
+        ResourceDefinition.DefineObject<InputStateStore>("icicle.InputState", state: false, local: true);
 
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(
         StepSystemId,

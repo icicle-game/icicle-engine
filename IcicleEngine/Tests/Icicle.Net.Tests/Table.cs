@@ -155,7 +155,7 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     public uint Tick => (uint)World.Resource<TimeData>().Frame;
     public string Hash => HashOf(App);
 
-    private static string HashOf(App app) => WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+    private static string HashOf(App app) => WorldHasher.Compute(app.World).Hash;
 
     /// <summary>In the order of their players.</summary>
     public Runner[] Runners
@@ -247,28 +247,9 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
         App = app;
         (_sealed, _hashes) = ([], []);
         var (inputs, hashes) = (_sealed, _hashes);
-        if (app.Retakes is { } retakes)
-        {
-            retakes.Settled += input => inputs.Add((PlayersInputEvent?)input);
-            void Note()
-            {
-                _spent += StepSeconds;
-                var tick = (int)app.World.Resource<TimeData>().Frame;
-                if (tick > hashes.Count) hashes.Add("");
-                hashes[tick - 1] = HashOf(app);
-            }
-            app.OnStep(Note);
-            retakes.MadeAgain += Note;
-        }
-        else
-        {
-            app.OnStep(() =>
-            {
-                if (Tick <= hashes.Count) return;
-                inputs.Add(World.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault());
-                hashes.Add(Hash);
-            });
-        }
+        app.Retakes!.Settled += input => inputs.Add((PlayersInputEvent?)input);
+        app.Retakes.MadeAgain += Note;
+        app.OnStep(Note);
         if (Records || table.Records)
         {
             Recorder = new(app, World.Resource<StartData>().Seed);
@@ -277,6 +258,16 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
             app.OnStep(() => taken.Add(pieces.Take()));
         }
         AppDriver.Start(app, _frames.Enqueue);
+
+        void Note()
+        {
+            _spent += StepSeconds;
+            var tick = (int)app.World.Resource<TimeData>().Frame;
+            // One who does not guess has it with the rest of his input.
+            if (tick == inputs.Count) inputs[^1] ??= app.World.Resource<InputFrameStore>().Events.OfType<PlayersInputEvent>().LastOrDefault();
+            if (tick > hashes.Count) hashes.Add("");
+            hashes[tick - 1] = HashOf(app);
+        }
     }
 
     /// <summary>Whether the next Apps are recorded.</summary>

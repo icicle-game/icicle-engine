@@ -84,7 +84,7 @@ public static class Game
             world.Spawn([.. UiPlugin.UiHudCamera(), new Transform()]);
             world.Resource<UiRuntime>().SetWindowUi("main", trail.Hud);
         },
-        dispose: (ctx, _) => ctx.World.Resource<Trail>().DisposeAsync());
+        disposeSync: (ctx, _) => ctx.World.Resource<Trail>().Dispose());
 }
 
 /// <summary>Walks the <see cref="Player"/> on, and has what is only shown and saved. The level that it has loaded goes back with the World.</summary>
@@ -106,7 +106,6 @@ internal sealed partial class Trail : IResource<Trail>, IGoesBack
     private readonly AssetStore _assets;
     private readonly uint _catalog;
     private GameLocale _locale = null!;
-    private Task _writer = Task.CompletedTask;
     private string _warning = "";
     private int _pulse;
     // The Player of the Step that runs.
@@ -179,33 +178,25 @@ internal sealed partial class Trail : IResource<Trail>, IGoesBack
         _world.SetResource(_now);
     }
 
-    private async Task WriteAsync<T>(Task previous, SaveStore<T> store, string slot, T value)
-    {
-        await previous;
-        try { await store.SaveAsync(slot, value); }
-        catch (Exception) { _warning = "saveFailed"; }
-    }
-
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         _scene.Dispose();
         _assets.Release("icicle.locale:tk3a3b4c5d");
-        await _writer;
     }
 
-    private async Task SaveLanguageAsync(Task previous)
+    private async void WarnIfItFails(Task save)
     {
-        await previous;
-        try { await _locale.SaveAsync(_player); }
+        try { await save; }
         catch (Exception) { _warning = "saveFailed"; }
     }
 
     private void Save(Checkpoint checkpoint)
     {
         Saved = checkpoint;
-        _writer = WriteAsync(_writer, _saves, "path", checkpoint);
+        WarnIfItFails(_saves.SaveAsync("path", checkpoint).AsTask());
     }
 
+    private bool Saving => !_player.Saves.WrittenAsync().IsCompleted;
     private int Lit => BitOperations.PopCount(Saved.Taken);
     private static ulong Bit(int x, int y) => 1UL << (y * 9 + x);
 
@@ -213,7 +204,7 @@ internal sealed partial class Trail : IResource<Trail>, IGoesBack
     {
         ["mode"] = _now.Mode.ToString().ToLowerInvariant(), ["level"] = _now.Level, ["x"] = _now.X, ["y"] = _now.Y, ["lit"] = Lit,
         ["language"] = _locale.Language, ["title"] = _locale.Text("title"),
-        ["alternate"] = _now.Alternate, ["warning"] = _warning, ["saving"] = !_writer.IsCompleted,
+        ["alternate"] = _now.Alternate, ["warning"] = _warning, ["saving"] = Saving,
     };
 
     private void Show(TrailMode mode)
@@ -323,11 +314,11 @@ internal sealed partial class Trail : IResource<Trail>, IGoesBack
             case (TrailMode.Menu or TrailMode.Paused, "options"): _now.Back = _now.Mode; Show(TrailMode.Settings); break;
             case (TrailMode.Settings, "language"):
                 _locale.Select(_locale.Language == "en" ? "zh-CN" : "en");
-                _writer = SaveLanguageAsync(_writer);
+                WarnIfItFails(_locale.SaveAsync(_player));
                 break;
             case (TrailMode.Settings, "accept"):
                 _now.Alternate = !_now.Alternate;
-                _writer = WriteAsync(_writer, _settings, "keys", _now.Alternate);
+                WarnIfItFails(_settings.SaveAsync("keys", _now.Alternate).AsTask());
                 Show(TrailMode.Settings);
                 break;
             case (TrailMode.Settings, "pause"): Show(_now.Back); break;

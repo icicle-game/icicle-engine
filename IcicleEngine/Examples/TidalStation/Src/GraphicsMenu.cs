@@ -24,7 +24,7 @@ public partial struct Choices
     public int Row;
 }
 
-internal sealed class GraphicsMenu : IAsyncDisposable
+internal sealed class GraphicsMenu : IDisposable
 {
     private static readonly (Effect Flag, string Name, string Hint)[] Rows =
     [
@@ -54,7 +54,6 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private readonly bool _hasThreads;
     private static int ThreadRow => Rows.Length + 1;
     public string ThreadPreference => _threads.Workers?.ToString() ?? _threads.Mode.ToString().ToLowerInvariant();
-    private Task _write = Task.CompletedTask;
     private bool _closing, _dirty, _saveFailed;
     // What the menu shows.
     private Choices _shown;
@@ -102,14 +101,9 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         catch (Exception) { _saveFailed = true; }
     }
 
-    private async Task WriteAsync(Task previous, JsonObject data)
+    private async void TellIfItFails(Task save)
     {
-        await previous;
-        try
-        {
-            await _store.SaveAsync("graphics", data);
-            _saveFailed = false;
-        }
+        try { await save; _saveFailed = false; }
         catch (Exception) { _saveFailed = true; }
     }
 
@@ -117,14 +111,10 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         if (!_dirty) return;
         _dirty = false;
-        _write = WriteAsync(_write, new JsonObject { ["aa"] = Now.Antialiasing, ["effects"] = (int)Now.Effects });
+        TellIfItFails(_store.SaveAsync("graphics", new JsonObject { ["aa"] = Now.Antialiasing, ["effects"] = (int)Now.Effects }).AsTask());
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        Save();
-        await _write;
-    }
+    public void Dispose() => Save();
 
     private void SelectMode(int mode)
     {
@@ -156,14 +146,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         _threads = settings;
         _tree.Invalidate();
-        _write = SaveThreadsAsync(_write, settings);
-    }
-
-    private async Task SaveThreadsAsync(Task previous, EcsSettings settings)
-    {
-        await previous;
-        try { await settings.SaveAsync(_storage); _saveFailed = false; }
-        catch (Exception) { _saveFailed = true; }
+        TellIfItFails(settings.SaveAsync(_storage).AsTask());
     }
 
     private void Reset()

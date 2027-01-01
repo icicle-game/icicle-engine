@@ -298,7 +298,7 @@ public partial struct AudioFinished
 /// everywhere. Nothing is left to stop. An Entity with an <see cref="AudioSource"/> plays a sound that moves with it, in a loop, or
 /// until it is told to stop.
 /// </summary>
-[IcicleMessage("icicle.PlaySound")]
+[IcicleMessage("icicle.PlaySound", Local = true)]
 public partial struct PlaySound
 {
     /// <summary>The sound.</summary>

@@ -222,10 +222,4 @@ public sealed partial class InspectionMethodDefinition : IDefinedEntry
         Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler,
         IReadOnlyList<string>? writeParams = null) =>
         new(id, summary, effect, paramsSchema, resultSchema, writeParams, null, handler);
-
-    public InspectionMethodDefinition WithHandler(Func<JsonFields, InspectionContext, JsonNode?> handler) =>
-        DefineSync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
-
-    public InspectionMethodDefinition WithAsyncHandler(Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler) =>
-        DefineAsync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
 }

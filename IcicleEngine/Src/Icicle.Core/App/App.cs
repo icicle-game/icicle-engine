@@ -247,7 +247,7 @@ public sealed class App : IAsyncDisposable
         using var turn = _turns.Begin();
         ObjectDisposedException.ThrowIf(!turn.Open, this);
         return new(World.Capture(previous?.World, spare), World.Messages.Capture(), _runs.Capture(),
-            [.. World.ObjectResources.OfType<IGoesBack>().Where(resource => !ofAll || !resource.IsLocal).Distinct().Select(static resource => (resource, resource.Capture()))], _ranStartup);
+            [.. World.ObjectResources.Where(resource => !(ofAll && resource.Definition.IsLocal)).Select(static resource => resource.Object).OfType<IGoesBack>().Distinct().Select(static resource => (resource, resource.Capture()))], _ranStartup);
     }
 
     /// <summary>Makes the App as it was at <paramref name="image"/>: the next Step is the one that followed then, with the same Entities.</summary>
@@ -576,8 +576,8 @@ public sealed class App : IAsyncDisposable
     }
 
     /// <summary>Has the App make Steps that it may go back over. To be asked for before the first Step.</summary>
-    /// <inheritdoc cref="Retakes(App, ScheduleRuns, int, Func{string, bool}, Func{ResourceDefinition, bool})" path="/param"/>
-    internal Retakes GoOver(int images, Func<string, bool> isLocal, Func<ResourceDefinition, bool> isLocalResource) => Retakes = new(this, _runs, images, isLocal, isLocalResource);
+    /// <inheritdoc cref="Retakes(App, ScheduleRuns, int)" path="/param"/>
+    internal Retakes GoOver(int images) => Retakes = new(this, _runs, images);
 
     /// <summary>What has the App go back over its Steps, null for one that never does.</summary>
     internal Retakes? Retakes { get; private set; }

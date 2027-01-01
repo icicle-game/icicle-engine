@@ -406,8 +406,10 @@ public sealed partial class SystemDefinition : IDefinedEntry
         string? parallelParam,
         int? slicePartitions,
         string? schedule,
-        SystemPlacementOptions? placement)
+        SystemPlacementOptions? placement,
+        bool? local)
     {
+        _local = local;
         Id = id;
         Params = parameters;
         Run = run;
@@ -437,6 +439,28 @@ public sealed partial class SystemDefinition : IDefinedEntry
     public int? SlicePartitions { get; }
     public string? Schedule { get; }
     public SystemPlacementOptions? Placement { get; }
+
+    private readonly bool? _local;
+
+    /// <summary>
+    /// Whether only this machine has it in a game for several players. Such a System runs once in each Step, however often the game goes
+    /// back over it, and writes nothing that the others have too. Without a word in its definition it is one when it takes something
+    /// local and writes nothing for all. To save is nothing local: a save waits until its Step is certain.
+    /// </summary>
+    internal bool IsLocal => _local ?? (WritesForAll is null && Params.Values.Any(static param => param.Resource is { IsLocal: true } resource && resource != StoragePlugin.Resource));
+
+    /// <summary>The first thing it takes that is another one at each player; null for nothing.</summary>
+    internal ResourceDefinition? TakesLocal => Params.Values.FirstOrDefault(static param => param.Resource is { IsLocal: true })?.Resource;
+
+    /// <summary>The first thing it changes for all players; null for nothing. What it does with the whole World is not seen.</summary>
+    internal string? WritesForAll => Params.Values.Select(static param => param switch
+    {
+        { Kind: SystemParamKind.Commands } => "through Commands",
+        { QuerySpec: { } query } => query.Terms.FirstOrDefault(static term => term.Access == QueryAccess.Write)?.Component.Id,
+        { Resource: { IsState: true } resource, IsWrite: true } => resource.Id,
+        { Message: { IsLocal: false } message, IsWrite: true } => $"the Message {message.Id}",
+        _ => null,
+    }).FirstOrDefault(static what => what is not null);
 
     private IReadOnlyList<IIdentified> _mayLack = [];
 
@@ -487,7 +511,8 @@ public sealed partial class SystemDefinition : IDefinedEntry
         string? on = null,
         IReadOnlyList<string>? @in = null,
         IReadOnlyList<string>? before = null,
-        IReadOnlyList<string>? after = null)
+        IReadOnlyList<string>? after = null,
+        bool? local = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
         ArgumentNullException.ThrowIfNull(run);
@@ -515,7 +540,7 @@ public sealed partial class SystemDefinition : IDefinedEntry
             ? new SystemPlacementOptions(@in, before, after)
             : null;
 
-        return new SystemDefinition(id, map, run, runSlices, pinned, edit, parallel, slicePartitions, on, placement);
+        return new SystemDefinition(id, map, run, runSlices, pinned, edit, parallel, slicePartitions, on, placement, local);
     }
 }
 

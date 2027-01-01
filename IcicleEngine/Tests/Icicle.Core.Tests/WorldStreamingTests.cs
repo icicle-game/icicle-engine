@@ -110,14 +110,14 @@ public sealed class WorldStreamingTests
 
         _ = SceneCodec.LoadScene(appB.World, SceneCodec.ParseRaw(mainSceneWithId), SceneLoadMode.Replace);
         Assert.Equal(
-            WorldHasher.Compute(appA.World, appA.Assets.ResolveCanonicalForHash).Hash,
-            WorldHasher.Compute(appB.World, appB.Assets.ResolveCanonicalForHash).Hash);
+            WorldHasher.Compute(appA.World).Hash,
+            WorldHasher.Compute(appB.World).Hash);
 
         // 3. Direct C# world.Insert with raw path vs AssetId must also produce identical WorldHash.
         appA.World.Insert(spawnedA[0], lazyComp.Init(("scene", "icicle.scene:Assets/ZoneA.scene")));
         Assert.Equal(
-            WorldHasher.Compute(appA.World, appA.Assets.ResolveCanonicalForHash).Hash,
-            WorldHasher.Compute(appB.World, appB.Assets.ResolveCanonicalForHash).Hash);
+            WorldHasher.Compute(appA.World).Hash,
+            WorldHasher.Compute(appB.World).Hash);
 
         // 4. ValueCodec rejects wrong kind prefix and accepts null/empty to clear.
         Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(
@@ -925,7 +925,7 @@ public sealed class WorldStreamingTests
             var childIds = app.World.Children(zB)
                 .Select(e => app.World.GetObject<string>(e, CoreComponents.SceneId) ?? string.Empty)
                 .ToArray();
-            var hash = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            var hash = WorldHasher.Compute(app.World).Hash;
             return (hash, childIds, zoneBLoadedBeforeMove);
         }
 

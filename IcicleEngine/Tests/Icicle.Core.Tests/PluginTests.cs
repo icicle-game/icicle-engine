@@ -36,30 +36,16 @@ public sealed class PluginTests
     }
 
     [Fact]
-    public void PluginGroupIsImmutableAndSupportsWithoutConfigureReplaceAdd()
+    public void APluginGroupComesAsOneAndItsMembersCanBeLeftOutAndConfigured()
     {
         var a = Make("game.a", defaults: new JsonObject { ["v"] = 1, ["keep"] = true });
-        var b = Make("game.b");
-        var c = Make("game.c");
-        var b2 = Make("game.b2");
-        var d = Make("game.d");
+        var res = PluginResolver.Resolve(
+            [new PluginGroup("defaults", [a, Make("game.b"), Make("game.c")])],
+            new PluginResolveOptions(Without: ["game.b"], Configure: new Dictionary<string, JsonObject> { ["game.a"] = new() { ["v"] = 99 } }));
 
-        var original = new PluginGroup("defaults", [a, b, c]);
-        var modified = original
-            .Without("game.c")
-            .Configure("game.a", new JsonObject { ["v"] = 99 })
-            .Replace("game.b", b2)
-            .Add(d, before: "game.b2");
-
-        Assert.Equal(3, original.Members.Count);
-        var res = PluginResolver.Resolve([modified]);
-        Assert.Equal(["game.a", "game.d", "game.b2"], res.Plugins.Select(p => p.Plugin.Name));
+        Assert.Equal(["game.a", "game.c"], res.Plugins.Select(p => p.Plugin.Name));
         Assert.Equal(99, res.Plugins[0].Config["v"]!.GetValue<int>());
         Assert.True(res.Plugins[0].Config["keep"]!.GetValue<bool>());
-
-        var missing = original.Without("game.nope");
-        var ex = Assert.Throws<AppBuildError>(() => PluginResolver.Resolve([missing]));
-        Assert.Contains(ex.Issues, i => i.Code == "plugin/unknown-member");
     }
 
     [Fact]
@@ -67,10 +53,9 @@ public sealed class PluginTests
     {
         var dep = Make("game.dep");
         var consumer = Make("game.consumer", requires: [dep]);
-        var group = new PluginGroup("g", [dep, consumer]).Without("game.dep");
 
         var ex = Assert.Throws<AppBuildError>(() =>
-            PluginResolver.Resolve([group], new PluginResolveOptions(Without: ["game.ghost"])));
+            PluginResolver.Resolve([new PluginGroup("g", [dep, consumer])], new PluginResolveOptions(Without: ["game.dep", "game.ghost"])));
         Assert.Contains(ex.Issues, i => i.Code == "plugin/removed-but-required" && i.EntryId == "game.dep");
         Assert.Contains(ex.Issues, i => i.Code == "plugin/unknown" && i.EntryId == "game.ghost");
     }

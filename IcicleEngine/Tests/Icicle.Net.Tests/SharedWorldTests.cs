@@ -39,6 +39,18 @@ public sealed class SharedWorldTests
         Assert.Equal("Keep what it holds in a Component or a Resource. If it is only for the picture or the sound, read it in a System that writes nothing of the game.", issue.Hint);
     }
 
+    /// <summary>A table that the game never changes, for one.</summary>
+    [Fact]
+    public async Task AnObjectThatIsTheSameForAllAsItsDefinitionSaysMayMoveTheWorld()
+    {
+        var rules = ResourceDefinition.DefineObject<Rules>("game.Rules", state: false, local: false);
+        await using var table = new Table();
+        table.Sit(With(rules, SystemDefinition.Define("game.rule", ctx => ctx.Commands.Spawn(new Runner()), new() { ["rules"] = SystemParam.Res(rules), ["commands"] = SystemParam.Commands() }, on: CoreSchedules.Startup)));
+        table.Frames(3);
+    }
+
+    private sealed class Rules;
+
     /// <summary>Whoever reads it changes the World by it, on one machine only.</summary>
     [Fact]
     public void ASystemThatTellsTheOthersOfTheKeysIsRefused()

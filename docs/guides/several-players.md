@@ -168,6 +168,8 @@ The System "lake.aim" takes icicle.InputState, which is another on the machine o
 lake.Skater: the Worlds of the players would come apart.
 ```
 
+一个从头到尾不变、在每台机器上都一样的对象，例如读好的一张表，在定义里写上 `local: false`，写 World 的 System 就能用它：`ResourceDefinition.DefineObject<Prices>("game.Prices", state: false, local: false)`。
+
 引擎看不出来的有：静态字段、`DateTime.Now`、`Task`，以及直接要整个 `World` 的 System。
 
 `GameClock` 不能只在一台机器上停下或变速。要暂停，把它写进输入，让一个 System 使大家一起停。
@@ -197,7 +199,7 @@ lake.Skater: the Worlds of the players would come apart.
 有几件事不能退回去：
 
 - **声音、日志和屏幕上的字**不会因为重走而重复，但猜错而响了的一声就是响了。
-- **保存和重新开始**等到那一拍确定才做，游戏照常往下走。
+- **保存和重新开始**等到那一拍确定才做，游戏照常往下走。进度放在不读按键、窗口和界面的 System 里存。读这些又不写 World 的 System 只属于这台机器，它一要求就存，即使那一拍后来改正了：音量、语言这样的设置在那里存正好，分数不行。
 - **资产**在开局前加载好。一局中间新要一个，游戏会停到那一拍确定为止。
 
 ## 进同一个房间

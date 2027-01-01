@@ -806,7 +806,7 @@ public sealed class AnimationGraphTests
             var client = new ProtocolClient(app.Inspection.CreateHandler());
             var hashes = new List<string>();
             app.Step(0.1);
-            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            hashes.Add(WorldHasher.Compute(app.World).Hash);
 
             await client.CallAsync("animation.controller_set_param", new JsonObject
             {
@@ -815,13 +815,13 @@ public sealed class AnimationGraphTests
                 ["value"] = true,
             });
             app.Step(0.2); // Mid-crossfade (50%)
-            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            hashes.Add(WorldHasher.Compute(app.World).Hash);
             var midSceneToml = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
 
             app.Step(0.2); // Complete crossfade
-            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            hashes.Add(WorldHasher.Compute(app.World).Hash);
             app.Step(0.1);
-            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            hashes.Add(WorldHasher.Compute(app.World).Hash);
             return (hashes, midSceneToml);
         }
 
@@ -835,11 +835,11 @@ public sealed class AnimationGraphTests
         SceneCodec.LoadScene(resumed.World, SceneCodec.ParseScene(midSceneToml), SceneLoadMode.Replace);
         await resumed.Assets.SettledAsync();
         resumed.Assets.ApplyPending();
-        Assert.Equal(hashesA[1], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(hashesA[1], WorldHasher.Compute(resumed.World).Hash);
         resumed.Step(0.2);
-        Assert.Equal(hashesA[2], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(hashesA[2], WorldHasher.Compute(resumed.World).Hash);
         resumed.Step(0.1);
-        Assert.Equal(hashesA[3], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(hashesA[3], WorldHasher.Compute(resumed.World).Hash);
     }
 
     [Fact]
@@ -1424,10 +1424,10 @@ public sealed class AnimationGraphTests
                 RigComponents.AnimationTarget.Init(("id", armId)));
 
             app.Step(0.25);
-            var h1 = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            var h1 = WorldHasher.Compute(app.World).Hash;
             var midToml = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
             app.Step(0.25);
-            var h2 = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            var h2 = WorldHasher.Compute(app.World).Hash;
             return (h1, h2, midToml);
         }
 
@@ -1441,9 +1441,9 @@ public sealed class AnimationGraphTests
         SceneCodec.LoadScene(resumed.World, SceneCodec.ParseScene(midToml), SceneLoadMode.Replace);
         await resumed.Assets.SettledAsync();
         resumed.Assets.ApplyPending();
-        Assert.Equal(h1A, WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(h1A, WorldHasher.Compute(resumed.World).Hash);
         resumed.Step(0.25);
-        Assert.Equal(h2A, WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        Assert.Equal(h2A, WorldHasher.Compute(resumed.World).Hash);
     }
 
     [Fact]

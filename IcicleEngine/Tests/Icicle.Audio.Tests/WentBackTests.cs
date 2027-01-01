@@ -21,7 +21,7 @@ public sealed class WentBackTests : IAsyncLifetime
         ]);
         _app = App.Create(new AppOptions([game, TransformPlugin.Instance, AudioPlugin.Instance], Host: new MultithreadedHost("test", coreBudget: 1, audio: _ears)));
         await _app.StartAsync();
-        _retakes = _app.GoOver(8, static system => system is "icicle.audio.hear" or "icicle.audio.syncClock", static _ => false);
+        _retakes = _app.GoOver(8);
         _clip = _app.Assets.Load("icicle.audio:a.wav");
         await _app.Assets.SettledAsync();
         Make(Take.Final);

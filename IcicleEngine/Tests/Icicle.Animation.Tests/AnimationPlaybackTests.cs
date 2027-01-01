@@ -243,7 +243,7 @@ public sealed class AnimationPlaybackTests
                 RigComponents.AnimationTarget.Init(("id", j0)));
 
             for (var step = 0; step < 5; step++) app.Step(0.125);
-            var hash = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            var hash = WorldHasher.Compute(app.World).Hash;
             var loaded = app.Assets.GetData<AnimationClip>(hA)!;
             return (hash, loaded);
         }

@@ -168,6 +168,53 @@ public sealed class TogetherTests
         await AssertTheSameAsync(players);
     }
 
+    /// <summary>One of them has looked at it, at what holds it or at what it holds, on his own machine before the game asks for it, and goes on looking.</summary>
+    [Theory]
+    [InlineData(0, "big.text:a.big", "KeyA")]
+    [InlineData(8, "big.text:a.big", "KeyA")]
+    [InlineData(0, "big.text:a.big", "Space", "KeyA")]
+    [InlineData(8, "big.text:a.big", "Space", "KeyA")]
+    [InlineData(0, "big.box:b.box", "KeyA")]
+    [InlineData(8, "big.box:b.box", "KeyA")]
+    [InlineData(0, "big.box:b.box", "Space", "KeyA")]
+    [InlineData(8, "big.box:b.box", "Space", "KeyA")]
+    public async Task AnAssetThatOneMachineHadBeforeIsThereInTheSameTickForAll(int ahead, string looked, params string[] keys)
+    {
+        List<AssetState?> here = [];
+        var game = new PluginDefinition("big", requires: [RunnerGame.Plugin], register:
+        [
+            AssetKindDefinition.DefineSync<string>("big.text", static (bytes, _) => $"{bytes.Length}"),
+            AssetKindDefinition.DefineSync<string>("big.box", static (_, ctx) => $"{ctx.Load("big.text:a.big")}"),
+            MemoryAssetSource.FromText("big.files", new Dictionary<string, string> { ["a.big"] = "big", ["b.box"] = "box" }),
+            SystemDefinition.Define("big.look", on: CoreSchedules.Update, run: (InputStateStore own, AssetStore assets) =>
+            {
+                if (own.IsKeyDown("KeyL")) here.Add(assets.GetState(assets.Load(looked)));
+            }),
+            SystemDefinition.Define("big.read", on: CoreSchedules.Update, run: static (Players<Pad> players, AssetStore assets, Query<Mut<Runner>> runners) =>
+            {
+                foreach (var (key, asset) in new[] { (PadKeys.Jump, "big.box:b.box"), (PadKeys.Left, "big.text:a.big") })
+                {
+                    if (!players[1].Held.HasFlag(key) || assets.GetState(assets.Load(asset)) != AssetState.Ready) continue;
+                    foreach (Mut<Runner> runner in runners) runner.Value = runner.Value with { Place = runner.Value.Place + 1 };
+                }
+            }),
+        ]);
+        await using var table = new Table(delay: 20) { Ahead = ahead };
+        var players = table.SitTogether(2, game: game);
+        players[0].Press("KeyL");
+        table.Frames(60);
+        Assert.Equal((AssetState.Ready, null), (players[0].App.Assets.GetEntries().Single(entry => entry.Ref == looked).State, players[1].App.Assets.Lookup(looked)));
+        foreach (var key in keys)
+        {
+            players[0].Press(key);
+            table.Frames(60);
+        }
+        Assert.All(players, static player => Assert.Equal(NetState.Playing, player.Session.State));
+        Assert.True(players[1].Runners[1].Place > 30);
+        Assert.All(here.SkipWhile(static state => state != AssetState.Ready), static state => Assert.Equal(AssetState.Ready, state));
+        await AssertTheSameAsync(players);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(8)]

@@ -62,7 +62,7 @@ public sealed partial class GlideTests
             var app = App.Create(new AppOptions([new PluginDefinition("glide", register: [Walker.Definition, Seen.Definition, Walk, Watch, draw], requires: [TransformPlugin.Instance])]));
             await app.StartAsync();
             var (moves, watched) = spawn(app.World);
-            game = new() { App = app, Retakes = app.GoOver(8, static id => id == "glide.draw", static _ => false), Watched = watched, Moves = moves };
+            game = new() { App = app, Retakes = app.GoOver(8), Watched = watched, Moves = moves };
             game.Step(default);
             return game;
         }

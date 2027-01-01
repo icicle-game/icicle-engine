@@ -3,7 +3,6 @@ using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
-using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render;
@@ -129,11 +128,11 @@ public static class Game
             ctx.World.SetResource(new Charts());
             await visitor.Graphics.LoadAsync();
         },
-        dispose: (ctx, _) => ctx.World.Resource<Visitor>().DisposeAsync());
+        disposeSync: (ctx, _) => ctx.World.Resource<Visitor>().Dispose());
 }
 
 /// <summary>Moves the <see cref="Visit"/> on, and has what is only seen and heard of it.</summary>
-internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposable
+internal sealed class Visitor(World world) : IResource<Visitor>, IDisposable
 {
     public static ResourceDefinition<Visitor> Definition { get; } = ResourceDefinition.DefineObject<Visitor>("tide.Visitor", state: false);
 
@@ -183,11 +182,11 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         _frame.HostInput?.SetPointerLock("main", value);
     }
 
-    public async ValueTask DisposeAsync()
+    public void Dispose()
     {
         Lock(false);
         _sounds.Dispose();
-        await Graphics.DisposeAsync();
+        Graphics.Dispose();
     }
 
     private bool Move(float dt)

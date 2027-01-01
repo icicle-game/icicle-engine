@@ -123,7 +123,7 @@ internal sealed class LocalRoom
             }
         }
 
-        public WorldDetail Now() => SceneCodec.GetWorldDetail(_game.World, _game.World.Resource<AssetStore>().ResolveCanonicalForHash, static (entity, _) => $"#{entity.Raw}");
+        public WorldDetail Now() => SceneCodec.GetWorldDetail(_game.World, static (entity, _) => $"#{entity.Raw}");
 
         /// <summary>The World as it was after a tick before.</summary>
         public WorldDetail At(uint tick)
