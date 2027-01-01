@@ -94,7 +94,7 @@ public sealed class PastStepsGpuTests
     }
 
     [Fact]
-    public async Task APastStepStartsTheUpscalersHistoryOver()
+    public async Task ARedrawDrawsTheLastFrameAgainAlsoWhereItsHistoryStartsOver()
     {
         await using var stage = await ScreenSpaceStage.SunlitAsync("icicle.forwardPlus", new(0.4f, 1f, 0.3f));
         var app = stage.App;
@@ -103,20 +103,30 @@ public sealed class PastStepsGpuTests
         RenderViewsPlugin.ViewsOf(app).SetUpscaling("main", new UpscalingSettings { Backend = "tsr", RenderScale = 0.5f });
         await stage.ShootAsync();
         var history = app.KeepHistory();
-        app.Step(1.0 / 60.0);
-        Move(stage, moving, new(2f, 0.5f, -4f));
-        app.Step(1.0 / 60.0);
-        await SettledAsync(stage);
+        async Task DrawnAgainIsTheSame(string what)
+        {
+            var once = await stage.ScreenshotAsync();
+            var different = Different(once, await SettledAsync(stage), 1);
+            Assert.True(different == 0, $"{what}: {different} values differ once it is drawn again.");
+        }
+
+        for (var i = 1; i <= 8; i++)
+        {
+            Move(stage, moving, new(-2f + 0.3f * i, 0.5f, -4f));
+            stage.LookFrom(new(0.05f * i, 1.6f, 1f), new(0f, 0.5f, -4f));
+            app.Step(1.0 / 60.0);
+        }
+        await DrawnAgainIsTheSame("A frame in which the Camera moves");
 
         history.Show(history.First);
         app.Redraw();
-        var views = RenderViewsPlugin.ViewsOf(app).Views;
-        Assert.All(views, static view => Assert.True(view.ResetHistory));
-        app.Redraw();
-        Assert.All(RenderViewsPlugin.ViewsOf(app).Views, static view => Assert.False(view.ResetHistory));
+        Assert.All(RenderViewsPlugin.ViewsOf(app).Views, static view => Assert.True(view.ResetHistory));
+        await DrawnAgainIsTheSame("A past Step");
+
         history.Show(null);
         app.Redraw();
         Assert.All(RenderViewsPlugin.ViewsOf(app).Views, static view => Assert.True(view.ResetHistory));
+        await DrawnAgainIsTheSame("The present, back again");
     }
 
     [Fact]

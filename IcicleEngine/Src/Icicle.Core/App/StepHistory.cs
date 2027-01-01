@@ -195,8 +195,8 @@ public sealed class StepHistory
         if (feed.End == _assetsSeen) return;
         var changes = feed.ReadSince(_assetsSeen);
         _assetsSeen = changes.Cursor;
-        // It came in this Step, so the one before is the last that a run from the start comes to.
-        if (changes.Records.FirstOrDefault(static change => change.Event == "reloaded") is { } reloaded) Missing ??= new(step - 1, "reload", reloaded.Ref);
+        // It came in this Step, so the one before is the last that a run from the start comes to. What the game made, it makes again.
+        if (changes.Records.FirstOrDefault(static change => change is { Event: "reloaded", FromCode: false }) is { } reloaded) Missing ??= new(step - 1, "reload", reloaded.Ref);
     }
 
     /// <summary>Takes note of a protocol call that was answered.</summary>

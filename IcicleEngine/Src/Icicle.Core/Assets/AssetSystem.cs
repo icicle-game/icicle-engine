@@ -942,13 +942,15 @@ public sealed record AssetInfo(
 /// The request of <c>Generation</c> took effect: the Asset loaded, failed for <c>Error</c>, reloaded or was released; or the
 /// Asset was renamed from <c>PreviousRef</c>, as its file moved or got its first Asset Id.
 /// </summary>
+/// <param name="FromCode">Whether code gave the data, with <see cref="AssetStore.Create"/>, and not a file.</param>
 public sealed record AssetChange(
     uint Handle,
     string Ref,
     int Generation,
     string Event,
     string? Error = null,
-    string? PreviousRef = null);
+    string? PreviousRef = null,
+    bool FromCode = false);
 
 /// <summary>
 /// The loads and reloads under way: those reading their bytes, by an import or not, and those decoding them. A batch
@@ -1053,7 +1055,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         List<string>? warnings = null,
         List<uint>? deps = null,
         bool previewed = false,
-        byte[]? encoded = null)
+        byte[]? encoded = null,
+        bool fromCode = false)
     {
         public PendingKind Kind { get; } = kind;
         public AssetSlot Slot { get; } = slot;
@@ -1065,6 +1068,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public List<uint> Deps { get; } = deps ?? [];
         public bool Previewed { get; } = previewed;
         public byte[]? Encoded { get; } = encoded;
+        public bool FromCode { get; } = fromCode;
         public bool IsOfThisMachine => Kind == PendingKind.Load && Slot.IsOfThisMachine;
     }
 
@@ -1780,7 +1784,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         lock (_gate)
         {
             var slot = BeginUpdateLocked(canonical, kindId, path);
-            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, encoded: encoded);
+            var commit = new PendingCommit(PendingKind.Load, slot, slot.Generation, slot.Request, data: data, deps: deps, encoded: encoded, fromCode: true);
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
             handle = slot.Handle;
@@ -2009,7 +2013,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
                 }
-                Changes.Push(new AssetChange(slot.Handle, slot.Ref, item.Generation, eventName, slot.Error));
+                Changes.Push(new AssetChange(slot.Handle, slot.Ref, item.Generation, eventName, slot.Error, FromCode: item.FromCode));
                 applied++;
             }
 

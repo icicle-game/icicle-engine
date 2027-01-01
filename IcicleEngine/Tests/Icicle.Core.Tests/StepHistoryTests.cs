@@ -245,4 +245,26 @@ public sealed class StepHistoryTests
         app.World.GetObjectResource(DevConsole.Resource)!.Run("reset all");
         Assert.Equal(new MissedChange(1, "console", "reset all"), history.Missing);
     }
+
+    /// <summary>The game would do it again from the start; nobody would save a file again at the same Step.</summary>
+    [Fact]
+    public async Task AnAssetThatTheGameChangesIsNoMissedChangeAndAFileThatIsLoadedAgainIsOne()
+    {
+        var kind = AssetKindDefinition.DefineSync("game.text", static (bytes, _) => System.Text.Encoding.UTF8.GetString(bytes), extensions: [".txt"]);
+        var source = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string> { ["assets/a.txt"] = "hello" });
+        var tell = SystemDefinition.Define("game.tell", on: CoreSchedules.Update, run: static (AssetStore assets, TimeData time) => assets.Replace("game.text:#told", $"Step {time.Frame}"));
+        await using var app = App.Create(new AppOptions([InspectionPlugin.Instance, new PluginDefinition("game.assets", register: [kind, source, tell])]));
+        await app.StartAsync();
+        app.Assets.Load("game.text:assets/a.txt");
+        await app.Assets.SettledAsync();
+        var history = app.KeepHistory();
+        for (var n = 0; n < 5; n++) app.Step(1.0 / 60);
+        Assert.Equal("Step 3", app.Assets.GetData(app.Assets.Lookup("game.text:#told")!.Value));
+        Assert.Equal((5u, null), (history.ContinuesTo, history.Missing));
+
+        app.Assets.Reload("game.text:assets/a.txt");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60);
+        Assert.Equal(new MissedChange(5, "reload", "game.text:assets/a.txt"), history.Missing);
+    }
 }

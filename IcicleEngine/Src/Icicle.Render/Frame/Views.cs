@@ -29,7 +29,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         UpscaleKind? Backend,
         Entity Camera,
         bool Overridden,
-        uint Cut);
+        uint Cut,
+        RenderedView? Before);
 
     private ViewTargets _targets;
     private List<CameraView> _extracted = [];
@@ -48,6 +49,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private readonly Dictionary<string, UpscalingSettings?> _windowUpscaling = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, UpscalingSettings> _cameraUpscaling = [];
     private readonly Dictionary<string, RenderedView> _rendered = new(StringComparer.Ordinal);
+    // A frame that draws the last one again goes on from the one before it, as that did, also where that started its history over.
+    private bool _drawsAgain;
     private long _lastRenderedStep = long.MinValue;
     private int _lastRenderedRevision = -1;
     private int _framesSinceChange;
@@ -126,6 +129,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         _editing = editing;
         _console = world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource);
         _extracted = CameraComponents.ExtractViews(world, _targets, out _main);
+        _drawsAgain = Redraws(world);
 
         if (_replacements != world.Replacements)
         {
@@ -307,8 +311,10 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                 v.Upscaling?.Backend,
                 v.Camera,
                 _overriddenIds.Contains(v.Id),
-                v.Shown?.Cut ?? 0);
+                v.Shown?.Cut ?? 0,
+                prev is null ? null : prev with { Before = null });
         }
+        _drawsAgain = true;
         if (!changed && _convergeFrames > 0) changed = ComponentsWrittenSince(world, _tickAfterFrame);
         _tickAfterFrame = world.Tick;
         _framesSinceChange = changed ? 0 : Math.Min(_framesSinceChange + 1, int.MaxValue - 1);
@@ -453,6 +459,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                 AdapterInfo);
 
             var prev = _rendered.GetValueOrDefault(v.Id);
+            if (_drawsAgain) prev = prev?.Before;
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
             var effRender = resolved?.RenderSize ?? display;
             var jumped = prev is not null && prev.Cut != (v.Shown?.Cut ?? 0);
