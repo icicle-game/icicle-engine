@@ -69,16 +69,9 @@ public sealed class SyncTest
         _app.GoBack(_past[0].Before);
         foreach (var step in _past)
         {
-            input?.Queue(step.Events);
+            // Also the Systems of this machine run again: one that keeps something outside the World is to be found too.
             // An Asset that has come meanwhile was not there yet, and waits for the next Step.
-            _app.Assets.ReplayCommits = [];
-            input?.IsForGameAlone = true;
-            try { _app.Step(step.Delta, draw: false); }
-            finally
-            {
-                input?.IsForGameAlone = false;
-                _app.Assets.ReplayCommits = null;
-            }
+            _app.Step(new StepPlan(step.Delta, Draw: false) { Take = Take.Whole, Events = step.Events, Assets = [] });
             if (IsAsAfter(step)) continue;
             DiffersAt = (int)world.GetResource(CoreResources.Time).Frame;
             var again = Detail();

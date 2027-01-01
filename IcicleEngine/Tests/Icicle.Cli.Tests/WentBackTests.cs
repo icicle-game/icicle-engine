@@ -100,12 +100,12 @@ public sealed class WentBackTests
         float Red() => app.World.Get<MaterialOverrides>(face) is var overrides && app.Assets.GetData<MaterialData>(overrides.To[0]) is { } own ? own.Params["baseColorFactor"]![0]!.GetValue<float>() : float.NaN;
 
         Blush(0.1f);
-        for (var i = 0; i < 3; i++) retakes.Step(1.0 / 60, draw: true, Take.Final);
+        for (var i = 0; i < 3; i++) retakes.Step(new(1.0 / 60));
         Assert.Equal(0.1f, Red(), 0.001f);
         for (var i = 2; i < 9; i++)
         {
             Blush(i / 10f);
-            Assert.True(retakes.Step(1.0 / 60, draw: true, Take.Guess));
+            Assert.True(retakes.Step(new(1.0 / 60) { Take = Take.Guess }));
         }
         Assert.Equal(0.7f, Red(), 0.001f);
     }

@@ -13,7 +13,7 @@ public sealed class StepSourceTests
         {
             var count = steps[Asked.Count];
             Asked.Add(elapsed);
-            for (var i = 1; i <= count; i++) step(1.0 / 30, draw: i == count);
+            for (var i = 1; i <= count; i++) step(new(1.0 / 30, Draw: i == count));
         }
     }
 

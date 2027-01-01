@@ -935,7 +935,10 @@ public enum AssetEventKind
     Released,
 }
 
-/// <summary>Sent when an Asset has loaded, reloaded, failed or been released.</summary>
+/// <summary>
+/// Sent when an Asset has loaded, reloaded, failed or been released. In a game of several players, a System that all of them have hears
+/// only of what has happened for all.
+/// </summary>
 [IcicleMessage("icicle.AssetEvent")]
 public partial struct AssetEvent
 {
@@ -996,11 +999,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             ["events"] = SystemParam.WriteMessages(CoreMessages.AssetEvent),
             ["log"] = SystemParam.Log(),
         },
-        run: static ctx =>
-        {
-            var store = Of(ctx.World);
-            store?.ApplyPending(ctx.MessagesWriter("events"), ctx.Logger);
-        });
+        run: static ctx => Of(ctx.World)?.ApplyPending(ctx.MessagesWriter("events"), ctx.Logger, ctx.World.GetObjectResource<StepNumber>(StepNumber.Resource)!.Plan));
 
     [GeneratedRegex(@"^\.(?!(?:import|uid|icicle)$)[a-z][a-z0-9]*$")]
     private static partial Regex AuthoredEndingRegex();
@@ -1029,7 +1028,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public List<uint> Deps { get; } = deps ?? [];
         public bool Previewed { get; } = previewed;
         public bool FromCode { get; } = fromCode;
-        public bool IsOfThisMachine => Kind == PendingKind.Load && Slot.IsOfThisMachine;
+        public bool IsOfThisMachine => Slot.IsOfThisMachine;
     }
 
     private sealed class AssetSlot(uint handle, string kind, string path)
@@ -1037,6 +1036,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         private string _path = path;
         private string _ref = $"{kind}:{path}";
         private int _state = (int)AssetState.Loading;
+        private int _forAll = -1;
         private int _generation = 1;
         private object? _data;
 
@@ -1065,12 +1065,18 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public int AppliedGeneration { get; set; }
         /// <summary>Position of this Asset's latest load among all requests to the store.</summary>
         public long Request { get; set; }
-        /// <summary>Whether only Systems that no other player has asked for it, so that it may come in any Step.</summary>
+        /// <summary>Whether what was asked last, to load or to release it, was asked by a System that no other player has, so that it may be done in any Step.</summary>
         public bool IsOfThisMachine { get; set; }
-        /// <summary>Whether every player has it. What only this machine has asked for may be ready here, and not for the others.</summary>
-        public bool IsForAll { get; set; }
-        /// <summary>A System that every player has does not see that it is ready before it is for all.</summary>
-        public AssetState StateSeen => State == AssetState.Ready && !IsForAll && Retakes.IsOfThisMachine == false ? AssetState.Loading : State;
+        /// <summary>The state it has for every player; null while no System that all of them have has asked for it. This machine may be further.</summary>
+        public AssetState? ForAll
+        {
+            get => Volatile.Read(ref _forAll) is >= 0 and var state ? (AssetState)state : null;
+            set => Volatile.Write(ref _forAll, value is { } state ? (int)state : -1);
+        }
+        /// <summary>What the System on this thread sees: one that every player has sees only what is so for all.</summary>
+        public AssetState? StateSeen => Retakes.IsOfThisMachine == false ? ForAll : State;
+        /// <summary>Whether the System on this thread may release it or keep it: one of this machine alone only what the others do not have.</summary>
+        public bool IsInReach => Retakes.IsOfThisMachine != true || (IsOfThisMachine && ForAll != AssetState.Ready);
         public object? Data
         {
             get => Volatile.Read(ref _data);
@@ -1084,7 +1090,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         public bool Previewed { get; set; }
         public bool PendingRelease { get; set; }
 
-        public void Ask(long request) => (Request, IsOfThisMachine) = (request, Retakes.IsOfThisMachine == true);
+        public void Ask(long request)
+        {
+            Request = request;
+            // What is under way for all stays so, whoever asks as well.
+            IsOfThisMachine = Retakes.IsOfThisMachine == true && ForAll != AssetState.Loading;
+            if (!IsOfThisMachine && ForAll != AssetState.Ready) ForAll = AssetState.Loading;
+        }
         public int GenerationBeforeRelease { get; set; }
 
         /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
@@ -1568,7 +1580,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         throw new NotFoundError($"No file has Asset Id \"{target}\".");
     }
 
-    /// <summary>Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step).</summary>
+    /// <summary>
+    /// Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step). What the game of several
+    /// players releases is gone for all: a System that only this machine has asks for it again after that.
+    /// </summary>
     public uint Load(string reference)
     {
         var canonical = CanonicalRef(reference);
@@ -1579,8 +1594,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             if (FindSlotLocked(canonical, kind, path) is { } existing)
             {
                 if (existing.PendingRelease) ReacquireChainLocked(existing);
-                else if (existing.State is AssetState.Failed or AssetState.Released) RetryLocked(existing);
                 if (Retakes.IsOfThisMachine != true) ShareLocked(existing);
+                else if (existing is { PendingRelease: false, State: AssetState.Failed or AssetState.Released }) RetryLocked(existing);
                 return existing.Handle;
             }
 
@@ -1596,13 +1611,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     /// </summary>
     private void ShareLocked(AssetSlot slot)
     {
-        if (!slot.IsOfThisMachine || slot.IsForAll)
-        {
-            slot.IsOfThisMachine = false;
-            return;
-        }
+        if (slot.ForAll is AssetState.Loading or AssetState.Ready) return;
         Retakes.RefuseGuess();
-        (slot.Request, slot.IsOfThisMachine) = (++_requests, false);
+        slot.Ask(++_requests);
         if (slot.QueuedCommit is { } queued) queued.Request = slot.Request;
         else if (slot.State is AssetState.Failed or AssetState.Released) RetryLocked(slot);
         // Otherwise it is being read.
@@ -1679,7 +1690,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         pending.Push(root);
         while (pending.TryPop(out var slot))
         {
-            if (!slot.PendingRelease) continue;
+            if (!slot.PendingRelease || !slot.IsInReach) continue;
             Retakes.RefuseGuess();
             RevokeReleaseLocked(slot);
             foreach (var dep in DependsOn(slot.Handle))
@@ -1755,8 +1766,11 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (_byRef.TryGetValue(inline.Ref, out var existing) && existing.State != AssetState.Released)
             {
-                if (existing.PendingRelease) Retakes.RefuseGuess();
-                RevokeReleaseLocked(existing);
+                if (existing.PendingRelease && existing.IsInReach)
+                {
+                    Retakes.RefuseGuess();
+                    RevokeReleaseLocked(existing);
+                }
                 if (Retakes.IsOfThisMachine != true) ShareLocked(existing);
                 return existing.Handle;
             }
@@ -1866,7 +1880,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             : (kind, file);
     }
 
-    /// <summary>Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse).</summary>
+    /// <summary>
+    /// Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse). False when there is nothing to
+    /// release: in a game of several players, a System that only this machine has releases nothing that the others have too.
+    /// </summary>
     public bool Release(string reference)
     {
         var canonical = CanonicalRef(reference);
@@ -1874,9 +1891,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         lock (_gate)
         {
             var slot = FindSlotLocked(canonical, kind, path);
-            if (slot is null || slot.State == AssetState.Released || slot.PendingRelease)
+            if (slot is null || slot.PendingRelease || !slot.IsInReach || slot.StateSeen is null or AssetState.Released)
                 return false;
             Retakes.RefuseGuess();
+            slot.IsOfThisMachine = Retakes.IsOfThisMachine == true;
             slot.GenerationBeforeRelease = slot.Generation;
             slot.Generation++;
             slot.PendingRelease = true;
@@ -1907,8 +1925,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         get { lock (_gate) return _commitQueue.Exists(static commit => !commit.IsOfThisMachine); }
     }
 
-    /// <summary>What may come at the start of a Step: what every player gets in the same one, and what only this machine asked for.</summary>
-    internal (bool ForAll, bool OfThisMachine) Admits { get; set; } = (true, true);
+    /// <summary>Tells the Systems of this machine alone what happened to an Asset that only it has; null in a game for one.</summary>
+    internal MessageWriter? OwnEvents { get; set; }
 
     /// <summary>Waits until every in-flight load/import/decode (including transitive dependencies) has completed.</summary>
     public async Task SettledAsync(CancellationToken cancellationToken = default)
@@ -1925,17 +1943,17 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
-    // Installed only for a recorded Step. Decoding may finish earlier on the replay host.
-    internal IReadOnlyList<uint>? ReplayCommits { get; set; }
-
     /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
-    public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null)
+    public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null) => ApplyPending(eventWriter, log, default);
+
+    private int ApplyPending(MessageWriter? eventWriter, SystemLogger? log, StepPlan step)
     {
         List<PendingCommit> ready;
         lock (_gate)
         {
             if (_commitQueue.Count == 0) return 0;
-            if (ReplayCommits is { } handles)
+            // Decoding may finish earlier now than in the Step that is repeated.
+            if (step.Assets is { } handles)
             {
                 ready = new(handles.Count);
                 _commitQueue.RemoveAll(static c => c.Generation != c.Slot.Generation);
@@ -1951,7 +1969,9 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             {
                 // The queue fills as decodes finish, which depends on the machine. Whoever admits Assets
                 // to a full budget must see the same order on every run.
-                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? Admits.OfThisMachine : Admits.ForAll;
+                // An Asset does not go back: one for all waits for a Step that is certain, and one of this machine for one in which its Systems run.
+                var (forAll, ofThisMachine) = (!step.Take.HasFlag(Take.Guess), !step.Take.HasFlag(Take.Again) || step.Take.HasFlag(Take.Rest));
+                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? ofThisMachine : forAll;
                 ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(static c => c.Request)];
                 _commitQueue.RemoveAll(IsAdmitted);
             }
@@ -1961,17 +1981,19 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         foreach (var item in ready)
         {
             string? eventName = null;
+            bool isForAll;
             lock (_gate)
             {
                 var slot = item.Slot;
                 if (item.Generation != slot.Generation) continue;
+                isForAll = !item.IsOfThisMachine;
                 slot.AppliedGeneration = item.Generation;
                 slot.QueuedCommit = null;
                 if (item.Kind == PendingKind.Release)
                 {
                     slot.PendingRelease = false;
                     slot.State = AssetState.Released;
-                    slot.IsForAll = false;
+                    if (isForAll) slot.ForAll = AssetState.Released;
                     slot.Data = null;
                     slot.Error = null;
                     slot.Warnings = [];
@@ -1984,7 +2006,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                     if (item.Error is not null)
                     {
                         slot.State = AssetState.Failed;
-                        slot.IsForAll = false;
+                        if (isForAll) slot.ForAll = AssetState.Failed;
                         slot.Error = item.Error;
                         slot.Warnings = item.Warnings;
                         slot.Previewed = false;
@@ -1992,9 +2014,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                     }
                     else
                     {
-                        var isForAll = slot.IsForAll || !item.IsOfThisMachine;
-                        var wasReady = slot.State == AssetState.Ready && slot.IsForAll == isForAll;
-                        slot.IsForAll = isForAll;
+                        var wasReady = slot.State == AssetState.Ready && (!isForAll || slot.ForAll == AssetState.Ready);
                         slot.Data = item.Data;
                         slot.Error = null;
                         slot.Warnings = item.Warnings;
@@ -2002,6 +2022,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                         slot.Previewed = item.Previewed;
                         // Publish Ready state after the payload so lock-free GetState readers never observe stale data.
                         slot.State = AssetState.Ready;
+                        if (isForAll) slot.ForAll = AssetState.Ready;
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
                 }
@@ -2010,22 +2031,19 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             }
 
             if (item.Error is not null && eventName is not null) log?.Error($"\"{item.Slot.Ref}\" could not be loaded: {item.Error}");
-            if (eventName is not null && eventWriter is not null)
-            {
-                eventWriter.Write(("asset", item.Slot.Handle), ("event", eventName));
-            }
+            if (eventName is not null) (isForAll ? eventWriter : OwnEvents ?? eventWriter)?.Write(("asset", item.Slot.Handle), ("event", eventName));
         }
         return applied;
     }
 
+    /// <summary>The Asset of this path or Asset Id; null when nobody asked for it, or only a System that the other players do not have.</summary>
     public uint? Lookup(string reference)
     {
         var canonical = CanonicalRef(reference);
         var (kind, path) = AssetReference.Parse(canonical);
         lock (_gate)
         {
-            var slot = FindSlotLocked(canonical, kind, path);
-            return slot?.Handle;
+            return FindSlotLocked(canonical, kind, path) is { StateSeen: not null } slot ? slot.Handle : null;
         }
     }
 
@@ -2070,7 +2088,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         if (handle == 0u) return null;
         lock (_gate)
         {
-            return TryGetSlotLockFree(handle) is { } slot ? MakeInfoLocked(slot) : null;
+            return TryGetSlotLockFree(handle) is { StateSeen: not null } slot ? MakeInfoLocked(slot) : null;
         }
     }
 
@@ -2083,7 +2101,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         lock (_gate)
         {
             return _byHandle.Values
-                .Where(s => kindFilter is null || string.Equals(s.Kind, kindFilter, StringComparison.Ordinal))
+                .Where(s => s.StateSeen is not null && (kindFilter is null || string.Equals(s.Kind, kindFilter, StringComparison.Ordinal)))
                 .OrderBy(static s => s.Ref, StringComparer.Ordinal)
                 .Select(MakeInfoLocked)
                 .ToArray();
@@ -2119,7 +2137,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (TryGetSlotLockFree(handle) is not { } slot)
                 return string.Empty;
-            if (slot.Path.StartsWith('#') && slot.State == AssetState.Ready && slot.Data is not null)
+            // Every machine has to give the same, also one that had it before the others.
+            if (slot.Path.StartsWith('#') && (slot.ForAll ?? slot.State) == AssetState.Ready && slot.Data is not null)
             {
                 var kind = FindKind(slot.Kind);
                 if (kind?.Inline is not null)
@@ -2323,7 +2342,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             slot.Ref,
             slot.Kind,
             PathOf(slot.Path),
-            slot.StateSeen,
+            slot.StateSeen ?? slot.State,
             slot.Generation,
             slot.Error,
             [.. slot.Warnings],

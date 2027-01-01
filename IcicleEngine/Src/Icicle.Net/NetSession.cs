@@ -256,7 +256,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
         // Rounded, so that a screen of 60 pictures gets one Step in each, however uneven they come.
         var count = (int)Math.Clamp(Math.Round(_due), 0, MostSteps);
         _due = Math.Min(_due - count, 1);
-        for (var i = 1; i <= count; i++) step(Relay.TickSeconds, draw: i == count);
+        for (var i = 1; i <= count; i++) step(new(Relay.TickSeconds, Draw: i == count));
     }
 
     private void Together(Seat seat, double elapsed, MakeStep step)
@@ -364,7 +364,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
         var tick = seat.TakeTick();
         Here((tick.Span[0] >> (int)(seat.Player - 1) & 1) != 0);
         _world.Resource<InputFrameStore>().Queue([new PlayersInputEvent(seat.Player, tick)]);
-        step(Relay.TickSeconds, draw);
+        step(new(Relay.TickSeconds, draw));
         seat.OnPlayed?.Invoke(seat.Played, _context, true);
         if (!sends) return true;
         Send(seat, seat.Played, seat.Played + 1);

@@ -2,18 +2,6 @@ using System.Runtime.InteropServices;
 
 namespace Icicle.Core;
 
-/// <summary>How a Step is made while the game may go back over it.</summary>
-[Flags]
-internal enum Take
-{
-    /// <summary>For the first time and for good.</summary>
-    Final = 0,
-    /// <summary>With an input that is not certain, so the game may go back over it. What fails in it ends the guess and not the game.</summary>
-    Guess = 1,
-    /// <summary>Once more, after going back: what this machine alone does in a Step has been done.</summary>
-    Again = 2,
-}
-
 /// <summary>
 /// Has an App make Steps before it is certain what happens in them, go back, and make them again. A Step that is made again differs in
 /// nothing but the World: Systems that only this machine has do not run a second time, and what the others say is said once. What turns
@@ -51,7 +39,6 @@ internal sealed class Retakes
     private uint _step;
     // The Step whose first try did not come to its end.
     private uint? _missed;
-    private Take _take;
     private volatile bool _hasFailed;
 
     /// <summary>Something that a Step told the outside, such as a line of the log.</summary>
@@ -63,16 +50,14 @@ internal sealed class Retakes
         (_app, _runs, _most, _spare, _glide) = (app, runs, images, new(images + 2), new(app.World));
         _localResources = [.. app.Registry.GetEntries(ResourceDefinition.Kind).Select(static entry => entry.Value).Where(static resource => resource is { IsObject: false, IsLocal: true })];
         runs.Join(this);
+        app.Assets.OwnEvents = new((message, words) => runs.Send(message, words), CoreMessages.AssetEvent);
     }
 
-    public bool IsGuess => _take.HasFlag(Take.Guess);
-    public bool IsAgain => _take.HasFlag(Take.Again);
+    public bool IsGuess => _app.Plan.Take.HasFlag(Take.Guess);
+    public bool IsAgain => _app.Plan.Take.HasFlag(Take.Again);
 
-    /// <summary>Whether the first try of this Step did not come to its end, so that what only this machine has and did not run then runs now.</summary>
-    public bool IsRest => IsAgain && _step == _missed;
-
-    /// <summary>How the next Step is made that <see cref="App.Step(double)"/> is asked for, and the input that makes it certain; null when the App has all of it.</summary>
-    public (Take Take, HostInputEvent? Input) Next { get; set; }
+    /// <inheritdoc cref="Take.Rest"/>
+    public bool IsRest => _app.Plan.Take.HasFlag(Take.Rest);
 
     /// <summary>Called after a Step in the place of one that had come to its end. Of any other, <see cref="App.OnStep"/> tells.</summary>
     public event Action? MadeAgain;
@@ -177,32 +162,24 @@ internal sealed class Retakes
     }
 
     /// <summary>Makes a Step. False when it was a guess that came to nothing: the World is half-way then, and has to go back.</summary>
-    public bool Step(double dt, bool draw, Take take, HostInputEvent? input = null)
+    public bool Step(StepPlan plan)
     {
-        (_take, _hasFailed) = (take, false);
+        _hasFailed = false;
         _step = _app.World.GetResource(CoreResources.Time).Frame;
         Forget(_said, Math.Max(Near, _most));
         Forget(_open, Near);
-        if (!IsGuess) Settled?.Invoke(input);
-        if (!IsAgain || IsRest) Look();
-        // An Asset that has come waits for a Step that is certain, since it does not go back.
-        _app.Assets.Admits = (!IsGuess, !IsAgain || IsRest);
-        try
+        var (isAgain, isRest) = (plan.Take.HasFlag(Take.Again), plan.Take.HasFlag(Take.Again) && _step == _missed);
+        if (isRest) plan = plan with { Take = plan.Take | Take.Rest };
+        if (!plan.Take.HasFlag(Take.Guess)) Settled?.Invoke(plan.Sealed);
+        if (!isAgain || isRest) Look();
+        if (!_app.Make(plan))
         {
-            if (!_app.Step(dt, draw, this))
-            {
-                if (!IsAgain) _missed = _step;
-                return false;
-            }
-            if (IsRest) _missed = null;
-            else if (IsAgain) MadeAgain?.Invoke();
-            return true;
+            if (!isAgain) _missed = _step;
+            return false;
         }
-        finally
-        {
-            _app.Assets.Admits = (true, true);
-            _take = Take.Final;
-        }
+        if (isRest) _missed = null;
+        else if (isAgain) MadeAgain?.Invoke();
+        return true;
     }
 
     /// <summary>Has what draws and hears look at all that differs from what it saw before the game went back.</summary>

@@ -47,9 +47,9 @@ internal sealed class PlayerTurns(int players)
             if (app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) is not { } source)
                 throw EnginePlugins.ForOnePlayer();
             var made = 0;
-            source.Advance(1.0 / 60, (dt, _) =>
+            source.Advance(1.0 / 60, plan =>
             {
-                step(dt);
+                step(plan);
                 made++;
             });
             if (made != 1) throw new IcicleError(IcicleErrorCodes.BadState, "The game does not go on: another player is not in it.");

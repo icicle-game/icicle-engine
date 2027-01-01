@@ -35,7 +35,7 @@ public sealed class WentBackTests
         {
             var before = Retakes.Capture(null);
             _act = act;
-            if (Retakes.Step(Dt, draw: true, take)) return before;
+            if (Retakes.Step(new(Dt) { Take = take })) return before;
             Retakes.GoBack(before, isLate: false);
             return null;
         }
