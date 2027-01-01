@@ -838,21 +838,19 @@ public sealed class DesktopHostTests
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
         using var enough = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var steps = new List<(TimeSpan At, double Time)>();
-        TimeSpan started = default;
+        DesktopWindow? window = null;
+        var pictures = 0;
         var clock = Stopwatch.StartNew();
         var game = new PluginDefinition("test.splash",
             register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, paramsMap: new() { ["time"] = SystemParam.Res(CoreResources.Time) }, run: ctx =>
             {
+                if (steps.Count == 0) pictures = window!.Presentation.PresentedFrames - pictures;
                 steps.Add((clock.Elapsed, ctx.Resource<TimeData>("time").Elapsed));
                 if (steps.Count == 5) enough.Cancel();
             })],
-            startSync: (ctx, _) =>
-            {
-                started = clock.Elapsed;
-                ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
-            });
+            startSync: (ctx, _) => ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init()));
         // Nothing but the Game asks for frames: no bound on their number.
-        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
         {
             Host = new DesktopAppHostOptions
             {
@@ -862,12 +860,18 @@ public sealed class DesktopHostTests
                 WatchCode = false,
                 SplashScreen = true,
             },
+            OnStarted = (host, _) =>
+            {
+                window = host.Window;
+                pictures = window.Presentation.PresentedFrames;
+                return Task.CompletedTask;
+            },
         }, enough.Token);
         Assert.Equal(5, steps.Count);
-        Assert.True(steps[0].At - started >= SplashScreen.Shortest - TimeSpan.FromSeconds(0.5), $"It started at {started} and took its first Step at {steps[0].At}.");
+        Assert.True(steps[0].At >= SplashScreen.Shortest, $"It took its first Step at {steps[0].At}.");
+        Assert.True(pictures > 0, "The window showed nothing new while the Game waited.");
         // However long the first picture took, the Game has not seen it.
         Assert.Equal(0.0, steps[1].Time);
-        Assert.True(result.PresentedFrames > 20, $"The window showed {result.PresentedFrames} pictures.");
     }
 
     [Fact]

@@ -113,26 +113,36 @@ public sealed class GameplayRecordingFile
         return bytes.ToArray();
     }
 
-    internal static RunOptions Apply(RunOptions options, RunRecording recording)
+    /// <summary>The run that repeats <paramref name="recording"/>, and what it has to say when the recording is of another build than the one that runs.</summary>
+    internal static (RunOptions Options, string? OtherBuild) Apply(RunOptions options, RunRecording recording)
     {
         var launch = options.Launch;
         var scene = recording.Scene;
+        string? other;
         // A published game is another build than the Project in any case.
-        if (recording.Machine is null)
+        if (recording.Machine is not null)
         {
+            other = $"The recording is of the published build {recording.Build}";
+        }
+        else
+        {
+            static bool Differs(string recorded, string now) => recorded.Length != 0 && recorded != now;
             var current = Identify(launch);
-            if (recording.Build.Length != 0 && recording.Build != current.Build)
-                throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording build differs from this game.", path: "recording.build");
-            if (recording.Content.Length != 0 && recording.Content != current.Content)
-                throw new IcicleError(IcicleErrorCodes.InvalidScript, "Recording assets have changed.", path: "recording.content");
+            other = (Differs(recording.Build, current.Build), Differs(recording.Content, current.Content)) switch
+            {
+                (false, false) => null,
+                (true, false) => "The recording is of another build: the code or the engine has changed since",
+                (false, true) => "The recording is of another build: the assets have changed since",
+                _ => "The recording is of another build: the code or the engine and the assets have changed since",
+            };
             if (scene == current.Scene) scene = "";
         }
         if (scene.Length > 0) scene = AssetPath.Normalize(scene);
-        return options with
+        return (options with
         {
             Launch = launch with { Start = recording.Start, ScenePath = scene.Length == 0 ? launch.ScenePath : scene },
             Frames = options.Frames ?? recording.Deltas.Count,
-        };
+        }, other is null ? null : $"{other}: this run can come out different.");
     }
 
     /// <summary>Names the code and the content of the Game that <paramref name="launch"/> runs from its files, for those who play it together on their desktops.</summary>

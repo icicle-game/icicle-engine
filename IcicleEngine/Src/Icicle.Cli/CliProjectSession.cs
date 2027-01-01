@@ -4,11 +4,8 @@ using Icicle.Editor;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Themes;
 using Icicle.Host.Native;
-using CliPublishTarget = Icicle.Cli.PublishTarget;
 using EditorOpenedProject = Icicle.Editor.OpenedProject;
 using EditorPreferenceFile = Icicle.Editor.PreferenceFile;
-using EditorPublishResult = Icicle.Editor.PublishProjectResult;
-using EditorPublishTarget = Icicle.Editor.PublishTarget;
 using IoPreferenceFile = Icicle.Host.Native.PreferenceFile;
 
 namespace Icicle.Cli;
@@ -188,47 +185,23 @@ public sealed class CliProjectSession : IProjectSession
         return Task.FromResult(new BrowseResult(parent, folders));
     }
 
-    public async Task<EditorPublishResult> PublishAsync(PublishProjectRequest request, IProgress<PublishProgress>? progress = null)
+    public async Task<PublishProjectResult> PublishAsync(PublishProjectRequest request, IProgress<PublishProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var root = _host.Project?.Root
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "No Project is open to publish.");
-        var cliTarget = request.Target == EditorPublishTarget.Web
-            ? CliPublishTarget.Web
-            : CliPublishTarget.Desktop;
-        var profile = request.Profile switch
-        {
-            null or "" or "aot" => PublishProfile.Aot,
-            "split" => PublishProfile.Split,
-            var bad => throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Unknown publish profile \"{bad}\" (expected \"aot\" or \"split\")."),
-        };
         // Importing keeps the thread it runs on busy, and the window of the editor shows how far it is.
-        var res = await Task.Run(() => Publish.PublishProjectAsync(new PublishProjectOptions
+        var result = await Task.Run(() => Publish.PublishProjectAsync(new PublishProjectOptions(request with { OutDir = Absolute(request.OutDir) })
         {
             ProjectDir = root,
-            Target = cliTarget,
-            OutDir = Path.GetFullPath(Expand(request.OutDir)),
-            Name = request.Name,
-            Bake = request.Bake ?? true,
-            Profile = profile,
-            BuildTimestamp = request.Timestamp,
-            WasmThreads = request.WasmThreads ?? false,
-            IncludeFonts = request.IncludeFonts ?? false,
-            DevConsole = request.DevConsole ?? false,
-            Splash = request.Splash ?? true,
             Progress = progress,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,
             Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
         })).ConfigureAwait(false);
-        _lastPublishedDir = Path.GetFullPath(res.OutputDir);
-        var editorTarget = res.Target == CliPublishTarget.Web
-            ? EditorPublishTarget.Web
-            : EditorPublishTarget.Desktop;
-        return new EditorPublishResult(editorTarget, res.OutputDir, res.Entry, res.BakedAssets, res.BuildTimestamp);
+        _lastPublishedDir = Path.GetFullPath(result.OutputDir);
+        return result;
     }
 
     public async Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
@@ -236,31 +209,15 @@ public sealed class CliProjectSession : IProjectSession
         ArgumentNullException.ThrowIfNull(request);
         var root = _host.Project?.Root
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "No Project is open to patch.");
-        var res = await Patch.BuildPatchAsync(new BuildPatchOptions
+        var result = await Patch.BuildPatchAsync(new BuildPatchOptions(request with { BasePath = Absolute(request.BasePath), OutPath = Absolute(request.OutPath) })
         {
             ProjectDir = root,
-            BasePath = string.IsNullOrWhiteSpace(request.BasePath) ? null : Path.GetFullPath(Expand(request.BasePath)),
-            OutPath = Path.GetFullPath(Expand(request.OutPath)),
-            IncludeAssets = request.Assets,
-            IncludeAssemblies = request.Assemblies,
-            DeleteEntries = request.Delete,
-            BuildTimestamp = request.Timestamp,
-            Name = request.Name,
-            AssetsOnly = request.AssetsOnly ?? false,
-            IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
             Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
         }).ConfigureAwait(false);
-        _lastPublishedDir = Path.GetDirectoryName(Path.GetFullPath(res.PackPath));
-        return new PatchProjectResult(
-            res.BuildTimestamp,
-            res.PackPath,
-            res.AddedAssets,
-            res.ChangedAssets,
-            res.DeletedEntries,
-            res.UpdatedAssemblies,
-            res.UnchangedSkipped);
+        _lastPublishedDir = Path.GetDirectoryName(Path.GetFullPath(result.PackPath));
+        return result;
     }
 
     public Task RevealPathAsync(string path)
@@ -275,6 +232,8 @@ public sealed class CliProjectSession : IProjectSession
         }
         return _systemFiles.RevealAsync(at, isDirectory: true);
     }
+
+    private string? Absolute(string? path) => path is null ? null : Path.GetFullPath(Expand(path));
 
     private string Expand(string path)
     {

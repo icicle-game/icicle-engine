@@ -1,3 +1,4 @@
+using System.Text;
 using Icicle.Core;
 using Microsoft.Win32.SafeHandles;
 
@@ -276,6 +277,15 @@ public static class ContentPackStore
             (fs, ct) => ContentPack.WriteAsync(fs, request, ct),
             flushToDisk: true,
             cancellationToken: cancellationToken);
+    }
+
+    /// <summary>Writes the list of the packs in <paramref name="contentDir"/> that a Web Game goes by.</summary>
+    /// <returns>The path of the list.</returns>
+    public static async Task<string> WriteIndexAsync(string contentDir, IReadOnlyList<string> packFileNames, CancellationToken cancellationToken = default)
+    {
+        var path = Path.Combine(contentDir, ContentPack.IndexFileName);
+        await AtomicFile.WriteWholeAsync(path, Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(packFileNames)), cancellationToken).ConfigureAwait(false);
+        return path;
     }
 
     /// <summary>Loads the Game of a split-mode bundle from the winning customer assemblies of its <c>content/*.icpak</c> packs.</summary>

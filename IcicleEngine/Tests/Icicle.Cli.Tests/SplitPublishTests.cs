@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 using Xunit;
 

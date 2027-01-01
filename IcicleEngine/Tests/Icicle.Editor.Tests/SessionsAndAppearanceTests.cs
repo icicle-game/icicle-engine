@@ -162,17 +162,17 @@ public sealed class SessionsAndAppearanceTests
             Published.Add(request);
             Progress = progress;
             await Publishing;
-            return new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7, request.Timestamp);
+            return new PublishProjectResult(request.Target, request.OutDir!, $"{request.OutDir}/game", 7, BuildTimestamp: request.BuildTimestamp);
         }
 
         public Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
         {
             Patched.Add(request);
-            var ts = request.Timestamp ?? 9001L;
-            var packPath = request.OutPath.EndsWith(".icpak", StringComparison.OrdinalIgnoreCase)
+            var ts = request.BuildTimestamp ?? 9001L;
+            var packPath = request.OutPath!.EndsWith(".icpak", StringComparison.OrdinalIgnoreCase)
                 ? request.OutPath
                 : $"{request.OutPath}/patch-{ts}.icpak";
-            return Task.FromResult(new PatchProjectResult(ts, packPath, 1, 2, request.Delete?.Count ?? 0, request.Assemblies?.Count ?? 0, 3));
+            return Task.FromResult(new PatchProjectResult(ts, packPath, null, 1, 2, request.DeleteEntries?.Count ?? 0, request.IncludeAssemblies?.Count ?? 0, 3));
         }
 
         public Task RevealPathAsync(string path) { Revealed.Add(path); return Task.CompletedTask; }
@@ -664,8 +664,11 @@ public sealed class SessionsAndAppearanceTests
         Assert.Null(Window());
 
         await Ask();
+        Press("recordings", "switch");
         Press("target", "web");
         Assert.Null(FindKey(Window()!, "profile"));
+        // Only a desktop game keeps recordings.
+        Assert.Null(FindKey(Window()!, "recordings"));
         Press("threads", "switch");
         Press("splash", "switch");
         In("name", "field").TextInput!.OnChange!("a/b");
@@ -673,7 +676,7 @@ public sealed class SessionsAndAppearanceTests
         In("name", "field").TextInput!.OnChange!("tale");
         Press("footer", "publish");
         await TestWait.WaitUntilAsync(() => session.Published.Count == 1);
-        Assert.Equal(new PublishProjectRequest(PublishTarget.Web, "/home/dev/alpha/release", "tale", Profile: "aot", WasmThreads: true, DevConsole: false, Splash: false), session.Published[0]);
+        Assert.Equal(new PublishProjectRequest { Target = PublishTarget.Web, OutDir = "/home/dev/alpha/release", Name = "tale", WasmThreads = true, Splash = false }, session.Published[0]);
 
         session.Progress!.Report(new PublishProgress(PublishStep.Code, 0.25, 3, 12));
         await TestWait.WaitUntilAsync(() => controller.Publish.Progress?.Share == 0.25);
@@ -695,7 +698,12 @@ public sealed class SessionsAndAppearanceTests
         // The next time it starts from what was chosen.
         await Ask();
         Assert.Equal("tale", In("name", "field").TextInput!.Value);
-        Press("cancel");
+        Press("target", "desktop");
+        Press("footer", "publish");
+        await TestWait.WaitUntilAsync(() => session.Published.Count == 2);
+        Assert.Equal(
+            new PublishProjectRequest { Profile = PublishProfile.Split, OutDir = "/home/dev/alpha/release", Name = "tale", Splash = false, CrashRecordings = false },
+            session.Published[1]);
     }
 
     [Fact]
@@ -762,44 +770,18 @@ public sealed class SessionsAndAppearanceTests
         Assert.False((await registry.RunAsync("project.new", new JsonObject { ["template"] = "3d", ["example"] = "crowd", ["name"] = "a" })).Ok);
         Assert.False((await registry.RunAsync("project.new", new JsonObject { ["name"] = "a" })).Ok);
 
-        // Publish + reveal (default optional args stay null for backward compatibility)
-        var pub = await registry.RunAsync("project.publish", new JsonObject { ["target"] = "web", ["outDir"] = "/tmp/out", ["name"] = "fresh" });
+        // What is not given has the default of the request.
+        var pub = await registry.RunAsync("project.publish", new JsonObject { ["target"] = "web", ["outDir"] = "/tmp/out" });
         Assert.True(pub.Ok);
         Assert.Equal("web", pub.Result?["target"]?.GetValue<string>());
-        Assert.Null(session.Published[^1].Profile);
-        Assert.Null(session.Published[^1].WasmThreads);
-        Assert.Null(session.Published[^1].IncludeFonts);
-        Assert.Null(session.Published[^1].DevConsole);
-        Assert.Null(session.Published[^1].Splash);
+        Assert.Equal(new PublishProjectRequest { Target = PublishTarget.Web, OutDir = "/tmp/out", Name = "people" }, session.Published[^1]);
         Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
         Assert.Equal(["/tmp/out"], session.Revealed);
 
-        // Publish forwards optional profile, wasmThreads, includeFonts and rejects unknown profile values
-        var pubOpts = await registry.RunAsync("project.publish", new JsonObject
-        {
-            ["target"] = "web",
-            ["outDir"] = "/tmp/out-mt",
-            ["name"] = "fresh",
-            ["profile"] = "aot",
-            ["wasmThreads"] = true,
-            ["includeFonts"] = true,
-            ["devConsole"] = true,
-            ["splash"] = false,
-        });
-        Assert.True(pubOpts.Ok);
-        Assert.Equal("aot", session.Published[^1].Profile);
-        Assert.True(session.Published[^1].WasmThreads);
-        Assert.True(session.Published[^1].IncludeFonts);
-        Assert.True(session.Published[^1].DevConsole);
-        Assert.False(session.Published[^1].Splash);
-
-        var oldThreads = await registry.RunAsync("project.publish", new JsonObject
-        {
-            ["target"] = "web",
-            ["outDir"] = "/tmp/out-old-threads",
-            ["threads"] = true,
-        });
-        Assert.False(oldThreads.Ok);
+        // A native project is for the tools of a phone.
+        Assert.False((await registry.RunAsync("project.publish", new JsonObject { ["target"] = "android" })).Ok);
+        var recorded = await registry.RunAsync("project.publish", new JsonObject { ["target"] = "web", ["crashRecordings"] = false });
+        Assert.Equal("$.crashRecordings is only for desktop bundles", recorded.Message);
 
         var badWebSplit = await registry.RunAsync("project.publish", new JsonObject
         {
@@ -825,7 +807,7 @@ public sealed class SessionsAndAppearanceTests
             ["timestamp"] = 1_796_507_438_123L,
         });
         Assert.True(pubTs.Ok);
-        Assert.Equal(1_796_507_438_123L, session.Published[^1].Timestamp);
+        Assert.Equal(1_796_507_438_123L, session.Published[^1].BuildTimestamp);
         Assert.Equal(1_796_507_438_123L, pubTs.Result?["buildTimestamp"]?.GetValue<long>());
         Assert.False((await registry.RunAsync("project.publish", new JsonObject { ["target"] = "desktop", ["outDir"] = "/tmp/out-ts0", ["timestamp"] = 0 })).Ok);
 
@@ -854,9 +836,9 @@ public sealed class SessionsAndAppearanceTests
         });
         Assert.True(patchSel.Ok);
         Assert.Null(session.Patched[^1].BasePath);
-        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], session.Patched[^1].Assets!);
-        Assert.Equal(["Demo.Shared.dll"], session.Patched[^1].Assemblies!);
-        Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], session.Patched[^1].Delete!);
+        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], session.Patched[^1].IncludeAssets!);
+        Assert.Equal(["Demo.Shared.dll"], session.Patched[^1].IncludeAssemblies!);
+        Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], session.Patched[^1].DeleteEntries!);
         Assert.Equal(1, patchSel.Result?["updatedAssemblies"]?.GetValue<int>());
         Assert.Equal(2, patchSel.Result?["deletedEntries"]?.GetValue<int>());
 
@@ -875,7 +857,7 @@ public sealed class SessionsAndAppearanceTests
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);
 
-        // Patch interactive Ask flow: diff mode, selective mode with live .cs/non-.dll input validators, and empty cancel
+        // Patch interactive Ask flow: diff mode, its like for assets alone, selective mode with live .cs/non-.dll input validators, and empty cancel
         var patchCmd = registry.Get("project.patch")!;
         Assert.NotNull(patchCmd.Ask);
         var askCtx = registry.CreateContext(CommandSource.Menu, true);
@@ -889,6 +871,13 @@ public sealed class SessionsAndAppearanceTests
         Assert.True(diffOk);
         Assert.Equal("/home/dev", diffArgs?["basePath"]?.GetValue<string>());
         Assert.Equal("/home/dev", diffArgs?["outPath"]?.GetValue<string>());
+        Assert.Null(diffArgs?["assetsOnly"]);
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "assets").Value)
+            : (false, null);
+        var (assetsOk, assetsArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(assetsOk);
+        Assert.Equal("""{"basePath":"/home/dev","assetsOnly":true,"outPath":"/home/dev"}""", assetsArgs!.ToJsonString());
 
         // 2) selective mode validates .cs rejection in assets & non-.dll rejection in assemblies, then emits CSV arrays
         var inputStep = 0;

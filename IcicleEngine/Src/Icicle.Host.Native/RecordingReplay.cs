@@ -3,16 +3,17 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Host.Native;
 
-/// <summary>What there is to say about playing the recording of a published game again.</summary>
+/// <summary>What there is to say about playing a recording again that is not of the build that runs, or whose game may have failed.</summary>
 /// <param name="said">Takes each sentence as it comes.</param>
 public sealed class RecordingReplay(RunRecording recording, Action<string> said)
 {
     /// <summary>The saves the game sees: none, for a recording does not hold them. What it writes stays in memory.</summary>
     public HostStorage Storage { get; } = new NoSaves(said);
 
-    /// <summary>What an App without a window needs: the saves, and a main Window that can have the size and scale of the recording.</summary>
-    internal LentHostOptions Lend()
+    /// <summary>What an App without a window needs for the recording of a player: the saves, and a main Window that can have its size and scale. Null for one of the Project, which is played with what the Project has.</summary>
+    internal LentHostOptions? Lend()
     {
+        if (recording.Machine is null) return null;
         var windows = new OnDemandTargets();
         windows.GetOrCreate("main").Resize(1280, 720);
         return new() { Storage = Storage, PresentationTargets = windows };
@@ -25,6 +26,8 @@ public sealed class RecordingReplay(RunRecording recording, Action<string> said)
     {
         if (recording.Omitted > 0) said($"The recording leaves out some input, such as typed characters ({recording.Omitted} in all): the run can go another way.");
         if (differs is { } step) said($"The run had gone another way by Step {step}.");
+        // Only that of a published game says how it ended.
+        if (recording.Machine is null) return differs is null;
         var recorded = recording.Failure is { } end ? $"{end.Exception} at Step {end.Step}" : null;
         var came = failure is null ? null : $"{failure.GetType().FullName} at Step {steps}";
         said((recorded, came) switch

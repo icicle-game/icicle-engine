@@ -13,20 +13,6 @@ using Icicle.UI;
 
 namespace Icicle.Cli;
 
-public enum PublishTarget
-{
-    Desktop,
-    Web,
-    Android,
-    Ios,
-}
-
-public enum PublishProfile
-{
-    Aot,
-    Split,
-}
-
 /// <summary>What of the engine a published Game carries beside what every Game has.</summary>
 /// <param name="Plugins">The ids of the Optional Plugins its Project turns on.</param>
 /// <param name="Text">Whether it draws text without a Plugin that needs the fonts.</param>
@@ -46,60 +32,21 @@ public delegate Task<PublishProcessResult> PublishProcessRunner(
     string workingDirectory,
     CancellationToken cancellationToken);
 
-public sealed record PublishProjectOptions
+/// <summary>A publish as it was asked for, and what it works with.</summary>
+public sealed record PublishProjectOptions : PublishProjectRequest
 {
+    public PublishProjectOptions() { }
+
+    public PublishProjectOptions(PublishProjectRequest request) : base(request) { }
+
     public required string ProjectDir { get; init; }
-    public PublishTarget Target { get; init; } = PublishTarget.Desktop;
-    public required string OutDir { get; init; }
-    public string? Name { get; init; }
-    public bool Bake { get; init; } = true;
-    /// <summary>Build packaging profile (<see cref="PublishProfile.Aot"/> or desktop-only <see cref="PublishProfile.Split"/>).</summary>
-    public PublishProfile Profile { get; init; } = PublishProfile.Aot;
-    /// <summary>Optional positive 64-bit build timestamp stamped into <c>content/base-&lt;timestamp&gt;.icpak</c> (defaults to current UTC Unix ms).</summary>
-    public long? BuildTimestamp { get; init; }
-    /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
-    public bool WasmThreads { get; init; }
-    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even where the Game is not seen to draw text.</summary>
-    public bool IncludeFonts { get; init; }
-    /// <summary>Whether <c>`</c> opens the Dev Console in the published Game.</summary>
-    public bool DevConsole { get; init; }
-    /// <summary>Whether the published desktop Game keeps a recording on the computer of the player when it fails.</summary>
-    public bool CrashRecordings { get; init; } = true;
-    /// <summary>Whether the published Game shows the logo and the name of the engine while it starts.</summary>
-    public bool Splash { get; init; } = true;
     /// <summary>Is told from any thread how far the publish is.</summary>
     public IProgress<PublishProgress>? Progress { get; init; }
-    public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
     public IPlugin? GamePlugin { get; init; }
     public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
-}
-
-public sealed record PublishProjectResult(
-    PublishTarget Target,
-    string OutputDir,
-    string Entry,
-    int BakedAssets,
-    string Profile = "aot",
-    long? BuildTimestamp = null)
-{
-    public JsonObject ToJson()
-    {
-        var obj = new JsonObject
-        {
-            ["ok"] = true,
-            ["target"] = Target.ToString().ToLowerInvariant(),
-            ["profile"] = Profile,
-            ["outputDir"] = OutputDir,
-            ["entry"] = Entry,
-            ["bakedAssets"] = BakedAssets,
-        };
-        if (BuildTimestamp is { } ts)
-            obj["buildTimestamp"] = ts;
-        return obj;
-    }
 }
 
 public sealed record NamedArtifact(string FileName, string SourcePath);
@@ -118,12 +65,8 @@ public static partial class Publish
         ".icicle",
         "content",
         "dist",
-        "node_modules",
         "bin",
         "obj",
-        "package.json",
-        "bun.lock",
-        "tsconfig.json",
     };
 
     private static readonly string[] DesktopBaseEngineProjects =
@@ -818,26 +761,13 @@ public static partial class Publish
         ArgumentNullException.ThrowIfNull(options);
         var mobile = options.Target is PublishTarget.Android or PublishTarget.Ios;
         var web = options.Target == PublishTarget.Web;
-        if (!web && options.WasmThreads)
-            throw CliFlagParser.UsageError("--wasm-threads is only valid for web bundles.");
-        if (!options.CrashRecordings && options.Target != PublishTarget.Desktop)
-            throw CliFlagParser.UsageError("Only desktop bundles keep crash recordings. Omit --no-crash-recordings.");
-        if (mobile && (!options.Bake || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
-            throw CliFlagParser.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
-        if (web && options.Profile != PublishProfile.Aot)
-            throw CliFlagParser.UsageError("Web publishing only supports full AOT mode (--profile aot).");
-        if (web && options.RuntimeIdentifier is not null)
-            throw CliFlagParser.UsageError("--rid is only valid for desktop bundles.");
-        if (!options.Bake && (web || options.Profile == PublishProfile.Split))
-            throw CliFlagParser.UsageError(web
-                ? "Web publishing requires packaged content (omit --no-bake)."
-                : "Desktop split publishing requires packaged content (omit --no-bake).");
+        RequestFlags.Refuse(PublishProjectRequest.Settings, options.Conflict());
 
         var suffix = web || mobile ? options.Target.ToString().ToLowerInvariant() : options.RuntimeIdentifier ?? ResolveCurrentRid();
         if (!web && !mobile) new DesktopLibraryTarget(suffix).ValidateProfile(options.Profile);
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-        var target = new PublishStageOptions(options.ProjectDir, options.OutDir, suffix, options.Name,
+        var target = new PublishStageOptions(options.ProjectDir, options.OutDir ?? Path.Combine(options.ProjectDir, "release"), suffix, options.Name,
             options.Bake, options.GamePlugin, options.Engine ?? CliEnginePlugins.Default);
 
         var meter = new PublishMeter(options.Progress, options.Target, options.Profile);
@@ -900,13 +830,8 @@ public static partial class Publish
 
         if (profile == PublishProfile.Split)
         {
-            var bakeRes = await stage.BakeIntoAsync(
-                stage.StagingDir,
-                meter,
-                ct,
-                buildTimestamp: options.BuildTimestamp,
-                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct, meter),
-                codeHash: prepared.CodeHash).ConfigureAwait(false);
+            var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Folder, options.BuildTimestamp, ct,
+                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct, meter)).ConfigureAwait(false);
             bakedAssets = bakeRes.Assets;
             buildTimestamp = bakeRes.BuildTimestamp;
 
@@ -935,7 +860,7 @@ public static partial class Publish
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, meter, ct, buildTimestamp: options.BuildTimestamp, codeHash: prepared.CodeHash).ConfigureAwait(false);
+                var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Folder, options.BuildTimestamp, ct).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
@@ -1108,10 +1033,7 @@ public static partial class Publish
         var repoRoot = prepared.RepoRoot;
         var profile = options.Profile;
         var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
-        var browserJs = FindWebAsset(repoRoot,
-            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-browser.js"),
-            Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate icicle-browser.js in the repository.");
+        var browserJs = EngineFile(repoRoot, Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"));
 
         var codeDir = prepared.CodeDir;
         var sources = prepared.Sources;
@@ -1162,19 +1084,11 @@ public static partial class Publish
         File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
         if (includeText)
         {
-            var textWasm = FindWebAsset(repoRoot,
-                Path.Combine("Native", "Wasm", "icicle-text.wasm"),
-                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
-            File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
+            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-text.wasm")), Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
         }
         if (includeJolt)
         {
-            var joltWasm = FindWebAsset(repoRoot,
-                Path.Combine("Native", "Wasm", "icicle-jolt.wasm"),
-                Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-jolt.wasm"))
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-jolt.wasm in the repository.");
-            File.Copy(joltWasm, Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
+            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-jolt.wasm")), Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
         }
 
         await File.WriteAllTextAsync(
@@ -1189,13 +1103,7 @@ public static partial class Publish
             ct).ConfigureAwait(false);
 
         // Bake before calling dotnet publish so broken asset refs fail fast.
-        var bakeRes = await stage.BakeIntoAsync(
-            stage.StagingDir,
-            meter,
-            ct,
-            buildTimestamp: options.BuildTimestamp,
-            writePackIndex: true,
-            codeHash: prepared.CodeHash).ConfigureAwait(false);
+        var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Listed, options.BuildTimestamp, ct).ConfigureAwait(false);
         var bakedAssets = bakeRes.Assets;
 
         var artifactsDir = PublishCacheDir(stage.ProjectDir, options.WasmThreads ? "web-mt" : "web", profile);
@@ -1260,15 +1168,10 @@ public static partial class Publish
         return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
     }
 
-    private static string? FindWebAsset(string repoRoot, params string[] relativeCandidates)
+    private static string EngineFile(string repoRoot, string relativePath)
     {
-        foreach (var rel in relativeCandidates)
-        {
-            var full = Path.Combine(repoRoot, rel);
-            if (File.Exists(full))
-                return full;
-        }
-        return null;
+        var path = Path.Combine(repoRoot, relativePath);
+        return File.Exists(path) ? path : throw new IcicleError(IcicleErrorCodes.BadState, $"Cannot locate {relativePath} in the repository.");
     }
 
     private static void AppendSourceIncludes(StringBuilder sb, string codeDir, IReadOnlyList<string> sourceFiles)
@@ -1387,7 +1290,17 @@ public static partial class Publish
             ?? throw new IcicleError("icicle.build_failed", $"Could not start \"{fileName}\".");
         var stdoutTask = ReadAsync(proc.StandardOutput, onLine, ct);
         var stderrTask = ReadAsync(proc.StandardError, null, ct);
-        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // It would go on writing into a folder that is being deleted.
+            proc.Kill(entireProcessTree: true);
+            await proc.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
         return new PublishProcessResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
     }
 

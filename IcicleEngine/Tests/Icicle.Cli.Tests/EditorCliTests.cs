@@ -121,15 +121,8 @@ public sealed class EditorCliTests : IDisposable
         var session = new CliProjectSession(host, null, home: _tempRoot, allowReveal: false, cliOptions: cliOpts);
 
         var outDir = Path.Combine(_tempRoot, "pub-out");
-        var res = await session.PublishAsync(new PublishProjectRequest(
-            Editor.PublishTarget.Web,
-            outDir,
-            Name: "ed-web",
-            Bake: true,
-            Profile: "aot",
-            WasmThreads: true,
-            DevConsole: true,
-            Timestamp: 4000L));
+        var web = new PublishProjectRequest { Target = PublishTarget.Web, OutDir = outDir, Name = "ed-web" };
+        var res = await session.PublishAsync(web with { WasmThreads = true, DevConsole = true, BuildTimestamp = 4000L });
 
         Assert.Equal(4000L, res.BuildTimestamp);
         Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", capturedCsproj!);
@@ -142,30 +135,49 @@ public sealed class EditorCliTests : IDisposable
 
         Assert.True(session.SupportsPatch);
         var patchDir = Path.Combine(_tempRoot, "patch-out");
-        var patchRes = await session.PatchAsync(new PatchProjectRequest(
-            OutPath: patchDir,
-            Assets: ["assets/scenes/main.scene"],
-            Timestamp: 5000L));
+        var patch = new PatchProjectRequest { OutPath = patchDir, IncludeAssets = ["assets/scenes/main.scene"], BuildTimestamp = 5000L };
+        var patchRes = await session.PatchAsync(patch);
         Assert.Equal(5000L, patchRes.BuildTimestamp);
         Assert.True(File.Exists(patchRes.PackPath));
-        await Assert.ThrowsAsync<IcicleError>(() => session.PatchAsync(new PatchProjectRequest(
-            OutPath: patchDir,
-            Assets: ["src/Game.cs"],
-            Timestamp: 6000L)));
+        await Assert.ThrowsAsync<IcicleError>(() => session.PatchAsync(patch with { IncludeAssets = ["src/Game.cs"], BuildTimestamp = 6000L }));
 
-        var badWebSplit = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
-            Editor.PublishTarget.Web,
-            outDir,
-            Name: "ed-web",
-            Profile: "split")));
+        var badWebSplit = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(web with { Profile = PublishProfile.Split }));
         Assert.Equal(IcicleErrorCodes.InvalidInput, badWebSplit.Code);
+    }
 
-        var bad = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
-            Editor.PublishTarget.Web,
-            outDir,
-            Name: "ed-web",
-            Profile: "turbo")));
-        Assert.Equal(IcicleErrorCodes.InvalidInput, bad.Code);
+    [Fact]
+    public void TheFlagsOfPublishAndPatchAskForWhatTheArgumentsOfTheEditorAskFor()
+    {
+        static void Same<T>(RequestSettings<T> settings, IReadOnlyList<FlagSpec> flags, string[] line, string args)
+        {
+            var given = JsonNode.Parse(args)!.AsObject();
+            // Neither leaves one out.
+            Assert.Equal(flags.Select(static flag => $"--{flag.Name}").Order(), line.Where(static word => word.StartsWith("--", StringComparison.Ordinal)).Order());
+            Assert.Equal(settings.Schema["properties"]!.AsObject().Select(static property => property.Key).Order(), given.Select(static arg => arg.Key).Order());
+            Assert.Null(JsonSchemaValidator.Validate(given, settings.Schema));
+
+            var asked = settings.ArgsOf(RequestFlags.Read(settings, CliFlagParser.ParseArgs(line, flags)));
+            Assert.True(JsonNode.DeepEquals(given, asked), asked.ToJsonString());
+            Assert.True(JsonNode.DeepEquals(given, settings.ArgsOf(settings.Of(given))));
+        }
+
+        Same(PublishProjectRequest.Settings, Launch.PublishFlags,
+            ["--target", "ios", "--profile", "split", "--out", "o", "--name", "n", "--timestamp", "7", "--rid", "win-x64", "--no-bake",
+                "--wasm-threads", "--include-fonts", "--dev-console", "--no-splash", "--no-crash-recordings"],
+            """
+            {
+              "target": "ios", "profile": "split", "outDir": "o", "name": "n", "timestamp": 7, "rid": "win-x64", "bake": false,
+              "wasmThreads": true, "includeFonts": true, "devConsole": true, "splash": false, "crashRecordings": false
+            }
+            """);
+        Same(PatchProjectRequest.Settings, Launch.PatchFlags,
+            ["--base", "b", "--out", "o", "--asset", "Assets/a.png", "--assembly", "A.dll", "--delete", "B.dll", "--timestamp", "7", "--name", "n", "--assets-only"],
+            """
+            {
+              "basePath": "b", "outPath": "o", "assets": ["Assets/a.png"], "assemblies": ["A.dll"], "delete": ["B.dll"], "timestamp": 7,
+              "name": "n", "assetsOnly": true
+            }
+            """);
     }
 
     [Fact]

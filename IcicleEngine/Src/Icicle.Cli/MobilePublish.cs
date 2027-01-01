@@ -16,7 +16,7 @@ public static partial class Publish
         bool android = options.Target == PublishTarget.Android;
         string platform = android ? "Android" : "Ios";
         string project = stage.Name + ".csproj";
-        var bundle = await stage.BakeIntoAsync(stage.StagingDir, meter, ct, buildTimestamp: options.BuildTimestamp, codeHash: build.CodeHash).ConfigureAwait(false);
+        var bundle = await stage.BakeAsync(build, meter, ContentPackLookup.Own, options.BuildTimestamp, ct).ConfigureAwait(false);
         meter.Begin(PublishStep.Bundle);
         string Destination(string name) => Path.Combine(stage.StagingDir, name);
         File.Copy(Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName), Destination(ProjectManifestCodec.FileName));

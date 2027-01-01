@@ -9,7 +9,12 @@ icicle desktop Trail --record attempt.run
 icicle run Trail --script attempt.run
 ```
 
-第一行在窗口里玩，边玩边把输入、每一步的时长和 World Hash 存进 `attempt.run`，出错的那一步也在里面。第二行不开窗口，重放同样的输入，并逐步核对 World Hash。不一致时，它会说明从哪一帧开始不同。
+第一行在窗口里玩，边玩边把输入、每一步的时长和 World Hash 存进 `attempt.run`，出错的那一步也在里面。第二行不开窗口，重放同样的输入，并逐步核对 World Hash。
+
+录制记着自己是哪个版本录的，代码、引擎和资产都算在内：
+
+- **版本没变**：每一步都必须和录制相同。第一处不同就以错误停下，并说明是哪一步。
+- **版本变了**：照样用同样的输入跑到底。结果的 `notes` 写明录制来自别的版本、变的是代码还是资产，以及最晚从哪一步起和录制不同。这不算错误，退出码不因此改变。改动前后的两次运行用 [`icicle diff`](#找出两次运行从哪里开始不同) 比较。
 
 项目的起始存档和设置也影响结果，重放时用同一份。录下来的是按了哪个键，不是打出了什么字；在文本框里按的键不会录。
 
@@ -42,7 +47,7 @@ macOS    ~/Library/Application Support/icicle/project-<存储 ID>/crash/3.run.gz
 - 游戏读过存档时，重演会说出是哪一个。存档不在录制里，结果可能因此不同。
 - 游戏自己从按键事件里读文字（例如自制的输名字界面）时，对那些按键调用 `InputFrameStore.MarkTyped`，它们就不会进录制。
 
-不想要这个功能，发布时加 `--no-crash-recordings`。网页版和手机版目前没有录制。
+不想要这个功能，就在发布窗口里关掉**出错录制**，或者发布时加 `--no-crash-recordings`。网页版和手机版目前没有录制。
 
 ## 写一个检查
 
@@ -98,4 +103,10 @@ icicle run Trail --script attempt.run --hash-every 10 --report after.json
 icicle diff before.json after.json
 ```
 
-适合在改完引擎或游戏之后，确认行为没有变。
+第一行在改动之前跑，第二行在改完引擎或游戏之后跑，第三行确认行为没有变。录制、手写的检查和玩家发来的录制都可以这样比较。
+
+- `ok` 是 `true`：两次运行走到同一帧，记下的 World Hash 都相同。
+- 有一帧不同：`frame` 是这一帧，`differences` 是那时 World 里不同的值。
+- 一次比另一次早结束，例如改完以后中途出错：也算不同，`note` 写明各走到哪一帧。
+
+`differences` 来自把两次运行各重放一遍，用的是**现在**的代码。两次之间改过代码时，前一份代码已经不在，所以只有 `frame`，没有 `differences`。想看到具体的值，就把改动做成设置或换一份脚本，用同一份代码跑两次。

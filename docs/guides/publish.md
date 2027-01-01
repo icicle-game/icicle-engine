@@ -10,7 +10,7 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 
 编辑器里选**文件 ▸ 发布项目…**，在一个窗口里选好平台、打包方式、名称和位置。发布时窗口显示做到哪一步、完成了多少。选“在后台继续”就能接着编辑，状态栏上的进度条可以点回来。在终端里运行 `icicle publish` 时，同样的进度显示在一行里。
 
-都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。手机版见[移动工程](mobile.md)。
+都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。中途失败或被打断时，原来的成品保持不变，命令的退出码不是 0（被打断是 130），所以写在 `icicle publish … &&` 后面的上传命令不会执行。手机版见[移动工程](mobile.md)。
 
 发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。
 
@@ -21,10 +21,10 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 | `--no-splash` | 游戏启动时不显示引擎的标志和名称 |
 | `--dev-console` | 玩家可以打开[命令行](dev-console.md) |
 | `--include-fonts` | 带上全部内置字体 |
-| `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下录制 |
+| `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下[录制](record-and-check.md#玩家那里出错了)，与窗口里的**出错录制**开关相同 |
 | `--timestamp <int64>` | 指定构建时间，补丁按它比较新旧 |
 
-全部选项见 `icicle publish --help`。
+全部选项见 `icicle publish --help`。编辑器的 `project.publish` 命令接受同样的选项，只是目标限于桌面和网页；窗口里有其中常用的几个。
 
 ## 启动画面
 
@@ -49,13 +49,24 @@ window.addEventListener('icicle:started', () => document.querySelector('#loading
 
 ## 补丁
 
-`split` 和网页版的代码与素材在 `content/base-<时间>.icpak` 里。改了游戏以后，只发变了的部分：
+改了游戏以后，可以只发变了的部分：
 
 ```bash
-icicle patch Trail --base Trail/release/Trail-linux-x64 --out Patches
+icicle patch Trail --base Trail/release/Trail-linux-x64 --out Patches         # split：代码和素材
+icicle patch Trail --base Trail/release/Trail-web --out Patches --assets-only # aot 和网页版：只有素材
 ```
 
-把得到的 `patch-<时间>.icpak` 放进玩家的 `content/`，时间最新的生效。如果这期间改了 `project.icicle` 里的插件，补丁会被拒绝，需要重新发布。
+桌面版把得到的 `patch-<时间>.icpak` 放进玩家的 `content/`，时间最新的生效。
+
+网页版得到两个文件，`patch-<时间>.icpak` 和新的 `packs.json`，都放到服务器的 `content/` 里，先传补丁，再传 `packs.json`。网页只加载 `packs.json` 里列出的包。
+
+`split` 的代码和素材一起放在 `content/base-<时间>.icpak` 里，所以补丁能换代码。`aot` 和网页版的代码编译在程序里，改了代码要重新发布。下面几种情况也要重新发布，`icicle patch --base` 会拒绝并说明原因：
+
+- 改了 `project.icicle` 里的插件。
+- 代码开始在屏幕上显示文字，而发布时没有带字体。以后可能用到文字的游戏，发布时加上 `--include-fonts`。
+- 手机版。它只打开自己带的内容包。
+
+[几个人一起玩](several-players.md)的游戏，所有人要用同样的补丁。这种游戏的代码要换就整个换，不能用 `--assembly` 只带其中一个程序集。
 
 ## 玩家的线程设置
 

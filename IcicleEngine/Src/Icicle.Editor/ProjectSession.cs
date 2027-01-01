@@ -47,52 +47,6 @@ public sealed record OfferedProject(string Slug, IconName Icon, bool IsExample =
     private string PascalSlug => string.Concat(Slug.Split('-').Select(part => part[..1].ToUpperInvariant() + part[1..]));
 }
 
-/// <summary>Standalone publish target platform.</summary>
-public enum PublishTarget
-{
-    Desktop,
-    Web,
-}
-
-public static class PublishTargetExtensions
-{
-    public static string ToProtocolName(this PublishTarget target) => target switch
-    {
-        PublishTarget.Desktop => "desktop",
-        PublishTarget.Web => "web",
-        _ => throw new ArgumentOutOfRangeException(nameof(target), target, null),
-    };
-
-    public static bool TryParse(string? value, out PublishTarget target)
-    {
-        switch (value)
-        {
-            case "desktop":
-                target = PublishTarget.Desktop;
-                return true;
-            case "web":
-                target = PublishTarget.Web;
-                return true;
-            default:
-                target = default;
-                return false;
-        }
-    }
-}
-
-/// <summary>Input for <see cref="IProjectSession.PublishAsync"/>.</summary>
-public sealed record PublishProjectRequest(
-    PublishTarget Target,
-    string OutDir,
-    string? Name = null,
-    bool? Bake = null,
-    string? Profile = null,
-    bool? WasmThreads = null,
-    bool? IncludeFonts = null,
-    long? Timestamp = null,
-    bool? DevConsole = null,
-    bool? Splash = null);
-
 /// <summary>What a publish does, one after the other.</summary>
 public enum PublishStep
 {
@@ -113,36 +67,6 @@ public enum PublishStep
 /// <param name="Done">How many parts of this step are done.</param>
 /// <param name="Total">How many parts this step has; 0 for a step whose parts are not known.</param>
 public readonly record struct PublishProgress(PublishStep Step, double Share, int Done = 0, int Total = 0);
-
-/// <summary>Output written by <see cref="IProjectSession.PublishAsync"/>.</summary>
-public sealed record PublishProjectResult(
-    PublishTarget Target,
-    string OutputDir,
-    string Entry,
-    int BakedAssets,
-    long? BuildTimestamp = null);
-
-/// <summary>Input for <see cref="IProjectSession.PatchAsync"/> (code is packaged strictly per compiled <c>.dll</c> assembly).</summary>
-public sealed record PatchProjectRequest(
-    string OutPath,
-    string? BasePath = null,
-    IReadOnlyList<string>? Assets = null,
-    IReadOnlyList<string>? Assemblies = null,
-    IReadOnlyList<string>? Delete = null,
-    long? Timestamp = null,
-    string? Name = null,
-    bool? AssetsOnly = null,
-    bool? IncludeFonts = null);
-
-/// <summary>Output written by <see cref="IProjectSession.PatchAsync"/>.</summary>
-public sealed record PatchProjectResult(
-    long BuildTimestamp,
-    string PackPath,
-    int AddedAssets,
-    int ChangedAssets,
-    int DeletedEntries,
-    int UpdatedAssemblies,
-    int UnchangedSkipped);
 
 /// <summary>Directory listing returned by <see cref="IProjectSession.BrowseAsync"/> for folder picking without a native dialog.</summary>
 public sealed record BrowseResult(string? Parent, IReadOnlyList<string> Folders);
@@ -200,7 +124,7 @@ public sealed class ProjectController
     private const string OpenTurnedOnCommand = "project.open-turned-on";
     public const string DefaultProjectName = "my-game";
     private const string NotOpenedToastKey = "project.not-opened";
-    private const string NotAName = "must be a folder name, without slashes or other reserved characters";
+    internal const string NotAName = "must be a folder name, without slashes or other reserved characters";
 
     private sealed record RecentProject(string Path, string Opened);
     private sealed record FolderChoice(string? Use, string? Go);
@@ -552,30 +476,15 @@ public sealed class ProjectController
                     _publish.End();
                     return null;
                 }
-                var obj = args as JsonObject;
-                var target = obj is not null && JsonNodeHelpers.TryGetString(obj["target"], out var ts) && PublishTargetExtensions.TryParse(ts, out var parsed)
-                    ? parsed
-                    : PublishTarget.Desktop;
-                var name = obj is not null && JsonNodeHelpers.TryGetString(obj["name"], out var ns)
-                    ? ns
-                    : (Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName);
-                var outDir = obj is not null && JsonNodeHelpers.TryGetString(obj["outDir"], out var os)
-                    ? os
-                    : $"{openPath}/release";
-                bool? bake = obj is not null && JsonNodeHelpers.TryGetBool(obj["bake"], out var bk) ? bk : null;
-                string? profile = obj is not null && JsonNodeHelpers.TryGetString(obj["profile"], out var ps) ? ps : null;
-                bool? wasmThreads = obj is not null && JsonNodeHelpers.TryGetBool(obj["wasmThreads"], out var th) ? th : null;
-                bool? includeFonts = obj is not null && JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
-                bool? devConsole = obj is not null && JsonNodeHelpers.TryGetBool(obj["devConsole"], out var dc) ? dc : null;
-                bool? splash = obj is not null && JsonNodeHelpers.TryGetBool(obj["splash"], out var sp) ? sp : null;
-                long? timestamp = obj is not null && JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var tsVal) ? tsVal : null;
+                var request = PublishProjectRequest.Settings.Of(args as JsonObject);
+                var name = request.Name ?? NameOf(openPath);
 
                 _publishing = true;
                 _publish.Begin(name);
                 try
                 {
                     var publishing = _host.Session.PublishAsync(
-                        new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp, devConsole, splash),
+                        request with { Name = name },
                         new Progress<PublishProgress>(_publish.Report));
                     // The time it has taken goes on also while nothing is told.
                     while (await Task.WhenAny(publishing, Task.Delay(1000)) != publishing) _host.Rebuild();
@@ -587,16 +496,7 @@ public sealed class ProjectController
                         m => m.Format(I18nKeys.CommandsPublishedProject, ("name", name)),
                         Detail: result.OutputDir,
                         Actions: _host.Session.SupportsRevealPath ? ["project.reveal-published"] : null));
-                    var resObj = new JsonObject
-                    {
-                        ["target"] = result.Target.ToProtocolName(),
-                        ["outputDir"] = result.OutputDir,
-                        ["entry"] = result.Entry,
-                        ["bakedAssets"] = result.BakedAssets,
-                    };
-                    if (result.BuildTimestamp is { } bts)
-                        resObj["buildTimestamp"] = bts;
-                    return resObj;
+                    return result.ToJson();
                 }
                 catch (Exception ex)
                 {
@@ -624,54 +524,14 @@ public sealed class ProjectController
                 if (_publishing) return static m => m.Get(I18nKeys.CommandsPublishInProgress);
                 return null;
             },
-            ParamsSchema = new JsonObject
-            {
-                ["type"] = "object",
-                ["properties"] = new JsonObject
-                {
-                    ["target"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["desktop", "web"]) },
-                    ["outDir"] = new JsonObject { ["type"] = "string" },
-                    ["name"] = new JsonObject { ["type"] = "string" },
-                    ["bake"] = new JsonObject { ["type"] = "boolean" },
-                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split"]) },
-                    ["wasmThreads"] = new JsonObject { ["type"] = "boolean" },
-                    ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
-                    ["devConsole"] = new JsonObject { ["type"] = "boolean" },
-                    ["splash"] = new JsonObject { ["type"] = "boolean" },
-                    ["timestamp"] = new JsonObject { ["type"] = "integer" },
-                },
-                ["additionalProperties"] = false,
-            },
-            CustomArgsValidator = args =>
-            {
-                if (args is JsonObject obj)
-                {
-                    if (obj["name"] is not null &&
-                        JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                        !ContentPackPatch.IsSafeBundleName(name))
-                    {
-                        return new SchemaMismatch("$.name", NotAName);
-                    }
-                    if (obj["timestamp"] is not null &&
-                        (!JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var ts) || ts <= 0))
-                    {
-                        return new SchemaMismatch("$.timestamp", "must be a positive 64-bit integer");
-                    }
-                    if (JsonNodeHelpers.TryGetString(obj["target"], out var t) && t == "web" &&
-                        JsonNodeHelpers.TryGetString(obj["profile"], out var p) && p == "split")
-                    {
-                        return new SchemaMismatch("$.profile", "Web publishing only supports full AOT mode (\"aot\").");
-                    }
-                }
-                return null;
-            },
+            ParamsSchema = PublishSchema(),
+            CustomArgsValidator = static args => Mismatch(PublishProjectRequest.Settings.Of(args as JsonObject).Conflict()),
             Ask = async ctx =>
             {
                 var openPath = _host.Current();
                 if (openPath is null || !await _host.GoOnAsync(ctx)) return (false, null);
 
-                var name = Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName;
-                return await _publish.AskAsync(ctx, openPath, name) is { } args ? (true, args) : (false, null);
+                return await _publish.AskAsync(ctx, openPath, NameOf(openPath)) is { } args ? (true, args) : (false, null);
             },
         });
 
@@ -694,29 +554,15 @@ public sealed class ProjectController
             {
                 var openPath = _host.Current();
                 if (openPath is null || !_host.Session.SupportsPatch) return null;
-                var obj = (JsonObject)args!;
-                var outPath = JsonNodeHelpers.TryGetString(obj["outPath"], out var os) && !string.IsNullOrWhiteSpace(os)
-                    ? os
-                    : $"{openPath}/patches";
-                var basePath = JsonNodeHelpers.TryGetString(obj["basePath"], out var bs) && !string.IsNullOrWhiteSpace(bs)
-                    ? bs
-                    : null;
-                var assets = ReadStringList(obj["assets"]);
-                var assemblies = ReadStringList(obj["assemblies"]);
-                var delete = ReadStringList(obj["delete"]);
-                long? timestamp = JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var tsVal) ? tsVal : null;
-                var name = JsonNodeHelpers.TryGetString(obj["name"], out var ns) && !string.IsNullOrWhiteSpace(ns) ? ns : null;
-                bool? assetsOnly = JsonNodeHelpers.TryGetBool(obj["assetsOnly"], out var ao) ? ao : null;
-                bool? includeFonts = JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
-                var label = name ?? (Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName);
+                var request = PatchProjectRequest.Settings.Of(args as JsonObject);
+                var label = request.Name ?? NameOf(openPath);
 
                 _publishing = true;
                 ctx.Status(m => m.Format(I18nKeys.CommandsPatching, ("name", label)));
                 _host.Rebuild();
                 try
                 {
-                    var result = await _host.Session.PatchAsync(new PatchProjectRequest(
-                        outPath, basePath, assets, assemblies, delete, timestamp, name, assetsOnly, includeFonts));
+                    var result = await _host.Session.PatchAsync(request);
                     var parent = ParentOf(result.PackPath);
                     _lastPublishedDir = parent.Length > 0 ? parent : result.PackPath;
                     ctx.Status(m => m.Format(I18nKeys.CommandsPatched, ("name", label)));
@@ -725,16 +571,7 @@ public sealed class ProjectController
                         m => m.Format(I18nKeys.CommandsPatchedProject, ("name", label)),
                         Detail: result.PackPath,
                         Actions: _host.Session.SupportsRevealPath ? ["project.reveal-published"] : null));
-                    return new JsonObject
-                    {
-                        ["buildTimestamp"] = result.BuildTimestamp,
-                        ["packPath"] = result.PackPath,
-                        ["addedAssets"] = result.AddedAssets,
-                        ["changedAssets"] = result.ChangedAssets,
-                        ["deletedEntries"] = result.DeletedEntries,
-                        ["updatedAssemblies"] = result.UpdatedAssemblies,
-                        ["unchangedSkipped"] = result.UnchangedSkipped,
-                    };
+                    return result.ToJson();
                 }
                 catch (Exception ex)
                 {
@@ -762,24 +599,8 @@ public sealed class ProjectController
                 if (_publishing) return static m => m.Get(I18nKeys.CommandsPublishInProgress);
                 return null;
             },
-            ParamsSchema = new JsonObject
-            {
-                ["type"] = "object",
-                ["properties"] = new JsonObject
-                {
-                    ["outPath"] = new JsonObject { ["type"] = "string" },
-                    ["basePath"] = new JsonObject { ["type"] = "string" },
-                    ["assets"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
-                    ["assemblies"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
-                    ["delete"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
-                    ["timestamp"] = new JsonObject { ["type"] = "integer" },
-                    ["name"] = new JsonObject { ["type"] = "string" },
-                    ["assetsOnly"] = new JsonObject { ["type"] = "boolean" },
-                    ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
-                },
-                ["additionalProperties"] = false,
-            },
-            CustomArgsValidator = args => ValidatePatchArgs(args, _host.CodeDir()),
+            ParamsSchema = PatchProjectRequest.Settings.Schema,
+            CustomArgsValidator = args => Mismatch(PatchProjectRequest.Settings.Of(args as JsonObject).Conflict(_host.CodeDir())),
             Ask = async ctx =>
             {
                 var openPath = _host.Current();
@@ -796,6 +617,12 @@ public sealed class ProjectController
                             Keys: static m => m.Get(I18nKeys.CommandsPatchModeDiffHint),
                             Icon: IconName.Folder),
                         new QuickPickItem<string>(
+                            Id: "assets",
+                            Value: "assets",
+                            Label: static m => m.Get(I18nKeys.CommandsPatchModeAssets),
+                            Keys: static m => m.Get(I18nKeys.CommandsPatchModeAssetsHint),
+                            Icon: IconName.Folder),
+                        new QuickPickItem<string>(
                             Id: "selective",
                             Value: "selective",
                             Label: static m => m.Get(I18nKeys.CommandsPatchModeSelective),
@@ -808,11 +635,12 @@ public sealed class ProjectController
                 var browseRoot = startDir.Length > 0 ? startDir : openPath;
                 var argsObj = new JsonObject();
 
-                if (mode == "diff")
+                if (mode is "diff" or "assets")
                 {
                     var baseDir = await PickFolderAsync(ctx, browseRoot, static (m, dir) => m.Format(I18nKeys.CommandsPatchBaseIn, ("path", dir)));
                     if (baseDir is null) return (false, null);
                     argsObj["basePath"] = baseDir;
+                    if (mode == "assets") argsObj["assetsOnly"] = true;
                 }
                 else
                 {
@@ -1053,75 +881,20 @@ public sealed class ProjectController
         }
     }
 
-    private static string[]? ReadStringList(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count == 0) return null;
-        var list = new string[arr.Count];
-        for (var i = 0; i < arr.Count; i++)
-            list[i] = JsonNodeHelpers.TryGetString(arr[i], out var s) ? s.Trim() : string.Empty;
-        return list;
-    }
-
     private static string[] SplitCsv(string text) =>
         text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private static SchemaMismatch? ValidatePatchArgs(JsonNode? args, string? codeDir)
+    private static string NameOf(string projectPath) => Paths.BaseName(projectPath) is { Length: > 0 } name ? name : DefaultProjectName;
+
+    private static SchemaMismatch? Mismatch((string Setting, string Why)? conflict) =>
+        conflict is { } found ? new SchemaMismatch($"$.{found.Setting}", found.Why) : null;
+
+    private static JsonObject PublishSchema()
     {
-        if (args is not JsonObject obj)
-            return new SchemaMismatch("$", "Provide basePath or at least one entry in assets, assemblies, or delete.");
-
-        if (obj["outPath"] is not null &&
-            (!JsonNodeHelpers.TryGetString(obj["outPath"], out var outPath) || string.IsNullOrWhiteSpace(outPath)))
-        {
-            return new SchemaMismatch("$.outPath", "must be a non-empty path");
-        }
-        if (obj["name"] is not null &&
-            JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-            !ContentPackPatch.IsSafeBundleName(name))
-        {
-            return new SchemaMismatch("$.name", NotAName);
-        }
-        if (obj["timestamp"] is not null &&
-            (!JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var ts) || ts <= 0))
-        {
-            return new SchemaMismatch("$.timestamp", "must be a positive 64-bit integer");
-        }
-
-        var hasBase = JsonNodeHelpers.TryGetString(obj["basePath"], out var bp) && !string.IsNullOrWhiteSpace(bp);
-        var assets = ReadStringList(obj["assets"]);
-        var assemblies = ReadStringList(obj["assemblies"]);
-        var delete = ReadStringList(obj["delete"]);
-        if (!hasBase && assets is null && assemblies is null && delete is null)
-            return new SchemaMismatch("$", "Provide basePath or at least one entry in assets, assemblies, or delete.");
-
-        if (JsonNodeHelpers.TryGetBool(obj["assetsOnly"], out var ao) && ao && assemblies is not null)
-            return new SchemaMismatch("$.assemblies", "assetsOnly cannot be combined with assemblies.");
-
-        if (assets is not null)
-        {
-            for (var i = 0; i < assets.Length; i++)
-            {
-                if (!ContentPackPatch.TryParseAssetSelector(assets[i], codeDir, out _, out var err))
-                    return new SchemaMismatch($"$.assets[{i}]", err!);
-            }
-        }
-        if (assemblies is not null)
-        {
-            for (var i = 0; i < assemblies.Length; i++)
-            {
-                if (!ContentPackPatch.TryParseAssemblySelector(assemblies[i], out _, out var err))
-                    return new SchemaMismatch($"$.assemblies[{i}]", err!);
-            }
-        }
-        if (delete is not null)
-        {
-            for (var i = 0; i < delete.Length; i++)
-            {
-                if (!ContentPackPatch.TryParseDeleteSelector(delete[i], codeDir, out _, out var err))
-                    return new SchemaMismatch($"$.delete[{i}]", err!);
-            }
-        }
-        return null;
+        var schema = PublishProjectRequest.Settings.Schema;
+        // A phone gets a native project, which its own tools go on with.
+        schema["properties"]!["target"] = JsonSchemaValidator.EnumSchema("desktop", "web");
+        return schema;
     }
 
     private static string ParentOf(string path)

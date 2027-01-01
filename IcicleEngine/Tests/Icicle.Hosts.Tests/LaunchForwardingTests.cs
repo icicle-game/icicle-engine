@@ -160,6 +160,43 @@ public sealed class LaunchForwardingTests : IDisposable
     }
 
     [Theory]
+    [InlineData(0, 6)]
+    [InlineData(3, 3)]
+    public async Task ARunThatFailsBetweenTwoHashesIsNotTheSame(int partsAt, int frame)
+    {
+        // Step 0 is the only one that has a hash in both.
+        Task<RunResult> RunAsync(int fails, int parts) => HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ =>
+                {
+                    var step = 0;
+                    return new PluginDefinition("game.test", register: [SystemDefinition.Define("game.step", ctx =>
+                    {
+                        step++;
+                        if (step == parts) ctx.World.Spawn();
+                        if (step == fails) throw new InvalidOperationException("broken");
+                    }, on: CoreSchedules.Update, paramsMap: new() { ["world"] = SystemParam.World() })]);
+                },
+            },
+            Frames = 9,
+            HashEvery = 10,
+        });
+        var whole = await RunAsync(fails: 0, parts: 0);
+        var failed = await RunAsync(fails: 6, partsAt);
+        Assert.Empty(whole.Errors);
+        Assert.Equal((3, 5), (failed.ExitCode, failed.Frames));
+
+        var diff = await HeadlessRunner.DiffRunsAsync(whole, failed);
+
+        Assert.Equal(frame, diff.Frame);
+        if (partsAt == 0) Assert.Equal("The first run ended at frame 9, the second at frame 5 and failed.", diff.Note);
+        else Assert.NotEmpty(diff.Differences!);
+        Assert.Null((await HeadlessRunner.DiffRunsAsync(failed, failed)).Frame);
+    }
+
+    [Theory]
     [InlineData("frames", "\"four\"")]
     [InlineData("seed", "null")]
     [InlineData("hashes", "[{ \"frame\": 0 }]")]

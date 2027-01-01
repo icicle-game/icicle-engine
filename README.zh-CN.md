@@ -152,7 +152,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --dev-consol
 # 发布的游戏启动时不显示引擎的标志和名称
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --no-splash
 
-# 生成增量差异或选择性 .icpak 补丁包（默认 64 位 UTC Unix 毫秒构建时间戳；代码严格按 .dll 程序集打包）
+# 生成增量差异或选择性 .icpak 补丁包（默认 64 位 UTC Unix 毫秒构建时间戳；代码严格按 .dll 程序集打包；NativeAOT 和 Web 版只接受 --assets-only）
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --out patches --asset Assets/UI/ --assembly my-game.Game.dll
 

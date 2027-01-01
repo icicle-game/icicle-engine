@@ -16,6 +16,44 @@ public sealed record ContentAssemblyEntry(string Sha256, long Bytes);
 /// <summary>Entry point inside a split-mode customer assembly implementing <see cref="IPlugin"/>.</summary>
 public sealed record ContentGameEntry(string Assembly, string Type, string Member);
 
+/// <summary>How a published Game finds its Content Packs.</summary>
+public enum ContentPackLookup
+{
+    /// <summary>It opens all that are in <c>content/</c>.</summary>
+    Folder,
+    /// <summary>It opens those that <c>content/packs.json</c> lists.</summary>
+    Listed,
+    /// <summary>It opens the one it was built with.</summary>
+    Own,
+}
+
+/// <summary>What a base Content Pack says of the release it comes with, for a patch to know what that can take.</summary>
+/// <param name="Plugins">The <c>[plugins]</c> of the Project Manifest that the Game was built with.</param>
+/// <param name="Engine">The version of the engine in the program.</param>
+/// <param name="CodeInPacks">Whether the code of the Game comes from the packs; else it is compiled into the program.</param>
+/// <param name="Fonts">Whether the program has the built-in fonts.</param>
+public sealed record ContentRelease(JsonObject Plugins, string Engine, bool CodeInPacks, bool Fonts, ContentPackLookup Packs)
+{
+    internal JsonObject ToJson() => new()
+    {
+        ["plugins"] = Plugins.DeepClone(),
+        ["engine"] = Engine,
+        ["codeInPacks"] = CodeInPacks,
+        ["fonts"] = Fonts,
+        ["packs"] = Packs.ToString().ToLowerInvariant(),
+    };
+
+    internal static ContentRelease Read(JsonNode node)
+    {
+        static FormatException Invalid(string path, string why) => new($"Invalid \"release\" field in content pack TOC: {path} {why}.");
+        var fields = new JsonFields(node as JsonObject ?? throw Invalid("it", "must be an object"), error: Invalid);
+        var plugins = (JsonObject)fields.Object("plugins").Given.DeepClone();
+        if (plugins.Any(static table => table.Value is not JsonObject)) throw Invalid("plugins", "must hold objects");
+        return new(plugins, fields.String("engine"), fields.Bool("codeInPacks"), fields.Bool("fonts"),
+            fields.Parsed("packs", static text => Enum.Parse<ContentPackLookup>(text, ignoreCase: true)));
+    }
+}
+
 /// <summary>Merged in-memory/JSON index view projected from mounted <c>.icpak</c> content pack TOCs (<c>format = "icicle.assetManifest@1"</c>).</summary>
 public sealed partial record AssetManifest(
     string Format,
@@ -26,7 +64,7 @@ public sealed partial record AssetManifest(
     IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
     IReadOnlyList<string>? Deleted = null,
-    JsonObject? Plugins = null)
+    ContentRelease? Release = null)
 {
     public const string CurrentFormat = "icicle.assetManifest@1";
     public const string ContentDirName = "content";
@@ -91,8 +129,8 @@ public sealed partial record AssetManifest(
         }
         if (Deleted is { Count: > 0 })
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
-        if (Plugins is not null)
-            obj["plugins"] = Plugins.DeepClone();
+        if (Release is not null)
+            obj["release"] = Release.ToJson();
         return obj;
     }
 
@@ -157,7 +195,7 @@ public sealed record ContentPackHeader(
     public long PayloadOffset => checked((long)ContentPack.HeaderSize + TocLength);
 }
 
-/// <summary>Parsed self-describing asset table (<c>icicle.contentPack@2</c>) stored immediately after the 40-byte <c>.icpak</c> header.</summary>
+/// <summary>Parsed self-describing asset table (<c>icicle.contentPack@3</c>) stored immediately after the 40-byte <c>.icpak</c> header.</summary>
 public sealed record ContentPackToc(
     string Format,
     long BuildTimestamp,
@@ -169,10 +207,10 @@ public sealed record ContentPackToc(
     IReadOnlyDictionary<string, string>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
     IReadOnlyList<string>? Deleted = null,
-    JsonObject? Plugins = null,
+    ContentRelease? Release = null,
     string? Code = null)
 {
-    public const string CurrentFormat = "icicle.contentPack@2";
+    public const string CurrentFormat = "icicle.contentPack@3";
 
     public static ContentPackToc Parse(string text, long? payloadLength = null)
     {
@@ -245,13 +283,7 @@ public sealed record ContentPackToc(
             deleted = AssetManifest.ReadDeleted(delArr);
         }
 
-        JsonObject? plugins = null;
-        if (root["plugins"] is { } pluginsNode)
-        {
-            if (pluginsNode is not JsonObject tables || tables.Any(static table => table.Value is not JsonObject))
-                throw new FormatException("Invalid \"plugins\" field in content pack TOC (expected an object of objects).");
-            plugins = (JsonObject)tables.DeepClone();
-        }
+        var release = root["release"] is { } releaseNode ? ContentRelease.Read(releaseNode) : null;
 
         string? code = null;
         if (root["code"] is { } codeNode && (!JsonSchemaValidator.TryGetString(codeNode, out code) || !AssetManifest.IsValidSha256Hex(code)))
@@ -268,7 +300,7 @@ public sealed record ContentPackToc(
             assemblies,
             gameEntry,
             deleted,
-            plugins,
+            release,
             code);
     }
 
@@ -327,8 +359,8 @@ public sealed record ContentPackToc(
         }
         if (Deleted is { Count: > 0 })
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
-        if (Plugins is not null)
-            obj["plugins"] = Plugins.DeepClone();
+        if (Release is not null)
+            obj["release"] = Release.ToJson();
         if (Code is not null)
             obj["code"] = Code;
 
@@ -432,8 +464,8 @@ public sealed record ContentPackWriteRequest
     public ContentGameEntry? GameEntry { get; init; }
     public IReadOnlyList<string>? Deleted { get; init; }
 
-    /// <summary>The <c>[plugins]</c> of the Project Manifest that the published Game of this pack was built with; <see langword="null"/> for a patch.</summary>
-    public JsonObject? Plugins { get; init; }
+    /// <summary>The release that this is the base pack of; <see langword="null"/> for a patch.</summary>
+    public ContentRelease? Release { get; init; }
 
     /// <summary>The SHA-256 of what the code of a Game for several players is built from, when it comes with this pack; <see langword="null"/> for any other Game.</summary>
     public string? Code { get; init; }
@@ -576,7 +608,7 @@ public static partial class ContentPack
             assemblies,
             request.GameEntry,
             deleted,
-            request.Plugins,
+            request.Release,
             request.Code);
 
         var tocBytes = Utf8NoBom.GetBytes(toc.ToJsonString());
@@ -876,7 +908,7 @@ public sealed class ContentPackIndex
     private readonly Dictionary<string, string> _ids;
     private AssetManifest? _mergedManifest;
 
-    private readonly JsonObject? _plugins;
+    private readonly ContentRelease? _release;
     private readonly string? _code;
 
     private ContentPackIndex(
@@ -887,7 +919,7 @@ public sealed class ContentPackIndex
         Dictionary<string, string> ids,
         string? game,
         ContentGameEntry? gameEntry,
-        JsonObject? plugins,
+        ContentRelease? release,
         string? code)
     {
         BuildTimestamps = buildTimestamps;
@@ -898,7 +930,7 @@ public sealed class ContentPackIndex
         _ids = ids;
         Game = game;
         GameEntry = gameEntry;
-        _plugins = plugins;
+        _release = release;
         _code = code;
     }
 
@@ -913,15 +945,16 @@ public sealed class ContentPackIndex
     public AssetManifest MergedManifest => _mergedManifest ??= BuildMergedManifest();
 
     /// <summary>
-    /// Names the code and the content of a Game for several players: the same for its desktop and its Web bundle, and another after
-    /// any change. <see langword="null"/> for any other Game.
+    /// Names the engine, the code and the content of a Game for several players: the same for its desktop and its Web bundle, and
+    /// another after any change. A patch brings no engine, so the one that the release was published with counts.
+    /// <see langword="null"/> for any other Game.
     /// </summary>
     public string? GameBuild
     {
         get
         {
             if (_code is null) return null;
-            var all = new StringBuilder(_code);
+            var all = new StringBuilder(_release?.Engine).Append('\0').Append(_code);
             foreach (var (path, entry) in _assets.Concat(_chunks).OrderBy(static file => file.Key, StringComparer.Ordinal))
                 all.Append('\n').Append(path).Append('\0').Append(entry.Sha256);
             return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(all.ToString())).AsSpan(0, 8));
@@ -959,7 +992,7 @@ public sealed class ContentPackIndex
             manifestAsms,
             GameEntry,
             Deleted: null,
-            Plugins: _plugins);
+            Release: _release);
     }
 
     public static ContentPackIndex Build(IReadOnlyList<ContentPackLayer> layers)
@@ -983,7 +1016,7 @@ public sealed class ContentPackIndex
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         string? game = null;
         ContentGameEntry? gameEntry = null;
-        JsonObject? plugins = null;
+        ContentRelease? release = null;
         string? code = null;
 
         foreach (var layer in ordered)
@@ -1017,11 +1050,11 @@ public sealed class ContentPackIndex
                 game = toc.Game;
             if (toc.GameEntry is not null)
                 gameEntry = toc.GameEntry;
-            plugins = toc.Plugins ?? plugins;
+            release = toc.Release ?? release;
             code = toc.Code ?? code;
         }
 
-        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, plugins, code);
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, release, code);
     }
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);

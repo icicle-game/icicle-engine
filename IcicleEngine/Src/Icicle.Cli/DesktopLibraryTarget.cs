@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Reflection.PortableExecutable;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 
 namespace Icicle.Cli;

@@ -1014,10 +1014,10 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
-    public async Task ProjectTemplateCopierListsFiltersRejectsBadOrNonEmptyTargetsAndSanitizesMonorepoExamples()
+    public async Task ProjectTemplateCopierListsFiltersRejectsBadOrNonEmptyTargetsAndMakesStandaloneProjects()
     {
         var baseDir = CreateTempDir("icicle-io-tpl-");
-        var templates = Path.Combine(baseDir, "node_modules", "pkg", "templates");
+        var templates = Path.Combine(baseDir, "release", "templates");
         var examples = Path.Combine(baseDir, "examples");
 
         static async Task Seed(string root, params string[] relPaths)
@@ -1032,31 +1032,15 @@ public sealed class IoTests : IDisposable
 
         Assert.Empty(ProjectTemplateCopier.ListProjectTemplates(Path.Combine(baseDir, "missing")));
 
-        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "release/app", "node_modules/dep/x.js", "bin/Debug/a.dll", "obj/Debug/a.cache");
+        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "release/app", "bin/Debug/a.dll", "obj/Debug/a.cache");
         await Seed(Path.Combine(templates, "2d"), "project.icicle");
         await File.WriteAllTextAsync(Path.Combine(templates, "README.md"), "ignore");
 
         // Duplicate name in second root must lose to earlier root.
         await Seed(Path.Combine(examples, "3d"), "project.icicle", "from-examples.txt");
-        // Non-project packages (package.json or *.csproj without project.icicle) are skipped.
-        await Seed(Path.Combine(examples, "hello-js"), "package.json");
+        // A *.csproj without project.icicle is no Project.
         await Seed(Path.Combine(examples, "hello-cs"), "Hello.csproj");
-        // Monorepo TS example (package.json + project.icicle).
-        await Seed(
-            Path.Combine(examples, "particles"),
-            "project.icicle",
-            "src/game.ts",
-            "assets/main.scene",
-            "package.json",
-            "vite.config.ts",
-            "tsconfig.json",
-            "tsconfig.workspace.json",
-            "scripts/gen.ts",
-            "__golden__/end.png",
-            ".tsbuild/info",
-            ".icicle/x",
-            "dist/out.js");
-        // Monorepo .NET example (*.csproj + project.icicle).
+        // An example of the engine (*.csproj + project.icicle).
         await Seed(
             Path.Combine(examples, "physics"),
             "project.icicle",
@@ -1065,12 +1049,10 @@ public sealed class IoTests : IDisposable
             "Assets/Animations/hero.animgraph",
             "bin/Release/p.dll",
             "obj/Release/p.cache",
-            "scripts/tool.cs",
-            "Golden/shot.png",
-            "__golden__/legacy.png");
+            "Golden/shot.png");
 
         string[] roots = [templates, examples];
-        Assert.Equal(["2d", "3d", "particles", "physics"], ProjectTemplateCopier.ListProjectTemplates(roots));
+        Assert.Equal(["2d", "3d", "physics"], ProjectTemplateCopier.ListProjectTemplates(roots));
 
         // Bad or escaping template names do not create targetDir.
         var badTarget = Path.Combine(baseDir, "never-created");
@@ -1079,7 +1061,7 @@ public sealed class IoTests : IDisposable
             var res = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, bad, badTarget);
             Assert.False(res.IsOk);
             Assert.Equal(CopyProjectTemplateFailureReason.BadTemplate, res.FailureReason);
-            Assert.Equal(["2d", "3d", "particles", "physics"], res.Available);
+            Assert.Equal(["2d", "3d", "physics"], res.Available);
         }
         Assert.False(Directory.Exists(badTarget));
 
@@ -1092,7 +1074,7 @@ public sealed class IoTests : IDisposable
         Assert.Equal(CopyProjectTemplateFailureReason.NotEmpty, notEmpty.FailureReason);
         Assert.Equal("mine", await File.ReadAllTextAsync(Path.Combine(occupied, "keep.txt")));
 
-        // Earlier root wins for "3d", and tooling dirs inside template are filtered even when template root sits under node_modules.
+        // Earlier root wins for "3d", and tooling dirs inside template are filtered even when template root sits under one.
         var dest3d = Path.Combine(baseDir, "nested", "my-3d");
         var ok3d = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "3d", dest3d);
         Assert.True(ok3d.IsOk);
@@ -1104,38 +1086,7 @@ public sealed class IoTests : IDisposable
         Directory.CreateDirectory(emptyDir);
         Assert.True((await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "2d", emptyDir)).IsOk);
 
-        // Monorepo example with legacy package.json is sanitized and receives standalone dotfiles without tsconfig.json.
-        var destParticles = Path.Combine(baseDir, "out-particles");
-        var okParticles = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "particles", destParticles);
-        Assert.True(okParticles.IsOk);
-        Assert.Equal(
-            [".gitattributes", ".gitignore", ".vscode", "assets", "project.icicle", "src"],
-            new DirectoryInfo(destParticles).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
-
-        var gitattributes = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitattributes"));
-        Assert.Contains("project.icicle text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
-        Assert.Contains("*.animgraph text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
-        Assert.Contains("*.import text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
-        Assert.Contains("*.uid text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
-
-        var vsCodeSettings = await File.ReadAllTextAsync(Path.Combine(destParticles, ".vscode", "settings.json"));
-        Assert.Contains("\"*.animgraph\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
-
-        foreach (var extension in new[] { "tilemap", "tileset", "locale", "logic", "terrain", "plants" })
-        {
-            Assert.Contains($"*.{extension} text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
-            Assert.Contains($"\"*.{extension}\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
-        }
-
-        var gitignore = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitignore"));
-        Assert.Contains(".icicle/\n", gitignore, StringComparison.Ordinal);
-        Assert.Contains("bin/\n", gitignore, StringComparison.Ordinal);
-        Assert.Contains("obj/\n", gitignore, StringComparison.Ordinal);
-        Assert.Contains("dist/\n", gitignore, StringComparison.Ordinal);
-        Assert.Contains("release/\n", gitignore, StringComparison.Ordinal);
-        Assert.DoesNotContain("node_modules/", gitignore, StringComparison.Ordinal);
-
-        // Monorepo .NET example replaces its monorepo *.csproj with a clean standalone <dir>.csproj.
+        // An example of the engine gets a clean standalone <dir>.csproj instead of its own, and dotfiles.
         var destPhysics = Path.Combine(baseDir, "out-physics");
         var okPhysics = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "physics", destPhysics);
         Assert.True(okPhysics.IsOk);
@@ -1147,6 +1098,28 @@ public sealed class IoTests : IDisposable
         Assert.Contains("<TargetFramework>net11.0</TargetFramework>", generatedCsproj, StringComparison.Ordinal);
         Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", generatedCsproj, StringComparison.Ordinal);
         Assert.Contains("<Compile Include=\"Src/**/*.cs\" />", generatedCsproj, StringComparison.Ordinal);
+
+        var gitattributes = await File.ReadAllTextAsync(Path.Combine(destPhysics, ".gitattributes"));
+        Assert.Contains("project.icicle text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
+        Assert.Contains("*.animgraph text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
+        Assert.Contains("*.import text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
+        Assert.Contains("*.uid text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
+
+        var vsCodeSettings = await File.ReadAllTextAsync(Path.Combine(destPhysics, ".vscode", "settings.json"));
+        Assert.Contains("\"*.animgraph\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
+
+        foreach (var extension in new[] { "tilemap", "tileset", "locale", "logic", "terrain", "plants" })
+        {
+            Assert.Contains($"*.{extension} text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
+            Assert.Contains($"\"*.{extension}\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
+        }
+
+        var gitignore = await File.ReadAllTextAsync(Path.Combine(destPhysics, ".gitignore"));
+        Assert.Contains(".icicle/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("bin/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("obj/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("dist/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("release/\n", gitignore, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1167,7 +1140,7 @@ public sealed class IoTests : IDisposable
         }
 
         await Seed(Path.Combine(templates, "Template2D"), "project.icicle", "src/Game.cs");
-        await Seed(Path.Combine(templates, "Template3D"), "project.icicle", "src/Game.cs", "Golden/ref.png", "__golden__/old.png", "release/out");
+        await Seed(Path.Combine(templates, "Template3D"), "project.icicle", "src/Game.cs", "Golden/ref.png", "release/out");
         await Seed(Path.Combine(templates, "TemplateCustom"), "project.icicle");
         await Seed(Path.Combine(examples, "3d"), "project.icicle", "from-examples.txt");
         foreach (var ex in new[] { "Crowd", "Hello", "Orrery", "Particles", "PhysicsPile", "RealtimeGi", "Showcase", "Swarm", "UiUpscale", "VirtualGeometry" })
@@ -1185,7 +1158,6 @@ public sealed class IoTests : IDisposable
             Assert.True(res.IsOk, $"Expected alias '{alias}' to succeed.");
             Assert.False(File.Exists(Path.Combine(dest, "from-examples.txt")));
             Assert.False(Directory.Exists(Path.Combine(dest, "Golden")));
-            Assert.False(Directory.Exists(Path.Combine(dest, "__golden__")));
             Assert.False(Directory.Exists(Path.Combine(dest, "release")));
         }
 

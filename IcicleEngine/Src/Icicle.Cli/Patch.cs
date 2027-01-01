@@ -1,60 +1,30 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
+using Icicle.Net;
 
 namespace Icicle.Cli;
 
-public sealed record BuildPatchOptions
+/// <summary>A patch as it was asked for, and what it works with.</summary>
+public sealed record BuildPatchOptions : PatchProjectRequest
 {
+    public BuildPatchOptions() { }
+
+    public BuildPatchOptions(PatchProjectRequest request) : base(request) { }
+
     public required string ProjectDir { get; init; }
-    /// <summary>Optional base published bundle directory (containing <c>content/*.icpak</c>), directory of <c>*.icpak</c> files, or single <c>.icpak</c> file. Required when no explicit selectors are supplied.</summary>
-    public string? BasePath { get; init; }
-    /// <summary>Output directory (writes <c>patch-&lt;timestamp&gt;.icpak</c>) or explicit destination <c>.icpak</c> file path.</summary>
-    public required string OutPath { get; init; }
-    /// <summary>Optional positive 64-bit build timestamp (defaults to current UTC Unix ms); when <see cref="BasePath"/> is set, must be strictly greater than the base highest build timestamp.</summary>
-    public long? BuildTimestamp { get; init; }
-    public string? Name { get; init; }
-    /// <summary>Optional asset file paths or directory prefixes to pack selectively (source <c>.cs</c> files are rejected; code must be selected per assembly).</summary>
-    public IReadOnlyList<string>? IncludeAssets { get; init; }
-    /// <summary>Optional compiled customer assembly file names (<c>*.dll</c>) to pack selectively at assembly granularity.</summary>
-    public IReadOnlyList<string>? IncludeAssemblies { get; init; }
-    /// <summary>Optional explicit <c>deleted</c> tombstones (asset paths or <c>*.dll</c> assembly names; source <c>.cs</c> files are rejected).</summary>
-    public IReadOnlyList<string>? DeleteEntries { get; init; }
-    public bool AssetsOnly { get; init; }
-    public bool IncludeFonts { get; init; }
     public string? RepoRoot { get; init; }
     public IPlugin? GamePlugin { get; init; }
     public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
 }
 
-public sealed record BuildPatchResult(
-    long BuildTimestamp,
-    string PackPath,
-    int AddedAssets,
-    int ChangedAssets,
-    int DeletedEntries,
-    int UpdatedAssemblies,
-    int UnchangedSkipped)
-{
-    public JsonObject ToJson() => new()
-    {
-        ["ok"] = true,
-        ["buildTimestamp"] = BuildTimestamp,
-        ["packPath"] = PackPath,
-        ["addedAssets"] = AddedAssets,
-        ["changedAssets"] = ChangedAssets,
-        ["deletedEntries"] = DeletedEntries,
-        ["updatedAssemblies"] = UpdatedAssemblies,
-        ["unchangedSkipped"] = UnchangedSkipped,
-    };
-}
-
 /// <summary>Builds incremental or selective <c>.icpak</c> packs stamped with positive 64-bit build timestamps (code is packaged strictly per <c>.dll</c> assembly).</summary>
 public static class Patch
 {
     /// <summary>Builds a single immutable incremental or selective <c>.icpak</c> archive.</summary>
-    public static async Task<BuildPatchResult> BuildPatchAsync(
+    public static async Task<PatchProjectResult> BuildPatchAsync(
         BuildPatchOptions options,
         CancellationToken cancellationToken = default)
     {
@@ -67,32 +37,17 @@ public static class Patch
                 $"Invalid 64-bit build timestamp {buildTimestamp}; expected a positive Int64 integer.");
         }
 
-        if (string.IsNullOrWhiteSpace(options.OutPath))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--out is required.");
-
-        var hasBase = !string.IsNullOrWhiteSpace(options.BasePath);
-        var rawAssets = options.IncludeAssets is { Count: > 0 } ia ? ia : [];
-        var rawAssemblies = options.IncludeAssemblies is { Count: > 0 } im ? im : [];
-        var rawDeletes = options.DeleteEntries is { Count: > 0 } de ? de : [];
-        var hasExplicitSelection = rawAssets.Count > 0 || rawAssemblies.Count > 0 || rawDeletes.Count > 0;
-
-        if (!hasBase && !hasExplicitSelection)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "Specify --base <path> for a full diff, or at least one of --asset, --assembly, or --delete for a selective pack.");
-        }
-        if (options.AssetsOnly && rawAssemblies.Count > 0)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "--assets-only cannot be combined with --assembly.");
-        }
-
         var projectDir = Path.GetFullPath(options.ProjectDir);
         var opened = await GameLoader.OpenProjectAsync(projectDir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{options.ProjectDir}\" is not a Project directory.");
         var codeDirRel = opened.Manifest.CodeDir.Replace('\\', '/').Trim('/');
+        RequestFlags.Refuse(PatchProjectRequest.Settings, options.Conflict(codeDirRel));
+
+        var hasBase = options.BasePath is not null;
+        var rawAssets = options.IncludeAssets ?? [];
+        var rawAssemblies = options.IncludeAssemblies ?? [];
+        var rawDeletes = options.DeleteEntries ?? [];
+        var hasExplicitSelection = rawAssets.Count > 0 || rawAssemblies.Count > 0 || rawDeletes.Count > 0;
 
         var assetSelectors = ContentPackPatch.ParseAssetSelectors(rawAssets, codeDirRel);
         var selectedAssemblies = ContentPackPatch.ParseAssemblySelectors(rawAssemblies);
@@ -123,27 +78,39 @@ public static class Patch
             }
         }
 
-        // A patch brings code and assets. What the engine consists of and the options of its Plugins stay as they were published.
-        if (baseManifest is not null)
+        var collectAssets = !hasExplicitSelection || assetSelectors.Length > 0;
+        var buildAssemblies = !options.AssetsOnly && (!hasExplicitSelection || selectedAssemblies.Count > 0);
+        var deletesCode = explicitDeletes.Any(AssetManifest.IsSafeAssemblyName);
+        var plugins = opened.Manifest.Plugins ?? [];
+        if ((selectedAssemblies.Count > 0 || deletesCode) && plugins.ContainsKey(NetPlugin.Instance.Name))
         {
-            var published = baseManifest.Plugins ?? new JsonObject();
-            var listed = opened.Manifest.Plugins ?? new JsonObject();
-            var changed = listed.Concat(published).Select(static table => table.Key).Distinct(StringComparer.Ordinal)
-                .Where(id => !JsonNode.DeepEquals(listed[id], published[id])).Order(StringComparer.Ordinal).ToArray();
-            if (changed.Length > 0)
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"{ProjectManifestCodec.FileName} has other [plugins] than the published Game: {string.Join(", ", changed)}.",
-                    hint: "Publish the Game again.");
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                "Those who play together need the same code, so a patch takes the code of a Game for several players whole.",
+                hint: "Name no assembly with --assembly or --delete, and the release with --base.");
         }
 
-        var outPackPath = ResolveOutputPackPath(options.OutPath, buildTimestamp, basePackPaths);
+        PreparedProjectBuild? prepared = null;
+        if (buildAssemblies)
+        {
+            var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
+            prepared = await PreparedProjectBuild.PrepareAsync(projectDir, opened, repoRoot, includeImporters: false, includeFonts: false, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (baseManifest is not null)
+        {
+            if (baseManifest.Release is not { } release)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{options.BasePath}\" has no base Content Pack of a published Game.");
+            if (Refusal(release, plugins, buildAssemblies || deletesCode, drawsText: prepared is { Features.Fonts: true }) is { } why)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, why, hint: "Publish the Game again.");
+        }
+
+        var outPackPath = ResolveOutputPackPath(options.OutPath ?? Path.Combine(projectDir, "patches"), buildTimestamp, basePackPaths);
 
         var bundleName = ResolveBundleName(options.Name, baseManifest, projectDir);
         Publish.ValidateBundleName(bundleName);
 
-        var collectAssets = !hasExplicitSelection || assetSelectors.Length > 0;
-        var buildAssemblies = !options.AssetsOnly && (!hasExplicitSelection || selectedAssemblies.Count > 0);
         Func<string, bool>? assetFilter = assetSelectors.Length > 0
             ? key => ContentPackPatch.MatchesAny(assetSelectors, key)
             : null;
@@ -170,20 +137,6 @@ public static class Patch
                 if (!matched)
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Asset selector \"{sel.Raw}\" matched no files.");
             }
-        }
-
-        PreparedProjectBuild? prepared = null;
-        if (buildAssemblies)
-        {
-            var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-            prepared = await PreparedProjectBuild.PrepareAsync(
-                projectDir,
-                opened,
-                repoRoot,
-                includeImporters: false,
-                includeFonts: options.IncludeFonts,
-                cancellationToken).ConfigureAwait(false);
         }
 
         Dictionary<string, byte[]>? curAssemblies = null;
@@ -234,15 +187,34 @@ public static class Patch
             outPackPath,
             delta.WriteRequest,
             cancellationToken).ConfigureAwait(false);
+        var index = baseManifest?.Release?.Packs == ContentPackLookup.Listed
+            ? await ContentPackStore.WriteIndexAsync(Path.GetDirectoryName(outPackPath)!, [.. basePackPaths.Append(outPackPath).Select(static pack => Path.GetFileName(pack))], cancellationToken).ConfigureAwait(false)
+            : null;
 
-        return new BuildPatchResult(
+        return new PatchProjectResult(
             buildTimestamp,
             outPackPath,
+            index,
             delta.AddedAssets,
             delta.ChangedAssets,
             delta.DeletedEntries,
             delta.UpdatedAssemblies,
             delta.UnchangedSkipped);
+    }
+
+    /// <summary>Why no patch can bring this change of the Project to a release, or null when one can.</summary>
+    /// <param name="plugins">The <c>[plugins]</c> of the Project.</param>
+    /// <param name="code">Whether the change is one of code as well.</param>
+    /// <param name="drawsText">Whether the code draws text.</param>
+    private static string? Refusal(ContentRelease release, JsonObject plugins, bool code, bool drawsText)
+    {
+        if (release.Packs == ContentPackLookup.Own) return "The published Game opens only the Content Pack it was built with.";
+        // What the engine consists of and the options of its Plugins stay as they were published.
+        var changed = plugins.Concat(release.Plugins).Select(static table => table.Key).Distinct(StringComparer.Ordinal)
+            .Where(id => !JsonNode.DeepEquals(plugins[id], release.Plugins[id])).Order(StringComparer.Ordinal).ToArray();
+        if (changed.Length > 0) return $"{ProjectManifestCodec.FileName} has other [plugins] than the published Game: {string.Join(", ", changed)}.";
+        if (code && !release.CodeInPacks) return "The code of the published Game is compiled into its program, so a patch brings Assets alone (--assets-only).";
+        return drawsText && !release.Fonts ? "The Game draws text now, and the published one has no fonts." : null;
     }
 
     private static string ResolveOutputPackPath(string rawOutPath, long buildTimestamp, string[] basePackPaths)
@@ -269,8 +241,9 @@ public static class Patch
 
         foreach (var baseFile in basePackPaths)
         {
-            if (string.Equals(outFile, baseFile, PathCase.Comparison))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output file \"{outFile}\" must not overwrite a base content pack.");
+            // They lie in one folder in the end.
+            if (string.Equals(Path.GetFileName(outFile), Path.GetFileName(baseFile), PathCase.Comparison))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output file \"{outFile}\" must not have the name of a base content pack.");
         }
 
         return outFile;

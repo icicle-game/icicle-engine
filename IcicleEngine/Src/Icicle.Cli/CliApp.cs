@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
@@ -57,28 +58,29 @@ public static class CliApp
         string ArgsUsage,
         string Summary,
         IReadOnlyList<FlagSpec>? Flags,
-        Func<IReadOnlyList<string>, CliIo, CliAppOptions, CancellationToken, Task<int>> Handler);
+        Func<IReadOnlyList<string>, CliIo, CliAppOptions, CancellationToken, Task<int>> Handler,
+        bool RunsUntilStopped = false);
 
     private static readonly CommandDef[] CommandList =
     [
         new("run", "<Game.cs | projectDir> [flags]", "Runs a Game headless and prints its Run Result.", Launch.RunFlags, RunCommandAsync),
-        new("serve", "<Game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync),
+        new("serve", "<Game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync, RunsUntilStopped: true),
         new("rpc", "<method> [params JSON] [flags]", "Calls one method of a served App.", Launch.RpcFlags, RpcCommandAsync),
         new("schema", "<Game.cs | projectDir> [flags]", "Prints a Game's Registry, Scene, and RPC schemas.", Launch.SchemaFlags, SchemaCommandAsync),
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
         new("publish", "[projectDir] [flags]", "Publishes a desktop or web bundle, or exports an Android or iOS project.", Launch.PublishFlags, PublishCommandAsync),
         new("patch", "[projectDir] [flags]", "Generates an incremental merged .icpak patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
-        new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
-        new("relay", "[flags]", "Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.", Launch.RelayFlags, RelayCommandAsync),
+        new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync, RunsUntilStopped: true),
+        new("relay", "[flags]", "Brings the players of a Game together who play it over a network. Behind a web server that does TLS, it serves a Web Game too.", Launch.RelayFlags, RelayCommandAsync, RunsUntilStopped: true),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
-        new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync),
-        new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync),
+        new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync, RunsUntilStopped: true),
+        new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync, RunsUntilStopped: true),
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
         new("bench", "[Game.cs | projectDir] [flags]", "Runs micro-benchmarks and/or end-to-end Project stress benchmarks and emits JSON/Markdown reports.", Launch.BenchFlags, BenchCommandAsync),
-        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url <endpoint> [projectDir | Game.cs].", McpCli.Flags, McpCommandAsync),
+        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url <endpoint> [projectDir | Game.cs].", McpCli.Flags, McpCommandAsync, RunsUntilStopped: true),
     ];
 
     private static readonly Dictionary<string, CommandDef> Commands =
@@ -177,13 +179,13 @@ public static class CliApp
             await io.Stderr.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             return exitCode;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && Commands.GetValueOrDefault(name) is { RunsUntilStopped: true })
         {
             return 0;
         }
         catch (Exception ex)
         {
-            var (exitCode, json) = HeadlessRunner.FormatCliError(ex);
+            var (exitCode, json) = HeadlessRunner.FormatCliError(ex, cancellationToken);
             await io.Stdout.WriteAsync(json).ConfigureAwait(false);
             await io.Stdout.FlushAsync(CancellationToken.None).ConfigureAwait(false);
             return exitCode;
@@ -386,6 +388,7 @@ public static class CliApp
             ["frame"] = divergence.Frame,
             ["differences"] = WorldDifferencesToJson(divergence.Differences),
         };
+        if (divergence.Note is not null) obj["note"] = divergence.Note;
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(obj)).ConfigureAwait(false);
         return exitCode;
     }
@@ -403,13 +406,10 @@ public static class CliApp
         var reportA = Path.Combine(fullA, "report.json");
         var reportB = Path.Combine(fullB, "report.json");
 
-        int? partedFrame = null;
-        IReadOnlyList<WorldDifference>? worldDiffs = [];
+        var divergence = new RunDivergence(null, []);
         if (File.Exists(reportA) && File.Exists(reportB))
         {
-            var div = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, engine, wrapHost, ct).ConfigureAwait(false);
-            partedFrame = div.Frame;
-            worldDiffs = div.Differences;
+            divergence = await HeadlessRunner.DiffRunFilesAsync(reportA, reportB, engine, wrapHost, ct).ConfigureAwait(false);
         }
         else if (File.Exists(reportA) != File.Exists(reportB))
         {
@@ -451,16 +451,17 @@ public static class CliApp
             });
         }
 
-        var ok = partedFrame is null && !shotMismatch;
+        var ok = divergence.Frame is null && !shotMismatch;
         var exitCode = ok ? 0 : 1;
         var obj = new JsonObject
         {
             ["ok"] = ok,
             ["exitCode"] = exitCode,
-            ["frame"] = partedFrame,
-            ["differences"] = WorldDifferencesToJson(worldDiffs),
+            ["frame"] = divergence.Frame,
+            ["differences"] = WorldDifferencesToJson(divergence.Differences),
             ["shots"] = shotDiffs,
         };
+        if (divergence.Note is not null) obj["note"] = divergence.Note;
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(obj)).ConfigureAwait(false);
         return exitCode;
     }
@@ -518,47 +519,12 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = CliFlagParser.ParseArgs(args, Launch.PublishFlags);
-        var targetText = bag.GetString("target", "desktop")!;
-        PublishTarget target = targetText switch
-        {
-            "desktop" => PublishTarget.Desktop,
-            "web" => PublishTarget.Web,
-            "android" => PublishTarget.Android,
-            "ios" => PublishTarget.Ios,
-            _ => throw CliFlagParser.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web for bundles, android or ios for native projects."),
-        };
-
-        if (target is PublishTarget.Android or PublishTarget.Ios && bag.GetString("profile") is not null)
-            throw CliFlagParser.UsageError("Mobile targets export a native project. Omit --profile.");
-        var profileText = CliFlagParser.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
-        var profile = profileText switch
-        {
-            "split" => PublishProfile.Split,
-            "aot" or null => PublishProfile.Aot,
-            _ => throw CliFlagParser.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
-        };
-        var rid = bag.GetString("rid");
-
-        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
-        var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
-        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
+        var request = RequestFlags.Read(PublishProjectRequest.Settings, bag);
         // A script that reads what the command prints gets no bar.
         using var bar = ReferenceEquals(io.Stderr, Console.Error) && !Console.IsErrorRedirected ? new PublishBar(io.Stderr) : null;
-        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions(request)
         {
-            ProjectDir = dir,
-            Target = target,
-            OutDir = outDir,
-            Name = bag.GetString("name"),
-            BuildTimestamp = buildTimestamp,
-            Bake = !bag.GetBool("no-bake"),
-            Profile = profile,
-            RuntimeIdentifier = rid,
-            WasmThreads = bag.GetBool("wasm-threads"),
-            IncludeFonts = bag.GetBool("include-fonts"),
-            DevConsole = bag.GetBool("dev-console"),
-            CrashRecordings = !bag.GetBool("no-crash-recordings"),
-            Splash = !bag.GetBool("no-splash"),
+            ProjectDir = Launch.ProjectDirOf(bag.Positionals) ?? ".",
             Progress = bar,
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
@@ -567,7 +533,13 @@ public static class CliApp
         }, ct).ConfigureAwait(false);
         bar?.Dispose();
 
-        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
+        return await SayDoneAsync(io, result.ToJson()).ConfigureAwait(false);
+    }
+
+    private static async Task<int> SayDoneAsync(CliIo io, JsonObject result)
+    {
+        result.Insert(0, "ok", true);
+        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result)).ConfigureAwait(false);
         return 0;
     }
 
@@ -578,33 +550,15 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = CliFlagParser.ParseArgs(args, Launch.PatchFlags);
-        var basePath = bag.GetString("base");
-        var outPath = bag.GetString("out") ?? throw CliFlagParser.UsageError("Missing required flag --out <dir|pack.icpak>.");
-        var includeAssets = bag.GetList("asset");
-        var includeAssemblies = bag.GetList("assembly");
-        var deleteEntries = bag.GetList("delete");
-        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
-
-        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
-        var result = await Patch.BuildPatchAsync(new BuildPatchOptions
+        var result = await Patch.BuildPatchAsync(new BuildPatchOptions(RequestFlags.Read(PatchProjectRequest.Settings, bag))
         {
-            ProjectDir = dir,
-            BasePath = basePath,
-            OutPath = outPath,
-            BuildTimestamp = buildTimestamp,
-            Name = bag.GetString("name"),
-            IncludeAssets = includeAssets,
-            IncludeAssemblies = includeAssemblies,
-            DeleteEntries = deleteEntries,
-            AssetsOnly = bag.GetBool("assets-only"),
-            IncludeFonts = bag.GetBool("include-fonts"),
+            ProjectDir = Launch.ProjectDirOf(bag.Positionals) ?? ".",
             RepoRoot = opts.RepoRoot,
             Engine = opts.Engine,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
-        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
-        return 0;
+        return await SayDoneAsync(io, result.ToJson()).ConfigureAwait(false);
     }
 
     private static async Task<int> PreviewCommandAsync(

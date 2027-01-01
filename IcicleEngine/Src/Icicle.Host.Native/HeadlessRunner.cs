@@ -90,9 +90,10 @@ public sealed record RunResult(
 /// <param name="Differences">What was different, first as it was the first time.</param>
 public sealed record SyncTestResult(int Compared, int Restarts, int? DiffersAt, IReadOnlyList<WorldDifference> Differences);
 
-public sealed record RunDivergence(
-    int? Frame,
-    IReadOnlyList<WorldDifference>? Differences);
+/// <param name="Frame">The first frame at which the two are not the same; null when all of them are.</param>
+/// <param name="Differences">What was different in the World then; null when it cannot be shown.</param>
+/// <param name="Note">Why it cannot.</param>
+public sealed record RunDivergence(int? Frame, IReadOnlyList<WorldDifference>? Differences, string? Note = null);
 
 /// <summary>Deterministic headless App runner with script execution, golden image checks, exit codes 0..4, and run diffing.</summary>
 public static class HeadlessRunner
@@ -108,11 +109,12 @@ public static class HeadlessRunner
 
     private static readonly RunScript EmptyScript = new(RunScript.CurrentFormat, []);
 
-    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 1 a check that failed, 3 runtime error.</summary>
+    /// <summary>Maps an error kind to its process exit code: 4 GPU/environment, 2 bad input, 1 a check that failed, 130 interrupted, 3 runtime error.</summary>
     public static int ExitCodeOf(string kind) => kind switch
     {
         IcicleErrorCodes.Gpu => 4,
         IcicleErrorCodes.NotTheSame => 1,
+        IcicleErrorCodes.Interrupted => 130,
         _ => InputErrorKinds.Contains(kind) ? 2 : 3,
     };
 
@@ -133,9 +135,10 @@ public static class HeadlessRunner
     }
 
     /// <summary>Formats any exception into the standard CLI JSON error envelope and exit code.</summary>
-    public static (int ExitCode, string Json) FormatCliError(Exception ex)
+    /// <param name="cancellationToken">What interrupts the command.</param>
+    public static (int ExitCode, string Json) FormatCliError(Exception ex, CancellationToken cancellationToken = default)
     {
-        var err = ToRunError(ex);
+        var err = ToRunError(ex, cancellationToken);
         var exitCode = ExitCodeOf(err.Kind);
         var envelope = new JsonObject
         {
@@ -284,7 +287,7 @@ public static class HeadlessRunner
         {
             text = await File.ReadAllTextAsync(path, Encoding.UTF8, ct).ConfigureAwait(false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
@@ -382,11 +385,12 @@ public static class HeadlessRunner
             ReadOnly = inputs.BoolOrNull("readOnly") ?? false,
         };
 
-    public static RunError ToRunError(Exception ex)
+    public static RunError ToRunError(Exception ex, CancellationToken cancellationToken = default)
     {
         var err = ex switch
         {
             IcicleError ie => ie,
+            OperationCanceledException when cancellationToken.IsCancellationRequested => new IcicleError(IcicleErrorCodes.Interrupted, "Interrupted before it was done."),
             SceneError se => new IcicleError(
                 IcicleErrorCodes.InvalidScene,
                 $"Invalid Scene: {se.Message}.",
@@ -398,6 +402,84 @@ public static class HeadlessRunner
             _ => new IcicleError("icicle.runtime_error", ex.Message, innerException: ex),
         };
         return new RunError(err.JsonRpcCode, err.Code, err.Message, err.Hint, err.Path, err.Candidates, err.Data?["issues"] as JsonArray);
+    }
+
+    /// <summary>A headless run from its options up to the first Step: the script read, what a recording has to say applied, the App started. Keeps how far it came when that fails.</summary>
+    private sealed class OpenRun(RunOptions options) : IAsyncDisposable
+    {
+        private HeadlessApp? _started;
+        private RecordingReplay? _replay;
+
+        /// <summary>What is run. A recording has changed it once the run is open.</summary>
+        public RunOptions Options { get; private set; } = options;
+
+        /// <summary>The steps of the script, and one for each shot after them.</summary>
+        public IReadOnlyList<RunScriptStep> Steps { get; private set; } = [];
+
+        public App? App => _started?.App;
+        public string? Root => _started?.Root;
+        public ScriptRunner? Runner { get; private set; }
+
+        /// <summary>How a recording of another build came out, null when there is none.</summary>
+        public List<string>? Notes { get; private set; }
+
+        public async Task<(App App, ScriptRunner Runner)> OpenAsync(CancellationToken cancellationToken)
+        {
+            var script = await LoadScriptAsync(Options, cancellationToken).ConfigureAwait(false);
+            if (script.Recording is { } recording)
+            {
+                (Options, var otherBuild) = GameplayRecordingFile.Apply(Options, recording);
+                if (otherBuild is not null)
+                {
+                    Notes = [otherBuild];
+                    _replay = new(recording, Notes.Add);
+                }
+            }
+
+            async Task StartAsync() => _started = await OpenedLaunch.StartAsync(Options.Launch, _replay?.Lend(), cancellationToken).ConfigureAwait(false);
+            await (Options.Seat?.TakeAsync(StartAsync) ?? StartAsync()).ConfigureAwait(false);
+            Steps = [.. script.Steps, .. ShotSteps()];
+            var app = _started!.App;
+            Runner = new ScriptRunner(app, script with { Steps = Steps }, new RunScriptOptions(Options.Dt, Options.ReadOnly, Options.DrawEvery, GoOn: _replay is not null)
+            {
+                Step = Options.Seat is { } seat ? step => seat.StepAsync(app, step) : null,
+            });
+            return (app, Runner);
+        }
+
+        /// <summary>Has the recording say how the run came out.</summary>
+        /// <param name="thrown">What ended it, null when it ran to its end.</param>
+        public void End(Exception? thrown) => _replay?.End(Runner is null ? 0 : Runner.Frame + (thrown is null ? 0 : 1), Runner?.Differs, thrown);
+
+        private IEnumerable<RunScriptStep> ShotSteps()
+        {
+            if (Options.Shots is not { Count: > 0 } shots) return [];
+            // Shots are written through the Host Files under the launch Root.
+            if (Root is not { } root)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    "--shot writes under the launch Root, and this launch has none.",
+                    hint: "Run a Project or a Game module, or give the launch a Root.");
+            }
+            return shots.Select(shot =>
+            {
+                var name = string.IsNullOrEmpty(shot.Name) ? $"frame-{shot.Frame}" : shot.Name;
+                var path = Path.IsPathRooted(Options.OutDir)
+                    ? Path.GetRelativePath(root, Path.GetFullPath(Path.Combine(Options.OutDir, $"{name}.png"))).Replace('\\', '/')
+                    : $"{Options.OutDir.TrimEnd('/', '\\').Replace('\\', '/')}/{name}.png";
+                return new RunScriptStep(shot.Frame, "render.screenshot", new JsonObject { ["name"] = name, ["path"] = path });
+            });
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            async Task EndAsync()
+            {
+                if (_started is not null) await _started.DisposeAsync().ConfigureAwait(false);
+            }
+            await (Options.Seat?.LeaveAsync(EndAsync) ?? EndAsync()).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -416,22 +498,18 @@ public static class HeadlessRunner
         var expects = new List<ExpectResult>();
         var hashes = new List<FrameHash>();
 
-        HeadlessApp? started = null;
-        App? app = null;
-        ScriptRunner? runner = null;
+        var run = new OpenRun(options);
         SyncTest? syncTest = null;
         IReadOnlyList<WorldDifference> differences = [];
         long logCursor = 0;
         WorldHashResult? endHash = null;
         JsonNode? perf = null;
-        List<string>? notes = null;
-        RecordingReplay? replay = null;
         var played = false;
         Exception? thrown = null;
 
         void FlushLog()
         {
-            if (app is null) return;
+            if (run.App is not { } app) return;
             var batch = app.Log.Read(since: logCursor);
             logCursor = batch.Cursor;
             foreach (var r in batch.Records)
@@ -461,10 +539,7 @@ public static class HeadlessRunner
 
         void RecordHash(int frame)
         {
-            if (app is not null && options.HashEvery is int every and > 0 && frame % every == 0)
-            {
-                hashes.Add(new FrameHash(frame, WorldHasher.Compute(app.World).Hash));
-            }
+            if (options.HashEvery is int every and > 0 && frame % every == 0) hashes.Add(new FrameHash(frame, HashOf(run.App!)));
         }
 
         void PlayAgain()
@@ -480,56 +555,17 @@ public static class HeadlessRunner
 
         try
         {
-            var script = await LoadScriptAsync(options, cancellationToken).ConfigureAwait(false);
-            if (script.Recording is { } capture) options = GameplayRecordingFile.Apply(options, capture);
-            if (script.Recording is { Machine: not null } published)
-            {
-                notes = [$"The recording is of the published build {published.Build}: this run can come out different."];
-                replay = new(published, notes.Add);
-            }
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
-            async Task StartAsync() => started = await OpenedLaunch.StartAsync(options.Launch, replay?.Lend(), cancellationToken).ConfigureAwait(false);
-            await (options.Seat?.TakeAsync(StartAsync) ?? StartAsync()).ConfigureAwait(false);
-            app = started!.App;
+            var (app, runner) = await run.OpenAsync(cancellationToken).ConfigureAwait(false);
+            options = run.Options;
             var shotReqs = options.Shots ?? [];
-            // Shots are written through the Host Files under the launch Root.
-            var ioRoot = started.Root;
-            if (shotReqs.Count > 0 && ioRoot is null)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    "--shot writes under the launch Root, and this launch has none.",
-                    hint: "Run a Project or a Game module, or give the launch a Root.");
-            }
-
-            var combinedSteps = new List<RunScriptStep>(script.Steps);
-            var firstShotIndex = script.Steps.Count;
-            for (var i = 0; i < shotReqs.Count; i++)
-            {
-                var req = shotReqs[i];
-                var name = string.IsNullOrEmpty(req.Name) ? $"frame-{req.Frame}" : req.Name;
-                var rawShotPath = Path.Combine(options.OutDir, $"{name}.png");
-                var relPath = Path.IsPathRooted(options.OutDir)
-                    ? Path.GetRelativePath(ioRoot!, Path.GetFullPath(rawShotPath)).Replace('\\', '/')
-                    : $"{options.OutDir.TrimEnd('/', '\\').Replace('\\', '/')}/{name}.png";
-                combinedSteps.Add(new RunScriptStep(
-                    req.Frame,
-                    "render.screenshot",
-                    new JsonObject { ["name"] = name, ["path"] = relPath }));
-            }
-
-            var combined = script with { Steps = combinedSteps };
-            runner = new ScriptRunner(app, combined, new RunScriptOptions(options.Dt, options.ReadOnly, options.DrawEvery, GoOn: replay is not null)
-            {
-                Step = options.Seat is { } seat ? step => seat.StepAsync(app, step) : null,
-            });
-
+            var firstShotIndex = run.Steps.Count - shotReqs.Count;
             if (options.SyncTest is { } back) syncTest = new(app, back);
 
-            var lastStep = combinedSteps.Count > 0 ? combinedSteps.Max(static s => s.Frame) : 0;
-            var defaultFrames = combinedSteps.Count > 0 ? lastStep : 1;
+            var lastStep = run.Steps.Select(static s => s.Frame).DefaultIfEmpty(0).Max();
+            var defaultFrames = run.Steps.Count > 0 ? lastStep : 1;
             var targetFrames = Math.Max(options.Frames ?? defaultFrames, lastStep);
 
             var report = await runner.RunToAsync(
@@ -571,7 +607,7 @@ public static class HeadlessRunner
                 GoldenResult? golden = null;
                 if (!string.IsNullOrEmpty(options.GoldenDir))
                 {
-                    var fullShot = Path.GetFullPath(shotPath, ioRoot!);
+                    var fullShot = Path.GetFullPath(shotPath, run.Root!);
                     var bytes = await File.ReadAllBytesAsync(fullShot, cancellationToken).ConfigureAwait(false);
                     var goldenFile = Path.Combine(options.GoldenDir, $"{shotName}.png");
                     golden = await GoldenCompare.ExpectGoldenAsync(
@@ -593,7 +629,7 @@ public static class HeadlessRunner
                 IReadOnlyList<ExpectDifference>? diff = ok
                     ? null
                     : [new ExpectDifference("hash", JsonValue.Create(options.ExpectHash), true, JsonValue.Create(endHash.Hash))];
-                expects.Add(new ExpectResult(combinedSteps.Count, ok, diff));
+                expects.Add(new ExpectResult(run.Steps.Count, ok, diff));
             }
 
             if (!string.IsNullOrEmpty(options.SavePath))
@@ -605,40 +641,37 @@ public static class HeadlessRunner
         }
         catch (Exception ex)
         {
-            errors.Add(ToRunError(ex));
+            errors.Add(ToRunError(ex, cancellationToken));
             if (!played) thrown = ex;
         }
-        replay?.End(runner is null ? 0 : runner.Frame + (thrown is null ? 0 : 1), runner?.Differs, thrown);
+        run.End(thrown);
 
         string? executorKind = null;
         int? threads = null;
-        if (app is not null)
+        if (run.App is { } ended)
         {
             FlushLog();
-            executorKind = app.ExecutorKind;
-            threads = app.Threads;
+            executorKind = ended.ExecutorKind;
+            threads = ended.Threads;
             try
             {
-                var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+                var client = new ProtocolClient(ended.Inspection.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
                 perf = await client.CallAsync("perf.read", null, CancellationToken.None).ConfigureAwait(false);
             }
             catch
             {
                 // perf.read unavailable or failed during cleanup.
             }
-
-            try
-            {
-                async Task EndAsync() => await started!.DisposeAsync().ConfigureAwait(false);
-                await (options.Seat?.LeaveAsync(EndAsync) ?? EndAsync()).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ToRunError(ex));
-            }
         }
-
-        else if (options.Seat is { } seat) await seat.LeaveAsync(static () => Task.CompletedTask).ConfigureAwait(false);
+        var seed = run.App?.Seed ?? options.Launch.Seed ?? 0;
+        try
+        {
+            await run.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ToRunError(ex));
+        }
 
         var failed = expects.Any(static x => !x.Ok) ||
             shots.Any(static s => s.Golden is not null && s.Golden.Status is not (GoldenStatus.Match or GoldenStatus.Updated));
@@ -653,14 +686,13 @@ public static class HeadlessRunner
             ? options.Launch.GamePath
             : (options.Launch.GamePlugin?.Name ?? string.Empty);
 
-        var seed = app?.Seed ?? options.Launch.Seed ?? 0;
         return new RunResult(
             Ok: exitCode == 0,
             ExitCode: exitCode,
             Game: gameLabel,
             Seed: seed,
             Dt: options.Dt,
-            Frames: runner?.Frame ?? 0,
+            Frames: run.Runner?.Frame ?? 0,
             WorldHash: endHash?.Hash,
             Uncovered: endHash?.Uncovered ?? [],
             Shots: shots,
@@ -673,7 +705,7 @@ public static class HeadlessRunner
             Hashes: options.HashEvery.HasValue ? hashes : null,
             Inputs: options.HashEvery.HasValue ? NormalizeInputsForReplay(options with { Launch = options.Launch with { Seed = seed } }) : null)
         {
-            Notes = notes,
+            Notes = run.Notes,
             SyncTest = syncTest is null ? null : new(syncTest.Compared, syncTest.Restarts, syncTest.DiffersAt, differences),
         };
     }
@@ -704,8 +736,8 @@ public static class HeadlessRunner
     }
 
     /// <summary>
-    /// Compares two runs recorded with <see cref="RunOptions.HashEvery"/>, locates the first diverging frame,
-    /// and replays both side by side to return structured <see cref="WorldDifference"/> entries.
+    /// Compares two runs made with <see cref="RunOptions.HashEvery"/>. Where their hashes differ, or one ended before the other,
+    /// plays both again side by side to find the first frame that differs and what is different in it.
     /// </summary>
     public static async Task<RunDivergence> DiffRunsAsync(
         RunResult a,
@@ -730,68 +762,39 @@ public static class HeadlessRunner
             matched = frame;
         }
 
-        if (!parted.HasValue)
+        if (parted is null && matched < 0)
         {
-            if (matched >= 0) return new RunDivergence(null, []);
             static string Has(string which, RunResult run, int hashes) =>
                 $"the {which} has {(hashes > 0 ? "some" : "none")}{(run.Ok ? "" : " and failed")}";
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"The Run Results cannot be compared, for no frame has a hash in both: {Has("first", a, ha.Count)}, {Has("second", b, hb.Count)}.");
         }
+        if (parted is null && a.Frames == b.Frames) return new RunDivergence(null, []);
 
-        var inputsA = a.Inputs!;
-        var inputsB = b.Inputs!;
-        HeadlessApp? startedA = null;
-        HeadlessApp? startedB = null;
-        try
+        // Without a hash that differs, they can still have parted between the last one and the end of the shorter.
+        var last = parted ?? Math.Min(a.Frames, b.Frames);
+        await using var runA = new OpenRun(a.Inputs!);
+        await using var runB = new OpenRun(b.Inputs!);
+        var (appA, runnerA) = await runA.OpenAsync(cancellationToken).ConfigureAwait(false);
+        var (appB, runnerB) = await runB.OpenAsync(cancellationToken).ConfigureAwait(false);
+        for (var frame = runnerA.Frame; frame <= last; frame++)
         {
-            startedA = await OpenedLaunch.StartAsync(inputsA.Launch, cancellationToken).ConfigureAwait(false);
-            startedB = await OpenedLaunch.StartAsync(inputsB.Launch, cancellationToken).ConfigureAwait(false);
-            var scriptA = await LoadScriptAsync(inputsA, cancellationToken).ConfigureAwait(false);
-            var scriptB = await LoadScriptAsync(inputsB, cancellationToken).ConfigureAwait(false);
-            var runnerA = new ScriptRunner(startedA.App, scriptA, new RunScriptOptions(a.Dt));
-            var runnerB = new ScriptRunner(startedB.App, scriptB, new RunScriptOptions(b.Dt));
-
-            var start = runnerA.Frame;
-            for (var frame = start; frame <= parted.Value; frame++)
-            {
-                if (frame == start)
-                {
-                    await runnerA.RunToAsync(start, cancellationToken: cancellationToken).ConfigureAwait(false);
-                    await runnerB.RunToAsync(start, cancellationToken: cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await runnerA.StepFrameAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-                    await runnerB.StepFrameAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
-                }
-
-                if (frame > matched)
-                {
-                    var appA = startedA.App;
-                    var appB = startedB.App;
-                    var hashA = WorldHasher.Compute(appA.World).Hash;
-                    var hashB = WorldHasher.Compute(appB.World).Hash;
-                    if (!string.Equals(hashA, hashB, StringComparison.Ordinal))
-                    {
-                        var detailA = SceneCodec.GetWorldDetail(appA.World);
-                        var detailB = SceneCodec.GetWorldDetail(appB.World);
-                        return new RunDivergence(frame, SceneCodec.DiffWorlds(detailA, detailB));
-                    }
-                }
-            }
-
-            return new RunDivergence(parted.Value, null);
+            await runnerA.RunToAsync(frame, cancellationToken: cancellationToken).ConfigureAwait(false);
+            await runnerB.RunToAsync(frame, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (frame <= matched || string.Equals(HashOf(appA), HashOf(appB), StringComparison.Ordinal)) continue;
+            var detailA = SceneCodec.GetWorldDetail(appA.World);
+            var detailB = SceneCodec.GetWorldDetail(appB.World);
+            return new RunDivergence(frame, SceneCodec.DiffWorlds(detailA, detailB));
         }
-        finally
-        {
-            if (startedA is not null)
-                await startedA.DisposeAsync().ConfigureAwait(false);
-            if (startedB is not null)
-                await startedB.DisposeAsync().ConfigureAwait(false);
-        }
+
+        if (parted is not null)
+            return new RunDivergence(parted, null, "Played again, the two come out the same: the game or the engine has changed since one of the results was made, or does not compute the same each time.");
+        static string Ended(RunResult run) => $"at frame {run.Frames}{(run.Ok ? "" : " and failed")}";
+        return new RunDivergence(last + 1, null, $"The first run ended {Ended(a)}, the second {Ended(b)}.");
     }
+
+    private static string HashOf(App app) => WorldHasher.Compute(app.World).Hash;
 
     private static Dictionary<int, string> BuildHashMap(RunResult run, string which)
     {
@@ -822,6 +825,7 @@ public static class HeadlessRunner
             GoldenDir = null,
             SavePath = null,
             Log = null,
+            Seat = null,
         };
 
     private static async Task<RunScript> LoadScriptAsync(RunOptions options, CancellationToken ct)
