@@ -1089,17 +1089,25 @@ public static partial class RenderPlugin
                 {
                     var list = new List<IRenderFeature>(features.Length + 1);
                     var fctx = new RenderFeatureContext(session, world, ctx.Host);
+                    IRenderFeature Make(RenderFeatureEntry entry)
+                    {
+                        var made = entry.Resolve(fctx);
+                        if (entry.CallerOwnsFeature && made is IDisposable built) session.OnDispose(built.Dispose);
+                        return made;
+                    }
                     foreach (var entry in features)
                     {
-                        var resolved = entry.Value.Resolve(fctx);
-                        if (entry.Value.CallerOwnsFeature && resolved is IDisposable built)
-                            session.OnDispose(built.Dispose);
-                        var before = new List<string>();
-                        if (resolved.Before is not null) before.AddRange(resolved.Before);
-                        if (entry.Before is not null) before.AddRange(entry.Before);
-                        var after = new List<string>();
-                        if (resolved.After is not null) after.AddRange(resolved.After);
-                        if (entry.After is not null) after.AddRange(entry.After);
+                        var resolved = Make(entry.Value);
+                        // The Registry knows the anchors of what was added, not of what took its place.
+                        var own = entry.Replaced is null ? null : entry.Value.Anchors;
+                        List<string> before = [.. resolved.Before ?? [], .. entry.Before, .. own?.Before ?? []];
+                        List<string> after = [.. resolved.After ?? [], .. entry.After, .. own?.After ?? []];
+                        if (entry.Replaced is { } replaced && resolved.Point is null && before.Count + after.Count == 0 &&
+                            RenderFeatureEntry.PlaceOf(Make(replaced)) is { } place)
+                        {
+                            throw new InvalidOperationException(
+                                $"Plugin \"{entry.OverriddenBy}\" cannot replace {RenderFeatureEntry.RegistryKind.Id} \"{entry.Id}\": it says neither a Point nor anchors, and the one it replaces {place}.");
+                        }
                         list.Add(resolved switch
                         {
                             IViewFeature vf => new WrappedViewFeature(vf, entry.Id, before, after),

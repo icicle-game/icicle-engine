@@ -13,19 +13,27 @@ public sealed record RenderFeatureContext(GpuSession Session, World World, IHost
 /// Registry entry for <c>icicle.renderFeature</c>, wrapping either a ready <see cref="IRenderFeature"/> or a lazy factory.
 /// A feature the factory builds belongs to the graph it is built for: if it is <see cref="IDisposable"/>, it is disposed
 /// when that graph's GPU Session ends.
+/// <para>
+/// One that takes the place of another by <see cref="Verb.Replace"/> takes over nothing of it. It says itself what the other one
+/// says, and is refused without: <c>runsIn</c>, and its <see cref="IAnchoredFeature.Point"/> or anchors.
+/// </para>
 /// </summary>
 public sealed class RenderFeatureEntry : IDefinedEntry
 {
     public static readonly RegistryKind<RenderFeatureEntry> RegistryKind = new(
         "icicle.renderFeature",
-        [Verb.Add, Verb.Replace, Verb.Disable, Verb.Order]);
+        [Verb.Add, Verb.Replace, Verb.Disable, Verb.Order],
+        checkReplace: static (old, next) => old.RunsIn is { } kind && next.RunsIn is null
+            ? $"it does not say runsIn, and the one it replaces runs in every Render Path of RenderPathKind.{kind}"
+            : null);
 
     private readonly IRenderFeature? _instance;
     private readonly Func<RenderFeatureContext, IRenderFeature>? _factory;
-    private readonly Anchors? _anchors;
 
     public string Id { get; }
     public IRegistryKind Kind => RegistryKind;
+
+    internal Anchors? Anchors { get; }
 
     /// <summary>The kind of Render Paths that all run it, also those of the game; null when only those do that name it.</summary>
     public RenderPathKind? RunsIn { get; }
@@ -38,7 +46,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
         ArgumentNullException.ThrowIfNull(instance);
         Id = instance.Id;
         _instance = instance;
-        _anchors = anchors;
+        Anchors = anchors;
         RunsIn = runsIn;
     }
 
@@ -53,7 +61,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
         ArgumentNullException.ThrowIfNull(factory);
         Id = id;
         _factory = factory;
-        _anchors = anchors;
+        Anchors = anchors;
         RunsIn = runsIn;
         CallerOwnsFeature = callerOwnsFeature;
     }
@@ -61,10 +69,18 @@ public sealed class RenderFeatureEntry : IDefinedEntry
     public IRenderFeature Resolve(RenderFeatureContext ctx) =>
         _instance ?? _factory!(ctx);
 
+    /// <summary>What a feature says about when it runs, for a message; null when it says nothing.</summary>
+    internal static string? PlaceOf(IRenderFeature feature)
+    {
+        static string? Ids(string word, IReadOnlyList<string>? ids) => ids is { Count: > 0 } ? $"runs {word} {string.Join(", ", ids.Select(static id => $"\"{id}\""))}" : null;
+        string?[] said = [feature.Point is { } point ? $"stands at ScenePoint.{point}" : null, Ids("before", feature.Before), Ids("after", feature.After)];
+        return string.Join(" and ", said.OfType<string>()) is { Length: > 0 } all ? all : null;
+    }
+
     public void Apply(IAppBuilder app)
     {
         app.Add(RegistryKind, this);
-        if (_anchors is { HasAny: true }) app.Order(RegistryKind, Id, _anchors);
+        if (Anchors is { HasAny: true }) app.Order(RegistryKind, Id, Anchors);
     }
 
     /// <param name="runsIn">The kind of Render Paths that all run it, also those of the game; without one only those do that name it.</param>
