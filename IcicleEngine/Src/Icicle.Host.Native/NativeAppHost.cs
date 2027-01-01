@@ -464,7 +464,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     public Task<HostAppInfo> StartAgainAsync(string appId, StartData start, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(start);
-        return TrackBuildAsync(ct => StartAgainCoreAsync(appId, start, asks: null, ct), cancellationToken);
+        return StartAgainAsync(appId, start, asks: null, cancellationToken);
     }
 
     /// <summary>
@@ -951,9 +951,10 @@ public sealed class NativeAppHost : IAsyncDisposable
     }
 
     /// <param name="asks">The App whose game asks for it; null for somebody outside.</param>
-    private async Task<HostAppInfo> StartAgainCoreAsync(string appId, StartData start, App? asks, CancellationToken ct)
+    private async Task<HostAppInfo> StartAgainAsync(string appId, StartData start, App? asks, CancellationToken cancellationToken)
     {
         Entry old;
+        // Before another thread takes over, so that the first who asks gets it.
         lock (_gate)
         {
             (_, old) = GameApp(appId);
@@ -962,6 +963,11 @@ public sealed class NativeAppHost : IAsyncDisposable
                 throw new IcicleError(IcicleErrorCodes.BadState, "This App has ended, or starts again already.");
             old.StartsAgain = true;
         }
+        return await TrackBuildAsync(ct => StartAgainCoreAsync(old, start, ct), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<HostAppInfo> StartAgainCoreAsync(Entry old, StartData start, CancellationToken ct)
+    {
         var launch = old.Beginning!.Launch;
         var revision = _revisions.NextRevision();
         App? started = null;
@@ -981,7 +987,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 },
                 checkBeforeCommit: () => CheckStill(old),
                 ct,
-                begun: () => _options.OnStartedAgain?.Invoke(appId, started!) ?? Task.CompletedTask,
+                begun: () => _options.OnStartedAgain?.Invoke(old.AppId, started!) ?? Task.CompletedTask,
                 built: () => SavedAsync(old.App, ct)).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1091,7 +1097,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 StartAgain = isEditor ? null : start =>
                 {
                     ArgumentNullException.ThrowIfNull(start);
-                    return TrackBuildAsync(ct => StartAgainCoreAsync(request.AppId, start, app, ct), CancellationToken.None);
+                    return StartAgainAsync(request.AppId, start, app, CancellationToken.None);
                 },
                 Adopt = async started =>
                 {

@@ -223,7 +223,10 @@ public sealed class StartAgainTests : IDisposable
         await using var host = await OpenAsync(new StartData(1, new byte[] { 1 }));
         var before = host.TryGetApp("main")!;
         var first = before.Host.StartAgainAsync(new StartData(2, new byte[] { 2 }));
-        await Assert.ThrowsAsync<IcicleError>(() => before.Host.StartAgainAsync(new StartData(3, new byte[] { 3 })));
+        var second = before.Host.StartAgainAsync(new StartData(3, new byte[] { 3 }));
+        // The first that asks gets it, whichever thread is the first to run.
+        Assert.True(second.IsFaulted);
+        await Assert.ThrowsAsync<IcicleError>(() => second);
         await first;
         var next = host.TryGetApp("main")!;
         Assert.Equal(2u, next.World.Resource<StartData>().Seed);
