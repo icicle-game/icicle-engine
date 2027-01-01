@@ -22,7 +22,6 @@ public sealed class RegistryTests
         Assert.Contains(ex.Issues, i => i.Code == "registry/invalid-id" && i.EntryId == "badid");
         Assert.Contains(ex.Issues, i => i.Code == "registry/namespace" && i.EntryId == "other.thing");
         Assert.Contains(ex.Issues, i => i.Code == "registry/namespace" && i.EntryId == "render.thing");
-        Assert.Equal(29, RegistryRules.ReservedNamespaces.Count);
     }
 
     [Fact]

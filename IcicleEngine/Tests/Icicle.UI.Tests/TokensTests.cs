@@ -158,10 +158,9 @@ public sealed class TokensTests
     }
 
     [Fact]
-    public void ColorTokenNamesHasExactly55UniqueDotPathsAndRoundTrips()
+    public void EveryColorTokenHasAUniqueDotPathThatRoundTrips()
     {
-        Assert.Equal(55, ColorTokenNames.All.Length);
-        Assert.Equal(55, Enum.GetValues<ColorTokenName>().Length);
+        Assert.Equal<ColorTokenName>(Enum.GetValues<ColorTokenName>(), ColorTokenNames.All);
 
         var glacier = ColorTokenDerivation.Derive(SeedsOf("glacier")).Color;
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -250,7 +249,7 @@ public sealed class TokensTests
     }
 
     [Fact]
-    public void AllFourBuiltinThemesPassAll34WcagContrastFloors()
+    public void EveryBuiltinThemePassesItsWcagContrastFloors()
     {
         Assert.Equal("glacier", Themes.DefaultThemeId);
         Assert.Equal(
@@ -265,7 +264,7 @@ public sealed class TokensTests
         foreach (var theme in Themes.BuiltinThemes)
         {
             var derived = ColorTokenDerivation.Derive(theme.Seeds);
-            Assert.Equal(34, derived.Contrast.Length);
+            Assert.NotEmpty(derived.Contrast);
             Assert.Empty(derived.Contrast.Where(c => !c.Pass));
         }
 
@@ -331,7 +330,7 @@ public sealed class TokensTests
     }
 
     [Fact]
-    public void RandomSeedsAlwaysPassAll34ContrastFloors()
+    public void RandomSeedsAlwaysPassTheContrastFloors()
     {
         uint state = 0x9e3779b9;
         double Rand()

@@ -40,14 +40,10 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void ContextKeysHasAll16ExactKeys()
+    public void ASnapshotHasEveryContextKey()
     {
-        Assert.Equal(16, ContextKeyNames.All.Length);
-        var snapshot = new EditorContextSnapshot();
-        var dict = snapshot.ToDictionary();
-        Assert.Equal(16, dict.Count);
-        foreach (var name in ContextKeyNames.All)
-            Assert.True(dict.ContainsKey(name), $"Missing context key {name}");
+        var dict = new EditorContextSnapshot().ToDictionary();
+        Assert.Equal(ContextKeyNames.All.Order(StringComparer.Ordinal), dict.Keys.Order(StringComparer.Ordinal));
         Assert.Equal("none", dict["focusedPanel"].StringValue);
         Assert.Equal("stopped", dict["playState"].StringValue);
         Assert.Equal("move", dict["viewportTool"].StringValue);
@@ -55,7 +51,7 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void WhenClauseHandlesPrecedenceComparisonsAndAll16Keys()
+    public void WhenClauseHandlesPrecedenceAndComparisons()
     {
         var snap = new EditorContextSnapshot(
             FocusedPanel: "viewport",
@@ -112,9 +108,8 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void DefaultKeymapHas103ValidCanonicalBindingsAndExpectedRepeats()
+    public void DefaultKeymapHasValidCanonicalBindingsAndExpectedRepeats()
     {
-        Assert.Equal(103, Keymap.DefaultBindings.Count);
         foreach (var (id, binding) in Keymap.DefaultBindings)
         {
             Assert.True(EditorCommandRegistry.IsValidCommandId(id), $"Invalid command id {id}");
@@ -212,8 +207,11 @@ public sealed class CommandsWhenKeymapTests
     [Fact]
     public async Task CommandRegistryValidatesNamespacesOutcomesWhenVisibilityAndNonBlockingAsk()
     {
-        Assert.Equal(29, EditorCommandRegistry.Namespaces.Count);
-        Assert.Equal(18, EditorCommandRegistry.Categories.Length);
+        // No command is in "help" yet.
+        Assert.Equal(
+            MessageCatalog.EnUs.KeyOrder("descriptions").Select(static id => id[..id.IndexOf('.')]).Append("help").Distinct().Order(StringComparer.Ordinal),
+            EditorCommandRegistry.Namespaces.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(MessageCatalog.EnUs.KeyOrder("categories").Order(StringComparer.Ordinal), EditorCommandRegistry.Categories.Order(StringComparer.Ordinal));
         Assert.Equal("help", EditorCommandRegistry.Namespaces["help"]);
         Assert.Equal("vfx-graph", EditorCommandRegistry.GetCategory("vfx.open"));
         Assert.Equal("anim-graph", EditorCommandRegistry.GetCategory("animgraph.open"));

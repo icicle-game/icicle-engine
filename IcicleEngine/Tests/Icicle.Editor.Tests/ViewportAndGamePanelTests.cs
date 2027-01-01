@@ -251,8 +251,8 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(0.5, panel.State().Snap.Move.Step);
         Assert.False((await registry.RunAsync("viewport.snap-step", new JsonObject { ["step"] = 0 }, CommandSource.Protocol)).Ok);
 
-        // 18 ViewModes
-        Assert.Equal(18, SettingsModal.ViewModes.Length);
+        // Every view mode of the renderer
+        Assert.Equal(Icicle.Render.ViewModeExtensions.WireNames, SettingsModal.ViewModes.Select(static v => v.Mode));
         foreach (var (mode, _) in SettingsModal.ViewModes)
         {
             var r = await registry.RunAsync("viewport.view-mode", new JsonObject { ["mode"] = mode }, CommandSource.Protocol);
@@ -1799,7 +1799,6 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        Assert.Equal(111, actual.Length);
     }
 
     private static string FindEnUsJson()

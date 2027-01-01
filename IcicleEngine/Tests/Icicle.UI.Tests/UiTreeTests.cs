@@ -14,26 +14,14 @@ public sealed class UiTreeTests
     // --- Roles & Focusability ---
 
     [Fact]
-    public void RolesCoverAll23KindsWith11FocusableByDefault()
+    public void OnlyRolesThatAnswerToAPressAreFocusableByDefault()
     {
-        var allRoles = Enum.GetValues<UiRole>();
-        Assert.Equal(23, allRoles.Length);
-
-        var focusable = allRoles
-            .Where(r => UiNodeHelpers.IsFocusable(new UiNode { Role = r }))
-            .ToHashSet();
-        Assert.Equal(11, focusable.Count);
-        Assert.Contains(UiRole.Button, focusable);
-        Assert.Contains(UiRole.Checkbox, focusable);
-        Assert.Contains(UiRole.Radio, focusable);
-        Assert.Contains(UiRole.Switch, focusable);
-        Assert.Contains(UiRole.Slider, focusable);
-        Assert.Contains(UiRole.Textbox, focusable);
-        Assert.Contains(UiRole.ListItem, focusable);
-        Assert.Contains(UiRole.TreeItem, focusable);
-        Assert.Contains(UiRole.GridCell, focusable);
-        Assert.Contains(UiRole.MenuItem, focusable);
-        Assert.Contains(UiRole.Tab, focusable);
+        UiRole[] focusable =
+        [
+            UiRole.Button, UiRole.Checkbox, UiRole.Radio, UiRole.Switch, UiRole.Slider, UiRole.Textbox,
+            UiRole.ListItem, UiRole.TreeItem, UiRole.GridCell, UiRole.MenuItem, UiRole.Tab,
+        ];
+        Assert.Equal(focusable.Order(), Enum.GetValues<UiRole>().Where(static r => UiNodeHelpers.IsFocusable(new UiNode { Role = r })));
 
         Assert.False(UiNodeHelpers.IsFocusable(new UiNode { Role = UiRole.Button, States = new UiStates { Disabled = true } }));
         Assert.False(UiNodeHelpers.IsFocusable(new UiNode { Role = UiRole.Button, Visible = false }));

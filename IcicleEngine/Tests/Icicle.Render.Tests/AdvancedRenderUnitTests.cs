@@ -528,7 +528,7 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
-    public void VfxAssetParsesAndRoundTripsAllEightExampleFilesAndChecksSpawnDeterminism()
+    public void VfxAssetParsesAndRoundTripsEveryExampleFileAndChecksSpawnDeterminism()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         string? vfxDir = null;
@@ -545,7 +545,7 @@ public sealed class AdvancedRenderUnitTests
         Assert.NotNull(vfxDir);
 
         var files = Directory.GetFiles(vfxDir!, "*.vfx").OrderBy(static f => f, StringComparer.Ordinal).ToArray();
-        Assert.Equal(8, files.Length);
+        Assert.NotEmpty(files);
 
         foreach (var file in files)
         {

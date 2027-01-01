@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
@@ -764,7 +765,7 @@ public sealed class RenderUnitTests
         Assert.InRange(straight[0], 126, 129);
         Assert.Equal(128, straight[3]);
 
-        Assert.Equal(18, ViewModeExtensions.WireNames.Length);
+        Assert.Equal(Enum.GetNames<ViewMode>().Select(JsonNamingPolicy.CamelCase.ConvertName), ViewModeExtensions.WireNames);
         Assert.Equal(ViewMode.Normals, ViewModeExtensions.Parse("normals"));
         Assert.Equal("icicle.sceneColor", PublishedResources.SceneColor);
     }
@@ -1282,7 +1283,7 @@ public sealed class RenderUnitTests
         Assert.Equal("blend", written["renderState"]!["alphaMode"]!.GetValue<string>());
 
         // DrawBucketSpec routes AlphaMode.Blend strictly to TransparentPass (slot 4) and never to slots 0..3.
-        Assert.Equal(5, OpaqueGeometry.OpaqueGeometry.MaterialPasses.Count);
+        Assert.Same(OpaqueGeometry.OpaqueGeometry.TransparentPass, OpaqueGeometry.OpaqueGeometry.MaterialPasses[4]);
         Assert.Equal(AlphaModeMask.Blend, OpaqueGeometry.OpaqueGeometry.TransparentPass.AlphaModes);
         Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.PrepassPass, BuiltInShadingModels.Pbr, blendMat));
         Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.ShadowPass, BuiltInShadingModels.Pbr, blendMat));

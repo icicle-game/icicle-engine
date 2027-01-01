@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -13,48 +14,10 @@ using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
 
-public sealed class I18nTests
+public sealed partial class I18nTests
 {
-    private static readonly (string Section, int Count)[] ExpectedSections =
-    [
-        ("shell", 44),
-        ("start", 54),
-        ("panels", 12),
-        ("profiler", 13),
-        ("dock", 35),
-        ("menus", 10),
-        ("commands", 251),
-        ("descriptions", 258),
-        ("settings", 43),
-        ("projectSettings", 30),
-        ("publish", 32),
-        ("plugins", 20),
-        ("pluginHints", 20),
-        ("optionHints", 19),
-        ("palette", 7),
-        ("categories", 18),
-        ("themeDiagnostics", 15),
-        ("console", 14),
-        ("hierarchy", 35),
-        ("viewport", 146),
-        ("fields", 12),
-        ("fieldGallery", 21),
-        ("common", 18),
-        ("themeEditor", 27),
-        ("dnd", 10),
-        ("inspector", 102),
-        ("timeline", 46),
-        ("assets", 63),
-        ("assetTypes", 23),
-        ("vfx", 33),
-        ("vfxNodes", 5),
-        ("vfxPins", 5),
-        ("vfxParams", 54),
-        ("animGraph", 69),
-        ("components", 104),
-        ("inspectorFields", 509),
-        ("inspectorValues", 177),
-    ];
+    [GeneratedRegex("""\.(?:Get|TryGet|Format)\(\s*"([A-Za-z]+)"\s*,""")]
+    private static partial Regex ReadSection();
 
     [Fact]
     public void GeneratedI18nKeysMatchEnUsCatalogAndPlaceholderArity()
@@ -87,24 +50,17 @@ public sealed class I18nTests
     }
 
     [Fact]
-    public void EnUsAndZhCnHaveTheExpectedSectionsAndIsomorphicEntries()
+    public void EnUsAndZhCnHaveTheSameSectionsKeysAndPlaceholders()
     {
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(37, en.Sections.Count);
-        Assert.Equal(37, zh.Sections.Count);
-        Assert.Equal(ExpectedSections.Sum(section => section.Item2), en.TotalCount);
-        Assert.Equal(ExpectedSections.Sum(section => section.Item2), zh.TotalCount);
-        Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
         Assert.Equal<string>(en.SectionOrder, zh.SectionOrder);
 
-        foreach (var (section, expectedCount) in ExpectedSections)
+        foreach (var section in en.SectionOrder)
         {
             var enSec = en.Sections[section];
             var zhSec = zh.Sections[section];
-            Assert.Equal(expectedCount, enSec.Count);
-            Assert.Equal(expectedCount, zhSec.Count);
             Assert.Equal<string>(en.KeyOrder(section), zh.KeyOrder(section));
 
             foreach (var key in en.KeyOrder(section))
@@ -119,6 +75,19 @@ public sealed class I18nTests
                 Assert.False(string.IsNullOrEmpty(zhSec[key]), $"Empty zh-CN string at {section}.{key}");
             }
         }
+    }
+
+    /// <summary>These keys are put together at run time, where no constant of <see cref="I18nKeys"/> stands for the section.</summary>
+    [Fact]
+    public void EverySectionThatTheEditorReadsByNameIsThere()
+    {
+        var read = Directory.GetFiles(Path.Combine(TestBytes.FindRepoRoot(), "Src", "Icicle.Editor"), "*.cs", SearchOption.AllDirectories)
+            .SelectMany(static file => ReadSection().Matches(File.ReadAllText(file)))
+            .Select(static match => match.Groups[1].Value)
+            .ToHashSet();
+
+        Assert.Contains("descriptions", read);
+        Assert.Empty(read.Except(MessageCatalog.EnUs.SectionOrder));
     }
 
     [Fact]
@@ -204,7 +173,8 @@ public sealed class I18nTests
         var xa = MessageCatalog.EnXa;
         Assert.Equal("［Íðļé汉汉］", xa.Get("shell", "idle"));
         Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", xa.Format("shell", "importing", ("done", 3), ("total", 12)));
-        Assert.Equal(ExpectedSections.Sum(section => section.Item2), xa.TotalCount);
+        Assert.Equal<string>(MessageCatalog.EnUs.SectionOrder, xa.SectionOrder);
+        Assert.All(xa.SectionOrder, section => Assert.Equal<string>(MessageCatalog.EnUs.KeyOrder(section), xa.KeyOrder(section)));
 
         // Zero-arg function messages are wrapped without accenting, matching catalog semantics.
         var invalidMode = xa.Format("themeDiagnostics", "invalid-mode");

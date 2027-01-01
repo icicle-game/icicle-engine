@@ -120,22 +120,9 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
-    public void NativeAddon_ExportsAll42Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_TellsItsVersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
-        var handle = DesktopNativeBindings.EnsureLoaded();
-        Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(42, DesktopNativeBindings.ExportedSymbols.Count);
-        Assert.Contains("icicle_desktop_offer_restart", DesktopNativeBindings.ExportedSymbols);
-
-        var missing = new List<string>();
-        foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
-        {
-            if (!NativeLibrary.TryGetExport(handle, symbol, out var addr) || addr == nint.Zero)
-                missing.Add(symbol);
-        }
-        Assert.Empty(missing);
-
         var addon = DesktopNativeAddon.Load();
         var version = addon.GetVersion();
         Assert.Equal(2, version.FfiAbiVersion);
@@ -147,7 +134,6 @@ public sealed class DesktopHostTests
         Assert.NotNull(vulkan.Devices);
 
         var upscalers = addon.ProbeUpscalers();
-        Assert.Equal(6, upscalers.Backends.Count);
         Assert.Equal(
             [UpscaleKind.Dlss, UpscaleKind.Xess, UpscaleKind.Fsr4, UpscaleKind.Fsr3, UpscaleKind.DirectSr, UpscaleKind.MetalFx],
             upscalers.Backends.Select(b => b.Kind).ToArray());

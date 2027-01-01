@@ -52,10 +52,9 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
     private static partial Regex TypedMessageKeyRegex();
 
     [Fact]
-    public async Task CommandRegistryMatchesAll258EnUsDescriptionsWithAndWithoutProjectSession()
+    public async Task CommandRegistryMatchesTheEnUsDescriptionsWithAndWithoutProjectSession()
     {
         var expectedAll = MessageCatalog.EnUs.KeyOrder("descriptions");
-        Assert.Equal(258, expectedAll.Length);
 
         var (withProjectsApp, withProjectsSend) = await StartEditorAsync(
             project: "/fake/project",
@@ -73,7 +72,6 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             var extra = actualSet.Except(expectedSet).OrderBy(static s => s, StringComparer.Ordinal).ToArray();
             Assert.Empty(missing);
             Assert.Empty(extra);
-            Assert.Equal(258, ids.Count);
         }
 
         var (withoutProjectsApp, withoutProjectsSend) = await StartEditorAsync(project: "/fake/project", projects: null);
@@ -85,7 +83,6 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
 
             Assert.Empty(expectedBase.Except(ids));
             Assert.Empty(ids.Except(expectedBase));
-            Assert.Equal(247, ids.Count);
         }
     }
 
@@ -107,7 +104,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
             {
                 StepAndLayout(app, 3);
 
-                // Focus every one of the 11 panels across multiple frames.
+                // Focus every panel across multiple frames.
                 foreach (var spec in PanelCatalog.All)
                 {
                     await RunCmdAsync(send, $"panel.focus.{spec.Id}");
@@ -182,7 +179,7 @@ public sealed partial class EditorPluginTests : IAsyncLifetime
                 StepAndLayout(app, 2);
             }
 
-            // Pseudo-locale en-XA session: all 11 panels build without stale boundaries and RPC stays en-US.
+            // Pseudo-locale en-XA session: all panels build without stale boundaries and RPC stays en-US.
             var (xaApp, xaSend) = await StartEditorAsync(
                 project: "/fake/project",
                 projects: new FakeProjectSession(),
