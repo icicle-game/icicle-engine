@@ -169,6 +169,34 @@ public sealed class ViewMethodTests
         Assert.Equal("icicle.forwardPlus", view["path"]!.GetValue<string>());
     }
 
+    [Theory]
+    [InlineData("icicle.forwardPlus", "icicle.deferred")]
+    [InlineData("game.path", "icicle.deferred")]
+    [InlineData("game.triangles", "game.triangles")]
+    [InlineData("icicle.2d", "icicle.2d")]
+    public async Task AViewOfTheTrianglesIsDrawnByAPathThatKnowsThem(string path, string drawn)
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+            new Dictionary<string, IGpuTexture>(StringComparer.Ordinal)
+            {
+                ["main"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
+            },
+            [
+                new RenderPath("icicle.forwardPlus", []), new RenderPath("icicle.deferred", ["icicle.visRaster"]), new RenderPath("game.path", []),
+                new RenderPath("game.triangles", ["icicle.visRaster"]), new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D),
+            ]);
+        app.World.Set(ValueCodec.ResolveEntity(app.World, "eye", "camera"), new Camera { Path = path });
+
+        await client.CallAsync("render.set_view_mode", Params("""{"mode":"triangles"}"""));
+        app.Step(0);
+
+        var view = Assert.Single((await client.CallAsync("render.view_info"))!["views"]!.AsArray())!;
+        Assert.Equal(drawn, view["path"]!.GetValue<string>());
+    }
+
     [Fact]
     public async Task ACameraOfOnePlayerDrawsOnlyWhereThatPlayerIs()
     {
