@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -491,7 +490,7 @@ public static class ProjectBaker
                 GameEntry = code.GameEntry,
                 Release = new(
                     project.Manifest.Plugins ?? [],
-                    typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "",
+                    ContentRelease.ThisEngine,
                     CodeInPacks: buildCode is not null,
                     fonts,
                     packs),

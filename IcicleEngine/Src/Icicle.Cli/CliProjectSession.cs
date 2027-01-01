@@ -15,13 +15,15 @@ namespace Icicle.Cli;
 /// opens, creates, closes, browses, checks existence, publishes via <see cref="Publish.PublishProjectAsync"/>,
 /// and reveals the most recently published output directory.
 /// </summary>
-public sealed class CliProjectSession : IProjectSession
+public sealed class CliProjectSession : IProjectSession, IAsyncDisposable
 {
     private readonly NativeAppHost _host;
     private readonly string? _offeredRoot;
     private readonly bool _allowReveal;
     private readonly ISystemFiles _systemFiles;
     private readonly CliAppOptions? _cliOptions;
+    private readonly CancellationTokenSource _closing = new();
+    private Task _builds = Task.CompletedTask;
     private string? _lastPublishedDir;
 
     public CliProjectSession(
@@ -191,7 +193,7 @@ public sealed class CliProjectSession : IProjectSession
         var root = _host.Project?.Root
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "No Project is open to publish.");
         // Importing keeps the thread it runs on busy, and the window of the editor shows how far it is.
-        var result = await Task.Run(() => Publish.PublishProjectAsync(new PublishProjectOptions(request with { OutDir = Absolute(request.OutDir) })
+        var result = await BuildAsync(closing => Publish.PublishProjectAsync(new PublishProjectOptions(request with { OutDir = Absolute(request.OutDir) })
         {
             ProjectDir = root,
             Progress = progress,
@@ -199,7 +201,7 @@ public sealed class CliProjectSession : IProjectSession
             NativeBuildDir = _cliOptions?.NativeBuildDir,
             Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
-        })).ConfigureAwait(false);
+        }, closing)).ConfigureAwait(false);
         _lastPublishedDir = Path.GetFullPath(result.OutputDir);
         return result;
     }
@@ -209,15 +211,29 @@ public sealed class CliProjectSession : IProjectSession
         ArgumentNullException.ThrowIfNull(request);
         var root = _host.Project?.Root
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "No Project is open to patch.");
-        var result = await Patch.BuildPatchAsync(new BuildPatchOptions(request with { BasePath = Absolute(request.BasePath), OutPath = Absolute(request.OutPath) })
+        var result = await BuildAsync(closing => Patch.BuildPatchAsync(new BuildPatchOptions(request with { BasePath = Absolute(request.BasePath), OutPath = Absolute(request.OutPath) })
         {
             ProjectDir = root,
             RepoRoot = _cliOptions?.RepoRoot,
             Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
-        }).ConfigureAwait(false);
+        }, closing)).ConfigureAwait(false);
         _lastPublishedDir = Path.GetDirectoryName(Path.GetFullPath(result.PackPath));
         return result;
+    }
+
+    private Task<T> BuildAsync<T>(Func<CancellationToken, Task<T>> build)
+    {
+        var result = Task.Run(() => build(_closing.Token));
+        _builds = Task.WhenAll(_builds, result);
+        return result;
+    }
+
+    /// <summary>Ends what is still being published or patched, with every process that was started for it.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        await _closing.CancelAsync().ConfigureAwait(false);
+        await _builds.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
     public Task RevealPathAsync(string path)

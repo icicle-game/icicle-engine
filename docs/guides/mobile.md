@@ -14,6 +14,8 @@ dotnet build Mobile/Trail-ios/Trail.csproj -c Release -r iossimulator-arm64 \
   -p:IcicleExcludeRoslyn=true --artifacts-path "$PWD/Build/IosSimulator"
 ```
 
+项目打开了 `icicle.net` 时，导出的 Android 工程会声明联网权限，没打开就不要这个权限。[多人游戏](several-players.md)在手机上也能开局和重新开局。这两项只有工程文件和不带设备的测试验证过，还没有在真机上试过。
+
 Android 验证环境使用 .NET 11 Android 工作负载、JDK 21、Android SDK、NDK r27、Rust 工具链与 `ANDROID_NDK_ROOT`。模拟器把上方的 `android-arm64` 改为 `android-x64`，使用独立输出目录。安装前核对所选 APK 的签名。示例冒烟脚本针对 API 35、1080×2280、440 dpi 竖屏的独立模拟器，会实际触发 Home、低内存与强制停止。应用 ID 取自导出的 csproj。
 
 ```bash

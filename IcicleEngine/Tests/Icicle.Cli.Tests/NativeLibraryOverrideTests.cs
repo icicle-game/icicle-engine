@@ -18,7 +18,7 @@ public sealed class NativeLibraryOverrideTests
         Environment.SetEnvironmentVariable("ICICLE_TEXT_LIB", missing);
         try
         {
-            var ex = Assert.Throws<DllNotFoundException>(() => Publish.FindNativeLibraries(nativeBuildDir: nativeDir));
+            var ex = Assert.Throws<DllNotFoundException>(() => Publish.FindNativeLibraries(new PublishFeatures([]), nativeBuildDir: nativeDir));
             Assert.Contains("ICICLE_TEXT_LIB", ex.Message, StringComparison.Ordinal);
             Assert.Contains(missing, ex.Message, StringComparison.Ordinal);
         }

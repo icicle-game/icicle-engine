@@ -84,7 +84,7 @@ fn inside(distance: f32, unit: f32) -> f32 { return clamp(0.5 - distance / unit,
     private readonly IGpuShaderModule _module;
     private readonly IGpuBuffer _screen;
     private (GpuTextureFormat Format, IGpuRenderPipeline Pipeline, IGpuBindGroup Bindings)? _made;
-    private volatile Stopwatch? _fading;
+    private Stopwatch? _fading;
 
     public SplashScreen(IPresentationTarget target, IGpuDevice device)
     {
@@ -95,9 +95,6 @@ fn inside(distance: f32, unit: f32) -> f32 { return clamp(0.5 - distance / unit,
         _screen = device.CreateBuffer(new GpuBufferDescriptor { Label = "splash screen", Size = 16, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst });
         target.Configure(device);
     }
-
-    /// <summary>Whether the Game is still behind it.</summary>
-    public bool Covers => _fading is null;
 
     /// <summary>Puts it in the window; nothing while the window has no size.</summary>
     public void Present()
@@ -125,19 +122,17 @@ fn inside(distance: f32, unit: f32) -> f32 { return clamp(0.5 - distance / unit,
         }
     }
 
-    /// <summary>To call before the first Step of <paramref name="app"/>: covers it until its <see cref="FirstPicture"/> is whole, and then fades until it is gone.</summary>
-    /// <param name="goesOn"><inheritdoc cref="FirstPicture.WholeAsync" path="/param[@name='goesOn']"/></param>
-    public void FadeOver(App app, Action? goesOn = null)
+    /// <summary>To call before the first Step of <paramref name="app"/>: covers it until its <see cref="FirstPicture"/> is whole, which is when this is done, and then fades until it is gone.</summary>
+    public Task FadeOverAsync(App app)
     {
         ArgumentNullException.ThrowIfNull(app);
         if (app.World.FindObjectResource<Renderer>(Renderer.Resource) is { } renderer) Renderer.StateOf(renderer).SplashScreen = this;
         else Dispose();
-        _ = FirstPicture.WholeAsync(app, () =>
-        {
-            _fading = Stopwatch.StartNew();
-            goesOn?.Invoke();
-        });
+        return FirstPicture.WholeAsync(app);
     }
+
+    /// <summary>Begins to fade: the picture under it is whole.</summary>
+    internal void Uncover() => _fading = Stopwatch.StartNew();
 
     /// <summary>Draws it over <paramref name="picture"/> and tells whether any of it is left for the next one.</summary>
     internal bool DrawFading(IGpuTexture picture)

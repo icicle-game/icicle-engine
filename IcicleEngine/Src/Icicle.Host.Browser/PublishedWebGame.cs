@@ -3,7 +3,6 @@ using System.Text;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render;
-using Icicle.Text;
 
 namespace Icicle.Host.Browser;
 
@@ -15,25 +14,19 @@ public static class PublishedWebGame
 {
     private static BrowserAppHost? s_host;
 
-    /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, starts, and is done when the first picture is whole.</summary>
-    /// <param name="textWasmUrl"><c>icicle-text.wasm</c>, or <see langword="null"/> when the bundle links no text.</param>
+    /// <summary>Boots the Game in the page: imports the browser bridge, starts, and is done when the first picture is whole.</summary>
+    /// <param name="rootUrl">The address of the bundle, which is the folder of the page, with the slash at its end.</param>
     /// <param name="game">Makes the Plugin of the Game, once for each start.</param>
     /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     [SupportedOSPlatform("browser")]
-    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, Func<IPlugin> game, EnginePlugins engine)
+    public static async Task BootAsync(string rootUrl, Func<IPlugin> game, EnginePlugins engine)
     {
-        var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
-        if (textWasmUrl is not null)
-        {
-            var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
-            TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
-        }
-        s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
+        var bridge = await BrowserInterop.CreateBridgeAsync(rootUrl).ConfigureAwait(false);
         // The page takes its splash screen away when this is done.
-        await FirstPicture.WholeAsync(s_host.App).ConfigureAwait(false);
+        s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
     }
 
-    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene.</summary>
+    /// <summary>Loads the bundle at <paramref name="rootUrl"/> and mounts the Game with its start Scene. It is done when the first picture is whole.</summary>
     /// <param name="onFailure">Receives the safe failure code of a failed Step or of a second start that failed.</param>
     public static async Task<BrowserAppHost> StartAsync(IBrowserBridge bridge, string rootUrl, Func<IPlugin> game,
         EnginePlugins engine, Action<string>? onFailure)
@@ -78,11 +71,19 @@ public static class PublishedWebGame
             catch (SceneError ex) { throw ex.InScene(startScene); }
         }
 
-        return await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
+        Task? whole = null;
+        var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             Create,
             CanvasSelector: "#icicle-canvas",
             Files: content.CreateHostFiles(),
             OnFailure: onFailure,
-            Begin: LoadStartSceneAsync)).ConfigureAwait(false);
+            Begin: async app =>
+            {
+                await LoadStartSceneAsync(app).ConfigureAwait(false);
+                // Not when the Game starts again.
+                whole ??= FirstPicture.WholeAsync(app);
+            })).ConfigureAwait(false);
+        await whole!.ConfigureAwait(false);
+        return host;
     }
 }

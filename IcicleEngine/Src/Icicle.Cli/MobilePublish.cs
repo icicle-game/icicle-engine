@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Editor;
-using Icicle.Physics.Jolt;
 
 namespace Icicle.Cli;
 
@@ -29,9 +27,6 @@ public static partial class Publish
         }
         foreach (var file in Directory.EnumerateFiles(Path.Combine(build.RepoRoot, "Mobile", platform)))
             File.Copy(file, Destination(Path.GetFileName(file)));
-        Directory.CreateDirectory(Destination("LICENSES"));
-        foreach (var license in FindLicenseFiles(build.RepoRoot, build.Features.Has(JoltPhysicsPlugin.Name)))
-            File.Copy(license.SourcePath, Destination(Path.Combine("LICENSES", license.FileName)));
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(stage.Opened.Manifest.StorageId)))[..20];
         var nativeDir = options.NativeBuildDir ?? Path.Combine(build.RepoRoot, "Native", "Build");
         var csproj = MobileProject(build, android, stage.Name, "game.icicle.app" + hash, nativeDir);
@@ -47,9 +42,10 @@ public static partial class Publish
     public static string GenerateMobileBoot(string gameExpr, PublishFeatures features, string pack, string? digest, bool splash = true)
     {
         var digestConst = digest is null ? string.Empty : $"    internal const string Digest = \"{digest}\";\n";
-        var audio = features.Has(AudioPlugin.PluginName) ? "true" : "false";
+        var permissions = digest is null ? string.Empty : string.Concat(CliEnginePlugins.Parts(features, Releases.Mobile)
+            .Where(static part => part.Permission is not null).Select(static part => $"\n[assembly: Android.App.UsesPermission(\"{part.Permission}\")]\n"));
         return $$"""
-            {{Usings(features, "Icicle.Host.Native")}}
+            {{Usings(features, "Icicle.Host.Native")}}{{permissions}}
             namespace Icicle.Published;
 
             internal static class MobileBoot
@@ -58,8 +54,8 @@ public static partial class Publish
             {{digestConst}}
                 internal static Task StartAsync(MobileGame game, string root, string storage, CancellationToken ct)
                 {
-            {{RegisterFonts(features)}}        return game.StartAsync(root, storage, {{gameExpr}},
-                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}, audio: {{audio}}, splash: {{(splash ? "true" : "false")}}, ct);
+            {{StartLines(features, Releases.Mobile)}}        return game.StartAsync(root, storage, static () => {{gameExpr}},
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}, splash: {{(splash ? "true" : "false")}}, ct);
                 }
             }
             """;
@@ -90,10 +86,7 @@ public static partial class Publish
         sb.AppendLine("    <ProjectReference Update=\"@(ProjectReference)\" AdditionalProperties=\"IcicleExcludeRoslyn=true\" />");
         string asset = android ? "AndroidAsset" : "BundleResource";
         sb.AppendLine($"    <{asset} Include=\"project.icicle;content/*.icpak;LICENSES/*\" LogicalName=\"%(Identity)\" />");
-        var libs = new List<string> { "wgpu_native", "icicle_text" };
-        if (build.Features.Has(JoltPhysicsPlugin.Name)) libs.Add("icicle_jolt");
-        if (build.Features.Has(AudioPlugin.PluginName)) libs.Add("icicle_mobile_audio");
-        foreach (string lib in libs)
+        foreach (var lib in CliEnginePlugins.Parts(build.Features, Releases.Mobile).Select(static part => part.File).OfType<string>())
         {
             if (android)
             {

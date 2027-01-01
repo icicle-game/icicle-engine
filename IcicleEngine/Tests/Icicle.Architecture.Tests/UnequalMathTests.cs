@@ -16,7 +16,7 @@ public sealed class UnequalMathTests
     private static readonly string[] DoNotWriteTheWorld =
     [
         "Icicle.Cli", "Icicle.Editor", "Icicle.Generators", "Icicle.Gpu", "Icicle.Host.Browser", "Icicle.Host.Desktop", "Icicle.Host.Native",
-        "Icicle.Importers", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.UI", "Icicle.WebGpu.Native", "Icicle.WebRunner",
+        "Icicle.Importers", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.UI", "Icicle.WebGpu.Native",
     ];
 
     private static readonly string[] AlsoWriteTheWorld =

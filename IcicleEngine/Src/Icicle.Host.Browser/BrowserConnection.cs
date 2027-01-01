@@ -15,8 +15,8 @@ public sealed partial class BrowserConnection : IHostConnection
 
     internal BrowserConnection(Uri address) => _id = Open(address.AbsoluteUri);
 
-    /// <summary>Imports <c>icicle-net.js</c>, which lies beside the bridge, once before the first connection.</summary>
-    public static Task LoadAsync(string bridgeUrl) => JSHost.ImportAsync(ModuleName, new Uri(new Uri(bridgeUrl), "icicle-net.js").AbsoluteUri);
+    /// <summary>Imports <c>icicle-net.js</c> of the bundle at <paramref name="rootUrl"/>, once before the first connection.</summary>
+    public static Task LoadAsync(string rootUrl) => JSHost.ImportAsync(ModuleName, rootUrl + "icicle-net.js");
 
     public ConnectionState State => _isClosed ? ConnectionState.Closed : (ConnectionState)GetState(_id);
 

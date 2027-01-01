@@ -8,17 +8,29 @@ public sealed class MobileLifecycle : IDisposable
     private bool _active, _surface, _audioFocus, _audible;
     private AppDriver? _driver;
     private Action<double>? _next;
+    private Action? _instead;
+    private string? _failure;
 
     public MobileInput Input { get; } = new();
     public bool Running => _active && _surface;
     public bool Audible => _audible;
-    public string? FailureCode => _driver?.FailureCode;
+    public string? FailureCode => _failure ?? _driver?.FailureCode;
     public event Action<bool>? AudioChanged;
 
     public void Start(App app)
     {
         if (_driver is not null) throw new InvalidOperationException("Mobile driver already started.");
         _driver = AppDriver.Start(app, next => _next = next, new DriveOptions(Paused: !Running));
+    }
+
+    /// <summary>Has the App that runs make no Step after this one: the next frame runs <paramref name="instead"/>, after which there is room for another.</summary>
+    internal void Stop(Action instead) => Volatile.Write(ref _instead, instead);
+
+    /// <summary>Says that no App came in the place of the one that was stopped.</summary>
+    internal void Fail(string code)
+    {
+        _failure = code;
+        SyncAudio();
     }
 
     public void SetActive(bool active) => Transition(active, _surface);
@@ -57,7 +69,14 @@ public sealed class MobileLifecycle : IDisposable
 
     public bool Frame(double monotonicMs)
     {
-        if (!Running || _next is not { } callback) return false;
+        if (!Running) return false;
+        if (Interlocked.Exchange(ref _instead, null) is { } instead)
+        {
+            EndDriver();
+            instead();
+            return true;
+        }
+        if (_next is not { } callback) return false;
         _next = null;
         callback(monotonicMs);
         if (FailureCode is not null) SyncAudio();
@@ -67,6 +86,11 @@ public sealed class MobileLifecycle : IDisposable
     public void Dispose()
     {
         SetActive(false);
+        EndDriver();
+    }
+
+    private void EndDriver()
+    {
         _driver?.Stop();
         _driver = null;
         _next = null;

@@ -1,6 +1,5 @@
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.Net;
 using PublishStep = Icicle.Editor.PublishStep;
 
 namespace Icicle.Cli;
@@ -263,7 +262,7 @@ public sealed class PreparedProjectBuild
         var entry = RoslynGameLoader.FindEntry(game);
         CliEnginePlugins.CheckCode(entry, features);
         return new PreparedProjectBuild(projectDir, repoRoot, game, sources, [.. libraries.Select(static library => library.ProjectFile)], features, entry,
-            features.Has(NetPlugin.Instance.Name) ? game.Hash() : null);
+            game.IsPlayedTogether ? game.Hash() : null);
     }
 
     internal Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(

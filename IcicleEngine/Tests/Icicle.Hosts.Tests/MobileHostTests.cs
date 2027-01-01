@@ -49,7 +49,7 @@ public sealed class MobileHostTests : IDisposable
             MobileContent.InstallAsync(cache, pack, Open, expectedDigest: "../cache"));
         await using (var game = new MobileGame())
         {
-            await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), EnginePlugins.None, audio: false, splash: false, default);
+            await game.StartAsync(root, Path.Combine(_tempRoot, "storage"), () => new PluginDefinition("test.empty"), EnginePlugins.None, splash: false, default);
             Assert.NotNull(game.App);
             Assert.Equal("parallel", game.App.ExecutorKind);
             Assert.Equal(Math.Max(1, Environment.ProcessorCount - 2), game.App.Threads);
@@ -59,7 +59,7 @@ public sealed class MobileHostTests : IDisposable
         }
         await using (var next = new MobileGame())
         {
-            await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), new PluginDefinition("test.empty"), EnginePlugins.None, audio: false, splash: false, default);
+            await next.StartAsync(root, Path.Combine(_tempRoot, "storage"), () => new PluginDefinition("test.empty"), EnginePlugins.None, splash: false, default);
             Assert.Equal("single", next.App!.ExecutorKind);
             Assert.Equal(new LaunchPolicy(EcsPreference: true, ExecutorMode.Single, Workers: 1, Baked: true),
                 next.App.World.GetObjectResource<LaunchPolicy>(LaunchPolicy.Resource));

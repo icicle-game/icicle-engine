@@ -496,7 +496,7 @@ public sealed class EditorCliTests : IDisposable
     /// Runs <c>editor --serve</c> until <paramref name="use"/> is done, and hands it a client factory by App. Nothing here
     /// has a time limit: a launch ends in a printed url or an exit, and a call ends with its answer or a lost connection.
     /// </summary>
-    private static async Task WhileServingAsync(string projectDir, string configDir, string[] flags, Func<Func<string, ProtocolClient>, Task> use)
+    private static async Task WhileServingAsync(string projectDir, string configDir, string[] flags, Func<Func<string, ProtocolClient>, Task> use, PublishProcessRunner? build = null)
     {
         using var cts = new CancellationTokenSource();
         var stderr = new SignalLineWriter();
@@ -509,7 +509,7 @@ public sealed class EditorCliTests : IDisposable
         var run = CliApp.RunAsync(
             ["editor", projectDir, "--serve", .. flags, "--http", "127.0.0.1:0", "--adapter", "software"],
             new CliIo(new StringWriter(), stderr),
-            new CliAppOptions { ConfigDir = configDir },
+            new CliAppOptions { ConfigDir = configDir, ProcessRunner = build },
             cts.Token);
         if (await Task.WhenAny(served.Task, run) == run)
             Assert.Fail($"icicle editor --serve {string.Join(' ', flags)} exited early ({await run}): {stderr.Dump()}");
@@ -522,6 +522,34 @@ public sealed class EditorCliTests : IDisposable
 
         await cts.CancelAsync();
         Assert.Equal(0, await run);
+    }
+
+    [Fact]
+    public async Task ClosingTheEditorEndsAPublishThatStillRuns()
+    {
+        var configDir = Directory.CreateDirectory(Path.Combine(_tempRoot, "cfg-close")).FullName;
+        var outDir = Path.Combine(_tempRoot, "never-done");
+        var builds = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ended = false;
+
+        await WhileServingAsync(TestProject.WriteWithIds(Path.Combine(_tempRoot, "close-proj")), configDir, [], async connect =>
+        {
+            var publish = connect("editor").CallAsync("editor.run_command", new JsonObject
+            {
+                ["id"] = "project.publish",
+                ["args"] = new JsonObject { ["target"] = "web", ["outDir"] = outDir },
+            });
+            if (await Task.WhenAny(builds.Task, publish) == publish) Assert.Fail($"The publish ended before it built anything: {await publish}");
+        }, build: async (_, _, _, ct) =>
+        {
+            builds.SetResult();
+            try { await Task.Delay(Timeout.InfiniteTimeSpan, ct); }
+            finally { ended = true; }
+            return new PublishProcessResult(0, "", "");
+        });
+
+        Assert.True(ended);
+        Assert.False(Directory.Exists(outDir));
     }
 
     [Fact]

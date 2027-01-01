@@ -164,7 +164,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 var uiRuntime = ctx.World.GetObjectResource<UiRuntime>(UiRuntime.Resource);
                 if (uiRuntime is not null)
                     uiRuntime.WindowTextures = (appId, windowId) => ResolveWindowOrThumbnailTexture(host, appId, windowId);
-            });
+            },
+            dispose: (_, _) => (options.Projects as IAsyncDisposable)?.DisposeAsync() ?? ValueTask.CompletedTask);
     }
 
     private static IGpuTexture? ResolveThumbnailTexture(NativeAppHost host, string appId, string reference) =>

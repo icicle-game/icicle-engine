@@ -12,20 +12,68 @@ using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Physics.Nav;
 using Icicle.Render;
+using Icicle.Text.Fonts;
 using Icicle.UI;
 using Icicle.Vrm;
 
 namespace Icicle.Cli;
 
-/// <summary>The engine Plugins of every App a command opens, and those a published Game carries.</summary>
+/// <summary>The kinds of release, for what only some of them carry.</summary>
+[Flags]
+internal enum Releases
+{
+    Desktop = 1,
+    Web = 2,
+    Mobile = 4,
+    Native = Desktop | Mobile,
+    All = Native | Web,
+}
+
+/// <summary>Something that a release carries beside the code of the engine.</summary>
+/// <param name="In">The releases that carry it.</param>
+/// <param name="File">A native library by its base name, or in a web release the file of the engine that goes beside the page; <see langword="null"/> for what is inside an assembly.</param>
+/// <param name="Licenses">The licences of what is in it, as files of the engine.</param>
+/// <param name="Start">The line of the entry point that makes it ready.</param>
+/// <param name="Override">The environment variable that names another copy of the library.</param>
+/// <param name="Permission">What the Game may do on Android only when its package says so.</param>
+internal sealed record Part(Releases In, string? File = null, string[]? Licenses = null, string? Start = null, string? Override = null, string? Permission = null);
+
+/// <summary>The engine Plugins of every App a command opens, and all that a published Game carries of the engine.</summary>
 public static class CliEnginePlugins
 {
-    /// <param name="Home">The class whose member the Plugin is: its namespace and its engine project are what a published Game that carries the Plugin names.</param>
-    /// <param name="Expression">The Plugin as written here, which the generated entry point of a published Game repeats.</param>
-    private sealed record Row<T>(Type Home, T Plugin, [CallerArgumentExpression(nameof(Plugin))] string Expression = "")
+    /// <summary>What a release carries of one engine project.</summary>
+    /// <param name="Home">A class of the project: its namespace and its project are what a published Game that carries it names.</param>
+    private record Module(Type Home, params Part[] Parts)
     {
         public string Project => Home.Assembly.GetName().Name!;
     }
+
+    /// <param name="Home">The class whose member the Plugin is.</param>
+    /// <param name="Parts">What a release that carries the Plugin has for it beside its project.</param>
+    /// <param name="Expression">The Plugin as written here, which the generated entry point of a published Game repeats.</param>
+    private sealed record Row<T>(Type Home, T Plugin, Part[]? Parts = null, [CallerArgumentExpression(nameof(Plugin))] string Expression = "") : Module(Home, Parts ?? []);
+
+    private static readonly string[] SoundLicenses = ["Native/Desktop/Licenses/miniaudio-MIT-0.txt", "Native/Desktop/Licenses/stb_vorbis-MIT.txt"];
+    private static readonly string[] ShapingLicenses = ["Native/Text/Licenses/FTL.txt", "Native/Text/Licenses/HarfBuzz-MIT.txt"];
+    private static readonly string[] JoltLicenses = ["Native/Jolt/Licenses/JoltPhysics-MIT.txt"];
+
+    /// <summary>What every release has.</summary>
+    private static readonly Part[] InEvery =
+    [
+        new(Releases.Native, "wgpu_native", ["Native/WebGpu/LICENSE.wgpu-native-APACHE", "Native/WebGpu/LICENSE.wgpu-native-MIT"], Override: "ICICLE_WGPU_NATIVE_LIB"),
+        new(Releases.Desktop, "icicle_desktop", ["Native/Desktop/Licenses/GLFW-Zlib.txt", "Native/Desktop/Licenses/IRC_Composite-PublicDomain.txt", .. SoundLicenses], Override: "ICICLE_DESKTOP_ADDON"),
+        new(Releases.Native, "icicle_text", ShapingLicenses, Override: "ICICLE_TEXT_LIB"),
+        new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-browser.js"),
+    ];
+
+    /// <summary>The built-in fonts, which are no Plugin of their own.</summary>
+    private static readonly Module Fonts = new(typeof(BuiltInFonts),
+        new Part(Releases.All, Start: "BuiltInFonts.Register();", Licenses:
+        [
+            "Native/Text/Licenses/Lucide-ISC.txt", "Native/Text/Licenses/OFL-1.1-Inter.txt",
+            "Native/Text/Licenses/OFL-1.1-JetBrainsMono.txt", "Native/Text/Licenses/OFL-1.1-NotoSansSC.txt",
+        ]),
+        new Part(Releases.Web, "Native/Wasm/icicle-text.wasm", ShapingLicenses, "await BrowserTextBackend.RegisterAsync(rootUrl).ConfigureAwait(false);"));
 
     private static readonly Row<PluginRef>[] AlwaysOn =
     [
@@ -42,7 +90,7 @@ public static class CliEnginePlugins
         new(typeof(AnimationPlugin), AnimationPlugin.Instance),
         new(typeof(ParticlePlugin), ParticlePlugin.Plugin),
         new(typeof(VrmMaterialsPlugin), VrmMaterialsPlugin.Plugin),
-        new(typeof(AudioPlugin), AudioPlugin.Instance),
+        new(typeof(AudioPlugin), AudioPlugin.Instance, [new(Releases.Mobile, "icicle_mobile_audio", SoundLicenses, "game.UseAudio();")]),
         new(typeof(CutscenePlugin), CutscenePlugin.Instance),
         new(typeof(LogicPlugin), LogicPlugin.Instance),
         new(typeof(StateTreePlugin), StateTreePlugin.Instance),
@@ -50,12 +98,20 @@ public static class CliEnginePlugins
         new(typeof(WaterPlugin), WaterPlugin.Instance),
         new(typeof(TerrainPlugin), TerrainPlugin.Instance),
         new(typeof(PlantsPlugin), PlantsPlugin.Instance),
-        new(typeof(JoltPhysicsPlugin), JoltPhysicsPlugin.Instance),
+        new(typeof(JoltPhysicsPlugin), JoltPhysicsPlugin.Instance,
+        [
+            new(Releases.Native, "icicle_jolt", JoltLicenses, Override: "ICICLE_JOLT_LIB"),
+            new(Releases.Web, "Native/Wasm/icicle-jolt.wasm", JoltLicenses, "JoltPhysicsBackend.RegisterDefaultBridge(await BrowserJoltBridge.LoadAsync(rootUrl).ConfigureAwait(false));"),
+        ]),
         new(typeof(FootIkPlugin), FootIkPlugin.Plugin),
         new(typeof(RootMotionPlugin), RootMotionPlugin.Plugin),
         new(typeof(RagdollPlugin), RagdollPlugin.Plugin),
         new(typeof(SoundOcclusionPlugin), SoundOcclusionPlugin.Plugin),
-        new(typeof(NetPlugin), NetPlugin.Instance),
+        new(typeof(NetPlugin), NetPlugin.Instance,
+            [
+                new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-net.js", Start: "await BrowserConnection.LoadAsync(rootUrl).ConfigureAwait(false);"),
+                new(Releases.Mobile, Permission: "android.permission.INTERNET"),
+            ]),
         new(typeof(UiPlugin), UiPlugin.Plugin),
     ];
 
@@ -69,13 +125,18 @@ public static class CliEnginePlugins
 
     private static IEnumerable<Row<IPlugin>> CarriedOptional(PublishFeatures features) => Optional.Where(row => features.Has(row.Plugin.Name));
 
-    /// <summary>The namespaces of the Plugins a published Game carries.</summary>
-    internal static IEnumerable<string> Namespaces(PublishFeatures features) =>
-        CarriedAlways(features).Select(static row => row.Home.Namespace!).Concat(CarriedOptional(features).Select(static row => row.Home.Namespace!));
+    private static IEnumerable<Module> Carried(PublishFeatures features) =>
+        [.. CarriedAlways(features), .. CarriedOptional(features), .. features.Fonts ? [Fonts] : (Module[])[]];
 
-    /// <summary>The engine projects of the Plugins a published Game carries.</summary>
-    internal static IEnumerable<string> Projects(PublishFeatures features) =>
-        CarriedAlways(features).Select(static row => row.Project).Concat(CarriedOptional(features).Select(static row => row.Project));
+    /// <summary>The namespaces that the entry point of a published Game opens for what it carries.</summary>
+    internal static IEnumerable<string> Namespaces(PublishFeatures features) => Carried(features).Select(static module => module.Home.Namespace!);
+
+    /// <summary>The engine projects that a published Game carries beside those of its Host.</summary>
+    internal static IEnumerable<string> Projects(PublishFeatures features) => Carried(features).Select(static module => module.Project);
+
+    /// <summary>What a release carries beside the code of the engine.</summary>
+    internal static IEnumerable<Part> Parts(PublishFeatures features, Releases release) =>
+        InEvery.Concat(Carried(features).SelectMany(static module => module.Parts)).Where(part => part.In.HasFlag(release));
 
     /// <summary>Fails for code that uses an engine project which comes only with Optional Plugins that are off: the published Game would not compile.</summary>
     internal static void CheckCode(GameEntry game, PublishFeatures features)

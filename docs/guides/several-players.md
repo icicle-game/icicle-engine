@@ -276,7 +276,7 @@ static void StartAgain(IHost host, byte level) =>
     _ = host.StartAgainAsync(new StartData(seed: 7, data: new byte[] { level }));
 ```
 
-新的一局从起始场景开始，在 World 里读 `StartData` 就能拿到这些数据；第一次打开时 `Data` 是空的。同样的 `StartData` 加同样的输入，每次结果都相同。没能启动时，桌面版会继续原来的那一局。发布的游戏里静态字段不会清空，而 `icicle desktop` 会重新载入代码，所以试的时候看不出来；要留到下一局的东西放进 `HostStorage`。手机上暂时不支持。
+新的一局从起始场景开始，在 World 里读 `StartData` 就能拿到这些数据；第一次打开时 `Data` 是空的。同样的 `StartData` 加同样的输入，每次结果都相同。没能启动时，桌面版会继续原来的那一局；网页和手机上只放得下一局，旧的先结束，新的才开始，没能启动就显示错误代码。发布的游戏里静态字段不会清空，而 `icicle desktop` 会重新载入代码，所以试的时候看不出来；要留到下一局的东西放进 `HostStorage`。
 
 ## 目前没有的
 

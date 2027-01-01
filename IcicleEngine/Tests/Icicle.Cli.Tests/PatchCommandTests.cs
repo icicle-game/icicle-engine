@@ -479,6 +479,27 @@ public sealed class PatchCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task ReleasesOfAnotherEngineTakeAssetsButNoCode()
+    {
+        var projDir = CreateProject("engine");
+        var release = await ReleaseAsync(projDir, PublishTarget.Desktop, PublishProfile.Split);
+        var content = Path.Combine(release, AssetManifest.ContentDirName);
+        ContentRelease made;
+        using (var packs = ContentPackSet.OpenDirectory(content)) made = packs.MergedManifest.Release!;
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(content, "base-1000.icpak"), new()
+        {
+            BuildTimestamp = 1_000L,
+            Assets = new Dictionary<string, byte[]>(),
+            Release = made with { Engine = "0.0.1-other" },
+        });
+
+        var (code, stdout) = await PatchAsync(projDir, release);
+        Assert.Equal(2, code);
+        Assert.Contains("has version 0.0.1-other of the engine", stdout);
+        Assert.Equal(0, (await PatchAsync(projDir, release, "--assets-only")).Code);
+    }
+
+    [Fact]
     public async Task AMobileProjectTakesNoPatch()
     {
         var projDir = CreateProject("phone");

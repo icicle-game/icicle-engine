@@ -23,6 +23,9 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     private readonly HashSet<int> _typed = [];
 
     private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
+    // Whether what comes from now on is lost, and whether what waits for the next Step is.
+    private volatile bool _ignores;
+    private bool _isLost;
 
     /// <summary>
     /// Whether the window has focus, and what changed about that in this Step; a window that never sent a
@@ -96,6 +99,12 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         foreach (var (window, focus) in other._focus) _focus[window] = focus;
     }
 
+    /// <summary>Has all that the player does go lost until <see cref="Listen"/>, and what waits already as well. Only which window has the focus still counts.</summary>
+    internal void Ignore() => _ignores = _isLost = true;
+
+    /// <summary>Ends <see cref="Ignore"/> with the next Step: what came before it is lost too.</summary>
+    internal void Listen() => _ignores = false;
+
     /// <summary>How often <see cref="Events"/> were filled.</summary>
     internal uint Fills { get; private set; }
 
@@ -115,7 +124,9 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         }
         else
         {
-            if (HostInput is not null) batch.AddRange(HostInput.Drain());
+            var came = HostInput?.Drain() ?? [];
+            batch.AddRange(_isLost ? came.Where(static ev => ev is FocusInputEvent) : came);
+            _isLost = _ignores;
             batch.AddRange(_queued);
             _queued.Clear();
         }

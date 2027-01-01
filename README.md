@@ -47,7 +47,7 @@ Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DD
 ### Prerequisites
 
 - **.NET 11 SDK** (`11.0.100`, pinned in `IcicleEngine/global.json`)
-- WebAssembly workloads (for `--target web` / `Icicle.WebRunner`): `dotnet workload install wasm-tools wasm-experimental`
+- WebAssembly workloads (for `--target web`): `dotnet workload install wasm-tools wasm-experimental`
 - For building native libraries on Linux/macOS/Windows: CMake, C++20 compiler, git, Rust toolchain (`cargo`), and Vulkan drivers (`mesa-vulkan-drivers` for headless software `llvmpipe`).
 - For the tests: Node.js 22 or later (`node` on the `PATH`), which runs `icicle-browser.js`.
 
@@ -200,7 +200,6 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
 | `Icicle.Cli` | Single `WinExe` desktop executable `icicle` (bare launch opens Editor; subcommands: `run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`, `relay`, and `mcp`, a zero-dependency Model Context Protocol stdio server) |
-| `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
 ---
 
