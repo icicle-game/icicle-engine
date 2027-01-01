@@ -229,22 +229,16 @@ public sealed partial class InspectorPanel : IEditorPanel
         };
         _gestures = new FieldGestures(options.Now, t => Context()?.Toast(t), () => _keyBurst);
         _materials = new MaterialFiles(new MaterialFilesOptions(
-            Main: options.Main,
-            NameOf: options.Assets.NameOf,
+            Assets: options.Assets,
             Toast: toast => Context()?.Toast(toast),
             Rebuild: Invalidate,
             Now: options.Now));
-        _logic = LogicEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
-        _stateTrees = StateTreeEditor.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
-        _ground = options.Ground ?? new GroundFiles(options.Main, toast => Context()?.Toast(toast), Invalidate);
-        _tileMaps = TileBrush.Documents(options.Main, toast => Context()?.Toast(toast), Invalidate);
-        options.Assets.OnChanged(paths =>
+        _logic = LogicEditor.Documents(options.Assets, toast => Context()?.Toast(toast), Invalidate);
+        _stateTrees = StateTreeEditor.Documents(options.Assets, toast => Context()?.Toast(toast), Invalidate);
+        _ground = options.Ground ?? new GroundFiles(options.Assets, toast => Context()?.Toast(toast), Invalidate);
+        _tileMaps = TileBrush.Documents(options.Assets, toast => Context()?.Toast(toast), Invalidate);
+        options.Assets.OnChanged(() =>
         {
-            _tileMaps.Changed(paths);
-            _ground.Changed(paths);
-            _logic.Changed(paths);
-            _stateTrees.Changed(paths);
-            _materials.Changed(paths);
             _facts = default;
             Invalidate();
         });

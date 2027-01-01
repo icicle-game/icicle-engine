@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.UI;
 
@@ -17,8 +18,7 @@ public sealed record MaterialThumbnail(RgbaImage Pixels, string Key)
 
 /// <summary>Configuration options for <see cref="MaterialFiles"/>.</summary>
 public sealed record MaterialFilesOptions(
-    AppSession Main,
-    Func<string, string> NameOf,
+    AssetCatalogue Assets,
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now);
@@ -45,16 +45,16 @@ public sealed class MaterialFiles
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
-            Main: options.Main,
+            Assets: options.Assets,
             Kind: "icicle.material",
             Extension: AssetSuffixes.Material,
             Decode: async (_, json) =>
             {
-                var resp = await options.Main.OnceAsync("render.shading_models") as JsonObject;
+                var resp = await options.Assets.Main.OnceAsync("render.shading_models") as JsonObject;
                 _models = ParseModels(resp?["models"]);
                 return json is not null ? (JsonObject)json.DeepClone() : new JsonObject();
             },
-            NameOf: options.NameOf,
+            NameOf: options.Assets.NameOf,
             Encode: static doc => doc,
             Toast: options.Toast,
             Rebuild: options.Rebuild));
@@ -114,8 +114,6 @@ public sealed class MaterialFiles
 
     public AssetDocument<JsonObject> At(string path) => _documents.At(path);
 
-    public void Changed(IEnumerable<string> paths) => _documents.Changed(paths);
-
     public MaterialThumbnail? Thumbnail(string path) =>
         string.Equals(path, _shown?.Path, StringComparison.Ordinal) ? _thumbnail : null;
 
@@ -150,7 +148,7 @@ public sealed class MaterialFiles
         _drawing = true;
         try
         {
-            var result = await _options.Main.CallAsync("render.thumbnail", new JsonObject
+            var result = await _options.Assets.Main.CallAsync("render.thumbnail", new JsonObject
             {
                 ["ref"] = document.Ref,
                 ["size"] = PreviewSize * 2,

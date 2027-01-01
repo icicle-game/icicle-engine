@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Animation;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 
 namespace Icicle.Editor.Timeline;
@@ -27,8 +28,8 @@ public static class CutsceneEditor
 {
     private const float Frame = 1f / TimelineTime.Fps;
 
-    public static AssetDocuments<CutsceneData> Documents(AppSession main, Action<EditorToast> toast, Action rebuild) =>
-        new(new(main, CutsceneData.KindId, AssetSuffixes.Cutscene,
+    public static AssetDocuments<CutsceneData> Documents(AssetCatalogue assets, Action<EditorToast> toast, Action rebuild) =>
+        new(new(assets, CutsceneData.KindId, AssetSuffixes.Cutscene,
             static (_, json) => Task.FromResult(CutsceneData.Parse(json ?? throw new FormatException("Missing Cutscene."))),
             Paths.BaseName, static cutscene => cutscene.ToJson(), toast, rebuild));
 

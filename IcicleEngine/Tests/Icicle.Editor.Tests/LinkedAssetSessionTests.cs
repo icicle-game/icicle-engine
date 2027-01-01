@@ -78,7 +78,7 @@ public sealed class LinkedAssetSessionTests
         var reads = new List<string>();
         Rig? rig = null;
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
-            apps.Main, VfxGraphPanel.VfxKind, AssetSuffixes.Vfx,
+            apps.Assets, VfxGraphPanel.VfxKind, AssetSuffixes.Vfx,
             static (_, json) => Task.FromResult(json ?? new JsonObject()),
             apps.Assets.NameOf, static doc => doc, static _ => { }, static () => { }));
         var session = new LinkedAssetSession<Linked, JsonObject, JsonObject>(new LinkedAssetSessionOptions<Linked, JsonObject, JsonObject>(

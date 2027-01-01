@@ -247,7 +247,7 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
     private void Load(string path, bool autoLinked)
     {
         ArgumentNullException.ThrowIfNull(path);
-        _options.Documents.Changed([path]);
+        _options.Documents.At(path).MarkStale();
         if (Open is not null && string.Equals(Open.Path, path, StringComparison.Ordinal))
         {
             if (!autoLinked) _autoLinked = false;
@@ -289,7 +289,6 @@ public sealed class LinkedAssetSession<TTarget, TDoc, TLayout>
         var save = false;
         if (Open is not null)
         {
-            _options.Documents.Changed([Paths.FileOf(Open.Path)]);
             var path = _openRef is null ? null : _options.Assets.PathOf(_openRef);
             if (path is not null)
             {

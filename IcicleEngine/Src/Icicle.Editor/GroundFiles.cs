@@ -6,14 +6,14 @@ using Icicle.Editor.Commands;
 namespace Icicle.Editor;
 
 /// <summary>The files of the ground and of its plants, which the Inspector and the brush of the Viewport change together.</summary>
-public sealed class GroundFiles(AppSession main, Action<EditorToast> toast, Action rebuild)
+public sealed class GroundFiles(AssetCatalogue assets, Action<EditorToast> toast, Action rebuild)
 {
     // The App is sent the squares that a stroke went over, not all of them, unless the first makes room on a ground that has grown.
-    public AssetDocuments<TerrainField> Terrains { get; } = new(new(main, TerrainField.Kind.Id, AssetSuffixes.Terrain,
+    public AssetDocuments<TerrainField> Terrains { get; } = new(new(assets, TerrainField.Kind.Id, AssetSuffixes.Terrain,
         static (_, json) => Task.FromResult(TerrainField.Parse(json ?? throw new FormatException("Missing terrain."))),
         Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.Size == before.Size ? now.ChangesFrom(before) : null));
 
-    public AssetDocuments<PlantField> Plants { get; } = new(new(main, PlantField.Kind.Id, AssetSuffixes.Plants,
+    public AssetDocuments<PlantField> Plants { get; } = new(new(assets, PlantField.Kind.Id, AssetSuffixes.Plants,
         static (_, json) => Task.FromResult(PlantField.Parse(json ?? throw new FormatException("Missing plants."))),
         Paths.BaseName, static field => field.ToJson(), toast, rebuild, Changes: static (before, now) => now.Size == before.Size ? now.ChangesFrom(before) : null));
 
@@ -59,11 +59,5 @@ public sealed class GroundFiles(AppSession main, Action<EditorToast> toast, Acti
             ["icicle.RigidBody"] = new JsonObject { ["kind"] = "static" },
             ["icicle.Collider"] = new JsonObject { ["shape"] = "heightField", ["friction"] = 0.6 },
         };
-    }
-
-    public void Changed(IReadOnlyList<string> paths)
-    {
-        Terrains.Changed(paths);
-        Plants.Changed(paths);
     }
 }

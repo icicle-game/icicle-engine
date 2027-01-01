@@ -387,7 +387,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
-            Main: options.Main,
+            Assets: options.Assets,
             Kind: VfxKind,
             Extension: AssetSuffixes.Vfx,
             Decode: static (info, json) =>

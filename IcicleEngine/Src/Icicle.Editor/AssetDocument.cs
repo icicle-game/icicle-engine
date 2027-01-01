@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Undo;
@@ -20,7 +21,7 @@ public sealed record CommitOptions(
     Action? Applied = null);
 
 public sealed record AssetDocumentsOptions<T>(
-    AppSession Main,
+    AssetCatalogue Assets,
     string Kind,
     string Extension,
     Func<JsonObject, JsonObject?, Task<T>> Decode,
@@ -46,6 +47,7 @@ public sealed class AssetDocument<T>
     }
 
     private readonly AssetDocumentsOptions<T> _options;
+    private AppSession Main => _options.Assets.Main;
     private string _knownRef;
     private bool _hasLanded;
     private T _landed = default!;
@@ -116,8 +118,8 @@ public sealed class AssetDocument<T>
         try
         {
             if (!_loading)
-                await _options.Main.CallAsync("asset.load", new JsonObject { ["ref"] = Ref });
-            var info = await _options.Main.CallAsync("asset.info", new JsonObject { ["ref"] = Ref }) as JsonObject
+                await Main.CallAsync("asset.load", new JsonObject { ["ref"] = Ref });
+            var info = await Main.CallAsync("asset.info", new JsonObject { ["ref"] = Ref }) as JsonObject
                 ?? new JsonObject();
             _loading = (JsonNodeHelpers.TryGetBool(info["pending"], out var pend) && pend) ||
                 (JsonNodeHelpers.TryGetString(info["state"], out var infoState) &&
@@ -197,7 +199,7 @@ public sealed class AssetDocument<T>
             try
             {
                 var patch = _options.Changes?.Invoke(_previewed.Has ? _previewed.Doc : _landed, mine.Doc);
-                await _options.Main.CallAsync("asset.preview", new JsonObject
+                await Main.CallAsync("asset.preview", new JsonObject
                 {
                     ["ref"] = Ref,
                     [patch is null ? "json" : "patch"] = patch ?? _options.Encode(mine.Doc).DeepClone(),
@@ -294,7 +296,7 @@ public sealed class AssetDocument<T>
 
     private async Task<JsonObject> ReadJsonAsync()
     {
-        var resp = await _options.Main.CallAsync("asset.read", new JsonObject { ["path"] = Path }) as JsonObject;
+        var resp = await Main.CallAsync("asset.read", new JsonObject { ["path"] = Path }) as JsonObject;
         return resp?["json"] is JsonObject obj ? (JsonObject)obj.DeepClone() : new JsonObject();
     }
 
@@ -307,7 +309,7 @@ public sealed class AssetDocument<T>
                 throw new IcicleError(IcicleErrorCodes.Conflict, $"\"{Path}\" changed since this edit.");
         }
 
-        var resp = await _options.Main.CallAsync("asset.write", new JsonObject
+        var resp = await Main.CallAsync("asset.write", new JsonObject
         {
             ["path"] = Path,
             ["json"] = json.DeepClone(),
@@ -340,7 +342,7 @@ public sealed class AssetDocument<T>
     {
         try
         {
-            await _options.Main.CallAsync("asset.reload", new JsonObject { ["ref"] = Ref });
+            await Main.CallAsync("asset.reload", new JsonObject { ["ref"] = Ref });
             _previewed = default;
             NotifyGiven();
         }
@@ -405,7 +407,7 @@ public sealed class AssetDocument<T>
     }
 }
 
-/// <summary>Registry of <see cref="AssetDocument{T}"/> instances for one Asset Kind.</summary>
+/// <summary>The <see cref="AssetDocument{T}"/>s of one Asset Kind. One that is shown is read again after files of the Project changed, also when that was while it was not shown.</summary>
 public sealed class AssetDocuments<T>
 {
     private readonly AssetDocumentsOptions<T> _options;
@@ -414,9 +416,14 @@ public sealed class AssetDocuments<T>
     public AssetDocuments(AssetDocumentsOptions<T> options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        options.Main.OnReplaced(() =>
+        options.Assets.Main.OnReplaced(() =>
         {
             foreach (var entry in _entries.Values) entry.Forget();
+        });
+        // What a file loads to may also change with another one: its Import Settings, or a file that it is made of.
+        options.Assets.OnChanged(() =>
+        {
+            foreach (var entry in _entries.Values) entry.MarkStale();
         });
     }
 
@@ -429,16 +436,5 @@ public sealed class AssetDocuments<T>
             _entries[path] = entry;
         }
         return entry;
-    }
-
-    public void Changed(IEnumerable<string> paths)
-    {
-        ArgumentNullException.ThrowIfNull(paths);
-        var files = new HashSet<string>(paths, StringComparer.Ordinal);
-        foreach (var entry in _entries.Values)
-        {
-            if (files.Contains(Paths.FileOf(entry.Path)))
-                entry.MarkStale();
-        }
     }
 }

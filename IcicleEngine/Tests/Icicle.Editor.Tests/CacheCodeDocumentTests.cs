@@ -21,7 +21,7 @@ public sealed class CacheCodeDocumentTests
         await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(LogicGraph.ScoringGate(2).ToJson()) });
         await rig.StartAsync();
         bool Opens() => LogicGraph.Parse(TomlParser.Parse(rig.Text(path))).Evaluate(new(), true).Open;
-        var doc = Inspector.LogicEditor.Documents(rig.Main, _ => { }, () => { }).At(path);
+        var doc = Inspector.LogicEditor.Documents(rig.Assets, _ => { }, () => { }).At(path);
         await rig.ReadAsync(doc);
         var undo = rig.Undo;
         var graph = Assert.IsType<LogicGraph>(doc.Doc);
@@ -54,7 +54,7 @@ public sealed class CacheCodeDocumentTests
         await using var rig = new RealAppRig(new Dictionary<string, string> { [path] = TomlEmitter.Emit(valley.ToJson()) });
         await rig.StartAsync();
         TerrainField Disk() => TerrainField.Parse(TomlParser.Parse(rig.Text(path)));
-        var doc = new GroundFiles(rig.Main, _ => { }, () => { }).Terrains.At(path);
+        var doc = new GroundFiles(rig.Assets, _ => { }, () => { }).Terrains.At(path);
         await rig.ReadAsync(doc);
         await rig.DoAsync(() => rig.Undo.GroupAsync(_ => "Size", g => doc.CommitAsync(doc.File!.WithSize(64), g)));
         Assert.Equal(64, Disk().Size);
@@ -70,7 +70,7 @@ public sealed class CacheCodeDocumentTests
         await rig.StartAsync();
         TileMap Disk() => TileMap.Parse(TomlParser.Parse(rig.Text(path)));
         var undo = rig.Undo;
-        var doc = Inspector.TileBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        var doc = Inspector.TileBrush.Documents(rig.Assets, _ => { }, () => { }).At(path);
         await rig.ReadAsync(doc);
         Assert.True(doc.Editable);
         await rig.DoAsync(() => undo.GroupAsync(_ => "Paint", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 2, 3), 5)));
@@ -82,7 +82,7 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(5, Disk()[1, 16, 1]);
         await rig.DoAsync(() => undo.RedoAsync());
         await rig.DoAsync(() => undo.GroupAsync(_ => "Erase", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 1, 1), 0)));
-        var reopened = Inspector.TileBrush.Documents(rig.Main, _ => { }, () => { }).At(path);
+        var reopened = Inspector.TileBrush.Documents(rig.Assets, _ => { }, () => { }).At(path);
         await rig.ReadAsync(reopened);
         Assert.Equal(0, reopened.Doc![0, 14, 2]);
         Assert.Equal(7, reopened.Doc[1, 14, 2]);
@@ -342,7 +342,7 @@ public sealed class CacheCodeDocumentTests
         await rig.StartAsync();
         static double Metallic(JsonObject? json) => json?["params"]?["metallicFactor"]?.GetValue<double>() ?? 0.0;
         var documents = new AssetDocuments<double>(new AssetDocumentsOptions<double>(
-            Main: rig.Main,
+            Assets: rig.Assets,
             Kind: "icicle.material",
             Extension: ".material",
             Decode: (_, json) => Task.FromResult(Metallic(json)),
@@ -382,6 +382,26 @@ public sealed class CacheCodeDocumentTests
 
         await rig.DoAsync(() => rig.Undo.RedoAsync(force: true));
         Assert.Equal(0.5, disk());
+    }
+
+    [Fact]
+    public async Task ADocumentThatIsShownAgainShowsWhatItsFileBecameWhileAnotherWasShown()
+    {
+        var (rig, docs, _) = await OpenSteelAsync();
+        await using var _ = rig;
+        var steel = docs.At(Steel);
+        await rig.ReadAsync(steel);
+
+        rig.Files.SetText(Steel, SteelText(0.75));
+        rig.Files.NotifyChanged(Steel);
+        await rig.SettleAsync();
+        Assert.Equal(0.25, steel.Doc);
+
+        await rig.UntilAsync(() =>
+        {
+            rig.Run(steel.Frame);
+            return steel.Doc == 0.75;
+        });
     }
 
     [Fact]

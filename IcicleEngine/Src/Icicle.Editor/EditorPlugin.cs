@@ -377,7 +377,7 @@ public static class EditorPlugin
                 Surface: () => _ui,
                 Tokens: () => _tokens));
 
-            var ground = new GroundFiles(_main, AddToast, () =>
+            var ground = new GroundFiles(_assets, AddToast, () =>
             {
                 _inspector?.Invalidate();
                 _viewport?.Invalidate();
