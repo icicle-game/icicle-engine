@@ -257,6 +257,8 @@ public sealed class ViewportPanel : IEditorPanel
     private GizmoHandle? _hotHandle;
     private int _hotCell = -1;
     private ulong[] _hovered = [];
+    // Goes up when nothing is hovered any more: a pick that was asked for before is of no use then.
+    private int _hovers;
     private double _lastHoverPoll = double.NegativeInfinity;
     private bool _pickingHover;
     /// <summary>The Scene Instance a double-click went into: a click selects its parts until the Selection leaves it.</summary>
@@ -1367,7 +1369,7 @@ public sealed class ViewportPanel : IEditorPanel
                 OnPointerLeave = () =>
                 {
                     _pointer = null;
-                    _hovered = [];
+                    ForgetHovered();
                     if (_hotCell == index) { _hotHandle = null; _hotCell = -1; }
                 },
                 OnCapturePress = e =>
@@ -2110,7 +2112,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         if (Brushing)
         {
-            _hovered = [];
+            ForgetHovered();
             _options.RequestFrame();
             return;
         }
@@ -2125,7 +2127,7 @@ public sealed class ViewportPanel : IEditorPanel
         }
         if (hot.HasValue)
         {
-            _hovered = [];
+            ForgetHovered();
             return;
         }
         if (_show.Outline && !_pickingHover)
@@ -2232,12 +2234,19 @@ public sealed class ViewportPanel : IEditorPanel
         StartSpeed = _defaultSpeed,
     };
 
+    private void ForgetHovered()
+    {
+        _hovered = [];
+        _hovers++;
+    }
+
     private async Task PollHoverAsync(int cellIndex, double x, double y)
     {
         try
         {
+            var asked = _hovers;
             ulong[] over = (await PickAtAsync(cellIndex, x, y)).Entity is { } hit ? Outlined(Drawn([Reached(hit)])) : [];
-            if (!over.AsSpan().SequenceEqual(_hovered))
+            if (asked == _hovers && !over.AsSpan().SequenceEqual(_hovered))
             {
                 _hovered = over;
                 _options.RequestFrame();
@@ -2961,7 +2970,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void ForgetShownWorld()
     {
         _gizmos.Forget();
-        _hovered = [];
+        ForgetHovered();
         _entered = null;
         _hotHandle = null;
         _hotCell = -1;

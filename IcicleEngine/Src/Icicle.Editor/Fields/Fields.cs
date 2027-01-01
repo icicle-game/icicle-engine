@@ -182,18 +182,6 @@ public sealed record FlagsFieldSpec(
     UiTooltip? LabelTooltip = null,
     bool LabelVerbatim = false);
 
-public readonly record struct CurvePoint(double Time, double Value);
-
-public sealed record CurveFieldSpec(
-    string Key,
-    string Label,
-    FieldValue<IReadOnlyList<CurvePoint>> Value,
-    Action<FieldEdit<IReadOnlyList<CurvePoint>>> OnEdit,
-    double Height = 48.0,
-    string? Disabled = null,
-    UiTooltip? LabelTooltip = null,
-    bool LabelVerbatim = false);
-
 /// <param name="Cards">Whether each field is a row of an <see cref="EditorControls.Card"/>, with the first sentence of what its tooltip says under its name.</param>
 public sealed record FieldsOptions(
     Action Rebuild,
@@ -206,8 +194,8 @@ public sealed record FieldsOptions(
     bool Cards = false);
 
 /// <summary>
-/// Full suite of Inspector property field widgets (Bool/Checkbox/Toggle, Int, Float/Number, String/Text,
-/// Vec2/Vec3/Vec4, Quat, Color Hex/Oklch, Enum/Dropdown, Slider, AssetRef, EntityRef, Flags, Curve),
+/// Full suite of Inspector property field widgets (Checkbox/Toggle, Number, Text,
+/// Vector, Color Hex/Oklch, Dropdown, Slider, Asset, EntityRef, Flags),
 /// managing inline expression drafts, pointer scrubs, dropdown/color popovers, and reset slots.
 /// </summary>
 public sealed class EditorFields
@@ -394,11 +382,6 @@ public sealed class EditorFields
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
-    public UiNode Int(BuildContext ctx, NumberFieldSpec spec) =>
-        Number(ctx, spec with { Number = (spec.Number ?? NumberSpec.Default) with { Integer = true } });
-
-    public UiNode Float(BuildContext ctx, NumberFieldSpec spec) => Number(ctx, spec);
-
     public UiNode Number(BuildContext ctx, NumberFieldSpec spec)
     {
         ArgumentNullException.ThrowIfNull(ctx);
@@ -412,10 +395,6 @@ public sealed class EditorFields
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
             spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
-
-    public UiNode Vec2(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
-    public UiNode Vec3(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
-    public UiNode Vec4(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
 
     public UiNode Vector(BuildContext ctx, VectorFieldSpec spec)
     {
@@ -513,45 +492,6 @@ public sealed class EditorFields
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
             spec.Disabled, labelExtra, labelTooltip, spec.LabelVerbatim,
             controlWidth: RowOf(_options.ResizableLabels ? CellOf(usual) : cellWidth));
-    }
-
-    /// <summary>Edits a unit quaternion <c>[x, y, z, w]</c> via XYZ Euler angles in degrees.</summary>
-    public UiNode Quat(
-        BuildContext ctx,
-        string key,
-        string label,
-        FieldValue<double[]> value,
-        Action<FieldEdit<double[]>> onEdit,
-        double[]? defaultValue = null,
-        string? disabled = null,
-        UiTooltip? labelTooltip = null,
-        bool labelVerbatim = false)
-    {
-        FieldValue<double>[] eulerVals;
-        if (value.IsMixed || value.Value.Length < 4)
-        {
-            eulerVals = [FieldValue<double>.Mixed, FieldValue<double>.Mixed, FieldValue<double>.Mixed];
-        }
-        else
-        {
-            var e = QuatToEulerDeg(value.Value);
-            eulerVals = [e[0], e[1], e[2]];
-        }
-        var defEuler = defaultValue is { Length: >= 4 } ? QuatToEulerDeg(defaultValue) : [0.0, 0.0, 0.0];
-        return Vector(ctx, new VectorFieldSpec(
-            Key: key,
-            Label: label,
-            Values: eulerVals,
-            OnEdit: edit => onEdit(new FieldEdit<double[]>(edit.Phase, q =>
-            {
-                var startEuler = q.Length >= 4 ? QuatToEulerDeg(q) : [0.0, 0.0, 0.0];
-                return EulerDegToQuat(edit.Apply(startEuler));
-            })),
-            Number: new NumberSpec(Unit: "°"),
-            DefaultValue: defEuler,
-            Disabled: disabled,
-            LabelTooltip: labelTooltip,
-            LabelVerbatim: labelVerbatim));
     }
 
     public UiNode Checkbox(BuildContext ctx, FieldSpec<bool> spec)
@@ -1229,88 +1169,6 @@ public sealed class EditorFields
     private static IReadOnlyList<FlagOption> WithUnnamed(IReadOnlyList<FlagOption> options, long bits) =>
         (bits & ~options.Aggregate(0L, static (named, o) => named | o.Mask)) is not 0L and var rest
             ? [.. options, new FlagOption(rest.ToString(CultureInfo.InvariantCulture), rest, Verbatim: true)] : options;
-
-    public UiNode Curve(BuildContext ctx, CurveFieldSpec spec)
-    {
-        ArgumentNullException.ThrowIfNull(ctx);
-        ArgumentNullException.ThrowIfNull(spec);
-        var t = ctx.Tokens;
-        var disabled = spec.Disabled is not null;
-        const double previewW = 160.0;
-        var previewH = spec.Height;
-        var strokes = new List<UiVectorStroke>(1);
-        if (!spec.Value.IsMixed && spec.Value.Value.Count >= 2)
-        {
-            var pts = spec.Value.Value;
-            var minT = pts.Min(static p => p.Time);
-            var maxT = Math.Max(minT + 1e-6, pts.Max(static p => p.Time));
-            var minV = pts.Min(static p => p.Value);
-            var maxV = Math.Max(minV + 1e-6, pts.Max(static p => p.Value));
-            var coords = new (double X, double Y)[pts.Count];
-            for (var i = 0; i < pts.Count; i++)
-            {
-                var nx = (pts[i].Time - minT) / (maxT - minT);
-                var ny = 1.0 - (pts[i].Value - minV) / (maxV - minV);
-                coords[i] = (4.0 + nx * (previewW - 8.0), 4.0 + ny * (previewH - 8.0));
-            }
-            strokes.Add(new UiVectorStroke(coords, Width: 1.5, Color: disabled ? t.Color.Text.Disabled : t.Color.Accent.Base));
-        }
-
-        var canvas = new UiNode
-        {
-            Key = "curve",
-            Role = UiRole.Image,
-            Name = spec.Label,
-            VectorPaths = strokes,
-            Style = InputBoxStyle(t, disabled, error: false) with
-            {
-                FlexGrow = 1,
-                MinWidth = 60,
-                Height = previewH,
-                Overflow = OverflowMode.Clip,
-            },
-        };
-        return FieldRow(ctx, spec.Key, spec.Label, canvas, modified: false, onReset: null, spec.Disabled,
-            labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
-    }
-
-    /// <summary>Converts unit quaternion <c>[x, y, z, w]</c> to XYZ Euler angles in degrees.</summary>
-    public static double[] QuatToEulerDeg(double[] q)
-    {
-        var (x, y, z, w) = (q[0], q[1], q[2], q[3]);
-        var sinr = 2.0 * (w * x + y * z);
-        var cosr = 1.0 - 2.0 * (x * x + y * y);
-        var roll = Math.Atan2(sinr, cosr);
-
-        var sinp = Math.Clamp(2.0 * (w * y - z * x), -1.0, 1.0);
-        var pitch = Math.Asin(sinp);
-
-        var siny = 2.0 * (w * z + x * y);
-        var cosy = 1.0 - 2.0 * (y * y + z * z);
-        var yaw = Math.Atan2(siny, cosy);
-
-        const double rad2Deg = 180.0 / Math.PI;
-        return [roll * rad2Deg, pitch * rad2Deg, yaw * rad2Deg];
-    }
-
-    /// <summary>Converts XYZ Euler angles in degrees to unit quaternion <c>[x, y, z, w]</c>.</summary>
-    public static double[] EulerDegToQuat(double[] deg)
-    {
-        const double halfDeg2Rad = Math.PI / 360.0;
-        var rx = deg[0] * halfDeg2Rad;
-        var ry = deg[1] * halfDeg2Rad;
-        var rz = deg[2] * halfDeg2Rad;
-        var (sx, cx) = (Math.Sin(rx), Math.Cos(rx));
-        var (sy, cy) = (Math.Sin(ry), Math.Cos(ry));
-        var (sz, cz) = (Math.Sin(rz), Math.Cos(rz));
-        return
-        [
-            sx * cy * cz - cx * sy * sz,
-            cx * sy * cz + sx * cy * sz,
-            cx * cy * sz - sx * sy * cz,
-            cx * cy * cz + sx * sy * sz,
-        ];
-    }
 
     private UiNode BuildNumberCell(
         BuildContext ctx,

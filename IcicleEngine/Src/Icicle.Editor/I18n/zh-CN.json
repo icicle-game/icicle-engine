@@ -1114,10 +1114,8 @@
   "fields": {
     "resetToDefault": "重置为默认值",
     "noLimit": "不限",
-    "defaultIs": "默认值：{value}",
     "lockProportions": "锁定比例",
     "reference": "{label}：{asset}",
-    "lightness": "L",
     "chroma": "C",
     "hue": "H",
     "hex": "十六进制",
@@ -1285,7 +1283,6 @@
     "noSelection": "未选中实体，显示场景设置",
     "selected": "{count} 个实体",
     "componentActions": "组件操作",
-    "pickAsset": "选择资产",
     "none": "无",
     "missing": "缺失",
     "missingAsset": "缺失的{type}",
@@ -1628,8 +1625,7 @@
     "pickToState": "选择目标状态",
     "recent": "最近打开",
     "inProject": "项目中",
-    "createdGraph": "已创建 {name}",
-    "defaultBadge": "默认"
+    "createdGraph": "已创建 {name}"
   },
   "components": {
     "icicle.Time": "时间",

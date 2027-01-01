@@ -123,9 +123,9 @@ public sealed class PlayTimeline
         var share = past is { } p && p.Last > p.First ? (double)(p.Shown - p.First) / (p.Last - p.First) : 1.0;
         var at = DimensionValue.Percent(Math.Clamp(share, 0.0, 1.0) * 100.0);
 
-        void Slide(double x)
+        void Slide(string slider, double x)
         {
-            if (_surface()?.Tree.FindKey("rail")?.Rect is not { Width: > 0.0 } rail) return;
+            if (_surface()?.Tree.FindLayout($"{slider}/rail")?.Rect is not { Width: > 0.0 } rail) return;
             var to = Math.Clamp((x - rail.X) / rail.Width, 0.0, 1.0);
             EditorAsync.Track(_play.ShowStepAsync(kept => kept.First + (long)Math.Round(to * (kept.Last - kept.First))), "play.show_step");
         }
@@ -153,11 +153,11 @@ public sealed class PlayTimeline
                 if (e.Button != 0) return;
                 e.Capture();
                 _dragging = true;
-                Slide(e.X);
+                Slide(e.NodeId, e.X);
             },
             OnDrag = e =>
             {
-                if (_dragging) Slide(e.X);
+                if (_dragging) Slide(e.NodeId, e.X);
             },
             OnPointerUp = _ => _dragging = false,
             OnPointerCancel = () => _dragging = false,

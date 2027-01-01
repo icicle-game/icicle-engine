@@ -138,6 +138,32 @@ public sealed class ViewportPointerTests
         public ValueTask DisposeAsync() => Apps.DisposeAsync();
     }
 
+    [Fact]
+    public async Task AnAnswerThatComesAfterThePointerLeftOutlinesNothing()
+    {
+        await using var rig = await Rig.StartAsync();
+        rig.Under = rig.Entity("hero");
+        var picked = new TaskCompletionSource();
+        rig.Apps.Hold = ("render.pick", picked.Task);
+        rig.Send(PointerPhase.Move, 440, 330);
+        await rig.Apps.UntilAsync(() => rig.Picks.Count == 1);
+        // Out of the picture, above it.
+        rig.Send(PointerPhase.Move, 440, -20);
+        await rig.Apps.SettleAsync();
+        rig.Apps.Hold = null;
+        picked.SetResult();
+        await rig.Apps.UntilAsync(() => rig.Apps.Late.Count == 1);
+        await rig.Apps.SettleAsync();
+        Assert.Empty(rig.Outlined("hover"));
+
+        // Hovered again it has its outline.
+        await rig.Apps.UntilAsync(() =>
+        {
+            rig.Send(PointerPhase.Move, 440, 331);
+            return rig.Outlined("hover").SequenceEqual([rig.Entity("hero")]);
+        });
+    }
+
     /// <summary>Every blade of grass in front of it would get an outline.</summary>
     [Fact]
     public async Task GroundIsPickedAndFramedButNotOutlined()

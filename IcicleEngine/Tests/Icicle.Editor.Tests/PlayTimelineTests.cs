@@ -30,20 +30,25 @@ public sealed class PlayTimelineTests
         /// <summary>Does something with the pointer at a share of the slider's length.</summary>
         public void Slide(PointerPhase phase, double at)
         {
-            var rail = rig.Tree.FindKey("rail")!;
+            var rail = rig.Tree.PaintList.Single(static n => n.Id.EndsWith("/steps/rail", StringComparison.Ordinal));
             rig.Pointer(phase, rail.X + at * rail.Width, rail.Y + rail.Height / 2.0);
         }
 
         public ValueTask DisposeAsync() => rig.DisposeAsync();
     }
 
-    private static async Task<Timeline> PlayingAsync(int steps = 40, Func<RealAppRig, (string, IEditorPanel)[]>? more = null)
+    private sealed class OtherSlider : IEditorPanel
+    {
+        public UiNode Build(BuildContext ctx) => new() { Style = new UiStyle { Width = 200.0 }, Children = [new UiNode { Key = "rail", Style = new UiStyle { Height = 4.0 } }] };
+    }
+
+    private static async Task<Timeline> PlayingAsync(int steps = 40, Func<RealAppRig, (string, IEditorPanel)[]>? more = null, params (string, IEditorPanel)[] before)
     {
         var rig = new RealAppRig();
         await rig.StartAsync();
         rig.Play.Register(rig.Registry);
         var game = new GameViewPanel(new GameViewOptions(rig.Play, () => rig.Surface, () => rig.Tree?.Invalidate()));
-        rig.Show([(PanelIds.Game, game), .. more?.Invoke(rig) ?? []]);
+        rig.Show([.. before, (PanelIds.Game, game), .. more?.Invoke(rig) ?? []]);
         await rig.PlayAsync();
         var timeline = new Timeline(rig, game);
         var from = timeline.Step;
@@ -108,6 +113,16 @@ public sealed class PlayTimelineTests
         await t.UntilAsync(() => t.World.Shown is null);
         t.Slide(PointerPhase.Up, 1.5);
         Assert.Equal(last, t.Step);
+    }
+
+    /// <summary>A Panel left of it is drawn first.</summary>
+    [Fact]
+    public async Task TheSliderGoesByItsOwnLengthBesideAPanelWithAnotherSlider()
+    {
+        await using var t = await PlayingAsync(before: (PanelIds.AnimGraph, new OtherSlider()));
+        t.Slide(PointerPhase.Down, 0.0);
+        await t.UntilAsync(() => t.World.Shown is not null);
+        Assert.Equal((await t.Rig.Game.CallAsync("play.history"))!["first"]!.GetValue<uint>(), t.Step);
     }
 
     [Fact]
