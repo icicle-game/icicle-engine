@@ -26,14 +26,19 @@ public sealed class FirstPicture
         {
             var first = new FirstPicture(app);
             Renderer.StateOf(renderer).FirstPicture = first;
+            app.AwaitsPicture = true;
             await first._whole.Task.ConfigureAwait(false);
         }
         input?.Listen();
         AppDriver.Resume(app);
+        app.AwaitsPicture = false;
     }
 
     /// <summary>Has the Game stand still: after its first Step there is no whole picture yet.</summary>
     internal void Wait() => AppDriver.Pause(_app);
+
+    /// <summary>Ends the Game: there will be no picture.</summary>
+    internal void GiveUp(string why) => AppDriver.Fail(_app, why);
 
     internal void Begin(PipelineCache pipelines) => _pipelines = pipelines.HasPending ? null : pipelines.Entries().Count;
 

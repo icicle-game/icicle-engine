@@ -868,6 +868,45 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public async Task AGameThatStartsAgainWhileItWaitsForItsFirstPictureGoesOn()
+    {
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var enough = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var steps = 0;
+        App app = null!;
+        async Task StartAgainAsync()
+        {
+            while (AppDriver.GetPaused(app) != true) await Task.Yield();
+            await app.Host.StartAgainAsync(new StartData(1, new byte[] { 1 }));
+        }
+        IPlugin Game() => new PluginDefinition("test.again",
+            register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (StartData start) =>
+            {
+                if (start.Data.IsEmpty) _ = StartAgainAsync();
+                else if (++steps == 5) enough.Cancel();
+            })],
+            startSync: (ctx, _) => ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init()));
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GameFactory = _ => Game(), Engine = new([RenderPlugins.Default], []), GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Width = 160, Height = 100, Headless = true },
+                WatchCode = false,
+                SplashScreen = true,
+            },
+            OnStarted = (_, started) =>
+            {
+                app = started;
+                return Task.CompletedTask;
+            },
+        }, enough.Token);
+        Assert.Equal(5, steps);
+    }
+
+    [Fact]
     public async Task DesktopDriver_HeadlessRun_StepsGameBeforeEditorAndStopsAtMaxFrames()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");

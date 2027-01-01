@@ -377,11 +377,16 @@ public static partial class RenderPlugin
 
             if (state.IsDown)
             {
-                if (state.FirstPicture is { } waits)
+                if (state.FirstPicture is { } waits && state.Failed is null)
                 {
                     waits.Wait();
                     // What asked for a frame before the Game stood still was not heard.
                     Again();
+                }
+                else if (state.FirstPicture is { } never)
+                {
+                    state.FirstPicture = null;
+                    never.GiveUp(state.LostError().Message);
                 }
                 return;
             }
@@ -1209,6 +1214,8 @@ public static partial class RenderPlugin
                         next.Enabled = state.Enabled;
                         next.Frames = state.Frames;
                         next.FirstPicture = state.FirstPicture;
+                        // What covered the picture went with the device.
+                        if (state.FirstPicture is not null) next.SplashScreen = state.SplashScreen?.Another(next.Session.Device);
                         next.Rebuilding = true;
                         runtime.Current = next;
                         world.InsertObjectResource(Renderer.Resource, next.Renderer);

@@ -107,6 +107,18 @@ public sealed class AppDriver : IRedrawRequest
         else app.PausedUndriven = false;
     }
 
+    /// <summary>Ends the run of <paramref name="app"/> as a Step that fails does, so that each Host reports it in the same way.</summary>
+    internal static void Fail(App app, string reason) => TryGet(app)?.Fail("", reason);
+
+    private void Fail(string what, string reason)
+    {
+        FailureCode = $"ICICLE-STEP-{_app.World.GetResource(CoreResources.Time).Frame}";
+        _app.Log.Write(LogLevel.Error, "host", $"The Driver paused: {what}{reason}");
+        // Also of an App that is paused already, somebody has to hear it.
+        _paused = true;
+        _onPausedChange?.Invoke(true, reason);
+    }
+
     public static string? GetFailureCode(App app) => TryGet(app)?.FailureCode;
 
     internal static AppDriver? TryGet(App app) =>
@@ -263,9 +275,7 @@ public sealed class AppDriver : IRedrawRequest
             {
                 // Disposed under this Frame: its World is gone, and nothing is left to pause or report to.
                 if (_app.IsDisposed) return;
-                FailureCode = $"ICICLE-STEP-{_app.World.GetResource(CoreResources.Time).Frame}";
-                _app.Log.Write(LogLevel.Error, "host", $"The Driver paused: a Step failed: {ex.Message}");
-                SetPaused(true, ex.Message);
+                Fail("a Step failed: ", ex.Message);
                 return;
             }
             // The Step paused the App: another frame now would take the place of a redraw that was asked for since.

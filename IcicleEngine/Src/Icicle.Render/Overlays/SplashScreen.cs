@@ -85,16 +85,24 @@ fn inside(distance: f32, unit: f32) -> f32 { return clamp(0.5 - distance / unit,
     private readonly IGpuBuffer _screen;
     private (GpuTextureFormat Format, IGpuRenderPipeline Pipeline, IGpuBindGroup Bindings)? _made;
     private Stopwatch? _fading;
+    private bool _covers;
 
-    public SplashScreen(IPresentationTarget target, IGpuDevice device)
+    public SplashScreen(IPresentationTarget target, IGpuDevice device) : this(device, target)
     {
         ArgumentNullException.ThrowIfNull(target);
+        target.Configure(device);
+    }
+
+    private SplashScreen(IGpuDevice device, IPresentationTarget target)
+    {
         ArgumentNullException.ThrowIfNull(device);
         (_target, _device) = (target, device);
         _module = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "splash screen", Code = Shader });
         _screen = device.CreateBuffer(new GpuBufferDescriptor { Label = "splash screen", Size = 16, Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst });
-        target.Configure(device);
     }
+
+    /// <summary>One for another device, in the same window, which its renderer has set up already.</summary>
+    internal SplashScreen Another(IGpuDevice device) => new(device, _target);
 
     /// <summary>Puts it in the window; nothing while the window has no size.</summary>
     public void Present()
@@ -122,12 +130,21 @@ fn inside(distance: f32, unit: f32) -> f32 { return clamp(0.5 - distance / unit,
         }
     }
 
-    /// <summary>To call before the first Step of <paramref name="app"/>: covers it until its <see cref="FirstPicture"/> is whole, which is when this is done, and then fades until it is gone.</summary>
+    /// <summary>
+    /// To call before the first Step of <paramref name="app"/>, and of one that takes its place before this is done: covers it until its
+    /// <see cref="FirstPicture"/> is whole, which is when this is done, and then fades until it is gone.
+    /// </summary>
     public Task FadeOverAsync(App app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        if (app.World.FindObjectResource<Renderer>(Renderer.Resource) is { } renderer) Renderer.StateOf(renderer).SplashScreen = this;
-        else Dispose();
+        if (app.World.FindObjectResource<Renderer>(Renderer.Resource) is { } renderer)
+        {
+            var state = Renderer.StateOf(renderer);
+            // An App takes the one that covers it along when it ends.
+            state.SplashScreen = _covers ? Another(state.Session.Device) : this;
+            _covers = true;
+        }
+        else if (!_covers) Dispose();
         return FirstPicture.WholeAsync(app);
     }
 

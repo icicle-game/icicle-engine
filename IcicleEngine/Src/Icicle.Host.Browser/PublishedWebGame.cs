@@ -71,7 +71,12 @@ public static class PublishedWebGame
             catch (SceneError ex) { throw ex.InScene(startScene); }
         }
 
-        Task? whole = null;
+        var whole = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task AwaitPictureAsync(App app)
+        {
+            await FirstPicture.WholeAsync(app).ConfigureAwait(false);
+            whole.TrySetResult();
+        }
         var host = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             Create,
             CanvasSelector: "#icicle-canvas",
@@ -80,10 +85,10 @@ public static class PublishedWebGame
             Begin: async app =>
             {
                 await LoadStartSceneAsync(app).ConfigureAwait(false);
-                // Not when the Game starts again.
-                whole ??= FirstPicture.WholeAsync(app);
+                // A Game that starts again before its first picture is whole leaves that to the App which takes its place.
+                if (!whole.Task.IsCompleted) _ = AwaitPictureAsync(app);
             })).ConfigureAwait(false);
-        await whole!.ConfigureAwait(false);
+        await whole.Task.ConfigureAwait(false);
         return host;
     }
 }

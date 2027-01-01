@@ -500,6 +500,7 @@ public static class DesktopDriver
             GameplayRecordingFile? Record(App app) => options.RecordPath is { } path
                 ? GameplayRecordingFile.Create(path, app, hostOpts.App, running!.Window.DrawnSize) : null;
 
+            Task? picture = null;
             running = await DesktopAppHost.CreateAsync(hostOpts with
             {
                 Upscaler = pref,
@@ -511,6 +512,7 @@ public static class DesktopDriver
                     if (recording is not null) await recording.EndAsync().ConfigureAwait(false);
                     recording = Record(app);
                     if (options.OnStarted is { } onStarted) await onStarted(running!, app).ConfigureAwait(false);
+                    if (picture is { IsCompleted: false }) picture = running!.SplashScreen!.FadeOverAsync(app);
                 },
                 OnAppsChanged = () =>
                 {
@@ -539,7 +541,7 @@ public static class DesktopDriver
                         running.Thread.Invoke(running.TakeInput);
                         return !cancellationToken.IsCancellationRequested && !running.Window.CloseRequested;
                     }).ConfigureAwait(false);
-                    _ = splash.FadeOverAsync(main);
+                    picture = splash.FadeOverAsync(main);
                     AppDriver.Resume(main);
                 }
             }
