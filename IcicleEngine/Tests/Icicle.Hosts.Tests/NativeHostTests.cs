@@ -826,7 +826,7 @@ public sealed class NativeHostTests : IDisposable
         public void SetPointerLock(string window, bool locked) => Locks.Add(locked);
     }
 
-    private sealed class CountingAudio : IHostAudio
+    internal sealed class CountingAudio : IHostAudio
     {
         public bool Disposed { get; private set; }
         public HashSet<int> Clips { get; } = [];

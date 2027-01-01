@@ -12,7 +12,7 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 
 都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。中途失败或被打断时，原来的成品保持不变，命令的退出码不是 0（被打断是 130），所以写在 `icicle publish … &&` 后面的上传命令不会执行。手机版见[移动工程](mobile.md)。
 
-发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。成品里的 `LICENSES/` 是它带着的第三方代码和字体的许可证，要和游戏一起交给玩家。
+发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。成品里的 `LICENSES/` 是它带着的 .NET、第三方代码和字体的许可证，要和游戏一起交给玩家。
 
 | 选项 | 作用 |
 | --- | --- |
@@ -67,7 +67,7 @@ icicle patch Trail --base Trail/release/Trail-web --out Patches --assets-only # 
 `split` 的代码和素材一起放在 `content/base-<时间>.icpak` 里，所以补丁能换代码。`aot` 和网页版的代码编译在程序里，改了代码要重新发布。下面几种情况也要重新发布，`icicle patch --base` 会拒绝并说明原因：
 
 - 改了 `project.icicle` 里的插件。
-- 换了引擎版本，又改了代码。只改素材时可以打补丁。
+- 换了引擎版本，又改了代码。只改素材时加上 `--assets-only`，仍然可以打补丁。
 - 代码开始在屏幕上显示文字，而发布时没有带字体。以后可能用到文字的游戏，发布时加上 `--include-fonts`。
 - 手机版。它只打开自己带的内容包。
 

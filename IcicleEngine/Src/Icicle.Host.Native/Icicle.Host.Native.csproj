@@ -17,8 +17,7 @@
   </ItemGroup>
   <ItemGroup Condition="'$(IcicleUseRoslyn)' == 'true'">
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
-    <None Include="$(NetCoreRoot)LICENSE.txt" Link="LICENSES/dotnet-LICENSE.txt" CopyToPublishDirectory="PreserveNewest" />
-    <None Include="$(NetCoreRoot)ThirdPartyNotices.txt" Link="LICENSES/dotnet-ThirdPartyNotices.txt" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Licenses/*.txt" Link="LICENSES/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" />
   </ItemGroup>
   <Target Name="ResolveIcicleJsonGenerator" AfterTargets="ResolveTargetingPackAssets" Condition="'$(IcicleUseRoslyn)' == 'true'">

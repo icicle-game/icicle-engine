@@ -125,7 +125,9 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         else
         {
             var came = HostInput?.Drain() ?? [];
-            batch.AddRange(_isLost ? came.Where(static ev => ev is FocusInputEvent) : came);
+            // A gamepad says only once that it is there.
+            batch.AddRange(_isLost ? came.Where(static ev => ev is FocusInputEvent or GamepadInputEvent)
+                .Select(static ev => ev is GamepadInputEvent pad ? pad with { Buttons = 0, Axes = new float[pad.Axes.Length] } : ev) : came);
             _isLost = _ignores;
             batch.AddRange(_queued);
             _queued.Clear();

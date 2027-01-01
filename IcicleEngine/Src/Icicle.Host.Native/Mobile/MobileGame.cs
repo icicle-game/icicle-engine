@@ -16,7 +16,7 @@ public sealed class MobileGame : IAsyncDisposable
     public MobileLifecycle Lifecycle { get; } = new();
     public MobileSurface Surface { get; } = new(OperatingSystem.IsAndroid() ? GpuTextureFormat.Rgba8Unorm : GpuTextureFormat.Bgra8Unorm);
     public App? App { get; private set; }
-    public IHostAudio? Audio { get; private set; }
+    public IHostAudio? Audio { get; internal set; }
     public string? RuntimeDirectory { get; init; }
 
     private static INativeGpu Gpu => NativeGpuFactory.Create(GpuAdapterPreference.Hardware);
@@ -87,7 +87,8 @@ public sealed class MobileGame : IAsyncDisposable
             (App, _, _) = await launch.StartAppAsync(new AppStart
             {
                 GpuDevice = GetDevice,
-                Lent = new LentHostOptions
+                // The sound is this session's, and the next App goes on with it.
+                Lent = new PlayerSide(open: true).Of(new LentHostOptions
                 {
                     Name = "mobile",
                     Input = Lifecycle.Input,
@@ -96,7 +97,7 @@ public sealed class MobileGame : IAsyncDisposable
                     ProjectStorage = PlayerStorageOf,
                     GpuBackend = OperatingSystem.IsIOS() ? "metal" : "vulkan",
                     PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = Surface },
-                },
+                }),
                 Start = start,
                 StartAgain = next =>
                 {

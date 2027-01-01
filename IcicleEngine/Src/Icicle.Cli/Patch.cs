@@ -214,7 +214,7 @@ public static class Patch
             .Where(id => !JsonNode.DeepEquals(plugins[id], release.Plugins[id])).Order(StringComparer.Ordinal).ToArray();
         if (changed.Length > 0) return $"{ProjectManifestCodec.FileName} has other [plugins] than the published Game: {string.Join(", ", changed)}.";
         if (code && release.CodeInPacks && release.Engine != ContentRelease.ThisEngine)
-            return $"The published Game has version {release.Engine} of the engine, and its new code would be built for {ContentRelease.ThisEngine}.";
+            return $"The published Game has version {release.Engine} of the engine, and its code would be built for {ContentRelease.ThisEngine}. Assets alone can still be brought (--assets-only).";
         if (code && !release.CodeInPacks) return "The code of the published Game is compiled into its program, so a patch brings Assets alone (--assets-only).";
         return drawsText && !release.Fonts ? "The Game draws text now, and the published one has no fonts." : null;
     }

@@ -115,11 +115,12 @@ public sealed class SplashScreenGpuTests
         var window = new Window();
         var host = new Host(gpu, window);
         var steps = 0;
-        var pressed = new List<string>();
+        var (pressed, pads) = (new List<string>(), new List<GamepadInputEvent>());
         var game = new PluginDefinition("test.game", requires: [HostInputPlugin.Instance], register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (InputFrameStore input) =>
         {
             steps++;
             pressed.AddRange(input.Events.OfType<KeyInputEvent>().Select(static key => key.Code));
+            pads.AddRange(input.Events.OfType<GamepadInputEvent>());
         })]);
         await using var app = App.Create(new AppOptions([RenderPlugins.Default, game], Host: host));
         await app.StartAsync();
@@ -131,6 +132,7 @@ public sealed class SplashScreenGpuTests
         var whole = new SplashScreen(window, state.Session.Device).FadeOverAsync(app);
         AppDriver.Start(app, frames.Enqueue);
         host.Input.Push(new FocusInputEvent("main", false));
+        host.Input.Push(new GamepadInputEvent("main", 1, true, GamepadButton.A, [0.5f, 1f]));
 
         async Task<int> CornerAsync() => (await state.Session.ReadTextureAsync(window.Shown!))[0];
         var drawn = 0;
@@ -160,6 +162,10 @@ public sealed class SplashScreenGpuTests
         Assert.InRange(await CornerAsync(), 150, 255);
         Assert.Null(state.SplashScreen);
         Assert.Equal(["AfterIt"], pressed);
+        // It says only once that it is there.
+        var pad = Assert.Single(pads);
+        Assert.Equal((1, true, GamepadButton.None), (pad.GamepadId, pad.Connected, pad.Buttons));
+        Assert.Equal([0f, 0f], pad.Axes);
         Assert.False(app.World.GetObjectResource(HostInputPlugin.InputFrame)!.Focus().Focused);
     }
 
