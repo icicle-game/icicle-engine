@@ -34,6 +34,10 @@ public sealed record ViewLook
     public bool SeeThrough { get; private init; }
 
     public static ViewLook Of(ViewContext context, IFrameInputs? frame, GpuSession session) =>
+        Decided.TryGetValue(context, out var look) ? look : Decide(context, frame, session);
+
+    // Apart, so that asking again allocates nothing.
+    private static ViewLook Decide(ViewContext context, IFrameInputs? frame, GpuSession session) =>
         Decided.GetValue(context, _ =>
         {
             var look = Of(CameraView.FromContext(context), frame);

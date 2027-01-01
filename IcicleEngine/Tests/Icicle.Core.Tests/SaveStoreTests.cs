@@ -84,6 +84,22 @@ public sealed class SaveStoreTests
         Assert.Equal(5, (await Store(storage).LoadAsync("a"))!.Data);
     }
 
+    /// <summary>A System only asks for a save, so the call itself does not fail; the log is told.</summary>
+    [Fact]
+    public async Task WhatCannotBeWrittenFailsTheSaveAndNotTheSystemThatAskedForIt()
+    {
+        var storage = new MemoryStorage();
+        await Store(storage).SaveAsync("a", 5);
+        var writer = new SaveStore<double>(storage, "demo", 1, static value => JsonValue.Create(value), static node => node!.GetValue<double>());
+
+        var save = writer.SaveAsync("a", double.NaN);
+
+        await Assert.ThrowsAnyAsync<ArgumentException>(async () => await save);
+        Assert.True(storage.TryTakeFailure(out var failure));
+        Assert.StartsWith("\"demo:a\" was not saved: ", failure, StringComparison.Ordinal);
+        Assert.Equal(5, (await Store(storage).LoadAsync("a"))!.Data);
+    }
+
     [Fact]
     public async Task CorruptPrimaryCanBeRecoveredWithoutLeakingBackupSlots()
     {

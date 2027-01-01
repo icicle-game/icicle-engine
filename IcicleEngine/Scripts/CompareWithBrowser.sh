@@ -38,7 +38,7 @@ public static class Compare
             var assets = world.Resource<AssetStore>();
             for (var i = 0; i < 10 && _done <= STEPS && assets.SettledAsync().IsCompleted; i++)
             {
-                if (_done % 30 == 0) Console.WriteLine($"HASH {_done} {WorldHasher.Compute(world, assets.ResolveCanonicalForHash).Hash}");
+                if (_done % 30 == 0) Console.WriteLine($"HASH {_done} {WorldHasher.Compute(world).Hash}");
                 if (_done == STEPS)
                     Console.WriteLine($"SIZE {(world.Resource<RenderViews>().Views is [var view, ..] ? $"--width {view.Viewport.Width} --height {view.Viewport.Height}" : "")}");
                 foreach (var input in _inputs.Where(input => input.Frame == _done))

@@ -59,6 +59,23 @@ public sealed class SharedWorldTests
         Assert.Equal("The System \"game.shout\" takes icicle.InputState, which is another on the machine of each player, and writes the Message game.Shout: the Worlds of the players would come apart.", issue.Message);
     }
 
+    /// <summary>It is worked out anew and not kept, but the others go by it all the same.</summary>
+    [Fact]
+    public void ASystemThatWorksOutForAllWhatFollowsFromTheKeysIsRefused()
+    {
+        var issue = IssueOf(Course.Definition, SystemDefinition.Define("game.aim", on: CoreSchedules.Update, run: static (InputStateStore keys, ResMut<Course> aim) => { }));
+        Assert.Equal("The System \"game.aim\" takes icicle.InputState, which is another on the machine of each player, and writes game.Course: the Worlds of the players would come apart.", issue.Message);
+    }
+
+    /// <summary>It is left out when the last Steps are made again, so what it spawned would be gone here alone.</summary>
+    [Fact]
+    public void ASystemOfOneMachineThatWritesForAllIsRefused()
+    {
+        var issue = IssueOf(SystemDefinition.Define("game.spark", static _ => { }, new() { ["commands"] = SystemParam.Commands() }, on: CoreSchedules.Update, local: true));
+        Assert.Equal("The System \"game.spark\" is of one machine only, as its definition says, and writes through Commands: the Worlds of the players would come apart.", issue.Message);
+        Assert.Equal("Take `local` out of its definition, or leave the writing to another System.", issue.Hint);
+    }
+
     [Fact]
     public async Task ASystemThatOnlyShowsMayReadTheKeysAndObjects()
     {
@@ -75,6 +92,12 @@ public sealed class SharedWorldTests
         var issue = IssueOf(PlayerInput.Define("game.other", static (ref Other other, InputStateStore keys) => { }));
         Assert.Equal("The game has the inputs \"game.Pad\" and \"game.Other\", and a player has one.", issue.Message);
     }
+}
+
+[IcicleResource("game.Course", State = false, Local = false)]
+public partial struct Course
+{
+    public float X;
 }
 
 [IcicleMessage("game.Shout")]

@@ -159,6 +159,14 @@ public sealed class AssetDocument<T>
                 _stale = true;
             }
         }
+        catch (Exception ex) when (AppSession.IsTransient(ex))
+        {
+            // Asked again in the next frame; what was read before stays until then.
+            _loading = false;
+            _stale = true;
+            if (_hasFile || Error == ex.Message) return;
+            Error = ex.Message;
+        }
         catch (Exception ex)
         {
             _loading = false;

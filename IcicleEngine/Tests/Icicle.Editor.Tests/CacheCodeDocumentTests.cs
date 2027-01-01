@@ -336,7 +336,7 @@ public sealed class CacheCodeDocumentTests
         $"id = \"m111111111\"\nshadingModel = \"icicle.pbr@2\"\n\n[params]\nmetallicFactor = {metallic.ToString("0.0###", CultureInfo.InvariantCulture)}\nroughnessFactor = 0.5\n";
 
     /// <summary>A Project with one material, the document of how metallic it is, and what the file says.</summary>
-    private static async Task<(RealAppRig Rig, AssetDocuments<double> Documents, Func<double> Disk)> OpenSteelAsync()
+    private static async Task<(RealAppRig Rig, AssetDocuments<double> Documents, Func<double> Disk)> OpenSteelAsync(Action? reading = null)
     {
         var rig = new RealAppRig(new Dictionary<string, string> { [Steel] = SteelText(0.25) });
         await rig.StartAsync();
@@ -345,7 +345,11 @@ public sealed class CacheCodeDocumentTests
             Assets: rig.Assets,
             Kind: "icicle.material",
             Extension: ".material",
-            Decode: (_, json) => Task.FromResult(Metallic(json)),
+            Decode: (_, json) =>
+            {
+                reading?.Invoke();
+                return Task.FromResult(Metallic(json));
+            },
             NameOf: Paths.BaseName,
             Encode: static v => new JsonObject { ["shadingModel"] = "icicle.pbr@2", ["params"] = new JsonObject { ["metallicFactor"] = v, ["roughnessFactor"] = 0.5 } },
             Toast: rig.Services.Toast,
@@ -402,6 +406,31 @@ public sealed class CacheCodeDocumentTests
             rig.Run(steel.Frame);
             return steel.Doc == 0.75;
         });
+    }
+
+    [Fact]
+    public async Task ADocumentStaysWhileTheAppDoesNotAnswerAndIsReadAgainWhenItDoes()
+    {
+        var timeouts = 0;
+        var (rig, docs, _) = await OpenSteelAsync(() =>
+        {
+            if (timeouts-- > 0) throw new TimeoutException("The App does not answer.");
+        });
+        await using var _ = rig;
+        var steel = docs.At(Steel);
+        await rig.ReadAsync(steel);
+
+        timeouts = 1;
+        rig.Files.SetText(Steel, SteelText(0.75));
+        rig.Files.NotifyChanged(Steel);
+        await rig.SettleAsync();
+        await rig.UntilAsync(() =>
+        {
+            rig.Run(steel.Frame);
+            Assert.True(steel.HasFile);
+            return steel.Doc == 0.75;
+        });
+        Assert.Null(steel.Error);
     }
 
     [Fact]

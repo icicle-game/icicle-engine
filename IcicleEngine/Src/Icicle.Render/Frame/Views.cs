@@ -489,9 +489,10 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private RenderPath ResolvePath(CameraView view, ViewMode mode)
     {
         var path = view.Path;
-        // Forward+ doesn't rasterize per-pixel triangle IDs. Use the shared geometry pools
-        // for this view only, leaving the authored camera path and sibling views unchanged.
-        if (mode is ViewMode.Triangles or ViewMode.Clusters or ViewMode.Lod && path.Id == ForwardPlusRenderer.PathId)
+        // These modes show which triangle each pixel has, and only a path that rasterizes those can. The others are drawn from
+        // the shared geometry pools for this View only, which leaves the path of the Camera and of the Views beside it as it is.
+        if (mode is ViewMode.Triangles or ViewMode.Clusters or ViewMode.Lod &&
+            path.Kind == RenderPathKind.Scene3D && !path.Features.Contains("icicle.visRaster", StringComparer.Ordinal))
             return _targets.Paths.FirstOrDefault(p => p.Id == DeferredRenderer.PathId) ?? path;
         return path;
     }
