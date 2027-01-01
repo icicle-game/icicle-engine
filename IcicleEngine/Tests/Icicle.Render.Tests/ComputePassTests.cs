@@ -122,7 +122,7 @@ public sealed class ComputePassTests
         {
             var entity = new Entity((ulong)i + 1);
             regions[i] = deformer.Place(entity, mesh)!.Value;
-            Assert.True(instances.Reserve(entity, mesh));
+            Assert.True(instances.Reserve(entity, new(mesh, [])));
             instances.Place(entity, 0, new(mesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regions[i] });
             poses[entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u);
         }

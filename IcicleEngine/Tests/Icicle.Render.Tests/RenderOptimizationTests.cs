@@ -423,7 +423,7 @@ public sealed class RenderOptimizationTests
         void AddBox(Vector3 pos, Vector3 scale, uint sdfId = 0)
         {
             var entity = new Entity(nextEntity++);
-            Assert.True(instances.Reserve(entity, box));
+            Assert.True(instances.Reserve(entity, new(box, [])));
             instances.Place(entity, 0, new(box, [matSlot], [sdfId == 0 ? boxSdf : sdfId]), [scale.X, 0, 0, pos.X, 0, scale.Y, 0, pos.Y, 0, 0, scale.Z, pos.Z]);
             var absS = Vector3.Abs(scale);
             var minS = MathF.Min(absS.X, MathF.Min(absS.Y, absS.Z));
@@ -592,7 +592,7 @@ public sealed class RenderOptimizationTests
         Entity AddBox(Vector3 pos, uint sdfId)
         {
             var entity = new Entity(nextEntity++);
-            Assert.True(instances.Reserve(entity, box));
+            Assert.True(instances.Reserve(entity, new(box, [])));
             WriteBox(entity, pos, sdfId);
             return entity;
         }
@@ -739,7 +739,7 @@ public sealed class RenderOptimizationTests
         for (var i = 0; i < count; i++)
         {
             var entity = Entity.FromParts((uint)(i + 1), 1);
-            instances.Reserve(entity, box);
+            instances.Reserve(entity, new(box, []));
             instances.Place(entity, 0, mesh, world);
         }
 

@@ -112,7 +112,7 @@ public sealed class PlantGpuTests
         var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
         var taken = new List<InstanceOwner>();
         do taken.Add(instances.NewPartOf(ground));
-        while (instances.Reserve(taken[^1], ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1)), 1024));
+        while (instances.Reserve(taken[^1], new(ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1)), []), 1024));
         foreach (var one in taken[^3..]) instances.Free(one);
         stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
         for (var i = 0; i < 10; i++) stage.App.Step(1.0 / 60.0);
@@ -148,31 +148,6 @@ public sealed class PlantGpuTests
         var all = Red(await stage.ShootAsync());
         Assert.True(0 < some && some < all, $"{some} pixels of {all}");
         Assert.Single(stage.App.Log.Read().Records, static record => record.Level >= LogLevel.Warn);
-    }
-
-    /// <summary>A mesh that is loaded anew may have more clusters in as many sections.</summary>
-    [Fact]
-    public async Task AnOwnerWhoseMeshChangesIsCountedAnew()
-    {
-        await using var stage = await ScreenSpaceStage.SunlitAsync("icicle.forwardPlus", Vector3.UnitY);
-        stage.Box("floor", Vector3.Zero, Vector3.One, BuiltInShadingModels.Unlit, Vector3.One);
-        await stage.ShootAsync();
-        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
-        stage.Limits = new() { MaxStorageBufferBindingSize = 1 << 20, MaxBufferSize = 1 << 20 };
-        static GeometryMesh Of(int clusters) => ResidentMesh.Of(1f, new GeometryMeshSection(0, clusters, clusters));
-        var (one, other) = (new Entity(1000), new Entity(1001));
-        Assert.True(instances.Reserve(one, Of(10_000)));
-        Assert.False(instances.Reserve(other, Of(10_000)));
-        Assert.True(instances.Reserve(one, Of(5_000)));
-        Assert.True(instances.Reserve(other, Of(10_000)));
-        var slots = instances.SlotsOf(one);
-        Assert.True(instances.Reserve(one, Of(6_000)));
-        Assert.Equal(slots, instances.SlotsOf(one));
-        Assert.False(instances.Reserve(one, Of(10_000)));
-        Assert.Null(instances.SlotsOf(one));
-        instances.Free(other);
-        Assert.True(instances.Reserve(one, Of(10_000)));
-        Assert.Empty(instances.Refused);
     }
 
     /// <summary>Grass is thin and comes and goes with the camera, which light from all sides must not.</summary>

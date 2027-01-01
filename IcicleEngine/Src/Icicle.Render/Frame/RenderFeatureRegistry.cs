@@ -14,8 +14,9 @@ public sealed record RenderFeatureContext(GpuSession Session, World World, IHost
 /// A feature the factory builds belongs to the graph it is built for: if it is <see cref="IDisposable"/>, it is disposed
 /// when that graph's GPU Session ends.
 /// <para>
-/// One that takes the place of another by <see cref="Verb.Replace"/> takes over nothing of it. It says itself what the other one
-/// says, and is refused without: <c>runsIn</c>, and its <see cref="IAnchoredFeature.Point"/> or anchors.
+/// One that takes the place of another by <see cref="Verb.Replace"/> takes over nothing of it, also not the anchors that it was registered with.
+/// It says itself what the other one says, and is refused without: <c>runsIn</c>, and its <see cref="IAnchoredFeature.Point"/> or anchors. What
+/// Plugins gave the id by <see cref="Verb.Order"/> stays.
 /// </para>
 /// </summary>
 public sealed class RenderFeatureEntry : IDefinedEntry
@@ -69,11 +70,12 @@ public sealed class RenderFeatureEntry : IDefinedEntry
     public IRenderFeature Resolve(RenderFeatureContext ctx) =>
         _instance ?? _factory!(ctx);
 
-    /// <summary>What a feature says about when it runs, for a message; null when it says nothing.</summary>
-    internal static string? PlaceOf(IRenderFeature feature)
+    /// <summary>What this entry and its feature say about when it runs, for a message; null when they say nothing.</summary>
+    internal string? PlaceOf(IRenderFeature feature)
     {
-        static string? Ids(string word, IReadOnlyList<string>? ids) => ids is { Count: > 0 } ? $"runs {word} {string.Join(", ", ids.Select(static id => $"\"{id}\""))}" : null;
-        string?[] said = [feature.Point is { } point ? $"stands at ScenePoint.{point}" : null, Ids("before", feature.Before), Ids("after", feature.After)];
+        static string? Ids(string word, IReadOnlyList<string>? said, IReadOnlyList<string>? own) =>
+            string.Join(", ", (said ?? []).Concat(own ?? []).Select(static id => $"\"{id}\"")) is { Length: > 0 } ids ? $"runs {word} {ids}" : null;
+        string?[] said = [feature.Point is { } point ? $"stands at ScenePoint.{point}" : null, Ids("before", feature.Before, Anchors?.Before), Ids("after", feature.After, Anchors?.After)];
         return string.Join(" and ", said.OfType<string>()) is { Length: > 0 } all ? all : null;
     }
 

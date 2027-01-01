@@ -250,7 +250,7 @@ public static class ThumbnailStudio
             for (var n = 0; n < shot.Draws.Count; n++)
             {
                 var (draw, owner) = (shot.Draws[n], (InstanceOwner)new Entity((ulong)n));
-                if (!studio.Instances.Reserve(owner, draw.Mesh.Mesh))
+                if (!studio.Instances.Reserve(owner, draw.Mesh))
                     throw new IcicleError(IcicleErrorCodes.BadState, studio.Instances.Refused[owner]);
                 for (var i = 0; i < 12; i++)
                     placed[i] = (i & 3) == 3 ? (draw.World[i] - shot.Center[i >> 2]) * s : draw.World[i] * s;

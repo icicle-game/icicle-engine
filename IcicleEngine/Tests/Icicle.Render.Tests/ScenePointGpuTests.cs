@@ -40,6 +40,23 @@ public sealed class ScenePointGpuTests
         Assert.Contains(" visResolve ssr game.mist visOutline ", await OrderOfAsync(DeferredRenderer.PathId, game), StringComparison.Ordinal);
     }
 
+    /// <summary>What was replaced takes its own anchors with it; those that somebody else ordered for the id stay.</summary>
+    [Fact]
+    public async Task WhatReplacesAFeatureDoesNotGetTheAnchorsOfTheOtherOne()
+    {
+        var mod = new PluginDefinition("mod", register:
+        [
+            RenderFeatureEntry.Define(new DelegateViewFeature("mod.mist", static (_, _) => { }), new Anchors(After: ["icicle.sky"]), RenderPathKind.Scene3D),
+        ]);
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => OrderOfAsync(ForwardPlusRenderer.PathId, mod, Replacing("mod.mist", runsIn: RenderPathKind.Scene3D)));
+        Assert.EndsWith("\"mod.mist\": it says neither a Point nor anchors, and the one it replaces runs after \"icicle.sky\".", error.Message, StringComparison.Ordinal);
+
+        var early = Replacing("mod.mist", ScenePoint.AfterSurfaces, runsIn: RenderPathKind.Scene3D);
+        Assert.Contains(" opaque ssr mod.mist wireframe ", await OrderOfAsync(ForwardPlusRenderer.PathId, mod, early), StringComparison.Ordinal);
+        var third = new PluginDefinition("third", register: [RegistryOverrides.Order(RenderFeatureEntry.RegistryKind, "mod.mist", new Anchors(Before: ["icicle.ssr"]))]);
+        Assert.Contains(" opaque mod.mist ssr wireframe ", await OrderOfAsync(ForwardPlusRenderer.PathId, mod, early, third), StringComparison.Ordinal);
+    }
+
     private static PluginDefinition Replacing(string id, ScenePoint? point = null, Anchors? anchors = null, RenderPathKind? runsIn = null) => new("game", register:
     [
         RegistryOverrides.Replace(RenderFeatureEntry.RegistryKind, id, new RenderFeatureEntry(new DelegateViewFeature(id, static (_, _) => { }, point: point), anchors, runsIn)),

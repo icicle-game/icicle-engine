@@ -46,6 +46,15 @@ public sealed class StepNumber
 
     /// <summary>How the Step that runs now is made. Between two of them there is nothing special about it.</summary>
     internal StepPlan Plan { get; set; }
+
+    /// <summary>
+    /// The real seconds since the last picture, where the Driver knows them: a Step of an App that is edited takes none of the game, and a picture of
+    /// a game that waits for others has no Step.
+    /// </summary>
+    internal double? Elapsed { private get; set; }
+
+    /// <summary>The real seconds since the last picture, for what has to do with the screen and not with the game; 0 when nobody knows them.</summary>
+    internal double SincePicture => Elapsed ?? Plan.Dt;
 }
 
 /// <summary>Deterministic performance counter readable on a World/App.</summary>

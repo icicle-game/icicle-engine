@@ -397,7 +397,7 @@ public sealed class RenderGpuTests
         using var instances = new InstancePool(session);
         var entity = Entity.FromParts(42, 7);
         var mesh = ResidentMesh.Of(1f, new GeometryMeshSection(2, 5, 3));
-        Assert.True(instances.Reserve(entity, mesh));
+        Assert.True(instances.Reserve(entity, new(mesh, [])));
         var slot = instances.SlotsOf(entity)!.Value.First;
         Assert.Equal(entity, instances.OwnerOf(slot)?.Entity);
         var world = (float[])ViewMath.Identity3x4.Clone();
@@ -998,7 +998,7 @@ public sealed class RenderGpuTests
         var regionBase = deformer.Place(entity, geomMesh);
         Assert.NotNull(regionBase);
 
-        Assert.True(instances.Reserve(entity, geomMesh));
+        Assert.True(instances.Reserve(entity, new(geomMesh, [])));
         instances.Place(entity, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regionBase });
 
         // Joint 0 translates +5 on X; morph target 0 has weight 0.5 -> +1 on Y.
@@ -1086,7 +1086,7 @@ public sealed class RenderGpuTests
         var regionBase = deformer.Place(entity, geomMesh);
         Assert.NotNull(regionBase);
 
-        Assert.True(instances.Reserve(entity, geomMesh));
+        Assert.True(instances.Reserve(entity, new(geomMesh, [])));
         instances.Place(entity, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regionBase });
 
         using var prevReadback = session.CreateBuffer(new GpuBufferDescriptor
@@ -1179,7 +1179,7 @@ public sealed class RenderGpuTests
         var entity2 = new Entity(203ul);
         var region2 = deformer.Place(entity2, geomMesh);
         Assert.NotNull(region2);
-        Assert.True(instances.Reserve(entity2, geomMesh));
+        Assert.True(instances.Reserve(entity2, new(geomMesh, [])));
         instances.Place(entity2, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = region2 });
         deformer.Pose(new DeformFrame(
             jointFrame2,

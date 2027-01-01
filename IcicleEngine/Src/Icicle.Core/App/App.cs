@@ -579,6 +579,9 @@ public sealed class App : IAsyncDisposable
     /// <inheritdoc cref="StepNumber.Plan"/>
     internal StepPlan Plan => _stepNumber.Plan;
 
+    /// <inheritdoc cref="StepNumber.Elapsed"/>
+    internal double? Elapsed { set => _stepNumber.Elapsed = value; }
+
     /// <summary>Has the App make Steps that it may go back over. To be asked for before the first Step.</summary>
     /// <inheritdoc cref="Retakes(App, ScheduleRuns, int)" path="/param"/>
     internal Retakes GoOver(int images) => Retakes = new(this, _runs, images);

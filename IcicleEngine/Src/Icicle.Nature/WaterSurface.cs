@@ -86,7 +86,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
             drawn.Squares.Clear();
             drawn.Free.Clear();
             var room = (int)BitOperations.RoundUpToPowerOf2((uint)_tiles.Count + 32u);
-            if (!instances.Reserve(drawn.Owner, square, room))
+            if (!instances.Reserve(drawn.Owner, look.Square, room))
             {
                 drawn.Eye = null;
                 return;

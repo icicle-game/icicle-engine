@@ -1097,12 +1097,19 @@ public static partial class RenderPlugin
                     foreach (var entry in features)
                     {
                         var resolved = Make(entry.Value);
-                        // The Registry knows the anchors of what was added, not of what took its place.
-                        var own = entry.Replaced is null ? null : entry.Value.Anchors;
-                        List<string> before = [.. resolved.Before ?? [], .. entry.Before, .. own?.Before ?? []];
-                        List<string> after = [.. resolved.After ?? [], .. entry.After, .. own?.After ?? []];
+                        List<string> before = [.. entry.Before], after = [.. entry.After];
+                        if (entry.Replaced is not null)
+                        {
+                            // The Registry has those that came with what was replaced, beside those that Plugins ordered.
+                            foreach (var id in entry.Replaced.Anchors?.Before ?? []) before.Remove(id);
+                            foreach (var id in entry.Replaced.Anchors?.After ?? []) after.Remove(id);
+                            before.AddRange(entry.Value.Anchors?.Before ?? []);
+                            after.AddRange(entry.Value.Anchors?.After ?? []);
+                        }
+                        before.AddRange(resolved.Before ?? []);
+                        after.AddRange(resolved.After ?? []);
                         if (entry.Replaced is { } replaced && resolved.Point is null && before.Count + after.Count == 0 &&
-                            RenderFeatureEntry.PlaceOf(Make(replaced)) is { } place)
+                            replaced.PlaceOf(Make(replaced)) is { } place)
                         {
                             throw new InvalidOperationException(
                                 $"Plugin \"{entry.OverriddenBy}\" cannot replace {RenderFeatureEntry.RegistryKind.Id} \"{entry.Id}\": it says neither a Point nor anchors, and the one it replaces {place}.");

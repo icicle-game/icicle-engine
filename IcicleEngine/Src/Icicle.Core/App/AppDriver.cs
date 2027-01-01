@@ -69,6 +69,7 @@ public sealed class AppDriver : IRedrawRequest
     private Action<double>? _loopFrame;
     private int _stepPending;
     private double? _lastTimestampMs;
+    private double? _lastPictureMs; // also across an idle gap, which is none of the game's time
     private long _runId;
     private long? _redrawRunId;
 
@@ -160,20 +161,29 @@ public sealed class AppDriver : IRedrawRequest
         }
         using var turn = _app.BeginTurn();
         RefuseWhileHeld();
-        for (var i = 0; i < frames; i++) Step(dt);
+        for (var i = 0; i < frames; i++) Step(dt, dt);
     }
 
     private IStepSource? Source => _app.Mode == AppMode.Play ? _app.World.GetObjectResource<IStepSource>(CoreResources.StepSource) : null;
 
-    private void Step(double dt)
+    /// <param name="elapsed">The real seconds since the last picture.</param>
+    private void Step(double dt, double elapsed)
     {
-        if (Source is not { } source)
+        _app.Elapsed = elapsed;
+        try
         {
-            _app.Step(dt);
-            return;
+            if (Source is not { } source)
+            {
+                _app.Step(dt);
+                return;
+            }
+            source.Advance(dt, _step);
+            if (source.StandsStill) _app.DrawAgain(dt);
         }
-        source.Advance(dt, _step);
-        if (source.StandsStill) _app.DrawAgain(dt);
+        finally
+        {
+            _app.Elapsed = null;
+        }
     }
 
     /// <summary>
@@ -245,11 +255,9 @@ public sealed class AppDriver : IRedrawRequest
             {
                 using var turn = _app.BeginTurn();
                 if (_holds > 0) return;
-                var realDt = _lastTimestampMs.HasValue
-                    ? Math.Min(MaxStep, Math.Max(0.0, (nowMs - _lastTimestampMs.Value) / 1000.0))
-                    : 0.0;
-                var stepDt = _app.Mode == AppMode.Edit ? 0.0 : (_fixedDt ?? realDt);
-                Step(stepDt);
+                double Since(double? last) => _fixedDt ?? (last is { } at ? Math.Min(MaxStep, Math.Max(0.0, (nowMs - at) / 1000.0)) : 0.0);
+                Step(_app.Mode == AppMode.Edit ? 0.0 : Since(_lastTimestampMs), Since(_lastPictureMs));
+                _lastPictureMs = nowMs;
             }
             catch (Exception ex)
             {

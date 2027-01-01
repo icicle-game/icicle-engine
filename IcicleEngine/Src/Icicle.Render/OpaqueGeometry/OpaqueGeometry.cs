@@ -92,6 +92,7 @@ public sealed class OpaqueGeometry : IDisposable
     public static readonly IReadOnlyList<MaterialPass> MaterialPasses = [PrepassPass, ShadowPass, OpaquePass, OutlinePass, TransparentPass];
 
     private const int OffsetAlignment = 256;
+    private const int PrepassPassIndex = 0;
     private const int ShadowPassIndex = 1;
     private const int TransparentPassIndex = 4;
     private const int LocalShadowViewStride = (ViewUniform.Bytes + OffsetAlignment - 1) / OffsetAlignment * OffsetAlignment;
@@ -241,7 +242,8 @@ public sealed class OpaqueGeometry : IDisposable
     private int[] _cachedCapacities = [];
     private int _cachedInstancesVersion = -1;
     private int _cachedMaterialsVersion = -1;
-    private int _basesTotal;
+    private readonly ClusterLists _lists;
+    private long _basesTotal;
     private int _primaryTotal;
     private int _transparentTotal;
     private int _shadowLists = 1;
@@ -281,9 +283,7 @@ public sealed class OpaqueGeometry : IDisposable
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
         _instances.IsTransparentMaterial = mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null;
         _instances.DeformReachOf = Materials.DeformReachOf;
-        // At most what WriteBases gives a cluster: one list in every pass but that of glass, one for what the second culling pass reveals, and one
-        // for each further square of the sun's shadow.
-        _instances.ListsOfClusters = MaterialPasses.Count + SunCascades.Most - 1;
+        _lists = _instances.AddLists(MaterialPasses.Count + SunCascades.Most - 1, ListsOf);
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);
@@ -663,6 +663,19 @@ public sealed class OpaqueGeometry : IDisposable
                 }));
     }
 
+    private bool Draws(int pass) => _drawn.TryGetValue(MaterialPasses[pass].Id, out var draw) && draw.Entries is not null;
+
+    /// <summary>In how many lists <see cref="WriteBases"/> gives room to the clusters of a Material.</summary>
+    private int ListsOf(int material)
+    {
+        var lists = 0;
+        for (var p = 0; p < TransparentPassIndex; p++)
+        {
+            if (Draws(p) && Materials.DrawBucketOf(material, p) is not null) lists += p switch { PrepassPassIndex => 2, ShadowPassIndex => ShadowCascades, _ => 1 };
+        }
+        return lists;
+    }
+
     private int[] Capacities()
     {
         if (_instances.ClustersVersion == _cachedInstancesVersion && Materials.BucketsVersion == _cachedMaterialsVersion)
@@ -671,8 +684,7 @@ public sealed class OpaqueGeometry : IDisposable
         uint drawnMask = 0u;
         for (var p = 0; p < MaterialPasses.Count; p++)
         {
-            if (_drawn.TryGetValue(MaterialPasses[p].Id, out var bd) && bd.Entries is not null)
-                drawnMask |= 1u << p;
+            if (Draws(p)) drawnMask |= 1u << p;
         }
         var room = new int[Materials.DrawBuckets.Count];
         var hasTransparent = false;
@@ -702,6 +714,15 @@ public sealed class OpaqueGeometry : IDisposable
         _cachedMaterialsVersion = Materials.BucketsVersion;
         _basesDirty = true;
         return room;
+    }
+
+    /// <summary>Gives every list its place. What they have no room for any more is left out of the picture, as when the sun's shadow gets more squares.</summary>
+    private void PlaceLists()
+    {
+        _instances.DrawnBy(_lists);
+        WriteBases();
+        while (ClusterLists.Refusal(_session, _basesTotal) is { } full && _instances.TakeOut(_lists, _basesTotal - ClusterLists.MostEntries(_session), full))
+            WriteBases();
     }
 
     private void WriteBases()
@@ -754,12 +775,12 @@ public sealed class OpaqueGeometry : IDisposable
         if (_bases.Size < (ulong)size) _bases.Grow((ulong)size);
         var words = new uint[size / 4];
         const int stride = OffsetAlignment / 4;
-        uint total = 0;
+        var total = 0L;
         uint primary = 0;
         uint transparent = 0;
         for (var b = 0; b < count; b++)
         {
-            words[stride * b] = total;
+            words[stride * b] = (uint)total;
             if (specs[b].PassId != TransparentPass.Id)
                 total += (uint)room[b];
             else
@@ -767,7 +788,7 @@ public sealed class OpaqueGeometry : IDisposable
         }
         for (var b = 0; b < count; b++)
         {
-            words[stride * (count + b)] = total;
+            words[stride * (count + b)] = (uint)total;
             if (specs[b].PassId == PrepassPass.Id)
             {
                 primary += (uint)room[b];
@@ -778,7 +799,7 @@ public sealed class OpaqueGeometry : IDisposable
         {
             for (var b = 0; b < count; b++)
             {
-                words[stride * (list * count + b)] = total;
+                words[stride * (list * count + b)] = (uint)total;
                 if (specs[b].PassId == ShadowPass.Id) total += (uint)room[b];
             }
         }
@@ -793,7 +814,7 @@ public sealed class OpaqueGeometry : IDisposable
         foreach (var (bucket, _) in _pendingOpaque)
             words[stride * bucket + 2] = 1u;
         _session.Device.Queue.WriteBuffer(_bases.Buffer, 0, MemoryMarshal.AsBytes(words.AsSpan()));
-        _basesTotal = (int)total;
+        _basesTotal = total;
         _primaryTotal = (int)primary;
         _transparentTotal = (int)transparent;
         _basesDirty = false;
@@ -807,7 +828,7 @@ public sealed class OpaqueGeometry : IDisposable
     private void SetupCull(IGraphBuilder graph, ViewContext context)
     {
         var view = CameraView.FromContext(context);
-        WriteBases();
+        PlaceLists();
         var lighting = _frame.Lighting;
         var matrices = MatricesOf(view);
         var (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(_frame);
@@ -863,7 +884,7 @@ public sealed class OpaqueGeometry : IDisposable
             Cascades = _frame.CastShadows && placed is null ? matrices.Sun.All : [],
             SunDirection = lighting.SunDirection,
             BucketCount = _drawOrder.Length,
-            TotalCapacity = _basesTotal,
+            TotalCapacity = (int)_basesTotal,
             PrimaryCapacity = _primaryTotal,
             ExtraCullClusters = _transparentTotal,
             BasesBuffer = _bases.Buffer,

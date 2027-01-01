@@ -173,7 +173,7 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
         _plants.Clear();
         PlantScatter.Fill(ground.Ground, ground.Plants, number, x * drawn.Meters, z * drawn.Meters, drawn.Meters, _plants);
         if (!drawn.Patches.TryGetValue((x, z), out var patch)) drawn.Patches[(x, z)] = patch = instances.NewPartOf(ground.Entity);
-        if (!instances.Reserve(patch, mesh.Mesh, _plants.Count)) return false;
+        if (!instances.Reserve(patch, mesh, _plants.Count)) return false;
         for (var i = 0; i < _plants.Count; i++)
         {
             var plant = _plants[i];

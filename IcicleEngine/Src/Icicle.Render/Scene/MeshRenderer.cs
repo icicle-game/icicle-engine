@@ -45,7 +45,10 @@ public readonly record struct MaterialOverridePairs(uint[] From, uint[] To)
 public sealed record ResolvedMesh(
     GeometryMesh Mesh,
     uint[] Materials,
-    uint[]? SdfIds = null);
+    uint[]? SdfIds = null)
+{
+    internal uint MaterialOf(int section) => section < Materials.Length ? Materials[section] : 0u;
+}
 
 /// <summary>Minimal hook allowing <see cref="MeshRendererPlugin"/> to allocate/free exclusive deform vertex regions.</summary>
 public interface IDeformerPlacer
@@ -203,7 +206,7 @@ public static class MeshRendererPlugin
             deformer?.Free(entity);
             return;
         }
-        var hasRoom = instances.Reserve(entity, drawn.Mesh);
+        var hasRoom = instances.Reserve(entity, drawn);
         var vertices = hasRoom && isDeforming ? deformer?.Place(entity, drawn.Mesh) : null;
         if (vertices is null) deformer?.Free(entity);
         if (!hasRoom) return;
@@ -252,6 +255,7 @@ public static class MeshRendererPlugin
             tracker.Replacements = world.Replacements;
 
             var instances = target.Instances;
+            instances.BeginPicture();
             InstanceOwner[] refused = instances.Refused.Count == 0 ? [] : [.. instances.Refused.Keys.Where(static owner => !owner.IsPart)];
             if (replaced)
             {

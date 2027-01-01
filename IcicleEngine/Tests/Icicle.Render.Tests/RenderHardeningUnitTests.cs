@@ -107,7 +107,7 @@ public sealed class RenderHardeningUnitTests
         var deformBase = deformer.Place(entity, gm);
         Assert.NotNull(deformBase);
 
-        Assert.True(instances.Reserve(entity, gm));
+        Assert.True(instances.Reserve(entity, new(gm, [])));
         instances.Place(entity, 0, new(gm, [(uint)opaqueMat, (uint)blendMat]), ViewMath.Identity3x4, new() { DeformedVertices = deformBase });
         var firstSlot = instances.SlotsOf(entity)!.Value.First;
 
@@ -311,11 +311,11 @@ public sealed class RenderHardeningUnitTests
         var (transparent, opaque) = (new Entity(10), new Entity(11));
         var transWorld = (float[])ViewMath.Identity3x4.Clone();
         transWorld[3] = -1.5f;
-        Assert.True(instances.Reserve(transparent, bigTransGm));
+        Assert.True(instances.Reserve(transparent, new(bigTransGm, [])));
         instances.Place(transparent, 0, new(bigTransGm, [(uint)transMat]), transWorld);
 
         // Slot 1: trailing opaque green box at origin (directly in front of camera).
-        Assert.True(instances.Reserve(opaque, boxGm));
+        Assert.True(instances.Reserve(opaque, new(boxGm, [])));
         instances.Place(opaque, 0, new(boxGm, [(uint)opaqueGreenMat]), ViewMath.Identity3x4);
 
         const int size = 32;

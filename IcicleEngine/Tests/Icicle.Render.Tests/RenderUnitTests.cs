@@ -223,12 +223,12 @@ public sealed class RenderUnitTests
     {
         using var pool = new InstancePool();
         var mesh = ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1));
-        Assert.True(pool.Reserve(new Entity(1), mesh));
-        Assert.True(pool.Reserve(new Entity(2), mesh));
+        Assert.True(pool.Reserve(new Entity(1), new(mesh, [])));
+        Assert.True(pool.Reserve(new Entity(2), new(mesh, [])));
         pool.Free(new Entity(1));
         pool.Free(new Entity(2));
 
-        Assert.True(pool.Reserve(new Entity(3), mesh, 2));
+        Assert.True(pool.Reserve(new Entity(3), new(mesh, []), 2));
         Assert.Equal(new InstanceSlots(0, 2), pool.SlotsOf(new Entity(3)));
         Assert.Equal(2, pool.Length);
     }
