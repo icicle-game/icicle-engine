@@ -886,9 +886,9 @@ public static partial class RenderPlugin
         requires: [RenderViewsPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
-            ["upscaler"] = JsonSchemaValidator.EnumSchema(ProjectUpscalers).WithDefault("none").WithDescription("What draws the 3D picture smaller and scales it up with smooth edges. auto takes the one of the GPU where it has one, and tsr elsewhere. none draws every pixel."),
-            ["quality"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]).WithDefault(UpscaleQuality.Quality.ToWireName()).WithDescription("How much smaller the picture is drawn: quality draws 1/1.5 of the width and height, performance half. nativeAA draws every pixel and only smooths the edges."),
-            ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1, ["default"] = 0 }.WithDescription("How much the picture is sharpened after it was scaled up."),
+            ["upscaler"] = JsonSchemaValidator.EnumSchema(ProjectUpscalers).WithDefault("none").WithDescription("Draws the 3D picture with fewer pixels, scales it up and smooths its edges. Auto takes the one of the GPU, or TSR without one. Without an upscaler every pixel is drawn and nothing is smoothed."),
+            ["quality"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]).WithDefault(UpscaleQuality.Quality.ToWireName()).WithDescription("How large the picture is drawn before it is scaled up. Quality draws two thirds of the width and height, Performance half. Native AA draws every pixel and only smooths the edges."),
+            ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1, ["default"] = 0 }.WithDescription("How much the picture is sharpened after it was scaled up. 0 does not sharpen it."),
             ["width"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(1280).WithDescription("The width of the picture in a run without a window. A window has its own size."),
             ["height"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(720).WithDescription("The height of the picture in a run without a window. A window has its own size."),
         }),

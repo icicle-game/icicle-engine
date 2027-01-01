@@ -133,8 +133,8 @@ How the picture is drawn while you edit, play and in the published game.
 
 | Option | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `upscaler` | `none`, `auto`, `tsr`, `wgsl-fsr`, `wgsl-fsr1` | `"none"` | What draws the 3D picture smaller and scales it up with smooth edges. auto takes the one of the GPU where it has one, and tsr elsewhere. none draws every pixel. |
-| `quality` | `nativeAA`, `ultraQuality`, `quality`, `balanced`, `performance`, `ultraPerformance` | `"quality"` | How much smaller the picture is drawn: quality draws 1/1.5 of the width and height, performance half. nativeAA draws every pixel and only smooths the edges. |
-| `sharpness` | number, 0 to 1 | `0` | How much the picture is sharpened after it was scaled up. |
+| `upscaler` | `none`, `auto`, `tsr`, `wgsl-fsr`, `wgsl-fsr1` | `"none"` | Draws the 3D picture with fewer pixels, scales it up and smooths its edges. Auto takes the one of the GPU, or TSR without one. Without an upscaler every pixel is drawn and nothing is smoothed. |
+| `quality` | `nativeAA`, `ultraQuality`, `quality`, `balanced`, `performance`, `ultraPerformance` | `"quality"` | How large the picture is drawn before it is scaled up. Quality draws two thirds of the width and height, Performance half. Native AA draws every pixel and only smooths the edges. |
+| `sharpness` | number, 0 to 1 | `0` | How much the picture is sharpened after it was scaled up. 0 does not sharpen it. |
 | `width` | whole number, at least 1 | `1280` | The width of the picture in a run without a window. A window has its own size. |
 | `height` | whole number, at least 1 | `720` | The height of the picture in a run without a window. A window has its own size. |
