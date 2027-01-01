@@ -218,7 +218,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
         Schema = [Grain, Texture("rock", "Rock", "Red is how light it is, green and blue its slope.")],
     });
 
-    /// <summary>The foam that drifts away from where the spillways meet the river, in flakes with water between them.</summary>
+    /// <summary>The foam that drifts away from where a spillway meets the river, in flakes with water between them. The texture coordinates are meters from there.</summary>
     public static ShadingModelDefinition Foam { get; } = ShadingModelDefinition.Define(new ShadingModelOptions
     {
         Id = "tide.foam",
@@ -233,8 +233,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {
   let at = i.position.xz;
-  let lane = clamp(round((at.x + 80.0) * 0.1), 0.0, 5.0);
-  let wake = 1.0 - smoothstep(1.0, 10.0, distance(at, vec2f(-80.0 + 10.0 * lane, -45.3 + 0.52 * cos(lane * 18.0))));
+  let wake = 1.0 - smoothstep(1.0, 10.0, length(i.uv0));
   let drift = at - vec2f(0.12, 0.38) * time();
   let lod = log2(max(pixel_of(i) * 51.0, 1.0));
   return smoothstep(1.21, 1.56, grain(p.grain, drift * 0.137, lod + 0.52).r + 0.47 * grain(p.grain, drift * 0.7, lod + 2.8).r + 1.01 * wake);

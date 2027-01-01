@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
@@ -69,7 +70,7 @@ public static class Game
     public static IPlugin CreatePlugin() => new PluginDefinition("tide",
         register:
         [
-            Visit.Definition, Hearing.Definition, Choices.Definition, Visitor.Definition, Rotor.Definition, StatusLight.Definition, Footsteps.Definition,
+            Visit.Definition, Charts.Definition, Hearing.Definition, Choices.Definition, Visitor.Definition, Telemetry.Definition, Rotor.Definition, StatusLight.Definition, Footsteps.Definition,
             Surfaces.Concrete, Surfaces.Metal, Surfaces.Cliff, Surfaces.Foam, Surfaces.Display, Surfaces.Beacon, Surfaces.Spillway,
             // It takes the World because the visitor spawns and despawns the sounds and the menu.
             SystemDefinition.Define("tide.walk", on: CoreSchedules.Update, pinned: true,
@@ -109,6 +110,9 @@ public static class Game
                         if (!chosen.Equals(picture.Value)) picture.Value = chosen;
                     }
                 }),
+            // With the picture, which is drawn anew also where the Editor shows a past Step.
+            SystemDefinition.Define("tide.monitors", on: CoreSchedules.Extract, after: ["icicle.residency.sync"], edit: EditPolicy.Run, pinned: true,
+                run: static (World world, Telemetry telemetry, Visit visit, Charts charts) => telemetry.Paint(world, visit, charts)),
             InspectionMethodDefinition.DefineSync("tide.status", "Inspect the visitor and the station.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
                 (_, ctx) => ctx.App.World.Resource<Visitor>().Status()),
@@ -121,6 +125,8 @@ public static class Game
             ((Span<float>)visit.Speeds).Fill(1);
             ctx.World.SetResource(visit);
             ctx.World.SetResource(new Hearing());
+            ctx.World.SetResource(new Telemetry());
+            ctx.World.SetResource(new Charts());
             await visitor.Graphics.LoadAsync();
         },
         dispose: (ctx, _) => ctx.World.Resource<Visitor>().DisposeAsync());
@@ -141,10 +147,6 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
     private static readonly string[] Bookmarks =
         ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"];
     public GraphicsMenu Graphics { get; } = new(world);
-    // What the monitors show: for each machine a row with a minute of its load at two samples per second, how fast it turns and whether it is on.
-    private readonly float[] _told = new float[6 * Telemetry.Columns];
-    private readonly AssetStore _assets = world.Resource<AssetStore>();
-    private int _coasting, _sample = -1;
     private static float Load(int unit, float t) => .67f + .08f * SimMath.Sin(.33f*t + unit*2.6f)
         + .056f * SimMath.Sin(1.7f*t + unit) + .032f * SimMath.Sin(4.1f*t + unit*1.8f);
 
@@ -162,7 +164,7 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
             ["reflections"] = Graphics.Enabled(Effect.Reflections),
             ["shafts"] = Graphics.Enabled(Effect.Shafts),
             ["bloom"] = Graphics.Enabled(Effect.Bloom),
-            ["coasting"] = _coasting,
+            ["coasting"] = Enumerable.Range(0, 6).Count(i => (now.Running >> i & 1) == 0 && now.Speeds[i] > 0),
             ["tourClear"] = Tour.Clear(),
             ["fpsVisible"] = Graphics.Enabled(Effect.Fps),
             ["footfalls"] = heard.Footfalls,
@@ -243,37 +245,35 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         float dt = (float)Math.Clamp(_clock.UnscaledDelta, 0, .1);
         _now.Time += dt;
         bool reset = Move(dt);
-        _coasting = 0;
         Span<float> speeds = _now.Speeds, angles = _now.Angles;
         for (int i = 0; i < speeds.Length; i++)
         {
             bool on = (_now.Running & (1u << i)) != 0;
             speeds[i] = Math.Clamp(speeds[i] + (on ? .55f : -.32f) * dt, 0, 1);
-            if (!on && speeds[i] > 0) _coasting++;
             angles[i] = (angles[i] + dt * speeds[i] * MathF.Tau * (1.6f + i * .09f)) % MathF.Tau;
         }
-        int sample = (int)(_now.Time * 2);
-        if (sample > _sample)
-        {
-            for (int i = 0; i < speeds.Length; i++)
-            {
-                var row = _told.AsSpan(i * Telemetry.Columns, Telemetry.Steps);
-                if (_sample < 0)
-                    for (int k = 0; k < 120; k++) row[k] = Load(i, (k - 120) * .5f);
-                else row[1..].CopyTo(row);
-                row[120] = speeds[i] * Load(i, (float)_now.Time);
-            }
-            _sample = sample;
-        }
-        for (int i = 0; i < speeds.Length; i++)
-        {
-            _told[i * Telemetry.Columns + Telemetry.Speed] = speeds[i];
-            _told[i * Telemetry.Columns + Telemetry.Running] = _now.Running >> i & 1;
-        }
-        Telemetry.Show(_assets, _told);
+        Chart(speeds);
         _sounds.Update(_now.Eye, dt, _now.Running, speeds, _now.Lift > 0, reset);
         world.SetResource(_now);
         return _now;
+    }
+
+    private void Chart(ReadOnlySpan<float> speeds)
+    {
+        var charts = world.Resource<Charts>();
+        int sample = (int)(_now.Time * 2);
+        if (sample <= charts.Newest) return;
+        Span<float> loads = charts.Loads;
+        for (int i = 0; i < speeds.Length; i++)
+        {
+            var row = loads.Slice(i * Charts.Steps, Charts.Steps);
+            if (charts.Newest < 0)
+                for (int k = 0; k < row.Length - 1; k++) row[k] = Load(i, (k - row.Length + 1) * .5f);
+            else row[1..].CopyTo(row);
+            row[^1] = speeds[i] * Load(i, (float)_now.Time);
+        }
+        charts.Newest = sample;
+        world.SetResource(charts);
     }
 
     private int NearbyUnit()

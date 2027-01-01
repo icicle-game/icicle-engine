@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using Icicle.WebGpu.Native;
 using Icicle.Cli.Bench;
 using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
 using Icicle.UI;
@@ -388,6 +389,60 @@ public sealed class BenchAndStressTests : IDisposable
             Assert.InRange(Difference(previous.AsSpan(0, topHalf), current.AsSpan(0, topHalf)), 0, 3);
             previous = current;
         }
+    }
+
+    [Fact]
+    public async Task TheMonitorsOfTidalStationGoBackWithTheStepsAndItGoesOnFromThere()
+    {
+        var launch = new AppLaunchInputs
+        {
+            GamePath = Path.Combine(RepoRoot(), "Examples", "TidalStation"),
+            Engine = CliEnginePlugins.Default,
+            Configure = new Dictionary<string, JsonObject> { ["icicle.render"] = new() { ["width"] = 320, ["height"] = 180 } },
+        };
+        await using var started = await OpenedLaunch.StartAsync(launch);
+        var app = started.App;
+        await app.Assets.SettledAsync();
+        var history = app.KeepHistory();
+        var client = new ProtocolClient(app.Inspection.CreateHandler(new InspectionServeOptions()));
+        Task Press(string key) => client.CallAsync("input.send", new JsonObject
+        {
+            ["events"] = new JsonArray([.. new[] { "down", "up" }.Select(phase => new JsonObject { ["kind"] = "key", ["code"] = key, ["phase"] = phase })]),
+        });
+        void Run(int steps) { for (var i = 1; i <= steps; i++) app.Step(1.0 / 60, draw: i == steps); }
+        // The chart on the monitor in front of the visitor is teal while its machine is on, and orange once it is off.
+        async Task<bool> ChartIsTeal()
+        {
+            app.Redraw();
+            var file = Path.Combine(_tempRoot, "monitor.png");
+            await client.CallAsync("render.screenshot", new JsonObject { ["path"] = Path.GetRelativePath(started.Root!, file) });
+            var image = PngCodec.Decode(File.ReadAllBytes(file), verifyCrc: true);
+            int Sum(int channel) => Enumerable.Range(100, 10).Sum(y => Enumerable.Range(110, 60).Sum(x => image.Pixels[4 * (y * image.Width + x) + channel]));
+            Assert.True(Math.Abs(Sum(0) - Sum(1)) > 6000, $"There is no chart: red {Sum(0)}, green {Sum(1)}.");
+            return Sum(1) > Sum(0);
+        }
+
+        await Press("Digit0");
+        Run(4);
+        Assert.True(await ChartIsTeal());
+        var kept = history.Last;
+        await Press("KeyE");
+        Run(240);
+        Assert.False(await ChartIsTeal());
+
+        history.Show(kept);
+        Assert.True(await ChartIsTeal());
+        Assert.Null(history.Missing);
+        var on = await history.ContinueAsync(async (play, cancellationToken) =>
+        {
+            var again = await OpenedLaunch.StartAsync(launch, null, cancellationToken);
+            await play(again.App);
+            return again;
+        });
+        await using (on) Assert.Equal(kept, on.App.History!.Last);
+
+        history.Show(null);
+        Assert.False(await ChartIsTeal());
     }
 
     // The driver of a card still works on pipelines while the process ends, and crashes there, unless its device went before.

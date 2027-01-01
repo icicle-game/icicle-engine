@@ -25,10 +25,14 @@ finishes = {
     12: ('Beacon','tdmatbcn01',not LINEAR), 13: ('Spillway','tdmatspw01',not LINEAR), 14: ('Fabric','tdmatfab01',LINEAR),
     15: ('Bark','tdmatbrk01',LINEAR),
 }
-# The river is a Water of the Scene. Of its mesh only the part stays on which the foam of the spillways lies, a little above the calm water.
-RIVER, FOAM = 8, 16
+# The river is a Water of the Scene, and its mesh is left out.
+RIVER = 8
+# What a machine or a console takes along when it is moved.
+FIXED_TO = {'Turbine': ('Rotor','Guard'), 'Console': ('ConsoleHood','ConsoleTray','ConsoleWristRest')}
+# Each spillway has a square of foam, this far to each side of where it meets the river, a little above the calm water.
+FOAM, SPREAD, LEVEL = 16, 10, -3.74
 finishes[FOAM] = ('Foam','tdmatfam01',not LINEAR)
-CHURNED, LIFT = ((-88,-56),(-21,-31)), .06
+DISPLAY, BEACON, SPILLWAY = 11, 12, 13
 # A lamp glows in the color it is painted, and each color is a Material.
 LAMP = 6
 lamps = {
@@ -116,10 +120,27 @@ id = "{group}"
         n[leafy]/=np.maximum(np.linalg.norm(n[leafy],axis=1,keepdims=True),1e-7)
         prims=[]
         corner=kind[indices[:,0]]
-        if (corner==RIVER).any():
-            at=(xyz+convert(np.array([current.matrix_world.translation]))[0])[indices][:,:,[0,2]]
-            corner[(corner==RIVER)&((at.max(1)>CHURNED[0])&(at.min(1)<CHURNED[1])).all(1)]=FOAM
-            xyz[kind==RIVER,1]+=LIFT
+        place=convert(np.array([current.matrix_world.translation]))[0]
+        # Which of its kind it is, for the surfaces that differ from one to the next: Console03 is number 2.
+        number=int(obj.name[-2:])-1 if np.isin(corner,(DISPLAY,BEACON,SPILLWAY)).any() else None
+        # These lie on the object itself, so that it looks the same wherever it stands: a screen from corner to corner, a spillway in
+        # meters across and down the chute, its foam in meters from where the two meet.
+        mask=kind==DISPLAY
+        if mask.any():
+            low,high=xyz[mask].min(0),xyz[mask].max(0)
+            uv[mask]=np.stack([(xyz[mask,0]-low[0])/(high[0]-low[0]),(high[1]-xyz[mask,1])/(high[1]-low[1])],1)
+        mask=kind==SPILLWAY
+        if mask.any():
+            uv[mask]=np.stack([xyz[mask,0],xyz[mask,2]+place[2]+59],1)
+            foot=np.array([0,LEVEL-place[1],-45.3+.52*np.cos(number*18)-place[2]])
+            square=np.array([[-1,-1],[-1,1],[1,1],[1,-1]])*SPREAD
+            first=len(xyz)
+            xyz=np.concatenate([xyz,(foot+np.stack([square[:,0],square[:,0]*0,square[:,1]],1)).astype('f')])
+            n=np.concatenate([n,np.tile([[0,1,0]],(4,1)).astype('f')])
+            rgba=np.concatenate([rgba,np.ones((4,4),'f')])
+            uv=np.concatenate([uv,square.astype('f')])
+            indices=np.concatenate([indices,np.array([[0,1,2],[0,2,3]],'i')+first])
+            corner=np.concatenate([corner,[FOAM,FOAM]])
         for finish in np.unique(corner):
             if finish==RIVER: continue
             used,part=np.unique(indices[corner==finish],return_inverse=True)
@@ -136,18 +157,21 @@ id = "{group}"
             continue
         made.add(obj.name)
         meshes.append(dict(name=obj.name,primitives=prims))
-        pos=[round(float(i),6) for i in convert(np.array([current.matrix_world.translation]))[0]]
+        pos=[round(float(i),6) for i in place]
         nodes.append(dict(name=obj.name,mesh=len(meshes)-1,translation=pos))
+        parent=next((f'{on}0{obj.name[-1]}' for on,parts in FIXED_TO.items() if obj.name.rstrip('0123456789') in parts),group)
+        if parent!=group:
+            pos=[round(float(i),6) for i in place-convert(np.array([bpy.data.objects[parent].matrix_world.translation]))[0]]
         scene+=f'''
 [[entities]]
 id = "{obj.name}"
 
 [entities.components."icicle.ChildOf"]
-parent = "{group}"
+parent = "{parent}"
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:{uid}#mesh/{obj.name}"
-
+{f'number = {number}{chr(10)}' if number else ''}
 [entities.components."icicle.Transform"]
 translation = {pos}
 '''

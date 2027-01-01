@@ -7,7 +7,7 @@ using Icicle.Render.Materials;
 internal static partial class Surfaces
 {
     /// <summary>
-    /// What the machines tell: a row for each, which <see cref="Telemetry"/> writes. The load of the last minute in 121 steps, and behind it how
+    /// What the machines tell: a row for each, which <see cref="Telemetry"/> paints. The load of the last minute in 121 steps, and behind it how
     /// fast the machine turns and whether it is switched on.
     /// </summary>
     private const string Feed = """
@@ -37,7 +37,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); 
     private static System.Collections.Generic.KeyValuePair<string, MaterialField> Machines =>
         Texture("feed", "Machines", "What the machines tell. The game writes it while it runs.");
 
-    /// <summary>The monitors over the desk, one for each machine, from west to east.</summary>
+    /// <summary>The monitors over the desk. Each shows the machine whose number its object has.</summary>
     public static ShadingModelDefinition Display { get; } = ShadingModelDefinition.Define(new ShadingModelOptions
     {
         Id = "tide.display",
@@ -49,11 +49,11 @@ import icicle_texture::sample_level;
 fn texel(p: Params, at: vec2f, lod: f32) -> vec3f { return sample_level(p.panels, at / 2048.0, lod).rgb; }
 
 fn surface(p: Params, i: SurfaceInput) -> Surface {
-  let unit = u32(clamp(floor((i.position.x + 6.0) * 0.5), 0.0, 5.0));
+  let unit = i.number;
   // In pixels of the picture that is laid out for a monitor in the texture.
-  let at = clamp(vec2f((i.position.x + 5.21 - 2.0 * f32(unit)) / 1.29 + 0.5, 0.5 - (i.position.y - 1.72) / 0.782), vec2f(0.002), vec2f(0.998)) * vec2f(1024.0, 620.0);
-  let pixel = sqrt(max(length(i.position_ddx) * length(i.position_ddy), 1e-12));
-  let lod = clamp(log2(630.0 * pixel), 0.0, 5.0);
+  const size = vec2f(1024.0, 620.0);
+  let at = clamp(i.uv0, vec2f(0.002), vec2f(0.998)) * size;
+  let lod = clamp(log2(0.8 * sqrt(max(length(i.uv0_ddx * size) * length(i.uv0_ddy * size), 1e-12))), 0.0, 5.0);
   var color = texel(p, at + vec2f(f32(unit % 2u) * 1024.0, f32(unit / 2u) * 620.0), lod);
   let on = running(p.feed, unit);
   let speed = speed_of(p.feed, unit);
@@ -97,7 +97,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
         Schema = [Texture("panels", "Panels", "The pictures of the six monitors, with the digits and the words under them."), Machines],
     });
 
-    /// <summary>The lamps on a machine, which pulse in their own color while it is on and are a dull red while it is off.</summary>
+    /// <summary>The lamps on a machine, which pulse in their own color while it is on and are a dull red while it is off. The number of the object says which machine that is.</summary>
     public static ShadingModelDefinition Beacon { get; } = ShadingModelDefinition.Define(new ShadingModelOptions
     {
         Id = "tide.beacon",
@@ -107,15 +107,14 @@ import tide_beacon::feed::running;
 import icicle::frame::time;
 {{Glowing}}
 fn surface(p: Params, i: SurfaceInput) -> Surface {
-  let unit = 2u * u32(round(clamp((-i.position.z - 10.0) / 14.0, 0.0, 2.0))) + select(0u, 1u, i.position.x > 0.0);
   let color = i.color.rgb * i.color.rgb;
-  return Surface(select(vec3f(1.41, 0.076, 0.013), color * (3.8 + 0.84 * sin(4.0 * time() + f32(unit))), running(p.feed, unit)));
+  return Surface(select(vec3f(1.41, 0.076, 0.013), color * (3.8 + 0.84 * sin(4.0 * time() + f32(i.number))), running(p.feed, i.number)));
 }
 """)), "tide_beacon"),
         Schema = [Machines],
     });
 
-    /// <summary>Water that shoots down a spillway and breaks up into foam.</summary>
+    /// <summary>Water that shoots down a spillway and breaks up into foam. The texture coordinates are meters across the chute and down it.</summary>
     public static ShadingModelDefinition Spillway { get; } = ShadingModelDefinition.Define(new ShadingModelOptions
     {
         Id = "tide.spillway",
@@ -128,26 +127,23 @@ import icicle::frame::time;
 
 struct Surface { body: vec3f, n: vec3f, rough_n: vec3f }
 
-// How far down the chute, moving with the water.
-fn stream(p: vec3f) -> vec2f { return vec2f(p.x, p.z - 11.3 * time()); }
+// Moves with the water. No two spillways look alike.
+fn stream(uv: vec2f, aside: f32) -> vec2f { return vec2f(uv.x + aside, uv.y - 11.3 * time()); }
 
-fn bulge(at: vec2f) -> vec2f {
-  return vec2f(sin(at.x * 2.1 + 1.7 * sin(at.y * 0.9)) * sin(at.y * 1.3 + at.x), sin(at.x * 3.7 - at.y * 0.8) * cos(at.y * 2.3 + 1.3 * at.x));
-}
+fn bulge(at: vec2f) -> f32 { return sin(at.x * 2.1 + 1.7 * sin(at.y * 0.9)) * sin(at.y * 1.3 + at.x); }
 
 fn deform(p: Params, i: VertexInput) -> vec3f {
-  let noise = 0.35 * bulge(stream(i.position));
-  return vec3f(noise.y * 0.16, noise.x * 0.68, noise.x * 0.31) * smoothstep(-59.0, -46.0, i.position.z) * p.swell;
+  return i.normal * 0.26 * bulge(stream(i.uv0, i.origin.x)) * smoothstep(0.0, 13.0, i.uv0.y) * p.swell;
 }
 
 fn surface(p: Params, i: SurfaceInput) -> Surface {
   let n = normalize(i.normal);
-  let at = stream(i.position);
+  let at = stream(i.uv0, 10.0 * f32(i.number));
   let v = normalize(eye() - i.position);
   let f = grain(p.grain, at * vec2f(0.36, 0.047), 0.7).rg - 0.5 + 0.41 * (grain(p.grain, at * vec2f(0.91, 0.16), 1.3).rg - 0.5);
   let spray = grain(p.grain, at * vec2f(1.68, 0.43) + 0.04 * f, log2(max(pixel_of(i) * 746.0, 0.1))).r;
   let core = grain(p.grain, at * vec2f(0.042, 0.015) + f * 0.017, 1.0).r;
-  let foam = smoothstep(-58.0, -45.0, i.position.z) * 0.81 + (spray - 0.5) * 0.64 + f.x * 0.63 + f.y * 0.36 + core * 0.48 - 0.19;
+  let foam = smoothstep(1.0, 14.0, i.uv0.y) * 0.81 + (spray - 0.5) * 0.64 + f.x * 0.63 + f.y * 0.36 + core * 0.48 - 0.19;
   let clear = vec3f(0.028, 0.108, 0.102) + vec3f(0.24, 0.36, 0.38) * pow(1.0 - max(0.0, dot(n, v)), 3.0);
   return Surface(mix(clear, vec3f(0.96, 1.17, 1.24) * (0.36 + 0.88 * spray), smoothstep(-0.07, 0.84, foam)), n, normalize(n + vec3f(f, 0.08)));
 }
@@ -160,7 +156,7 @@ fn indirect(s: Surface, v: vec3f) -> vec3f { return s.body * irradiance(vec3f(0.
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); }
 """)), "tide_spillway"),
         Functions = ["deform"],
-        DeformReach = static p => p["swell"]?.GetValue<double>() is > 0 and var swell ? .8f * (float)swell : 0f,
+        DeformReach = static p => p["swell"]?.GetValue<double>() is > 0 and var swell ? .3f * (float)swell : 0f,
         Schema = [Grain, Share("swell", "Swell", 1, "How much the water heaves on its way down.")],
     });
 }

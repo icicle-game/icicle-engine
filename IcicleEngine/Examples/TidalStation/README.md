@@ -58,13 +58,14 @@ The engine draws the station with its own Render Path **3D · Forward+**, so wha
 - **River** is the engine's Water. **Spray** and **HallDust** are Fog Volumes over the spillways and in the hall.
 - **Rooms** holds the Volumes of the hall, the gallery and the control room, each with its echo and its own exposure, and beside them the Reflection Probes, whose baked surroundings are in `Assets/Station.lighting`. Bake them again with **Bake Reflection Probes** (Ctrl+K) after changing a room, then save the Scene.
 - **Lamps** holds all lights indoors. The game turns the six **Status** lights green or red.
-- The other eight groups hold the 192 mesh objects. The game and editor load them from eight Blender exports in `Assets/Models`. On first open, allow time for mesh imports. The full scene needs a GPU for interactive use, and about 250 MB of its memory for the meshes alone; with less, distant trees and mountains show fewer details.
+- The other eight groups hold the 191 mesh objects. The game and editor load them from eight Blender exports in `Assets/Models`. On first open, allow time for mesh imports. The full scene needs a GPU for interactive use, and about 250 MB of its memory for the meshes alone; with less, distant trees and mountains show fewer details.
 
 What only this station has is in the game:
 
 - `Src/Surfaces.cs` has Shading Models for concrete, weathered metal, cliffs and foam. They say what a surface looks like; the engine lights it as it does its own materials. The Materials in `Assets/Materials` set them up. Lamps, leaves, bark and fabric are the engine's standard material.
-- `Src/Panels.cs` has those of the monitors, the lamps on the machines and the water of the spillways. `Src/Telemetry.cs` writes the texture from which they read what the machines do.
-- `Src/Layout.cs` defines the walking boundaries, collision areas, bookmarks and tour in metres. Update these when moving walls or equipment. Run `checks.run` to check the tour and the controls.
+- `Src/Panels.cs` has those of the monitors, the lamps on the machines and the water of the spillways. Each goes by the **Number** of its object in the Inspector, 0 for the first machine, so a console, a machine or a spillway can stand anywhere and takes its lights, rotor and foam along.
+- `Src/Telemetry.cs` keeps the load of the last minute in the World and paints it into the texture from which the monitors and lamps read. When you look back at a past Step in the editor, they show what they showed then.
+- `Src/Layout.cs` defines the walking boundaries, collision areas, bookmarks and tour in metres. Update these when moving walls or equipment: where a visitor can walk and which machine E switches do not follow the objects. Run `checks.run` to check the tour and the controls.
 - `Src/Game.cs` handles walking, generator controls and telemetry, and `Src/GraphicsMenu.cs` the menu. `Src/Soundscape.cs` makes the sounds of the machines, the water and the wind, puts them in their places, and plays the switches and the alternating boot recordings. Footfall cadence follows actual distance and speed. The game suppresses steps while airborne and plays one impact on landing.
 
 The source project and exporter are kept in `IcicleEngine/Art/TidalStation` in the engine checkout. Use the script beside the Blender file: the copy inside it is older.

@@ -2,6 +2,7 @@
 
 The types of `Icicle.Render` that a Game uses. Written by a test from the comments in the sources, do not edit.
 
+- [AssetResidency](#assetresidency): Keeps `icicle.mesh`, `icicle.texture`, and `icicle.material` assets resident on the GPU within their Residency Budgets, logging a warning for each asset that is refused.
 - [BakedMesh](#bakedmesh): Baked mesh asset data including per-section material references, skin, morphs, and SDFs.
 - [BakedTexture](#bakedtexture): A texture's baked pixel or compressed-block pyramid and placement/sampling metadata.
 - [Camera](#camera): Draws the World as its Entity sees it, looking along -Z with +Y up.
@@ -35,6 +36,32 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [ViewTargets](#viewtargets): The pictures that Cameras draw into.
 - [Visibility](#visibility): Hides an Entity and everything below it in the Hierarchy.
 - [VisibilityMode](#visibilitymode): Whether an Entity shows.
+
+## AssetResidency
+
+`class AssetResidency : IDisposable`
+
+Keeps `icicle.mesh`, `icicle.texture`, and `icicle.material` assets resident on the GPU within their Residency Budgets, logging a warning for each asset that is refused.
+
+Used in: TidalStation.
+
+- `static ResourceDefinition<AssetResidency> Resource`: The Resource that holds it. Its object is null while nothing draws.
+- `IReadOnlyList<string> Kinds`
+- `GeometryPool Geometry`
+- `MeshSdfPool MeshSdf`
+- `GeometryStreamer Streamer`
+- `TextureStreamer TextureStreamer`
+- `IPageFeedbackSink FeedbackSink`
+- `AssetResidency(GpuSession session, AssetStore assets, TexturePages pages, TextureTable textures, IReadOnlyDictionary<string, ulong>? budgets = null, Action? onStreamingWorkReady = null)`
+- `ResidentMesh? MeshOf(uint handle)`
+- `uint TextureHandleOf(uint handle)`: The Texture Handle of the Asset `handle` for a feature that samples it without Views noting which pages, so all of them are kept.
+- `void KeepTexturesOf(uint material)`: Notes that `material` is drawn where Views do not note which pages it samples, so all of its Textures are kept.
+- `Func<uint, int?> AddMaterialTable(MaterialTable table)`: Subscribes a `MaterialTable` to live material residency updates and returns its slot lookup.
+- `void BeginFrame(IReadOnlyList<AssetResidencyEvent> events, SystemLogger? log = null)`: Processes asset lifecycle events from the current Step.
+- `ResidencyReport Report()`
+- `MeshExtractTarget CreateMeshExtractTarget(GpuSession session, InstancePool instances, MaterialTable materials, Func<uint, int?> slotOf, IDeformerPlacer? deformer = null)`: Creates a `MeshExtractTarget` backed by this residency instance and a material table lookup.
+- `void Paint(uint texture, BakedTexture picture)`: Shows `picture` wherever the loaded Texture `texture` is used, until that is loaded again; the Asset stays as it is. It is for a System in `CoreSchedules.Extract`, after `icicle.residency.sync` and with `EditPolicy.Run`, that paints what the World holds: then a past Step shows what it was like. Call it for every picture: nothing is done while `picture` is the same object.
+- `void Dispose()`
 
 ## BakedMesh
 
@@ -260,6 +287,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LakeLights, Orrery, PhysicsPile.
 - `AssetHandle Mesh`: The mesh to draw; empty draws nothing.
 - `AssetHandle Material`: Material of the whole mesh; empty takes those that the sections of the mesh name. The mesh does not show while a section has none that is loaded.
 - `bool ReceivesDecals`: Whether Decals show on the mesh.
+- `uint Number`: A number of your own, by which a Shading Model of the game tells objects with the same Material apart, such as several screens.
 
 ## ParamOptions
 

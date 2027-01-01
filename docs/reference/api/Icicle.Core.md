@@ -496,7 +496,7 @@ Used in: TidalStation.
 
 Whether a System also runs while the game does not play: in Edit Mode, and in `CoreSchedules.PostUpdate` and `CoreSchedules.Last` while the game is paused.
 
-Used in: Benchmark, Crowd, FeatureGallery, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm.
+Used in: Benchmark, Crowd, FeatureGallery, LakeLights, LanternTrail, Orrery, PhysicsPile, Swarm, TidalStation.
 
 - `Run`: It runs then too, as something that only shows the World has to.
 - `Skip`: It runs only while the game plays.
