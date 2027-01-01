@@ -16,15 +16,17 @@ public sealed class FieldShapeTests
     private static readonly (FieldShape Shape, string Kept, string Text)[] Samples =
     [
         (new NumberFieldShape(NumberSpec.Default), "0.25", "0.25"),
-        (new NumberFieldShape(NumberSpec.Default), "-1e-7", "-1E-07"),
+        (new NumberFieldShape(NumberSpec.Default), "-1e-7", "-1e-7"),
+        (new NumberFieldShape(NumberSpec.Default), "12345.678", "12345.678"),
         (new NumberFieldShape(new NumberSpec(Integer: true)), "3", "3"),
         (NumberFieldShape.Of(new NumberSpec(Unit: "rad")), "0.7853982", "45"),
-        (NumberFieldShape.Of(new NumberSpec(Unit: "rad", Max: 1.56)), "1.56", "89.38142"),
+        (NumberFieldShape.Of(new NumberSpec(Unit: "rad", Max: 1.56)), "1.56", "89.381416"),
         (new VectorFieldShape(3, new(NumberSpec.Default)), "[1,-2.5,0]", "1, -2.5, 0"),
         (new VectorFieldShape(2, NumberFieldShape.Of(new NumberSpec(Unit: "rad/s"))), "[3.1415927,-0.5235988]", "180, -30"),
         (new RotationFieldShape(), "[0,0.70710678,0,0.70710678]", "0, 90, 0"),
+        (new RotationFieldShape(), "[0,0.28652456,0,0.9580729]", "0, 33.3, 0"),
         (new ColorFieldShape(Alpha: true, Linear: true), "[1,0.21404114,0,0.5]", "1, 0.5, 0, 0.5"),
-        (new ColorFieldShape(Alpha: false, Linear: true), "[4,0.21404114,0]", "1.824796, 0.5, 0, 1"),
+        (new ColorFieldShape(Alpha: false, Linear: true), "[4,0.21404114,0]", "1.8247963, 0.5, 0, 1"),
         (new ColorFieldShape(Alpha: false, Linear: false), "[1,0.5,0]", "1, 0.5, 0, 1"),
         (new EnumFieldShape(["soft", "hard"]), "\"hard\"", "hard"),
         (new FlagsFieldShape([("loop", 1L), ("high", 1L << 31)]), "2147483649", "2147483649"),
@@ -65,11 +67,38 @@ public sealed class FieldShapeTests
     private static bool Same(JsonNode? a, JsonNode? b) => (a, b) switch
     {
         (JsonArray one, JsonArray two) => one.Count == two.Count && one.Zip(two).All(static pair => Same(pair.First, pair.Second)),
-        (JsonValue one, JsonValue two) when JsonNodeHelpers.TryGetDouble(one, out var x) && JsonNodeHelpers.TryGetDouble(two, out var y) => Math.Abs(x - y) <= 1e-6 * Math.Max(1.0, Math.Abs(x)),
+        (JsonValue one, JsonValue two) when JsonNodeHelpers.TryGetDouble(one, out var x) && JsonNodeHelpers.TryGetDouble(two, out var y) => (float)x == (float)y,
         // No reference is kept as none or as an empty one.
         (JsonValue one, null) => JsonNodeHelpers.TryGetString(one, out var text) && text.Length == 0,
         _ => JsonNode.DeepEquals(a, b),
     };
+
+    [Fact]
+    public void ANumberThatIsCopiedAndPastedIsTheSameFloatToTheLastBit()
+    {
+        var random = new Random(1);
+        for (var i = 0; i < 2000; i++)
+        {
+            var number = (float)(Math.Pow(10.0, random.NextDouble() * 8.0 - 4.0) * (random.Next(2) * 2 - 1));
+            AssertComesBack(new NumberFieldShape(NumberSpec.Default), number);
+            AssertComesBack(new NumberFieldShape(new(Unit: "°"), Radians: true), number);
+            AssertComesBack(new ColorFieldShape(Alpha: false, Linear: true), Math.Abs(number), random.NextSingle(), random.NextSingle());
+            // A turn about one axis, by tenths of a degree.
+            var (sin, cos) = Math.SinCos(random.Next(-899, 900) / 10.0 * Math.PI / 360.0);
+            var axis = random.Next(3);
+            AssertComesBack(new RotationFieldShape(), axis == 0 ? (float)sin : 0f, axis == 1 ? (float)sin : 0f, axis == 2 ? (float)sin : 0f, (float)cos);
+        }
+
+        static void AssertComesBack(FieldShape shape, params float[] numbers)
+        {
+            JsonNode kept = numbers is [var only] ? JsonValue.Create(ValueCodec.ShortestF32(only)) : JsonNodeHelpers.ArrayOf(numbers.Select(ValueCodec.ShortestF32));
+            AssertSame(shape, kept, shape.Kept(shape.Parse(shape.Text(shape.Shown(kept)))));
+        }
+    }
+
+    [Fact]
+    public void AWordWhereAShapeHasNoneIsShownAsItIs() =>
+        Assert.All(Samples, static sample => Assert.Equal("west", sample.Shape.Text(sample.Shape.Shown("west"))));
 
     [Theory]
     [InlineData(typeof(NumberFieldShape), "much", "it takes a number")]

@@ -372,9 +372,12 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         Assert.Equal("""{"wind":[1,0,-2.5]}""", await TypeAsync("acme.weather", "wind", "1, 0, -2.5"));
         Assert.Equal("1, 0, -2.5", Box("acme.weather", "wind").Value);
         Assert.Equal("""{"wind":"west"}""", await TypeAsync("acme.weather", "wind", "west"));
+        Assert.Equal("west", Box("acme.weather", "wind").Value);
         Assert.Equal("{}", await TypeAsync("acme.weather", "wind", ""));
         Assert.Equal("""{"sky":[1,0,0]}""", await TypeAsync("acme.weather", "sky", "1, 0, 0"));
         Assert.Equal("1, 0, 0, 1", Box("acme.weather", "sky").Value);
+        Assert.Equal("""{"sky":"1 0 0"}""", await TypeAsync("acme.weather", "sky", "1 0 0"));
+        Assert.Equal("1 0 0", Box("acme.weather", "sky").Value);
         Assert.Equal("{}", await TypeAsync("acme.weather", "sky", ""));
         Assert.Contains("45.0°", Texts(Field("acme.weather", "slant")));
 
