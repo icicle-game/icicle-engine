@@ -186,6 +186,8 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
             {
                 Flags = InstancePool.FlagWithoutDecals | (kind.CastsShadow ? 0u : InstancePool.FlagWithoutShadow),
                 Vanish = drawn.Range * (1f - (1f - ThinsFrom) * plant.Rank),
+                // Too many and too thin for it, and those that vanish in the distance would still be in it.
+                WithoutSdf = true,
             });
         }
         return true;

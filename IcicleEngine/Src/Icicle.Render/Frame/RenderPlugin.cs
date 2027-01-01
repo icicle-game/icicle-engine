@@ -13,8 +13,6 @@ using Icicle.Render.Upscale;
 
 namespace Icicle.Render;
 
-/// <summary>Default headless main window dimensions configured on <see cref="RenderPlugin"/>.</summary>
-
 /// <summary>
 /// Core render plugin managing <see cref="GpuSession"/> lifecycle, automatic device-loss rebuild
 /// (replaying <see cref="Renderer.OnSession"/> without discarding the World), multi-window management,

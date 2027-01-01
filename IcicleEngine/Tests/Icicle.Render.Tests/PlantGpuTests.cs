@@ -175,6 +175,24 @@ public sealed class PlantGpuTests
         Assert.Empty(instances.Refused);
     }
 
+    /// <summary>Grass is thin and comes and goes with the camera, which light from all sides must not.</summary>
+    [Fact]
+    public async Task PlantsAroundTheCameraAreNotInTheDistanceFieldOfTheScene()
+    {
+        var (stage, ground) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var _ = stage;
+        var box = stage.Box("box", Vector3.Zero, Vector3.One, BuiltInShadingModels.Pbr, Vector3.One);
+        stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
+        await stage.ShootAsync();
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        uint[] FieldsOf(Func<InstanceOwner, bool> which) =>
+            [.. Enumerable.Range(0, instances.Length).Where(slot => instances.OwnerOf(slot) is { } owner && which(owner)).Select(slot => instances.Words[slot * InstancePool.RecordWords + 24])];
+        var plants = FieldsOf(owner => owner.IsPart && owner.Entity == ground);
+        Assert.True(plants.Length > 1000, $"{plants.Length} plants");
+        Assert.All(plants, static field => Assert.Equal(0u, field));
+        Assert.NotEqual(0u, Assert.Single(FieldsOf(owner => owner == box)));
+    }
+
     [Fact]
     public async Task TreesAreHiddenWithTheirGround()
     {

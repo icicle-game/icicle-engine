@@ -37,6 +37,8 @@ public readonly record struct InstanceLook
     public uint Number { get; init; }
     /// <summary>How many meters from the camera it is drawn no more; 0 is never. Its shadow stays.</summary>
     public float Vanish { get; init; }
+    /// <summary>Whether it is left out of the distance field of the Scene, in which indirect light meets what is there.</summary>
+    public bool WithoutSdf { get; init; }
     /// <summary>Where the vertices begin that a deformer writes for this Instance alone; null draws those of the mesh.</summary>
     public uint? DeformedVertices { get; init; }
 }
@@ -601,7 +603,7 @@ struct Instance {
             words[17] = (uint)sections[i].ClusterCount;
             words[18] = i < mesh.Materials.Length ? mesh.Materials[i] : 0u;
             words[23] = (uint)sections[i].LeafClusterCount;
-            words[24] = mesh.SdfIds is { } sdfs && i < sdfs.Length ? sdfs[i] : 0u;
+            words[24] = !look.WithoutSdf && mesh.SdfIds is { } sdfs && i < sdfs.Length ? sdfs[i] : 0u;
             Write(slots.First + index * sections.Count + i, words);
         }
     }

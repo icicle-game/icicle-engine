@@ -239,10 +239,30 @@ public sealed class AdvancedRenderGpuTests
     [InlineData(false, "did not run")]
     public async Task NativeUpscalerFailureFailsTheFrameInsteadOfFallingBack(bool failCreate, string reason)
     {
+        var error = await FirstFrameErrorOfAsync(new FailingNativeUpscaler(failCreate));
+        Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+        Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
+        Assert.Contains(reason, error.Message);
+    }
+
+    [Theory]
+    [InlineData(1.0, false, AppMode.Play)]
+    [InlineData(0.25, false, AppMode.Play)]
+    [InlineData(1.0, true, AppMode.Play)]
+    [InlineData(1.0, false, AppMode.Edit)]
+    public async Task ANativeUpscalerIsToldTheRealTimeThatAPictureTook(double scale, bool paused, AppMode mode)
+    {
+        var upscaler = new FailingNativeUpscaler(failCreate: false);
+        await FirstFrameErrorOfAsync(upscaler, mode, clock => (clock.Scale, clock.Paused) = (scale, paused));
+        Assert.Equal(40.0, upscaler.FrameMs, 1e-3);
+    }
+
+    /// <summary>What a frame of 40 ms ends with.</summary>
+    private static async Task<IcicleError> FirstFrameErrorOfAsync(FailingNativeUpscaler upscaler, AppMode mode = AppMode.Play, Action<GameClock>? set = null)
+    {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var upscaler = new FailingNativeUpscaler(failCreate);
         var host = new TestGpuHost(gpu) { Upscaler = upscaler };
-        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host, Mode: mode));
         await app.StartAsync();
         try
         {
@@ -258,11 +278,8 @@ public sealed class AdvancedRenderGpuTests
                 ["renderScale"] = 0.5,
             });
 
-            var error = Assert.Throws<IcicleError>(() => app.Step(0.04));
-            Assert.Equal(IcicleErrorCodes.BadState, error.Code);
-            Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
-            Assert.Contains(reason, error.Message);
-            if (!failCreate) Assert.Equal(40.0, upscaler.FrameMs, 1e-3);
+            set?.Invoke(app.Clock);
+            return Assert.Throws<IcicleError>(() => app.Step(0.04));
         }
         finally
         {
