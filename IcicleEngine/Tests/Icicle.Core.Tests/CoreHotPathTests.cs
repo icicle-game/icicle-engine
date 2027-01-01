@@ -490,6 +490,7 @@ public sealed class CoreHotPathTests
 
         // "first" already has the lowest handle, so handle order and request order differ below.
         var first = store.Create("test.blob:first.blob", "placeholder");
+        await queued.WaitAsync();
         var old = store.Load("test.blob:old.blob");
         await queued.WaitAsync();
         store.ApplyPending();
