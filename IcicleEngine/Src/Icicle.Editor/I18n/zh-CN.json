@@ -1931,6 +1931,7 @@
     "sourceAngle": "光源角直径",
     "sourceRadius": "光源半径",
     "receivesDecals": "接受贴花",
+    "number": "编号",
     "maxAngle": "最大夹角",
     "opacity": "不透明度",
     "sortOrder": "叠放次序",

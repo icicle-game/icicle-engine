@@ -186,6 +186,7 @@ Draws a mesh where its Entity is. Brings `icicle.Transform`, `icicle.InheritedVi
 | `mesh` | `icicle.mesh` Asset |  | The mesh to draw; empty draws nothing. |
 | `material` | `icicle.material` Asset |  | Material of the whole mesh; empty takes those that the sections of the mesh name. The mesh does not show while a section has none that is loaded. |
 | `receivesDecals` | whole number, 0 to 1 | `1` | Whether Decals show on the mesh. |
+| `number` | whole number, 0 to 65535 |  | A number of your own, by which a Shading Model of the game tells objects with the same Material apart, such as several screens. |
 
 ### icicle.MorphWeights
 

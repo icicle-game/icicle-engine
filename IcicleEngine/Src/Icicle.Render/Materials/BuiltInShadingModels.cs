@@ -33,6 +33,8 @@ struct SurfaceInput {
   // How far it is on the surface to the next pixel to the right, and below: for textures that are laid out in the world.
   position_ddx: vec3f,
   position_ddy: vec3f,
+  // What the MeshRenderer of the object says: for one that differs from others with the same material.
+  number: u32,
 }
 
 struct LightSample {

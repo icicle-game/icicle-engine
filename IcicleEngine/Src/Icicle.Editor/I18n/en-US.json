@@ -1931,6 +1931,7 @@
     "sourceAngle": "Source Angle",
     "sourceRadius": "Source Radius",
     "receivesDecals": "Receives Decals",
+    "number": "Number",
     "maxAngle": "Max Angle",
     "opacity": "Opacity",
     "sortOrder": "Sort Order",

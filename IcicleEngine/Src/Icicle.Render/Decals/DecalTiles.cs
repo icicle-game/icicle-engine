@@ -100,7 +100,7 @@ fn decal_layer(index: u32, on: SurfaceInput) -> DecalLayer {
   let params = load(header(d.material).params);
   let s = surface(params, SurfaceInput(
     on.position, n, vec4f(select(right, along, dot(along, along) > 1e-6), 1.0),
-    uv, uv_ddx, uv_ddy, uv, uv_ddx, uv_ddy, vec4f(1.0), on.instance, true, on.position_ddx, on.position_ddy,
+    uv, uv_ddx, uv_ddy, uv, uv_ddx, uv_ddy, vec4f(1.0), on.instance, true, on.position_ddx, on.position_ddy, on.number,
   ));
   layer.cover = cover * saturate(s.alpha);
   layer.normal_cover = select(0.0, layer.cover, params.normal_texture != 0u);

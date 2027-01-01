@@ -90,6 +90,10 @@ public partial struct MeshRenderer
     /// <summary>Whether Decals show on the mesh.</summary>
     [IcicleField(AsNumber = true)]
     public bool ReceivesDecals = true;
+
+    /// <summary>A number of your own, by which a Shading Model of the game tells objects with the same Material apart, such as several screens.</summary>
+    [IcicleField(Min = 0, Max = ushort.MaxValue)]
+    public uint Number;
 }
 
 [InlineArray(MeshRendererComponents.MaxOverrides)]
@@ -151,6 +155,7 @@ public static class MeshRendererPlugin
     private static readonly ColumnField<uint> MeshField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("mesh");
     private static readonly ColumnField<uint> MaterialField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("material");
     private static readonly ColumnField<uint> ReceivesDecalsField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("receivesDecals");
+    private static readonly ColumnField<uint> NumberField = MeshRendererComponents.MeshRenderer.Schema.Column<uint>("number");
     private static readonly int OverrideFromAt = MeshRendererComponents.MaterialOverrides.Schema.UnmaskedOffset("from");
     private static readonly int OverrideToAt = MeshRendererComponents.MaterialOverrides.Schema.UnmaskedOffset("to");
 
@@ -185,6 +190,7 @@ public static class MeshRendererPlugin
         uint mesh,
         uint material,
         bool receivesDecals,
+        uint number,
         bool shown,
         bool isDeforming,
         MaterialOverridePairs? overrides,
@@ -229,6 +235,7 @@ public static class MeshRendererPlugin
                 LeafClusterCount = (uint)s.LeafClusterCount,
                 Material = i < resolved.Materials.Length ? resolved.Materials[i] : 0u,
                 Flags = (region is null ? 0u : InstancePool.FlagDeformed) | (receivesDecals ? 0u : InstancePool.FlagWithoutDecals),
+                Number = number,
                 DeformVertexBase = region ?? (uint)gm.VertexBase,
                 StaticVertexBase = (uint)gm.StaticVertexBase,
                 SdfId = resolved.SdfIds is not null && i < resolved.SdfIds.Length ? resolved.SdfIds[i] : 0u,
@@ -314,7 +321,7 @@ public static class MeshRendererPlugin
                 var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                 var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
                 PlaceEntity(target, world, e, tracker.MatScratch, mCol.Get(MeshField, r),
-                    mCol.Get(MaterialField, r), mCol.Get(ReceivesDecalsField, r) != 0u, shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
+                    mCol.Get(MaterialField, r), mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
             }
 
             foreach (var e in previouslyWarned)
@@ -351,7 +358,7 @@ public static class MeshRendererPlugin
                     var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                     var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
                     PlaceEntity(target, world, e, matBuf, mCol.Get(MeshField, r), mCol.Get(MaterialField, r),
-                        mCol.Get(ReceivesDecalsField, r) != 0u, shown, isDeforming, overrides, full);
+                        mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, isDeforming, overrides, full);
                 }
             }
 

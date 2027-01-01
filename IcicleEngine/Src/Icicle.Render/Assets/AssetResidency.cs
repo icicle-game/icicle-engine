@@ -25,7 +25,8 @@ public readonly record struct AssetResidencyEvent(uint Asset, string Event);
 /// </summary>
 public sealed class AssetResidency : IDisposable
 {
-    public static ResourceDefinition Resource { get; } =
+    /// <summary>The Resource that holds it. Its object is null while nothing draws.</summary>
+    public static ResourceDefinition<AssetResidency> Resource { get; } =
         ResourceDefinition.DefineObject<AssetResidency>("icicle.AssetResidency", state: false);
 
     private const string TextureRefPrefix = "icicle.texture:";
@@ -37,6 +38,7 @@ public sealed class AssetResidency : IDisposable
     private readonly Dictionary<uint, string[]> _unresolvedMeshMaterials = [];
     private readonly Dictionary<uint, TexturePlacement> _residentTextures = [];
     private readonly Dictionary<uint, uint> _textureHandles = [];
+    private readonly Dictionary<uint, BakedTexture> _painted = [];
     private readonly HashSet<uint> _unseenMaterials = [];
     private readonly Dictionary<uint, string[]> _wholeOf = [];
     private readonly Dictionary<string, int> _wholeTextures = new(StringComparer.Ordinal);
@@ -343,8 +345,24 @@ public sealed class AssetResidency : IDisposable
         _unresolvedMeshMaterials.Remove(handle);
     }
 
+    /// <summary>
+    /// Shows <paramref name="picture"/> wherever the loaded Texture <paramref name="texture"/> is used, until that is loaded again; the Asset stays
+    /// as it is. It is for a System in <see cref="CoreSchedules.Extract"/>, after <c>icicle.residency.sync</c> and with
+    /// <see cref="EditPolicy.Run"/>, that paints what the World holds: then a past Step shows what it was like. Call it for every picture:
+    /// nothing is done while <paramref name="picture"/> is the same object.
+    /// </summary>
+    public void Paint(uint texture, BakedTexture picture)
+    {
+        ArgumentNullException.ThrowIfNull(picture);
+        if (_painted.TryGetValue(texture, out var shown) && ReferenceEquals(shown, picture)) return;
+        if (_assets.GetData(texture) is not BakedTexture) throw new ArgumentException($"{texture} is no Texture that is loaded.", nameof(texture));
+        PlaceTexture(texture, _assets.GetInfo(texture)!.Ref, picture);
+        _painted[texture] = picture;
+    }
+
     private AssetPlacementRecord PlaceTexture(uint handle, string reference, BakedTexture baked)
     {
+        _painted.Remove(handle);
         // Free the old Texture first so a reload reuses its room instead of growing its Texture Page Group.
         if (_residentTextures.Remove(handle, out var prev))
         {
@@ -374,6 +392,7 @@ public sealed class AssetResidency : IDisposable
         placement.Key = reference;
         placement.Release(released ? TexturePlaceholder.White : TexturePlaceholder.Magenta);
         _textureHandles.Remove(handle);
+        _painted.Remove(handle);
     }
 
     private void PlaceMaterial(uint handle, string reference, MaterialData raw)

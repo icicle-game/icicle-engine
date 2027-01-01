@@ -249,6 +249,7 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
     front,
     dpdx(in.world) * g,
     dpdy(in.world) * g,
+    icicle_instance_pool::number_of(instances[in.slot].flags),
   );
 }
 
@@ -380,6 +381,7 @@ fn surface_input_of(t: Triangle, inst: Instance, slot: u32) -> SurfaceInput {
     t.at.front_facing,
     t.world_ddx * grad_scale,
     t.world_ddy * grad_scale,
+    icicle_instance_pool::number_of(inst.flags),
   );
 }
 """;

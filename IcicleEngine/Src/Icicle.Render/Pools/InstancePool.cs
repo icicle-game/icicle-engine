@@ -17,6 +17,8 @@ public readonly record struct InstanceRecord
     public required uint ClusterCount { get; init; }
     public required uint Material { get; init; }
     public uint Flags { get; init; }
+    /// <summary>What <see cref="MeshRenderer.Number"/> says; only its lower 16 bits are kept.</summary>
+    public uint Number { get; init; }
     public uint DeformVertexBase { get; init; }
     public uint StaticVertexBase { get; init; }
     /// <summary>How many meters from the camera it is drawn no more; 0 is never. Its shadow stays.</summary>
@@ -118,6 +120,9 @@ const instance_deformed = 1u;
 const instance_without_decals = 2u;
 const instance_past_far = 4u;
 const instance_without_shadow = 8u;
+
+// The number that the object has for its Shading Model, in the upper half of its flags.
+fn number_of(flags: u32) -> u32 { return flags >> 16u; }
 
 struct Instance {
   world: mat3x4f,
@@ -513,7 +518,7 @@ struct Instance {
         words[16] = record.FirstCluster;
         words[17] = record.ClusterCount;
         words[18] = record.Material;
-        words[19] = record.Flags;
+        words[19] = record.Flags | record.Number << 16;
         words[20] = record.DeformVertexBase;
         words[21] = record.StaticVertexBase;
         f32[22] = record.Vanish;
