@@ -37,11 +37,7 @@ public sealed partial class InspectorPanel
         // states, which, components or set, Component, field, element
         if (path is not ["states", _, _, var component, var field, _, ..] || GetIn(tree, path.AsSpan(0, 5)) is not null) return tree;
         var whole = InspectorSchema.FieldsOf(_componentSchemas![component]).First(f => f.Key == field);
-        return (JsonObject)SetIn(tree, path.AsSpan(0, 5), Default(whole))!;
-
-        static JsonNode? Default(SchemaField f) => f.Default?.DeepClone() ?? (f.Shape is not GroupFieldShape group ? null
-            : group.Fields is [{ Key: "0" }, ..] ? new JsonArray([.. group.Fields.Select(Default)])
-            : new JsonObject(group.Fields.Select(static g => KeyValuePair.Create(g.Key, Default(g)))));
+        return (JsonObject)SetIn(tree, path.AsSpan(0, 5), whole.Start)!;
     }
 
     private IReadOnlyList<UiNode> BuildStateTree(BuildContext ctx, string path, StateTree tree)
@@ -167,7 +163,7 @@ public sealed partial class InspectorPanel
         rows.Add(ListHead(ctx, "set", I18nKeys.InspectorStateTreeSet, anchor => PickSubjectAsync(anchor, fields: true, given: true, static _ => false,
             subject => _stateTree.Change(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with
             {
-                Set = With(s.Set, subject.Component, Merged(s.Set.GetValueOrDefault(subject.Component), subject.Field!.Key, StartOf(subject.Field))),
+                Set = With(s.Set, subject.Component, Merged(s.Set.GetValueOrDefault(subject.Component), subject.Field!.Key, subject.Field.Start)),
             })))));
         foreach (var (component, values) in state.Set)
         {
@@ -302,7 +298,7 @@ public sealed partial class InspectorPanel
                                 ? c with { Op = Enum.GetValues<StateTreeOp>().First(o => StateTree.WireName(o) == next) } : c)]));
                         })),
                     .. subject?.Field is not { } field ? (IEnumerable<UiNode>)[] : [BuildFieldNode(ctx,
-                        IsPlace(field) ? new SchemaField("metres", m.Get(I18nKeys.InspectorStateTreeDistance), null, new NumberFieldShape(new NumberSpec(Unit: "m", Min: 0.0))) : field with { Default = null },
+                        IsPlace(field) ? new SchemaField("metres", m.Get(I18nKeys.InspectorStateTreeDistance), null, Metres) : field with { Default = null },
                         _stateTree.Owner(path, condition.Component), [.. here, "value"], readOnly: false)],
                 ]));
         }
@@ -391,6 +387,9 @@ public sealed partial class InspectorPanel
         field is null ? new(component, null)
         : _componentSchemas!.TryGetValue(component, out var schema) && InspectorSchema.FieldsOf(schema).FirstOrDefault(f => f.Key == field) is { } found ? new(component, found) : null;
 
+    /// <summary>What a condition asks of a place: how far away it is.</summary>
+    private static readonly NumberFieldShape Metres = new(new NumberSpec(Unit: "m", Min: 0.0));
+
     private static bool IsPlace(SchemaField field) => field.Shape is VectorFieldShape { Size: 3 } or EntityFieldShape;
 
     /// <summary>What can be asked of a field, the most likely first; none of one that a condition cannot read.</summary>
@@ -402,20 +401,9 @@ public sealed partial class InspectorPanel
         _ => IsPlace(field) ? [StateTreeOp.Closer, StateTreeOp.Farther] : [],
     };
 
-    private static JsonNode StartOf(SchemaField field) => field.Default?.DeepClone() ?? field.Shape switch
-    {
-        BoolFieldShape => ToWire(field.Shape, JsonValue.Create(false))!,
-        EnumFieldShape { Options: [var first, ..] } => JsonValue.Create(first),
-        StringFieldShape or AssetFieldShape => JsonValue.Create(string.Empty),
-        VectorFieldShape vector => DoubleArrayNode(new double[vector.Size]),
-        ColorFieldShape color => DoubleArrayNode(new double[color.Alpha ? 4 : 3]),
-        RotationFieldShape => DoubleArrayNode([0.0, 0.0, 0.0, 1.0]),
-        _ => JsonValue.Create(0),
-    };
-
     private static StateTreeCondition StartOf(StateTreeSubject subject) => subject.Field is not { } field
         ? new(subject.Component, StateTreeOp.Present)
-        : new(subject.Component, OpsOf(field)[0], field.Key, IsPlace(field) ? JsonValue.Create(5) : field.Shape is BoolFieldShape ? ToWire(field.Shape, JsonValue.Create(true)) : StartOf(field));
+        : new(subject.Component, OpsOf(field)[0], field.Key, IsPlace(field) ? JsonValue.Create(5) : field.Shape is BoolFieldShape ? field.Shape.Kept(JsonValue.Create(true)) : field.Start);
 
     private static string OpText(MessageCatalog m, StateTreeOp op) => m.Get(op switch
     {
@@ -441,12 +429,22 @@ public sealed partial class InspectorPanel
     {
         var known = SubjectOf(condition.Component, condition.Field);
         var subject = known is not null ? SubjectText(m, known) : $"{condition.Component}.{condition.Field}";
-        var value = condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {FormatDisplayText(condition.Value)} m"
-            : condition.Value is null ? string.Empty
-            : known?.Field?.Shape is FlagsFieldShape flags ? $" {EditorFields.FlagNames(m, InspectorSchema.FlagOptions(condition.Component, flags, m), BitsOf(condition.Value))}"
-            : known?.Field?.Shape is EnumFieldShape ? $" {InspectorSchema.ValueLabel(condition.Component, FormatDisplayText(condition.Value), m, out _)}"
-            : $" {_options.Assets.Named(FormatDisplayText(condition.Value))}";
+        var value = condition.Value is not { } kept ? string.Empty
+            : condition.Op is StateTreeOp.Closer or StateTreeOp.Farther ? $" {Metres.Text(kept)} m"
+            : $" {Read(known?.Field?.Shape ?? new JsonFieldShape(), kept)}";
         return $"{subject} {OpText(m, condition.Op)}{value}";
+
+        string Read(FieldShape shape, JsonNode kept)
+        {
+            var shown = shape.Shown(kept);
+            return shape switch
+            {
+                FlagsFieldShape flags => EditorFields.FlagNames(m, InspectorSchema.FlagOptions(condition.Component, flags, m), BitsOf(shown)),
+                EnumFieldShape => InspectorSchema.ValueLabel(condition.Component, shape.Text(shown), m, out _),
+                NumberFieldShape { Radians: true, Spec.Unit: var unit } => shape.Text(shown) + unit,
+                _ => _options.Assets.Named(shape.Text(shown)),
+            };
+        }
     }
 
     /// <summary>Asks for a Component or a field. <paramref name="given"/> leaves out what a state cannot give or write.</summary>

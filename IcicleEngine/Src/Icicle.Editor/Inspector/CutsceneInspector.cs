@@ -16,14 +16,6 @@ namespace Icicle.Editor.Inspector;
 
 public sealed partial class InspectorPanel
 {
-    /// <summary>The name of an Entity in a Cutscene.</summary>
-    /// <param name="Component">What it has to have.</param>
-    /// <param name="Nobody">What it says without a name.</param>
-    private sealed record NameFieldShape(string? Component, Func<MessageCatalog, string>? Nobody = null) : FieldShape;
-
-    /// <summary>A list of names, with commas between them.</summary>
-    private sealed record NamesFieldShape : FieldShape;
-
     private const string TransformComponent = "icicle.Transform";
     /// <summary>For how long a clip blends in and out when the file does not say; as a float it would not be 0.2.</summary>
     private const double CutsceneFadeSeconds = 0.2;
@@ -42,7 +34,7 @@ public sealed partial class InspectorPanel
     private static CutsceneData ReadCutscene(BoundField changed, JsonObject json)
     {
         var value = GetIn(json, changed.Path);
-        var says = !(JsonNodeHelpers.TryGetString(value, out var text) && text.Length == 0) && !JsonNode.DeepEquals(value, changed.Default);
+        var says = !(JsonNodeHelpers.TryGetString(value, out var text) && text.Length == 0) && !JsonNode.DeepEquals(value, changed.Field.Default);
         return CutsceneEditor.FromFields(says ? json : (JsonObject)SetIn(json, changed.Path, null)!);
     }
 
@@ -161,7 +153,7 @@ public sealed partial class InspectorPanel
             var (component, name) = (keys.Path[..Math.Max(dot, 0)], keys.Path[(dot + 1)..]);
             var width = CutsceneEditor.WidthOf(keys);
             var field = (_componentSchemas?.GetValueOrDefault(component) is { } schema ? InspectorSchema.FieldsOf(schema).FirstOrDefault(f => f.Key == name) : null)
-                ?? new(name, InspectorSchema.Humanize(name), null, width == 1 ? new NumberFieldShape(NumberSpec.Default) : new VectorFieldShape(width, NumberSpec.Default));
+                ?? new(name, InspectorSchema.Humanize(name), null, width == 1 ? new NumberFieldShape(NumberSpec.Default) : new VectorFieldShape(width, new(NumberSpec.Default)));
             var place = keys.Interpolation == AnimationInterpolation.CubicSpline ? part.Key * 3 + 1 : part.Key;
             return BuildFieldNode(ctx, field with { Default = null }, owner with { SchemaId = component }, [list, at, "values", place.ToString(CultureInfo.InvariantCulture)], readOnly: false);
         }
@@ -176,6 +168,6 @@ public sealed partial class InspectorPanel
             Items: [.. nobody is null ? [] : (QuickPickItem<string?>[])[new(string.Empty, null, nobody)], .. names.Select(static name => new QuickPickItem<string?>(name, name, _ => name, IconName.Entity))],
             ActiveId: current,
             Anchor: anchor));
-        if (picked) await EditJsonAsync(bound, bound.Field.Shape, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => encode(value)));
+        if (picked) await EditJsonAsync(bound, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => encode(value)));
     }
 }

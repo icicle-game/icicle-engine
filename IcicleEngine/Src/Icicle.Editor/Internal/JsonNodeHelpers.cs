@@ -19,6 +19,20 @@ internal static class JsonNodeHelpers
     public static List<string> Strings(JsonNode? node) =>
         [.. (node as JsonArray ?? []).Select(static item => TryGetString(item, out var text) ? text : null).OfType<string>()];
 
+    /// <summary>The first <paramref name="count"/> numbers of a list; null when it does not have as many.</summary>
+    public static double[]? Doubles(JsonNode? node, int count)
+    {
+        if (node is not JsonArray list || list.Count < count) return null;
+        var numbers = new double[count];
+        for (var i = 0; i < count; i++)
+        {
+            if (!TryGetDouble(list[i], out numbers[i])) return null;
+        }
+        return numbers;
+    }
+
+    public static JsonArray ArrayOf(IEnumerable<double> numbers) => new([.. numbers.Select(static number => (JsonNode)number)]);
+
     public static string AsDisplayString(JsonNode? node)
     {
         if (node is null) return "null";

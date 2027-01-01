@@ -64,7 +64,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         public string SchemaOwnerId => SchemaId ?? Id;
     }
 
-    private sealed record BoundField(string Key, string Label, SchemaField Field, FieldOwner Owner, string[] Path, JsonNode? Default);
+    private sealed record BoundField(string Key, string Label, SchemaField Field, FieldOwner Owner, string[] Path, bool ReadOnly)
+    {
+        public FieldShape Shape => Field.Shape;
+    }
 
     private sealed record LockTarget(Selection<string>? Entities, string? Asset);
 
@@ -96,89 +99,6 @@ public sealed partial class InspectorPanel : IEditorPanel
         public Task RevertAsync() => revert();
     }
 
-    internal const int MaxEulerCacheEntries = 512;
-
-    private readonly record struct QuatCacheKey(int X, int Y, int Z, int W)
-    {
-        public static QuatCacheKey From(double[] q) => new(
-            NormalizeFloatBits((float)q[0]),
-            NormalizeFloatBits((float)q[1]),
-            NormalizeFloatBits((float)q[2]),
-            NormalizeFloatBits((float)q[3]));
-
-        private static int NormalizeFloatBits(float f) =>
-            f == 0f ? 0 : BitConverter.SingleToInt32Bits(f);
-    }
-
-    // Bounded LRU of typed Euler triples per 32-bit quaternion key so pole-adjacent values round-trip cleanly.
-    private static readonly Lock EulerCacheGate = new();
-    private static readonly Dictionary<QuatCacheKey, LinkedListNode<(QuatCacheKey Key, double[] Euler)>> EulerCache = new(MaxEulerCacheEntries);
-    private static readonly LinkedList<(QuatCacheKey Key, double[] Euler)> EulerLru = new();
-
-    internal static int EulerCacheCount
-    {
-        get { lock (EulerCacheGate) return EulerCache.Count; }
-    }
-
-    internal static void ClearEulerCache()
-    {
-        lock (EulerCacheGate)
-        {
-            EulerCache.Clear();
-            EulerLru.Clear();
-        }
-    }
-
-    internal static bool TryGetCachedEuler(double[] q, out double[] euler)
-    {
-        var key = QuatCacheKey.From(q);
-        lock (EulerCacheGate)
-        {
-            if (EulerCache.TryGetValue(key, out var node))
-            {
-                if (!ReferenceEquals(node, EulerLru.First))
-                {
-                    EulerLru.Remove(node);
-                    EulerLru.AddFirst(node);
-                }
-                euler = node.Value.Euler;
-                return true;
-            }
-        }
-        euler = [];
-        return false;
-    }
-
-    internal static void SetCachedEuler(double[] q, double[] euler)
-    {
-        var key = QuatCacheKey.From(q);
-        var copy = new[] { euler[0], euler[1], euler[2] };
-        lock (EulerCacheGate)
-        {
-            if (EulerCache.TryGetValue(key, out var existing))
-            {
-                existing.Value = (key, copy);
-                if (!ReferenceEquals(existing, EulerLru.First))
-                {
-                    EulerLru.Remove(existing);
-                    EulerLru.AddFirst(existing);
-                }
-                return;
-            }
-            if (EulerCache.Count >= MaxEulerCacheEntries && EulerLru.Last is { } oldest)
-            {
-                EulerLru.RemoveLast();
-                EulerCache.Remove(oldest.Value.Key);
-                oldest.Value = (key, copy);
-                EulerLru.AddFirst(oldest);
-                EulerCache[key] = oldest;
-                return;
-            }
-            var node = EulerLru.AddFirst((key, copy));
-            EulerCache[key] = node;
-        }
-    }
-
     private readonly InspectorPanelOptions _options;
     private readonly MaterialFiles _materials;
     private readonly AuthoredFile<JsonObject> _material;
@@ -202,7 +122,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private Dictionary<string, Dictionary<string, JsonNode?>> _data = new(StringComparer.Ordinal);
     private Dictionary<string, InstanceOverrideInfo> _overrides = new(StringComparer.Ordinal);
     private Dictionary<string, JsonNode?> _resources = new(StringComparer.Ordinal);
-    private Dictionary<string, (BoundField Bound, FieldShape Shape)> _shownFields = new(StringComparer.Ordinal);
+    private Dictionary<string, BoundField> _shownFields = new(StringComparer.Ordinal);
     private ImmutableArray<string> _shownIds;
     private bool _stale = true;
     private bool _reading;
@@ -462,7 +382,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private UiNode BuildPanel(BuildContext ctx)
     {
         _keyBurst = ctx.Tokens.Motion.Delay.KeyBurst;
-        _shownFields = new Dictionary<string, (BoundField, FieldShape)>(StringComparer.Ordinal);
+        _shownFields = new Dictionary<string, BoundField>(StringComparer.Ordinal);
 
         var asset = InspectedAsset();
         var sel = Target();
@@ -818,10 +738,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsInspectorResetValue),
             Run: async (ctx, args) =>
             {
-                var f = ResolveField(args);
-                if (f is not { } found) return null;
-                var shown = ToDisplay(found.Shape, found.Bound.Default);
-                await EditJsonAsync(found.Bound, found.Shape, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => shown?.DeepClone()), ctx.Group);
+                if (EditableField(args) is not { } field) return null;
+                await EditJsonAsync(field, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => field.Shape.Shown(field.Field.Default)), ctx.Group);
                 return null;
             })
         {
@@ -835,10 +753,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsInspectorCopyValue),
             Run: (ctx, args) =>
             {
-                var f = ResolveField(args);
-                if (f is not { } found) return Task.FromResult<JsonNode?>(null);
-                var val = ReadUniformDisplayValue(found.Bound, found.Shape);
-                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound, FormatDisplayText(val)));
+                if (ResolveField(args) is not { } field) return Task.FromResult<JsonNode?>(null);
+                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, field, field.Shape.Text(ReadUniformDisplayValue(field))));
             })
         {
             Icon = IconName.Copy,
@@ -850,13 +766,12 @@ public sealed partial class InspectorPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsInspectorPasteValue),
             Run: async (ctx, args) =>
             {
-                var f = ResolveField(args);
-                if (f is not { } found) return null;
+                if (EditableField(args) is not { } field) return null;
                 var rawText = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["text"], out var explicitText)
                     ? explicitText
                     : (_options.Surface() is { } surf ? await surf.PasteAsync() : string.Empty);
-                var parsed = await ParseFieldTextAsync(found.Shape, found.Bound.Label, rawText);
-                await EditJsonAsync(found.Bound, found.Shape, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => parsed?.DeepClone()), ctx.Group);
+                var parsed = await ParseFieldTextAsync(field, rawText);
+                await EditJsonAsync(field, new FieldEdit<JsonNode?>(FieldPhase.Set, _ => parsed?.DeepClone()), ctx.Group);
                 return null;
             })
         {
@@ -873,10 +788,8 @@ public sealed partial class InspectorPanel : IEditorPanel
             Title: static m => m.Get(I18nKeys.CommandsInspectorCopyFieldPath),
             Run: (ctx, args) =>
             {
-                var f = ResolveField(args);
-                if (f is not { } found) return Task.FromResult<JsonNode?>(null);
-                var full = $"{found.Bound.Owner.Id}.{string.Join('.', found.Bound.Path)}";
-                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound, full));
+                if (ResolveField(args) is not { } field) return Task.FromResult<JsonNode?>(null);
+                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, field, $"{field.Owner.Id}.{string.Join('.', field.Path)}"));
             })
         {
             Icon = IconName.Copy,
@@ -1389,14 +1302,13 @@ public sealed partial class InspectorPanel : IEditorPanel
 
     private Task EditJsonAsync(
         BoundField bound,
-        FieldShape shape,
         FieldEdit<JsonNode?> edit,
         IUndoRecorder? into = null)
     {
         UndoLabel label = m => m.Format(
             I18nKeys.InspectorChange,
             ("field", InspectorSchema.FieldLabel(bound.Owner.SchemaOwnerId, bound.Field, m, out _)));
-        if (bound.Owner.File is { } file) return file.EditAsync(bound, shape, edit, label, into);
+        if (bound.Owner.File is { } file) return file.EditAsync(bound, edit, label, into);
 
         var world = _inspectedApp ?? _options.World();
         var ids = OwnerIds(bound.Owner);
@@ -1408,10 +1320,10 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 var snap = new Dictionary<string, JsonNode?>(ids.Count, StringComparer.Ordinal);
                 foreach (var id in ids)
-                    snap[id] = ToDisplay(shape, GetIn(RawOwnerValue(bound.Owner, id), bound.Path));
+                    snap[id] = bound.Shape.Shown(GetIn(RawOwnerValue(bound.Owner, id), bound.Path));
                 return snap;
             },
-            next: (from, apply) => BuildWorldOps(bound, id => ToWire(shape, apply(from.GetValueOrDefault(id)?.DeepClone()))),
+            next: (from, apply) => BuildWorldOps(bound, id => bound.Shape.Kept(apply(from.GetValueOrDefault(id)?.DeepClone()))),
             preview: (ops, group) => SendOpsAsync(world, ops, group),
             write: (ops, group) => SendOpsAsync(world, ops, group),
             revert: () =>
@@ -1427,18 +1339,19 @@ public sealed partial class InspectorPanel : IEditorPanel
 
     private UiNode BuildFieldNode(BuildContext ctx, SchemaField f, FieldOwner owner, string[] path, bool readOnly)
     {
+        if (f.Shape is EntityFieldShape) f = f with { Shape = new EntityFieldShape(() => _options.World().LastIndex) };
         var displayLabel = InspectorSchema.FieldLabel(owner.SchemaOwnerId, f, ctx.Messages, out var localized);
-        var node = BuildFieldControl(ctx, f, displayLabel, localized, owner, path, readOnly);
-        if (f.Shape is GroupFieldShape) return node;
         var key = $"{owner.Id}/{string.Join('/', path)}";
-        var bound = new BoundField(key, displayLabel, f, owner, path, f.Default);
-        _shownFields[key] = (bound, f.Shape);
+        var bound = new BoundField(key, displayLabel, f, owner, path, readOnly || f.Shape is JsonFieldShape);
+        var node = BuildFieldControl(ctx, bound, localized);
+        if (f.Shape is GroupFieldShape) return node;
+        _shownFields[key] = bound;
 
         IReadOnlyList<MenuEntry> MenuEntries()
         {
             var args = new JsonObject { ["field"] = key };
-            var reset = new MenuCommand("inspector.reset-value", (JsonObject)args.DeepClone());
-            var paste = new MenuCommand("inspector.paste-value", (JsonObject)args.DeepClone());
+            MenuEntry[] reset = bound.ReadOnly ? [] : [new MenuCommand("inspector.reset-value", (JsonObject)args.DeepClone())];
+            MenuEntry[] paste = bound.ReadOnly ? [] : [new MenuCommand("inspector.paste-value", (JsonObject)args.DeepClone())];
             var copyPath = new MenuCommand("inspector.copy-field-path", (JsonObject)args.DeepClone());
 
             if (f.Shape is AssetFieldShape)
@@ -1449,16 +1362,16 @@ public sealed partial class InspectorPanel : IEditorPanel
                 {
                     return
                     [
-                        reset,
-                        paste,
-                        MenuEntry.Separator,
+                        .. reset,
+                        .. paste,
+                        .. bound.ReadOnly ? [] : (MenuEntry[])[MenuEntry.Separator],
                         .. AssetReferenceMenu.Entries(_options.Assets.ShownDetailed(refStr), refStr),
                         MenuEntry.Separator,
                         copyPath,
                     ];
                 }
             }
-            return [reset, new MenuCommand("inspector.copy-value", (JsonObject)args.DeepClone()), paste, copyPath];
+            return [.. reset, new MenuCommand("inspector.copy-value", (JsonObject)args.DeepClone()), .. paste, copyPath];
         }
 
         return node with
@@ -1469,22 +1382,17 @@ public sealed partial class InspectorPanel : IEditorPanel
 
     private UiNode BuildFieldControl(
         BuildContext ctx,
-        SchemaField f,
-        string displayLabel,
-        bool localized,
-        FieldOwner owner,
-        string[] path,
-        bool readOnly)
+        BoundField bound,
+        bool localized)
     {
-        var key = $"{owner.Id}/{string.Join('/', path)}";
-        var bound = new BoundField(key, displayLabel, f, owner, path, f.Default);
+        var (key, displayLabel, f, owner, path, readOnly) = bound;
         var labelTooltip = new UiTooltip(displayLabel, Description: f.Description, Data: [f.Key]);
         var labelVerbatim = !localized;
         var disabled = readOnly ? ctx.Messages.Get(I18nKeys.InspectorNotEditable) : null;
         var ids = OwnerIds(owner);
-        var shownValues = ids.Select(id => ToDisplay(f.Shape, ValueAt(owner, path, f.Default, id))).ToList();
+        var shownValues = ids.Select(id => f.Shape.Shown(ValueAt(owner, path, f.Default, id))).ToList();
         var merged = InspectorSchema.Merge(shownValues);
-        var defShown = ToDisplay(f.Shape, f.Default);
+        var defShown = f.Shape.Shown(f.Default);
 
         switch (f.Shape)
         {
@@ -1496,7 +1404,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 double? def = JsonNodeHelpers.TryGetDouble(defShown, out var dd) ? dd : null;
                 return _options.Fields.Number(ctx, new NumberFieldSpec(
                     key, displayLabel, val,
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetDouble(cur, out var cv) ? cv : 0.0)))), "inspector.edit_number"),
                     num.Spec, def, disabled, labelTooltip, labelVerbatim));
             }
@@ -1523,7 +1431,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                         elemVals[i] = FieldValue<double>.Mixed;
                     }
                 }
-                var defArr = ReadDoubleArray(defShown, n);
+                var defArr = JsonNodeHelpers.Doubles(defShown, n);
                 var isScale = owner.Id == "icicle.Transform" && f.Key == "scale";
                 VectorLockSpec? lockSpec = isScale
                     ? new VectorLockSpec(_scaleLock, () =>
@@ -1536,9 +1444,9 @@ public sealed partial class InspectorPanel : IEditorPanel
                     : null;
                 return _options.Fields.Vector(ctx, new VectorFieldSpec(
                     key, displayLabel, elemVals,
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => DoubleArrayNode(e.Apply(ReadDoubleArray(cur, n) ?? new double[n])))), "inspector.edit_vector"),
-                    f.Shape is VectorFieldShape v ? v.Spec : new NumberSpec(Unit: "°"),
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonNodeHelpers.ArrayOf(e.Apply(JsonNodeHelpers.Doubles(cur, n) ?? new double[n])))), "inspector.edit_vector"),
+                    f.Shape is VectorFieldShape v ? v.Each.Spec : new NumberSpec(Unit: "°"),
                     defArr,
                     disabled,
                     lockSpec,
@@ -1548,21 +1456,21 @@ public sealed partial class InspectorPanel : IEditorPanel
             case ColorFieldShape:
             {
                 FieldValue<UiColor> cval;
-                if (!merged.IsMixed && !merged.HasElementMix && ReadDoubleArray(merged.Uniform, 4) is { } ca)
+                if (!merged.IsMixed && !merged.HasElementMix && JsonNodeHelpers.Doubles(merged.Uniform, 4) is { } ca)
                     cval = FieldValue<UiColor>.Of(new UiColor(ca[0], ca[1], ca[2], ca[3]));
                 else
                     cval = FieldValue<UiColor>.Mixed;
-                UiColor? defColor = ReadDoubleArray(defShown, 4) is { } da
+                UiColor? defColor = JsonNodeHelpers.Doubles(defShown, 4) is { } da
                     ? new UiColor(da[0], da[1], da[2], da[3])
                     : null;
                 return _options.Fields.Color(ctx, new ColorFieldSpec(
                     key, displayLabel, cval,
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur =>
                         {
-                            var arr = ReadDoubleArray(cur, 4) ?? [0, 0, 0, 1];
+                            var arr = JsonNodeHelpers.Doubles(cur, 4) ?? [0, 0, 0, 1];
                             var next = e.Apply(new UiColor(arr[0], arr[1], arr[2], arr[3]));
-                            return DoubleArrayNode([next.R, next.G, next.B, next.A]);
+                            return JsonNodeHelpers.ArrayOf([next.R, next.G, next.B, next.A]);
                         })), "inspector.edit_color"),
                     DefaultValue: defColor,
                     Disabled: disabled,
@@ -1578,14 +1486,14 @@ public sealed partial class InspectorPanel : IEditorPanel
                 return _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
                     key, displayLabel, val,
                     InspectorSchema.ValueOptions(owner.SchemaOwnerId, en.Options, ctx.Messages),
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_enum"),
                     def, disabled, labelTooltip, labelVerbatim));
             }
             case FlagsFieldShape flags:
                 return _options.Fields.Flags(ctx, new FlagsFieldSpec(
                     key, displayLabel, [.. shownValues.Select(BitsOf)], InspectorSchema.FlagOptions(owner.SchemaOwnerId, flags, ctx.Messages),
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(BitsOf(cur))))), "inspector.edit_flags"),
                     defShown is null ? null : BitsOf(defShown), disabled, labelTooltip, labelVerbatim));
             case BoolFieldShape:
@@ -1596,7 +1504,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 var hasDef = JsonNodeHelpers.TryGetBool(defShown, out var db);
                 return _options.Fields.Checkbox(ctx, new FieldSpec<bool>(
                     key, displayLabel, val,
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetBool(cur, out var cb) && cb)))), "inspector.edit_bool"),
                     hasDef, db, disabled, labelTooltip, labelVerbatim));
             }
@@ -1608,7 +1516,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                 var def = JsonNodeHelpers.TryGetString(defShown, out var ds) ? ds : null;
                 return _options.Fields.Text(ctx, new TextFieldSpec(
                     key, displayLabel, val,
-                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_string"),
                     DefaultValue: def, Disabled: disabled, LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim));
             }
@@ -1626,7 +1534,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Look: _options.Assets.LookOf(af.AssetKind, ctx.Tokens),
                     Asset: detailed?.ToSummary(),
                     OnPick: anchor => EditorAsync.Track(PickAssetAsync(bound, af.AssetKind, refStr, anchor), "inspector.pick_asset"),
-                    OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(
                         e.Phase, cur =>
                         {
                             var prev = JsonNodeHelpers.TryGetString(cur, out var ps) ? ps : null;
@@ -1643,20 +1551,9 @@ public sealed partial class InspectorPanel : IEditorPanel
                     Required: af.Required));
             }
             case EntityFieldShape:
-            {
-                // By the name that the Hierarchy shows.
-                string? Named(JsonNode? value) => ValueCodec.TryDecodeEntityId(value, out var entity) && !entity.IsNone
-                    ? _options.World().LastIndex?.IdOf(entity.Raw) ?? SelectionIds.ForEntity(entity.Raw, null)
-                    : null;
-                JsonNode? Of(string? id) => id is null ? null
-                    : _options.World().LastIndex?.EntityOf(id) is { } entity ? ValueCodec.EncodeEntityId(new Entity(entity))
-                    : throw IcicleError.InvalidParams(f.Key, $"names no Entity: \"{id}\"");
-                return ByName(() => _options.World().LastIndex?.Selectable ?? [], static m => m.Get(I18nKeys.InspectorNone), Named, Of, hasDefault: true);
-            }
+                return ByName(() => _options.World().LastIndex?.Selectable ?? [], static m => m.Get(I18nKeys.InspectorNone), static id => id, hasDefault: true);
             case NameFieldShape name:
-                return ByName(
-                    () => _options.Cutscenes!.Names(name.Component), name.Nobody, static value => JsonNodeHelpers.TryGetString(value, out var who) ? who : null,
-                    who => who is null ? null : JsonValue.Create(_options.Cutscenes!.NameOf(who)), hasDefault: false);
+                return ByName(() => _options.Cutscenes!.Names(name.Component), name.Nobody, _options.Cutscenes!.NameOf, hasDefault: false);
             case GroupFieldShape grp:
                 return BuildGroupNode(ctx, f, displayLabel, localized, labelTooltip, grp.Fields, owner, path, readOnly);
             default:
@@ -1664,21 +1561,23 @@ public sealed partial class InspectorPanel : IEditorPanel
                     key, displayLabel,
                     merged.IsMixed || merged.HasElementMix
                         ? FieldValue<string>.Mixed
-                        : FieldValue<string>.Of(_options.Assets.Named(FormatDisplayText(merged.Uniform))),
+                        : FieldValue<string>.Of(_options.Assets.Named(merged.Uniform is JsonArray several ? string.Join(", ", several.Select(f.Shape.Text)) : f.Shape.Text(merged.Uniform))),
                     static _ => { },
-                    Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable),
+                    Disabled: disabled,
                     LabelTooltip: labelTooltip,
                     LabelVerbatim: labelVerbatim));
         }
 
-        // An Entity, picked from a list or dropped from the Hierarchy.
-        UiNode ByName(Func<IReadOnlyList<string>> names, Func<MessageCatalog, string>? nobody, Func<JsonNode?, string?> decode, Func<string?, JsonNode?> encode, bool hasDefault)
+        // An Entity, picked from a list or dropped from the Hierarchy, both by its Selection id.
+        UiNode ByName(Func<IReadOnlyList<string>> names, Func<MessageCatalog, string>? nobody, Func<string, string> nameOf, bool hasDefault)
         {
-            var current = merged.IsMixed ? null : decode(merged.Uniform);
+            string? Decode(JsonNode? value) => f.Shape.Text(value) is { Length: > 0 } name ? name : null;
+            JsonNode? Encode(string? id) => id is null ? null : f.Shape.Parse(nameOf(id));
+            var current = merged.IsMixed ? null : Decode(merged.Uniform);
             return _options.Fields.EntityRef(ctx, new EntityFieldSpec(
                 key, displayLabel, merged.IsMixed ? FieldValue<string?>.Mixed : FieldValue<string?>.Of(current),
-                OnPick: anchor => EditorAsync.Track(PickNameAsync(bound, names(), current, nobody, encode, anchor), "inspector.pick_entity"),
-                OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(e.Phase, cur => encode(e.Apply(decode(cur))))), "inspector.edit_entity"),
+                OnPick: anchor => EditorAsync.Track(PickNameAsync(bound, names(), current, nobody, Encode, anchor), "inspector.pick_entity"),
+                OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, new FieldEdit<JsonNode?>(e.Phase, cur => Encode(e.Apply(Decode(cur))))), "inspector.edit_entity"),
                 HasDefault: hasDefault, Disabled: disabled, LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim, Nobody: nobody?.Invoke(ctx.Messages)));
         }
     }
@@ -1752,7 +1651,7 @@ public sealed partial class InspectorPanel : IEditorPanel
         if (ctx is null) return;
         var (picked, value) = await _options.Assets.PickAsync(ctx, kind, current, anchor);
         if (!picked) return;
-        await EditJsonAsync(bound, new AssetFieldShape(kind), new FieldEdit<JsonNode?>(
+        await EditJsonAsync(bound, new FieldEdit<JsonNode?>(
             FieldPhase.Set, _ => value is null ? null : JsonValue.Create(value)));
     }
 
@@ -2479,7 +2378,11 @@ public sealed partial class InspectorPanel : IEditorPanel
         };
     }
 
-    private (BoundField Bound, FieldShape Shape)? ResolveField(JsonNode? args)
+    private BoundField? EditableField(JsonNode? args) => ResolveField(args) is { } field
+        ? field.ReadOnly ? throw new InvalidOperationException($"{field.Label} can't be edited here.") : field
+        : null;
+
+    private BoundField? ResolveField(JsonNode? args)
     {
         var explicitField = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["field"], out var f) ? f : null;
         string? key = explicitField;
@@ -2498,10 +2401,10 @@ public sealed partial class InspectorPanel : IEditorPanel
         return null;
     }
 
-    private JsonNode? ReadUniformDisplayValue(BoundField bound, FieldShape shape)
+    private JsonNode? ReadUniformDisplayValue(BoundField bound)
     {
         var values = OwnerIds(bound.Owner)
-            .Select(id => ToDisplay(shape, ValueAt(bound.Owner, bound.Path, bound.Default, id)))
+            .Select(id => bound.Shape.Shown(ValueAt(bound.Owner, bound.Path, bound.Field.Default, id)))
             .ToList();
         var merged = InspectorSchema.Merge(values);
         if (merged.IsMixed || (merged.HasElementMix && merged.Elements.Any(static e => e.IsMixed)))
@@ -2518,140 +2421,16 @@ public sealed partial class InspectorPanel : IEditorPanel
         return new JsonObject { ["text"] = text };
     }
 
-    private static string FormatDisplayText(JsonNode? value)
+    private async Task<JsonNode?> ParseFieldTextAsync(BoundField field, string text)
     {
-        static string FormatOne(JsonNode? n)
-        {
-            if (n is null) return string.Empty;
-            if (JsonNodeHelpers.TryGetString(n, out var s)) return s;
-            if (JsonNodeHelpers.TryGetBool(n, out var b)) return b ? "true" : "false";
-            if (JsonNodeHelpers.TryGetInt64(n, out var whole)) return whole.ToString(CultureInfo.InvariantCulture);
-            if (JsonNodeHelpers.TryGetDouble(n, out var d)) return d.ToString("G7", CultureInfo.InvariantCulture);
-            return JsonUtil.ToCompactJson(n);
-        }
-        if (value is JsonArray arr)
-            return string.Join(", ", arr.Select(FormatOne));
-        return FormatOne(value);
+        InvalidOperationException Fail(string why) => new($"\"{text.Trim()}\" can't go in {field.Label}: {why}.");
+        JsonNode? parsed;
+        try { parsed = field.Shape.Parse(text); }
+        catch (FormatException ex) { throw Fail(ex.Message); }
+        return field.Shape is not AssetFieldShape { AssetKind: var kind } || parsed is null ? parsed
+            : await _options.Assets.RefFromAsync(kind, text) is { } reference ? JsonValue.Create(reference)
+            : throw Fail($"it takes the Asset Id or path of a {kind} Asset, or a reference to one");
     }
-
-    private async Task<JsonNode?> ParseFieldTextAsync(FieldShape shape, string label, string raw)
-    {
-        var t = raw.Trim();
-        Exception Fail(string why) => new InvalidOperationException($"\"{t}\" can't go in {label}: {why}.");
-
-        double[] ParseNumbers(int count)
-        {
-            var parts = t.Split(',');
-            if (parts.Length != count) throw Fail($"it takes {count} numbers separated by commas");
-            var nums = new double[count];
-            for (var i = 0; i < count; i++)
-            {
-                if (!double.TryParse(parts[i].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v))
-                    throw Fail($"it takes {count} numbers separated by commas");
-                nums[i] = v;
-            }
-            return nums;
-        }
-
-        switch (shape)
-        {
-            case NumberFieldShape:
-                return JsonValue.Create(ParseNumbers(1)[0]);
-            case VectorFieldShape vs:
-                return DoubleArrayNode(ParseNumbers(vs.Size));
-            case RotationFieldShape:
-                return DoubleArrayNode(ParseNumbers(3));
-            case ColorFieldShape:
-            {
-                var parts = t.Split(',');
-                if (parts.Length == 3)
-                {
-                    var rgb = ParseNumbers(3);
-                    return DoubleArrayNode([rgb[0], rgb[1], rgb[2], 1.0]);
-                }
-                return DoubleArrayNode(ParseNumbers(4));
-            }
-            case BoolFieldShape:
-                if (t is "true" or "1") return JsonValue.Create(true);
-                if (t is "false" or "0") return JsonValue.Create(false);
-                throw Fail("it takes true or false");
-            case EnumFieldShape en:
-                if (en.Options.Contains(t, StringComparer.Ordinal)) return JsonValue.Create(t);
-                throw Fail($"it takes one of {string.Join(", ", en.Options)}");
-            case FlagsFieldShape flags:
-                if (uint.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out var sum)) return JsonValue.Create((long)sum);
-                throw Fail($"it takes the sum of what is on: {string.Join(", ", flags.Flags.Select(static flag => $"{flag.Bit} for {flag.Name}"))}");
-            case StringFieldShape:
-                return JsonValue.Create(raw);
-            case AssetFieldShape af:
-                if (t.Length == 0) return null;
-                var resolved = await _options.Assets.RefFromAsync(af.AssetKind, t);
-                return resolved is not null
-                    ? JsonValue.Create(resolved)
-                    : throw Fail($"it takes the Asset Id or path of a {af.AssetKind} Asset, or a reference to one");
-            default:
-                throw Fail("the field is not editable");
-        }
-    }
-
-    private static JsonNode? ToDisplay(FieldShape shape, JsonNode? wire)
-    {
-        if (shape is RotationFieldShape)
-        {
-            var q = ReadDoubleArray(wire, 4) ?? [0.0, 0.0, 0.0, 1.0];
-            var euler = TryGetCachedEuler(q, out var cached) ? cached : InspectorSchema.EulerOf(q);
-            return DoubleArrayNode(euler);
-        }
-        if (shape is ColorFieldShape cf)
-        {
-            var raw = ReadDoubleArray(wire, cf.Alpha ? 4 : 3) ?? (cf.Alpha ? [0.0, 0.0, 0.0, 1.0] : [0.0, 0.0, 0.0]);
-            var r = cf.Linear ? ToSrgb(raw[0]) : raw[0];
-            var g = cf.Linear ? ToSrgb(raw[1]) : raw[1];
-            var b = cf.Linear ? ToSrgb(raw[2]) : raw[2];
-            var a = cf.Alpha && raw.Length > 3 ? raw[3] : 1.0;
-            return DoubleArrayNode([r, g, b, a]);
-        }
-        if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetDouble(wire, out var flag) ? JsonValue.Create(flag != 0.0) : null;
-        if (shape is NamesFieldShape) return string.Join(", ", (wire as JsonArray ?? []).Select(static name => name?.ToString()));
-        return shape is NumberFieldShape { Radians: true } or VectorFieldShape { Radians: true } ? EachNumber(wire, InspectorSchema.DegreesOf) : wire?.DeepClone();
-    }
-
-    private static JsonNode? EachNumber(JsonNode? node, Func<double, double> change) => node is JsonArray array
-        ? new JsonArray([.. array.Select(one => EachNumber(one, change))])
-        : JsonNodeHelpers.TryGetDouble(node, out var number) ? JsonValue.Create(change(number)) : node?.DeepClone();
-
-    private static JsonNode? ToWire(FieldShape shape, JsonNode? display)
-    {
-        if (shape is RotationFieldShape)
-        {
-            var e = ReadDoubleArray(display, 3) ?? [0.0, 0.0, 0.0];
-            var q = InspectorSchema.QuaternionOf(e);
-            SetCachedEuler(q, e);
-            return DoubleArrayNode(q);
-        }
-        if (shape is ColorFieldShape cf)
-        {
-            var c = ReadDoubleArray(display, 4) ?? [0.0, 0.0, 0.0, 1.0];
-            var r = cf.Linear ? ToLinear(c[0]) : c[0];
-            var g = cf.Linear ? ToLinear(c[1]) : c[1];
-            var b = cf.Linear ? ToLinear(c[2]) : c[2];
-            return cf.Alpha ? DoubleArrayNode([r, g, b, c[3]]) : DoubleArrayNode([r, g, b]);
-        }
-        if (shape is BoolFieldShape { Number: true }) return JsonNodeHelpers.TryGetBool(display, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
-        if (shape is NamesFieldShape) return JsonNodeHelpers.TryGetString(display, out var names) ? JsonUtil.StringArray(names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) : null;
-        return shape switch
-        {
-            NumberFieldShape { Radians: true, Spec: var spec } => EachNumber(display, degrees => InspectorSchema.RadiansOf(degrees, spec)),
-            VectorFieldShape { Radians: true, Spec: var spec } => EachNumber(display, degrees => InspectorSchema.RadiansOf(degrees, spec)),
-            _ => display?.DeepClone(),
-        };
-    }
-
-    private static double ToSrgb(double c) =>
-        c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(Math.Max(0.0, c), 1.0 / 2.4) - 0.055;
-
-    private static double ToLinear(double c) =>
-        c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
 
     private static UiNode Caption(BuildContext ctx, string key, string content, bool verbatim = false) => new()
     {
@@ -2706,24 +2485,6 @@ public sealed partial class InspectorPanel : IEditorPanel
         for (var i = path.Length - 1; i >= 0; i--)
             cur = new JsonObject { [path[i]] = cur };
         return cur;
-    }
-
-    private static double[]? ReadDoubleArray(JsonNode? node, int length)
-    {
-        if (node is not JsonArray arr || arr.Count < length) return null;
-        var outArr = new double[length];
-        for (var i = 0; i < length; i++)
-        {
-            if (!JsonNodeHelpers.TryGetDouble(arr[i], out outArr[i])) return null;
-        }
-        return outArr;
-    }
-
-    private static JsonArray DoubleArrayNode(IReadOnlyList<double> values)
-    {
-        var arr = new JsonArray();
-        foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
-        return arr;
     }
 
     private static bool IsTrue(JsonNode? node) =>

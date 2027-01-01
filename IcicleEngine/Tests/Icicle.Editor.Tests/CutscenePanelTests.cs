@@ -723,6 +723,29 @@ public sealed class CutscenePanelTests
     }
 
     [Fact]
+    public async Task TheNamesOfACutsceneAreCopiedAndPasted()
+    {
+        await using var shown = await ShowAsync();
+        var rig = shown.Rig;
+        await rig.UntilAsync(() => rig.Tree.FindKey("shot-0") is { Width: > 0 } && rig.Tree.FindKey("card-cutscene:file") is not null);
+        rig.Click("shot-0");
+        await rig.SettleAsync();
+        async Task PasteAsync(string field, string text)
+        {
+            await rig.RunAsync("inspector.paste-value", new JsonObject { ["field"] = $"{Path}/{field}", ["text"] = text });
+            await rig.SettleAsync();
+            Assert.Equal(text, (await rig.RunAsync("inspector.copy-value", new JsonObject { ["field"] = $"{Path}/{field}" }))!["text"]!.GetValue<string>());
+        }
+
+        await PasteAsync("shots/0/view", "far");
+        Assert.Equal("far", shown.File.Shots[0].View);
+        await PasteAsync("shots/0/view", "");
+        Assert.Null(shown.File.Shots[0].View);
+        await PasteAsync("cast", "hero, thief");
+        Assert.Equal(["hero", "thief"], shown.File.Cast);
+    }
+
+    [Fact]
     public async Task AKeyOfASplineIsShownWithoutItsTangents()
     {
         await using var shown = await ShowAsync(Alarm.Replace("\"linear\"", "\"cubicSpline\"")
