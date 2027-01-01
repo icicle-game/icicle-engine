@@ -19,7 +19,13 @@ public abstract record FieldShape
     public virtual JsonNode? Zero => null;
 
     /// <summary>What is shown and edited of a value that is kept. One that this shape cannot read is shown as it is, so that its author finds it.</summary>
-    public JsonNode? Shown(JsonNode? kept) => ShownOf(kept) ?? kept?.DeepClone();
+    public JsonNode? Shown(JsonNode? kept) => ShownOf(kept, shortest: true) ?? kept?.DeepClone();
+
+    /// <summary>
+    /// <see cref="Shown"/> for a box that shows one of many values: cheap to make for each. A number can have decimals at its end that a 32-bit float
+    /// made and no box shows, so no text is made of it.
+    /// </summary>
+    public JsonNode? Seen(JsonNode? kept) => ShownOf(kept, shortest: false) ?? kept?.DeepClone();
 
     /// <summary>What to keep of a value that is shown.</summary>
     public virtual JsonNode? Kept(JsonNode? shown) => shown?.DeepClone();
@@ -31,7 +37,8 @@ public abstract record FieldShape
     public abstract JsonNode? Parse(string text);
 
     /// <summary>What is shown of a value where that is not what is kept; null for one that this shape cannot read.</summary>
-    private protected virtual JsonNode? ShownOf(JsonNode? kept) => null;
+    /// <param name="shortest">Whether its numbers get as few decimals as still give what is kept, which takes some trying.</param>
+    private protected virtual JsonNode? ShownOf(JsonNode? kept, bool shortest) => null;
 
     private static string One(JsonNode? value) =>
         value is null ? string.Empty
@@ -51,6 +58,9 @@ public abstract record FieldShape
         }
         return numbers;
     }
+
+    /// <summary>A number that is as near to one of four decimals as a 32-bit float can tell is that one.</summary>
+    private protected static double Settled(double number) => Math.Round(number, 4) is var round && Math.Abs(number - round) < 1e-5 ? round + 0.0 : number;
 
     private protected static JsonArray ParseNumbers(string text, int count)
     {
@@ -81,8 +91,8 @@ public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : F
 
     public override JsonNode? Zero => JsonValue.Create(0);
 
-    private protected override JsonNode? ShownOf(JsonNode? kept) =>
-        Radians && JsonNodeHelpers.TryGetDouble(kept, out var radians) ? JsonValue.Create(DegreesOf(radians)) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest) =>
+        Radians && JsonNodeHelpers.TryGetDouble(kept, out var radians) ? JsonValue.Create(shortest ? DegreesOf(radians) : Settled(radians * (180.0 / Math.PI))) : null;
 
     public override JsonNode? Kept(JsonNode? shown) =>
         Radians && JsonNodeHelpers.TryGetDouble(shown, out var degrees) ? JsonValue.Create(RadiansOf(degrees))
@@ -108,14 +118,14 @@ public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : F
 public sealed record VectorFieldShape(int Size, NumberFieldShape Each) : FieldShape
 {
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf(new double[Size]);
-    private protected override JsonNode? ShownOf(JsonNode? kept) => kept is JsonArray numbers ? new JsonArray([.. numbers.Select(Each.Shown)]) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest) => kept is JsonArray numbers ? new JsonArray([.. numbers.Select(number => shortest ? Each.Shown(number) : Each.Seen(number))]) : null;
     public override JsonNode? Kept(JsonNode? shown) => shown is JsonArray numbers ? new JsonArray([.. numbers.Select(Each.Kept)]) : null;
     public override JsonNode? Parse(string text) => ParseNumbers(text, Size);
 }
 
 /// <summary>
-/// A unit quaternion <c>[x, y, z, w]</c>, shown as XYZ Euler angles in degrees. One that no angles make exactly comes back from them as its
-/// nearest neighbor, which can differ in the last bit.
+/// A unit quaternion <c>[x, y, z, w]</c>, shown as XYZ Euler angles in degrees. At a pole, where the first and the last of them turn about the same
+/// axis, the last is 0 unless others were typed. A rotation that no angles make exactly comes back from them with other last digits.
 /// </summary>
 public sealed record RotationFieldShape : FieldShape
 {
@@ -128,7 +138,7 @@ public sealed record RotationFieldShape : FieldShape
 
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf([0.0, 0.0, 0.0, 1.0]);
 
-    private protected override JsonNode? ShownOf(JsonNode? kept)
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest)
     {
         if ((kept is null ? [0.0, 0.0, 0.0, 1.0] : JsonNodeHelpers.Doubles(kept, 4)) is not { } q) return null;
         lock (Gate)
@@ -137,10 +147,11 @@ public sealed record RotationFieldShape : FieldShape
             if (Typed.Remove(KeyOf(q), out var typed))
             {
                 Typed.Add(KeyOf(q), typed);
-                return JsonNodeHelpers.ArrayOf(typed);
+                return JsonNodeHelpers.ArrayOf(shortest ? typed : typed.Select(Settled));
             }
         }
-        return JsonNodeHelpers.ArrayOf(Shortest(EulerOf(q), angles => IsSame(QuaternionOf(angles), q)));
+        var euler = EulerOf(q);
+        return JsonNodeHelpers.ArrayOf(shortest ? Shortest(euler, angles => IsSame(QuaternionOf(angles), q)) : euler.Select(Settled));
     }
 
     public override JsonNode? Kept(JsonNode? shown)
@@ -166,14 +177,16 @@ public sealed record RotationFieldShape : FieldShape
     private static double[] EulerOf(double[] q)
     {
         var (x, y, z, w) = (q[0], q[1], q[2], q[3]);
-        double[] euler =
-        [
-            Math.Atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)) * RadToDeg,
-            // By the cosine as well: near a pole the sine alone is off by hundredths of a degree.
-            Math.Atan2(2.0 * (w * y - z * x), double.Hypot(w * w + x * x - y * y - z * z, 2.0 * (w * z + x * y))) * RadToDeg,
-            Math.Atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)) * RadToDeg,
-        ];
-        return [.. euler.Select(static angle => Math.Abs(angle) < 1e-9 ? 0.0 : angle)];
+        // Half the sum and half the difference of the first and the last angle: near a pole each angle by itself is lost in the error of a float, but these are not.
+        var (sum, difference) = (Math.Atan2(x + z, w - y), Math.Atan2(x - z, w + y));
+        var (ofSum, ofDifference) = (double.Hypot(x + z, w - y), double.Hypot(x - z, w + y));
+        // At a pole there is only one of the two.
+        if (ofSum < 1e-6) sum = difference;
+        if (ofDifference < 1e-6) difference = sum;
+        return [Turn(sum + difference), 2.0 * Math.Atan2(ofDifference, ofSum) * RadToDeg - 90.0, Turn(sum - difference)];
+
+        // Without a minus before a zero.
+        static double Turn(double radians) => Math.IEEERemainder(radians * RadToDeg, 360.0) + 0.0;
     }
 
     private static double[] QuaternionOf(double[] euler)
@@ -197,10 +210,12 @@ public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape
 {
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf(new double[Alpha ? 4 : 3]);
 
-    private protected override JsonNode? ShownOf(JsonNode? kept)
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest)
     {
         if ((kept is null ? [0.0, 0.0, 0.0, 1.0] : JsonNodeHelpers.Doubles(kept, Alpha ? 4 : 3)) is not { } c) return null;
-        return JsonNodeHelpers.ArrayOf([.. c.Take(3).Select(v => Linear ? Shortest([ToSrgb(v)], light => (float)ToLinear(light[0]) == (float)v)[0] : v), Alpha ? c[3] : 1.0]);
+        return JsonNodeHelpers.ArrayOf([.. c.Take(3).Select(Light), Alpha ? c[3] : 1.0]);
+
+        double Light(double v) => !Linear ? v : shortest ? Shortest([ToSrgb(v)], light => (float)ToLinear(light[0]) == (float)v)[0] : ToSrgb(v);
     }
 
     public override JsonNode? Kept(JsonNode? shown)
@@ -241,7 +256,7 @@ public sealed record FlagsFieldShape(ImmutableArray<(string Name, long Bit)> Fla
 public sealed record BoolFieldShape(bool Number = false) : FieldShape
 {
     public override JsonNode? Zero => Kept(JsonValue.Create(false));
-    private protected override JsonNode? ShownOf(JsonNode? kept) => Number && JsonNodeHelpers.TryGetDouble(kept, out var flag) ? JsonValue.Create(flag != 0.0) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest) => Number && JsonNodeHelpers.TryGetDouble(kept, out var flag) ? JsonValue.Create(flag != 0.0) : null;
     public override JsonNode? Kept(JsonNode? shown) => !Number ? base.Kept(shown) : JsonNodeHelpers.TryGetBool(shown, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
     public override JsonNode? Parse(string text) => text.Trim() switch
     {
@@ -295,7 +310,7 @@ internal sealed record NameFieldShape(string? Component, Func<MessageCatalog, st
 internal sealed record NamesFieldShape : FieldShape
 {
     public override JsonNode? Zero => new JsonArray();
-    private protected override JsonNode? ShownOf(JsonNode? kept) => kept is null or JsonArray ? JsonValue.Create(string.Join(", ", JsonNodeHelpers.Strings(kept))) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept, bool shortest) => kept is null or JsonArray ? JsonValue.Create(string.Join(", ", JsonNodeHelpers.Strings(kept))) : null;
     public override JsonNode? Kept(JsonNode? shown) =>
         JsonNodeHelpers.TryGetString(shown, out var names) ? JsonUtil.StringArray(names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) : null;
     public override JsonNode? Parse(string text) => JsonValue.Create(text);
