@@ -93,6 +93,24 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     /// </summary>
     public IReadOnlyList<CameraView> Views => _views;
 
+    /// <summary>
+    /// The View that the player sees the Scene in, for what there is only once, such as the light around the player. One in 3D comes
+    /// before one in 2D, then one of the window <c>main</c> before one of another window, and that before one of an image. Null
+    /// when none shows the Scene.
+    /// </summary>
+    public CameraView? SceneView =>
+        _views.Where(static view => view.Path.Kind != RenderPathKind.Interface)
+            .MinBy(static view => (view.Path.Kind, view.Window is null ? 2 : view.Window == "main" ? 0 : 1));
+
+    /// <summary>
+    /// The View that shows the Scene in <paramref name="window"/>, also while a View Override stands in for its Camera: one in 3D before
+    /// one in 2D, and then the one that is drawn first. Null when none does.
+    /// </summary>
+    public CameraView? SceneViewOf(string window) => SceneViewOf(window, _views);
+
+    private static CameraView? SceneViewOf(string window, IEnumerable<CameraView> views) =>
+        views.Where(view => view.Window == window && view.Path.Kind != RenderPathKind.Interface).MinBy(static view => view.Path.Kind);
+
     // Where the pointer is in the World goes by the View it was over.
     bool IGoesBack.IsLocal => true;
 
@@ -344,88 +362,39 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     {
         _resolvedModes.Clear();
         _overriddenIds.Clear();
-        var next = new List<CameraView>(_extracted.Count + _overrides.Count);
-
-        // For window-level overrides (ov.Camera is null), prefer 3D > icicle.2d > any view (e.g. icicle.ui).
-        Dictionary<string, (int Index, int Rank)>? defaultTargets = null;
-        if (_overrides.Count > 0)
+        var next = new List<CameraView>(_extracted);
+        foreach (var (window, ov) in _overrides)
         {
-            defaultTargets = new Dictionary<string, (int Index, int Rank)>(StringComparer.Ordinal);
-            for (var i = 0; i < _extracted.Count; i++)
+            var under = ov.Camera is { } camera
+                ? _extracted.Find(view => view.Window == window && view.Camera == camera)
+                : SceneViewOf(window, _extracted) ?? _extracted.Find(view => view.Window == window);
+            if (under is not null)
             {
-                var raw = _extracted[i];
-                if (raw.Window is null || !_overrides.TryGetValue(raw.Window, out var ov) || ov.Camera is not null)
-                    continue;
-                var rank = raw.Path.Id switch
-                {
-                    "icicle.ui" => 0,
-                    "icicle.2d" => 1,
-                    _ => 2,
-                };
-                if (!defaultTargets.TryGetValue(raw.Window, out var best) || rank > best.Rank)
-                    defaultTargets[raw.Window] = (i, rank);
+                next[_extracted.IndexOf(under)] = ApplyOverride(under, ov);
+                _overriddenIds.Add(under.Id);
             }
-        }
-
-        var appliedOverrides = new HashSet<string>(StringComparer.Ordinal);
-        for (var i = 0; i < _extracted.Count; i++)
-        {
-            var v = _extracted[i];
-            if (v.Window is not null && _overrides.TryGetValue(v.Window, out var ov))
+            else if (ov.Camera is null && _targets.Windows.TryGetValue(window, out var target) &&
+                     (_main.Scene?.Path ?? _targets.Paths.FirstOrDefault(static one => one.Id == ForwardPlusRenderer.PathId)) is { } path)
             {
-                var matches = ov.Camera is not null
-                    ? ov.Camera.Value == v.Camera
-                    : defaultTargets is not null && defaultTargets.TryGetValue(v.Window, out var chosen) && chosen.Index == i;
-                if (matches)
-                {
-                    v = ApplyOverride(v, ov);
-                    _overriddenIds.Add(v.Id);
-                    appliedOverrides.Add(v.Window!);
-                }
-            }
-            next.Add(v);
-        }
-
-        // Cameraless synthetic views for windows that have a ViewOverride without matching cameras.
-        var scenePath = _main.Scene?.Path;
-        var defaultPath = scenePath?.Id == "icicle.2d"
-            ? scenePath
-            : _targets.Paths.FirstOrDefault(p => p.Id == ForwardPlusRenderer.PathId);
-        if (defaultPath is not null)
-        {
-            foreach (var (winId, ov) in _overrides)
-            {
-                if (appliedOverrides.Contains(winId)) continue;
-                if (ov.Camera is not null) continue;
-                if (!_targets.Windows.TryGetValue(winId, out var tex)) continue;
-                var id = winId == "main" ? "view-override" : $"view-override:{winId}";
-                var synthetic = new CameraView
+                // A window without Cameras shows the Scene the way main does, known also while that is hidden.
+                var id = window == "main" ? "view-override" : $"view-override:{window}";
+                next.Add(ApplyOverride(new CameraView
                 {
                     Id = id,
                     Camera = CameraView.NoCamera,
-                    Window = winId,
-                    Path = defaultPath,
-                    Target = tex,
+                    Window = window,
+                    Path = path,
+                    Target = target,
                     Order = 0,
-                    Viewport = (0, 0, (int)tex.Width, (int)tex.Height),
+                    Viewport = (0, 0, (int)target.Width, (int)target.Height),
                     ClearColor = _main.Scene?.ClearColor ?? [0f, 0f, 0f, 1f],
                     Projection = [.. ViewMath.Identity4x4],
                     Transform = [.. ViewMath.Identity3x4],
-                };
-                synthetic = ApplyOverride(synthetic, ov);
+                }, ov));
                 _overriddenIds.Add(id);
-                next.Add(synthetic);
                 // While a game is edited, main shows its interface, and the other cells of the Viewport are for the Scene alone.
-                if (!_editing) next.AddRange(_main.Interfaces.Select(camera => InterfaceIn(winId, tex, camera)));
+                if (!_editing) next.AddRange(_main.Interfaces.Select(one => InterfaceIn(window, target, one)));
             }
-        }
-
-        // Track lowest-order 3D view per window for window-level upscaling defaults.
-        var lowest3dByWindow = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var v in next)
-        {
-            if (v.Window is null || v.Path.Id == "icicle.2d") continue;
-            if (!lowest3dByWindow.ContainsKey(v.Window)) lowest3dByWindow[v.Window] = v.Id;
         }
 
         // Populate modes, upscaling, jitter, and temporal history metadata.
@@ -442,14 +411,12 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
             if (path != v.Path) v = v with { Path = path };
 
             UpscalingSettings? upSetting = null;
-            if (v.Path.Id != "icicle.2d")
+            if (v.Path.Kind == RenderPathKind.Scene3D)
             {
                 if (!v.Camera.IsNone && _cameraUpscaling.TryGetValue(v.Camera, out var cu))
                     upSetting = cu;
-                else if (v.Window is not null &&
-                         lowest3dByWindow.TryGetValue(v.Window, out var lid) &&
-                         lid == v.Id)
-                    upSetting = UpscalingOf(v.Window);
+                else if (v.Window is { } window && SceneViewOf(window, next)!.Id == v.Id)
+                    upSetting = UpscalingOf(window);
             }
             var resolved = UpscaleSelection.ResolveFor(
                 upSetting,
@@ -615,7 +582,7 @@ public static class RenderViewsPlugin
 
     public static InspectionMethodDefinition ViewInfoMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.view_info",
-        "Returns the current Windows, each with the Ground Grid and the upscaling asked of it, and Views, each with its View Mode and the upscaler it runs.",
+        "Returns the current Windows, each with the Ground Grid and the upscaling asked of it, and Views, each with its View Mode, the upscaler it runs, what its Render Path draws (3d, 2d or interface) and whether it is the one that shows the Scene in its Window.",
         InspectionEffect.Read,
         new JsonObject
         {
@@ -673,6 +640,8 @@ public static class RenderViewsPlugin
                     ["camera"] = v.Camera.IsNone ? null : ValueCodec.EncodeEntityId(v.Camera),
                     ["window"] = v.Window is null ? null : JsonValue.Create(v.Window),
                     ["path"] = v.Path.Id,
+                    ["kind"] = v.Path.Kind.ToWireName(),
+                    ["showsScene"] = v.Window is not null && ReferenceEquals(v, rv.SceneViewOf(v.Window)),
                     ["order"] = v.Order,
                     ["viewport"] = RenderJson.Array(
                         JsonValue.Create(v.Viewport.X),
@@ -708,7 +677,7 @@ public static class RenderViewsPlugin
 
     public static InspectionMethodDefinition SetViewOverrideMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.set_view_override",
-        "Sets or, with null, clears a Window's View Override: one View's pose and projection, the Window's lowest-order View's unless camera names a Camera, which only the main Window has. A Window without Cameras gets a View of its own for it.",
+        "Sets or, with null, clears a Window's View Override: one View's pose and projection, that of the View that shows the Scene in the Window unless camera names a Camera, which only the main Window has. A Window without Cameras gets a View of its own for it.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -809,7 +778,7 @@ public static class RenderViewsPlugin
 
     public static InspectionMethodDefinition SetUpscalingMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.set_upscaling",
-        "Turns upscaling on or off for a Window's lowest-order 3D View, or for the Camera that camera names, which only the main Window has.",
+        "Turns upscaling on or off for the 3D View that shows the Scene in a Window, or for the Camera that camera names, which only the main Window has.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {

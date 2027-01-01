@@ -847,7 +847,7 @@ public sealed class UiRendererGpuTests
                 new UiSurfaceOptions(SeparateOutput: separateTex, PublishOverlay: true));
 
             var observer = new OverlayObserverFeature();
-            var path = new RenderPath("icicle.ui.observed", [UiRenderer.FeatureId, observer.Id]);
+            var path = new RenderPath("icicle.ui.observed", [UiRenderer.FeatureId, observer.Id], Kind: RenderPathKind.Interface);
             using var renderer = new UiRenderer(new UiRendererOptions
             {
                 Session = session,
@@ -1534,6 +1534,18 @@ public sealed class UiRendererGpuTests
             var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
             var proj = CameraComponents.ProjectionMatrix(new ProjectionData { Kind = "perspective", FovY = MathF.PI / 2f, Near = 0.1f, Far = 100f }, 200f, 200f);
             views.SetDirectViews([
+                // Draws first, but the Scene of the window is the one in 3D.
+                new CameraView
+                {
+                    Id = "cam-2d",
+                    Camera = Entity.None,
+                    Window = "main",
+                    Path = new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D),
+                    Target = new FakeGpuTexture("cam-2d", 200, 200),
+                    Viewport = (0, 0, 200, 200),
+                    Projection = CameraComponents.ProjectionMatrix(new ProjectionData { Kind = "orthographic" }, 200f, 200f),
+                    Transform = [1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 2f],
+                },
                 new CameraView
                 {
                     Id = "cam-3d",
@@ -1705,8 +1717,8 @@ public sealed class UiRendererGpuTests
             views.Targets = new ViewTargets(
                 new Dictionary<string, IGpuTexture>(StringComparer.Ordinal) { ["main"] = tex },
                 [
-                    new RenderPath("icicle.ui", []),
-                    new RenderPath("icicle.2d", []),
+                    new RenderPath("icicle.ui", [], Kind: RenderPathKind.Interface),
+                    new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D),
                     new RenderPath("icicle.forwardPlus", []),
                 ]);
 

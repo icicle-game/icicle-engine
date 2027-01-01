@@ -139,6 +139,7 @@ public static partial class RenderPlugin
         var obj = new JsonObject
         {
             ["id"] = path.Id,
+            ["kind"] = path.Kind.ToWireName(),
             ["features"] = RenderJson.Strings(path.Features),
         };
         if (path.Options is { Count: > 0 })
@@ -802,7 +803,7 @@ public static partial class RenderPlugin
         {
             var state = Renderer.StateOf(ctx.App);
             var id = args.String("id");
-            if (!state.Paths.ContainsKey(id))
+            if (!state.Paths.TryGetValue(id, out var path))
                 throw IcicleError.UnknownName("Render Path", id, state.Paths.Keys, "id");
             var features = args.Strings("features");
             for (var i = 0; i < features.Length; i++)
@@ -810,8 +811,7 @@ public static partial class RenderPlugin
                 if (!state.Features.Contains(features[i], StringComparer.Ordinal))
                     throw IcicleError.UnknownName("Render Feature", features[i], state.Features, $"features[{i}]");
             }
-            var options = ParseOptions(args.Json("options"));
-            var next = new RenderPath(id, features, options);
+            var next = path with { Features = features, Options = ParseOptions(args.Json("options")) };
             state.Paths[id] = next;
             return SerializePath(next);
         });

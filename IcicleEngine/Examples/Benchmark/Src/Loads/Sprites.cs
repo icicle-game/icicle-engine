@@ -102,7 +102,7 @@ public static class SpritesLoad
                     pointer.Value = pointer.Value with { State = PointerMode.None };
                 }
                 else if (input.Events[i] is PointerInputEvent at &&
-                    views.Views.FirstOrDefault(v => v.Window == at.Window) is { } view)
+                    views.SceneViewOf(at.Window) is { } view)
                 {
                     var (vx, vy, vw, vh) = view.Viewport;
                     var (p, t) = (view.Projection, view.Transform);

@@ -313,9 +313,7 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
         {
             // One that shows nothing at all now, such as a hidden Panel of the Editor, lacks no camera.
             if (!views.Targets.Windows.ContainsKey(window)) continue;
-            var isDrawn = false;
-            for (var i = 0; i < views.Views.Count && !isDrawn; i++) isDrawn = views.Views[i].Window == window && views.Views[i].Path.Id == UiRenderer.PathId;
-            if (isDrawn) _undrawn.Remove(window);
+            if (views.Views.Any(view => view.Window == window && view.Path.Kind == RenderPathKind.Interface)) _undrawn.Remove(window);
             // What still loads may be the Scene with the camera, so the second begins when nothing does.
             else if (!_undrawn.TryGetValue(window, out var since) || (since <= now && AssetStore.Of(_world!) is { HasPendingWork: true })) _undrawn[window] = now;
             else if (now - since >= 1.0)
@@ -946,28 +944,10 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
             return null;
         }
 
-        var views = TryGetObjectResource<RenderViews>(_world, RenderViews.Resource)?.Views;
-        if (views is null)
-        {
-            return null;
-        }
-        CameraView? matched = null;
-        for (var i = 0; i < views.Count; i++)
-        {
-            var v = views[i];
-            if (!string.Equals(v.Window, reg.Window, StringComparison.Ordinal))
-            {
-                continue;
-            }
-            var ok = reg.Camera is { } cam
-                ? v.Camera == cam
-                : !string.Equals(v.Path.Id, UiRenderer.PathId, StringComparison.Ordinal);
-            if (ok)
-            {
-                matched = v;
-                break;
-            }
-        }
+        var views = TryGetObjectResource<RenderViews>(_world, RenderViews.Resource);
+        var matched = reg.Camera is { } camera
+            ? views?.Views.FirstOrDefault(view => view.Window == reg.Window && view.Camera == camera)
+            : views?.SceneViewOf(reg.Window);
         return matched is not null ? new ShownPanel(reg, matched, transform) : null;
     }
 

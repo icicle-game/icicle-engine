@@ -9,22 +9,23 @@ namespace Icicle.Editor.Tests;
 /// <summary>The plane the Viewport asks the App to draw the Ground Grid in.</summary>
 public sealed class ViewportGridTests
 {
-    private static JsonObject View(string path, JsonArray projection) => new()
+    private static JsonObject View(string kind, JsonArray projection) => new()
     {
         ["views"] = new JsonArray(new JsonObject
         {
             ["window"] = "main",
-            ["path"] = path,
+            ["kind"] = kind,
+            ["showsScene"] = true,
             ["transform"] = new JsonArray([.. TransformMath.GlobalMatrix(new Transform(
                 new Vector3(0, 0, 10))).Select(static v => (JsonNode)v)]),
             ["projection"] = projection,
         }),
     };
 
-    private static async Task<RealAppRig> StartAsync(string path, JsonArray projection)
+    private static async Task<RealAppRig> StartAsync(string kind, JsonArray projection)
     {
         var apps = new RealAppRig();
-        apps.Faked["render.view_info"] = _ => View(path, (JsonArray)projection.DeepClone());
+        apps.Faked["render.view_info"] = _ => View(kind, (JsonArray)projection.DeepClone());
         var panel = new ViewportPanel(new ViewportPanelOptions(
             apps.Play, apps.Selection, () => apps.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed()));
         await apps.StartAsync();
@@ -46,7 +47,7 @@ public sealed class ViewportGridTests
     [Fact]
     public async Task TheGridLiesInThePlaneThePresetViewFacesAndOnTheGroundOtherwise()
     {
-        await using var apps = await StartAsync("icicle.forwardPlus", Perspective);
+        await using var apps = await StartAsync("3d", Perspective);
 
         var planes = new List<string> { await PlaneAsync(apps, null) };
         foreach (var view in new[] { "front", "back", "right", "left", "top", "bottom", "perspective" }) planes.Add(await PlaneAsync(apps, view));
@@ -57,7 +58,7 @@ public sealed class ViewportGridTests
     [Fact]
     public async Task TheGridOfATwoDimensionalSceneLiesInItsPlane()
     {
-        await using var apps = await StartAsync("icicle.2d", Orthographic);
+        await using var apps = await StartAsync("2d", Orthographic);
 
         Assert.Equal(["xy", "xy", "xz"], [await PlaneAsync(apps, null), await PlaneAsync(apps, "perspective"), await PlaneAsync(apps, "top")]);
     }

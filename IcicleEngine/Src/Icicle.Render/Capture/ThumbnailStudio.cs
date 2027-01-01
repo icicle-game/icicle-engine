@@ -168,7 +168,7 @@ public static class ThumbnailStudio
             Renderer = flat,
             Views = views,
             Pool = pool,
-            Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
+            Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"], Kind: RenderPathKind.Scene2D),
             SlotOf = slotOf,
         };
     });

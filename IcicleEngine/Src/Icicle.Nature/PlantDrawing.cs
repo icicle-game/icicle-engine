@@ -2,10 +2,9 @@ using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
+using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.Render.ForwardPlus;
 using Icicle.Render.Pools;
-using Icicle.Render.Deferred;
 
 namespace Icicle.Nature;
 
@@ -52,8 +51,7 @@ internal sealed class PlantDrawing(MeshExtractTarget target) : IResource<PlantDr
     public void Show(World world, IReadOnlyList<PlantedGround> grounds, IReadOnlyList<CameraView> views, SystemLogger log)
     {
         var assets = world.Resource<AssetStore>();
-        var eyes = views.Where(static view => view.Path.Id is ForwardPlusRenderer.PathId or DeferredRenderer.PathId)
-            .Select(static view => new Vector3(view.Transform[3], view.Transform[7], view.Transform[11])).ToArray();
+        var eyes = views.Where(static view => view.Path.Kind == RenderPathKind.Scene3D).Select(static view => view.Eye).ToArray();
         var kinds = new List<(PlantedGround Ground, int Number, ResolvedMesh Mesh)>();
         foreach (var ground in grounds)
         {

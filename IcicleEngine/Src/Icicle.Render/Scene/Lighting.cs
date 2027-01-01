@@ -598,10 +598,10 @@ public static class LightingComponents
 
     /// <summary>What the Dev Console lays over the post-processing, the sky and the sun, for drawing only.</summary>
     internal static ConsoleOverrides ConsolePost { get; } = new(
-        PostProcess.Schema, static field => $"render.{field}", static world => SettingsRow.WordsOf(ScenePostProcess.Read(world, HiddenIn(world), () => ResolveSamplePosition(world, HiddenIn(world)))));
+        PostProcess.Schema, static field => $"render.{field}", static world => SettingsRow.WordsOf(ScenePostProcess.Read(world, HiddenIn(world), () => SamplePosition(world))));
 
     internal static ConsoleOverrides ConsoleSky { get; } = new(
-        SkyEnvironment.Schema, static field => $"render.sky.{field}", static world => SettingsRow.WordsOf(SceneSky.Read(world, HiddenIn(world), () => ResolveSamplePosition(world, HiddenIn(world)))));
+        SkyEnvironment.Schema, static field => $"render.sky.{field}", static world => SettingsRow.WordsOf(SceneSky.Read(world, HiddenIn(world), () => SamplePosition(world))));
 
     internal static ConsoleOverrides ConsoleSun { get; } = new(
         DirectionalLight.Schema, static field => $"render.sun.{field}", static world => FindSun(world)?.Words);
@@ -792,7 +792,7 @@ public static class LightingComponents
     {
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         Vector3? cachedPos = cameraPosition;
-        Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
+        Vector3 SamplePos() => cachedPos ??= SamplePosition(world);
 
         // 1. PostProcess + Volume blending
         var post = SettingsRow.Overridden(ScenePostProcess.Read(world, hidden, SamplePos), ConsolePost, world);
@@ -1009,35 +1009,11 @@ public static class LightingComponents
 
     private static float[] Rgb(Vector3 color) => [color.X, color.Y, color.Z];
 
-    private static Vector3 ResolveSamplePosition(World world, RenderHiddenState? hidden)
+    /// <summary>Where Volumes are mixed for: the eye of the View that shows the Scene, or of the Camera that would while nothing is drawn.</summary>
+    private static Vector3 SamplePosition(World world)
     {
-        if (world.FindObjectResource<RenderViews>(RenderViews.Resource) is { Views.Count: > 0 } rv)
-        {
-            var view = rv.Views.FirstOrDefault(v => v.Window == "main") ?? rv.Views[0];
-            if (view.Transform.Length >= 12)
-                return new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
-        }
-
-        var bestEntity = ulong.MaxValue;
-        var bestPos = Vector3.Zero;
-        foreach (var arch in world.Archetypes)
-        {
-            if (!arch.Has(CameraComponents.Camera)) continue;
-            foreach (var chunk in arch.Chunks)
-            {
-                foreach (var e in chunk.Entities)
-                {
-                    if (world.TryGet<InheritedVisibility>(e, out var visible) && !VisibilityComponents.Drawn(visible.State, hidden, e)) continue;
-                    if (e.Raw < bestEntity)
-                    {
-                        bestEntity = e.Raw;
-                        var m = TransformMath.CurrentGlobalMatrix(world, e);
-                        bestPos = new Vector3(m[3], m[7], m[11]);
-                    }
-                }
-            }
-        }
-        return bestPos;
+        if (world.FindObjectResource<RenderViews>(RenderViews.Resource)?.SceneView is { } view) return view.Eye;
+        return WindowCamera.TryFind(world, world.FindObjectResource<LocalPlayer>(LocalPlayer.Definition), out _, out var at) ? new Vector3(at[3], at[7], at[11]) : Vector3.Zero;
     }
 }
 

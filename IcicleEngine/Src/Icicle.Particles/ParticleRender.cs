@@ -889,7 +889,7 @@ public sealed class ParticleRenderer : IDisposable
         var activeDraws = is3d ? _drawList : _drawList.Where(static d => d.RenderMode != "mesh").ToArray();
         if (activeDraws.Length == 0) return;
 
-        var sceneColor = graph.Published<GraphTexture>(PublishedResources.SceneColor);
+        if (graph.TryPublished<GraphTexture>(PublishedResources.SceneColor) is not { } sceneColor) return;
         var reactiveMask = is3d ? graph.TryPublished<GraphTexture>(PublishedResources.ReactiveMask) : null;
         var withReactive = reactiveMask is not null;
         var shadowMap = is3d ? graph.TryPublished<GraphTexture>(PublishedResources.ShadowMap) : null;

@@ -1,7 +1,9 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Gpu;
 using Icicle.Render.Cull;
+using Icicle.Render.Deferred;
 using Icicle.Render.Deform;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
@@ -9,12 +11,6 @@ using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 
 namespace Icicle.Render;
-
-/// <summary>Optional interface implemented by 3D renderers exposing GPU cluster culling stats.</summary>
-public interface IClusterStatsReader
-{
-    Task<ClusterStats> ReadClusterStatsAsync(string viewId);
-}
 
 /// <summary>
 /// Registers the default 3D Render Path <c>icicle.forwardPlus</c>, its Material Passes, Render Features,
@@ -27,7 +23,7 @@ public static class ForwardPlusPlugin
 
     public static InspectionMethodDefinition ClusterStatsMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.cluster_stats",
-        "Reads GPU Virtual Geometry cluster culling and LOD distribution counters for a View (defaults to the first active 3D View).",
+        "Reads GPU Virtual Geometry cluster culling and LOD distribution counters for a 3D View (by default the one that shows the Scene).",
         InspectionEffect.Read,
         new JsonObject
         {
@@ -39,51 +35,21 @@ public static class ForwardPlusPlugin
         static async (args, ctx) =>
         {
             var requested = args.StringOrNull("view");
-            var views = ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource);
-            CameraView? chosen = null;
-            if (views is not null)
-            {
-                foreach (var v in views.Views)
-                {
-                    if (requested is not null)
-                    {
-                        if (string.Equals(v.Id, requested, StringComparison.Ordinal)) { chosen = v; break; }
-                    }
-                    else if (v.Path.Id is ForwardPlusRenderer.PathId or "icicle.deferred")
-                    {
-                        chosen = v;
-                        break;
-                    }
-                }
-            }
-            if (chosen is null)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.BadState,
-                    requested is not null
-                        ? $"No active rendered View with id \"{requested}\"."
-                        : "No active 3D View has rendered yet.");
-            }
-
-            ClusterStats stats;
-            if (chosen.Path.Id == ForwardPlusRenderer.PathId)
-            {
-                var fp = ctx.App.World.GetObjectResource<ForwardPlusRenderer>(Resource)
-                    ?? throw new IcicleError(IcicleErrorCodes.BadState, "ForwardPlus is not active.");
-                stats = await fp.ReadClusterStatsAsync(chosen.Id).ConfigureAwait(false);
-            }
-            else if (chosen.Path.Id == "icicle.deferred" &&
-                     ctx.App.Registry.GetEntry(ResourceDefinition.Kind, "icicle.Deferred")?.Value is { } vbRes &&
-                     ctx.App.World.GetObjectResource<IClusterStatsReader>(vbRes) is { } vbReader)
-            {
-                stats = await vbReader.ReadClusterStatsAsync(chosen.Id).ConfigureAwait(false);
-            }
-            else
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.BadState,
-                    $"View \"{chosen.Id}\" renders with path \"{chosen.Path.Id}\", which has no GPU cluster culler.");
-            }
+            var world = ctx.App.World;
+            var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
+            var chosen = requested is not null
+                ? views?.Views.FirstOrDefault(view => view.Id == requested)
+                    ?? throw new IcicleError(IcicleErrorCodes.BadState, $"No active rendered View with id \"{requested}\".")
+                : views?.SceneView is { Path.Kind: RenderPathKind.Scene3D } scene
+                    ? scene
+                    : throw new IcicleError(IcicleErrorCodes.BadState, "No active 3D View has rendered yet.");
+            var reading =
+                chosen.Path.Features.Contains("icicle.cull") ? world.GetObjectResource<ForwardPlusRenderer>(Resource)?.ReadClusterStatsAsync(chosen.Id) :
+                chosen.Path.Features.Contains("icicle.visCull") ? world.FindObjectResource<DeferredRenderer>(DeferredPlugin.Resource)?.ReadClusterStatsAsync(chosen.Id) :
+                null;
+            var stats = await (reading ?? throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"View \"{chosen.Id}\" renders with path \"{chosen.Path.Id}\", which has no GPU cluster culler.")).ConfigureAwait(false);
 
             var lodArr = new JsonArray();
             foreach (var c in stats.LodDistribution)

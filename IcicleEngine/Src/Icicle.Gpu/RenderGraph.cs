@@ -194,10 +194,27 @@ public interface IFrameFeature : IRenderFeature
     void Setup(IGraphBuilder graph);
 }
 
+/// <summary>What a Render Path draws.</summary>
+public enum RenderPathKind
+{
+    /// <summary>The Scene in 3D. All that is made for 3D, such as particles, water, plants and upscaling, comes with it.</summary>
+    Scene3D,
+    /// <summary>The Scene in 2D.</summary>
+    Scene2D,
+    /// <summary>An interface over the Scene.</summary>
+    Interface,
+}
+
+/// <summary>How a View is drawn.</summary>
+/// <param name="Id">What <c>Camera.Path</c> names it by.</param>
+/// <param name="Features">The ids of the Render Features that run; the order in which they do comes from their anchors.</param>
+/// <param name="Options">What the Render Features read; null without any.</param>
+/// <param name="Kind">What it draws.</param>
 public sealed record RenderPath(
     string Id,
     IReadOnlyList<string> Features,
-    IReadOnlyDictionary<string, object?>? Options = null);
+    IReadOnlyDictionary<string, object?>? Options = null,
+    RenderPathKind Kind = RenderPathKind.Scene3D);
 
 public sealed record RenderView(
     string Id,

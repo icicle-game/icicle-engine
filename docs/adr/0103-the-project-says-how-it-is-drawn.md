@@ -12,8 +12,11 @@
 
 **另一条 3D 管线叫 Deferred。** 标识是 `icicle.deferred`，中文界面叫“延迟渲染”，与 Forward+ 相对。以前叫 Visibility Buffer，那是它内部一张缓冲的名字，选管线的人看不出区别。
 
+**Render Path 自己说明画的是什么。** 定义里的 `Kind` 是 3D 的 Scene、2D 的 Scene 或界面，不写就是 3D。水、草、粒子和超分跟着 3D 走，所以游戏自己注册的 3D 管线也有，不必叫 `icicle.forwardPlus`。哪个 View 显示 Scene 只由 `RenderViews.SceneView` 回答：实时全局光照、Volume 和草都围着它，不会再跟着监视器或界面的相机走。没有相机的窗口（编辑器的视口）用 Scene 的相机那条管线画。编辑器从 `render.view_info` 的 `kind` 和 `showsScene` 读到同样的答案。
+
 ## Considered Options
 
 - **编辑器和游戏各有一份超分设置**：在编辑器里看到的就不是玩家看到的。
 - **把超分放在相机上**：一个窗口里每个相机各缩各的没有意义，而且每个 Scene 都要再设一次。
 - **编辑器里写死内置的 Render Path**：游戏自己的选不到。
+- **按标识判断是不是 3D**：每加一条管线就要改所有判断的地方，游戏自己的永远不算。
