@@ -7,30 +7,34 @@ public sealed class AssetsForAllTests
 {
     private sealed record Thing(string Says);
 
+    /// <summary>How a machine plays, and whether it reads a file at once or only when the Step is over that asks for it.</summary>
+    [Flags]
+    public enum Plays { WithOthers = 0, DoesItsOwn = 1, ReadsAtOnce = 2, Alone = 4 }
+
     /// <summary>A machine with two Systems that do what they are told: its own one, and then the one that every player has.</summary>
     private sealed class Machine : IAsyncDisposable
     {
-        private readonly Retakes _retakes;
+        private readonly Retakes? _retakes;
         private readonly App _app;
         private string _own = "", _all = "";
         private bool _isBroken;
+        private TaskCompletionSource _stepIsOver = new();
 
-        private Machine()
+        private Machine(Plays plays)
         {
             _app = App.Create(new AppOptions([new PluginDefinition("all", register:
             [
-                // What takes time to read is known only after the System that asks for it.
                 AssetKindDefinition.DefineAsync<Thing>("all.thing", async (bytes, context) =>
                 {
-                    await Task.Yield();
-                    if (_isBroken) throw new FormatException("It is broken.");
+                    if (!plays.HasFlag(Plays.ReadsAtOnce)) await _stepIsOver.Task;
                     var needs = Encoding.UTF8.GetString(bytes);
                     if (needs.Length > 0) context.Load(RefOf(needs));
+                    if (_isBroken) throw new FormatException("It is broken.");
                     var thing = new Thing(needs);
                     lock (Read) Read.Add(new(thing));
                     return thing;
                 }),
-                MemoryAssetSource.FromText("all.files", new Dictionary<string, string> { ["a"] = "b", ["b"] = "", ["c"] = "d", ["d"] = "" }),
+                MemoryAssetSource.FromText("all.files", new Dictionary<string, string> { ["a"] = "b", ["b"] = "", ["c"] = "d", ["d"] = "", ["e"] = "a" }),
                 SystemDefinition.Define("all.own", on: CoreSchedules.Update, before: ["all.play"], local: true,
                     paramsMap: new() { ["assets"] = SystemParam.ResMut(AssetStore.Resource) },
                     run: ctx => Do(ctx.Resource<AssetStore>("assets"), _own, static (_, _) => { })),
@@ -49,7 +53,7 @@ public sealed class AssetsForAllTests
                 }),
             ])]));
             _app.StartAsync().GetAwaiter().GetResult();
-            _retakes = _app.GoOver(8);
+            if (!plays.HasFlag(Plays.Alone)) _retakes = _app.GoOver(8);
         }
 
         /// <summary>All that the System sees that every player has.</summary>
@@ -59,14 +63,17 @@ public sealed class AssetsForAllTests
         public List<WeakReference> Read { get; } = [];
 
         /// <param name="steps">For each Step, with a semicolon between them, what its own System does and, after a bar, the one of all.</param>
-        public static async Task<Machine> PlayAsync(string steps, bool doesItsOwn = true)
+        public static async Task<Machine> PlayAsync(string steps, Plays plays)
         {
-            var machine = new Machine();
+            var machine = new Machine(plays);
             foreach (var step in $"{steps};|;|".Split(';'))
             {
                 var parts = step.Split('|', StringSplitOptions.TrimEntries);
-                (machine._own, machine._all) = (doesItsOwn ? parts[0] : "", parts[1]);
-                machine._retakes.Step(new(1.0 / 60));
+                (machine._own, machine._all) = (plays.HasFlag(Plays.DoesItsOwn) ? parts[0] : "", parts[1]);
+                machine._stepIsOver = new();
+                if (machine._retakes is { } retakes) retakes.Step(new(1.0 / 60));
+                else machine._app.Step(1.0 / 60);
+                machine._stepIsOver.SetResult();
                 await machine._app.Assets.SettledAsync();
             }
             return machine;
@@ -106,6 +113,8 @@ public sealed class AssetsForAllTests
     // This machine had it with what it needs, and releases that right before all ask for it; or all do that.
     [InlineData("load a |; release b | load a")]
     [InlineData("| load b; load a |; | release b, load a")]
+    [InlineData("| load b; load a |; | load a, release b")]
+    [InlineData("| load a; load e |; | release b, load e, release a")]
     // This machine alone could read it at last, and releases it in the same Step as all.
     [InlineData("| break, load a; | mend; load a |; release a | release a")]
     // This machine had read some of what all ask for in one Step.
@@ -115,17 +124,41 @@ public sealed class AssetsForAllTests
     [InlineData("load c | load a; replace a needing c |; reload a |; | load c; | reload a")]
     public async Task WhatAMachineDoesForItselfIsNotSeenByTheGame(string steps)
     {
-        await using var one = await Machine.PlayAsync(steps);
-        await using var other = await Machine.PlayAsync(steps, doesItsOwn: false);
+        await using var other = await Machine.PlayAsync(steps, Plays.WithOthers);
         Assert.NotEmpty(other.Seen);
-        Assert.Equal(other.Seen, one.Seen);
-        Assert.Equal(other.Counted, one.Counted);
+        foreach (var plays in new[] { Plays.DoesItsOwn, Plays.ReadsAtOnce, Plays.DoesItsOwn | Plays.ReadsAtOnce })
+        {
+            await using var one = await Machine.PlayAsync(steps, plays);
+            Assert.Equal(other.Seen, one.Seen);
+            Assert.Equal(other.Counted, one.Counted);
+        }
+    }
+
+    /// <summary>It does not matter whether the file was read before the release was asked for or after it.</summary>
+    [Theory]
+    [InlineData("| load b; | load a, release b", true)]
+    [InlineData("| load b; | release b, load a", true)]
+    // Through another one that is there.
+    [InlineData("| load a; | load e, release b", true)]
+    [InlineData("| load a; | release a, load e, release b", true)]
+    // It cannot be read, which shows after it has asked for what it needs.
+    [InlineData("| load b; | break, load a, release b", true)]
+    // Nothing is on its way that needs it.
+    [InlineData("| load a; | release b", false)]
+    [InlineData("| load a; | load c, release b", false)]
+    public async Task WhatAnAssetNeedsThatIsOnItsWayIsNotReleased(string steps, bool isKept)
+    {
+        foreach (var plays in new[] { Plays.WithOthers, Plays.ReadsAtOnce, Plays.Alone, Plays.Alone | Plays.ReadsAtOnce })
+        {
+            await using var machine = await Machine.PlayAsync(steps, plays);
+            Assert.Equal((plays, isKept ? "" : "all.thing:b Released"), (plays, string.Join(", ", machine.Seen.Where(static line => line.EndsWith("Released", StringComparison.Ordinal)))));
+        }
     }
 
     [Fact]
     public async Task NothingIsKeptOfAnAssetThatCouldNotBeReadAgainOnceItIsReleased()
     {
-        await using var machine = await Machine.PlayAsync("| load a; | break, reload a; mend, load a |; release a |");
+        await using var machine = await Machine.PlayAsync("| load a; | break, reload a; mend, load a |; release a |", Plays.DoesItsOwn);
         for (var i = 0; i < 20 && machine.Read.Count(static thing => thing.IsAlive) > 1; i++)
         {
             await Task.Delay(20);

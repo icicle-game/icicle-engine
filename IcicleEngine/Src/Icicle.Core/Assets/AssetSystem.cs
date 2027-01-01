@@ -1880,7 +1880,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         Decoded decoded;
         try
         {
-            decoded = await DecodeAsync(kind, file, kind.Author!(json, _registry), []).ConfigureAwait(false);
+            decoded = await DecodeAsync(kind, file, kind.Author!(json, _registry), [], []).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -1925,7 +1925,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
 
     /// <summary>
     /// Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse). False when there is nothing to
-    /// release: in a game of several players, a System that only this machine has releases nothing that the others have too.
+    /// release: in a game of several players, a System that only this machine has releases nothing that the others have too. What an Asset needs
+    /// that comes in that Step stays.
     /// </summary>
     public bool Release(string reference)
     {
@@ -2012,6 +2013,14 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         lock (_gate)
         {
             if (_commitQueue.Count == 0) return 0;
+            // An Asset does not go back: one for all waits for a Step that is certain, and one of this machine for one in which its Systems run.
+            var (forAll, ofThisMachine) = (!step.Take.HasFlag(Take.Guess), !step.Take.HasFlag(Take.Again) || step.Take.HasFlag(Take.Rest));
+            bool IsAdmitted(PendingCommit commit) => step.Assets?.Contains(commit.Slot.Handle) ?? (commit.IsOfThisMachine ? ofThisMachine : forAll);
+            if (_commitQueue.Exists(static c => c.Kind == PendingKind.Release))
+            {
+                KeepNeededLocked(IsAdmitted, isOfThisMachine: false);
+                KeepNeededLocked(IsAdmitted, isOfThisMachine: true);
+            }
             // Decoding may finish earlier now than in the Step that is repeated.
             if (step.Assets is { } handles)
             {
@@ -2029,9 +2038,6 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             {
                 // The queue fills as decodes finish, which depends on the machine. Whoever admits Assets
                 // to a full budget must see the same order on every run.
-                // An Asset does not go back: one for all waits for a Step that is certain, and one of this machine for one in which its Systems run.
-                var (forAll, ofThisMachine) = (!step.Take.HasFlag(Take.Guess), !step.Take.HasFlag(Take.Again) || step.Take.HasFlag(Take.Rest));
-                bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? ofThisMachine : forAll;
                 // What an Asset needs is asked for when it has been read, which comes sooner on a machine that had it before.
                 ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(c => OwnEvents is null || c.IsOfThisMachine ? null : c.Slot.Ref, StringComparer.Ordinal).ThenBy(static c => c.Request)];
                 _commitQueue.RemoveAll(IsAdmitted);
@@ -2071,6 +2077,24 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
         return applied;
     }
+
+    /// <summary>
+    /// Takes back each release of something that an Asset needs which comes now. Whether that was known before the release was asked for goes by
+    /// how fast the machine reads.
+    /// </summary>
+    private void KeepNeededLocked(Predicate<PendingCommit> comes, bool isOfThisMachine) => Retakes.On(isOfThisMachine, () =>
+    {
+        var coming = _commitQueue.Where(c => c.Kind == PendingKind.Load && c.Generation == c.Slot.Generation && c.IsOfThisMachine == isOfThisMachine && comes(c));
+        var needed = new Stack<uint>(coming.SelectMany(static c => c.Deps));
+        var known = new HashSet<uint>();
+        while (needed.TryPop(out var handle))
+        {
+            if (!known.Add(handle) || TryGetSlotLockFree(handle) is not { } slot) continue;
+            if (slot.IsInReach) RevokeReleaseLocked(slot);
+            foreach (var need in NeedsLocked(slot)) needed.Push(need);
+        }
+        return true;
+    });
 
     /// <summary>The Asset of this path or Asset Id; null when nobody asked for it, or only a System that the other players do not have.</summary>
     public uint? Lookup(string reference)
@@ -2451,19 +2475,19 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     private async Task LoadSlotAsync(AssetSlot slot, int generation, bool reload)
     {
         using var job = _jobs.Start();
-        var warnings = new List<string>();
+        var (warnings, deps) = (new List<string>(), new List<uint>());
         PendingCommit commit;
         try
         {
             var kind = FindKind(slot.Kind) ?? throw new InvalidOperationException($"Unknown Asset Kind \"{slot.Kind}\".");
             var (path, bytes) = await ReadSlotAsync(slot, generation, reload, warnings).ConfigureAwait(false);
             job.Decode();
-            commit = (await DecodeAsync(kind, path, bytes, warnings, slot).ConfigureAwait(false)).CommitTo(slot, generation);
+            commit = (await DecodeAsync(kind, path, bytes, warnings, deps, slot).ConfigureAwait(false)).CommitTo(slot, generation);
         }
         catch (Exception ex)
         {
             job.Fail(PathOf(slot.Path), ex.Message);
-            commit = new PendingCommit(PendingKind.Load, slot, generation, slot.Request, error: ex.Message, warnings: warnings);
+            commit = new PendingCommit(PendingKind.Load, slot, generation, slot.Request, error: ex.Message, warnings: warnings, deps: deps);
         }
         // Outside the try: a throwing wake hook must not rewrite the queued load result.
         EnqueueLoad(commit);
@@ -2504,9 +2528,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             new(PendingKind.Load, slot, generation, slot.Request, data: Data, warnings: Warnings, deps: Deps, previewed: previewed);
     }
 
-    private async Task<Decoded> DecodeAsync(AssetKindDefinition kind, string path, byte[] bytes, List<string> warnings, AssetSlot? slot = null)
+    private async Task<Decoded> DecodeAsync(AssetKindDefinition kind, string path, byte[] bytes, List<string> warnings, List<uint> deps, AssetSlot? slot = null)
     {
-        var deps = new List<uint>();
         // What it depends on is asked for by whoever asks for it.
         uint Ask(Func<uint> load) => slot is null ? load() : Retakes.On(slot.IsOfThisMachine, load);
         uint Depend(Func<uint> load)
