@@ -2075,7 +2075,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     internal string? GetKind(uint handle) =>
         TryGetSlotLockFree(handle)?.Kind;
 
-    /// <summary>How far the Asset is and what went wrong; null for 0 and for a handle that was never given out.</summary>
+    /// <summary>
+    /// How far the Asset is and what went wrong; null for 0, for a handle that was never given out, and while only a System that the other
+    /// players do not have has asked for it.
+    /// </summary>
     public AssetInfo? GetInfo(uint handle)
     {
         if (handle == 0u) return null;
@@ -2085,7 +2088,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
     }
 
-    /// <summary>How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it.</summary>
+    /// <summary>How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it, or only a System that the other players do not have.</summary>
     public AssetInfo? GetInfo(string reference) =>
         Lookup(reference) is uint h ? GetInfo(h) : null;
 
