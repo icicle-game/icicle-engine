@@ -73,15 +73,15 @@ public sealed class CacheCodeDocumentTests
         var doc = Inspector.TileBrush.Documents(rig.Assets, _ => { }, () => { }).At(path);
         await rig.ReadAsync(doc);
         Assert.True(doc.Editable);
-        await rig.DoAsync(() => undo.GroupAsync(_ => "Paint", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 2, 3), 5)));
-        await rig.DoAsync(() => undo.GroupAsync(_ => "Fill", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(0, 0, 1, 1), 7, fill: true)));
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Paint", g => doc.CommitAsync(doc.File!.Paint(1, new(15, 0, 2, 3), 5), g)));
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Fill", g => doc.CommitAsync(doc.File!.Fill(1, 0, 0, 7), g)));
         Assert.Equal(7, doc.Doc![1, 14, 2]);
         Assert.Equal(0, doc.Doc[1, 17, 2]);
         await rig.DoAsync(() => undo.UndoAsync());
         Assert.Equal(0, Disk()[1, 14, 2]);
         Assert.Equal(5, Disk()[1, 16, 1]);
         await rig.DoAsync(() => undo.RedoAsync());
-        await rig.DoAsync(() => undo.GroupAsync(_ => "Erase", g => Inspector.TileBrush.ApplyAsync(doc, g, 1, new(15, 0, 1, 1), 0)));
+        await rig.DoAsync(() => undo.GroupAsync(_ => "Erase", g => doc.CommitAsync(doc.File!.Paint(1, new(15, 0, 1, 1), 0), g)));
         var reopened = Inspector.TileBrush.Documents(rig.Assets, _ => { }, () => { }).At(path);
         await rig.ReadAsync(reopened);
         Assert.Equal(0, reopened.Doc![0, 14, 2]);

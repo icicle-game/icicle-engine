@@ -30,7 +30,10 @@ public sealed record AssetDocumentsOptions<T>(
     Action<EditorToast> Toast,
     Action Rebuild,
     Action<string>? Given = null,
-    Func<T, T, JsonObject?>? Changes = null);
+    Func<T, T, JsonObject?>? Changes = null)
+{
+    internal bool Has(string path) => path.EndsWith(Extension, StringComparison.OrdinalIgnoreCase) && !path.Contains('#', StringComparison.Ordinal);
+}
 
 /// <summary>One authored Asset edited via the hosted App: lazy read, live preview, canonical conflict check, and undoable commit.</summary>
 public sealed class AssetDocument<T>
@@ -89,8 +92,7 @@ public sealed class AssetDocument<T>
         Path = path;
         Ref = $"{options.Kind}:{path}";
         _knownRef = Ref;
-        Editable = path.EndsWith(options.Extension, StringComparison.OrdinalIgnoreCase) &&
-            !path.Contains('#', StringComparison.Ordinal);
+        Editable = options.Has(path);
     }
 
     internal void MarkStale() => _stale = true;
@@ -426,6 +428,9 @@ public sealed class AssetDocuments<T>
             foreach (var entry in _entries.Values) entry.MarkStale();
         });
     }
+
+    /// <summary>Whether <paramref name="path"/> is a file of this Asset Kind, and not something that another file imports to.</summary>
+    public bool Has(string path) => _options.Has(path);
 
     public AssetDocument<T> At(string path)
     {

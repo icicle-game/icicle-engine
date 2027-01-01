@@ -30,14 +30,13 @@ public sealed partial class InspectorPanel
 
     private static readonly NumberFieldShape Seconds = new(new NumberSpec(Unit: "s", Min: 0.0, Step: 1.0 / TimelineTime.Fps, Decimals: 2));
 
-    private (CutsceneData? Of, JsonObject? Json) _cutsceneJson;
+    private readonly AuthoredFile<CutsceneData>? _cutscene;
 
-    private JsonObject? CutsceneJson(string path)
+    private AuthoredFile<CutsceneData> CutsceneFile(CutsceneSession cutscenes) => new(this, cutscenes.Documents, BuildCutscene)
     {
-        var cutscene = _options.Cutscenes!.Documents.At(path).Doc;
-        if (!ReferenceEquals(cutscene, _cutsceneJson.Of)) _cutsceneJson = (cutscene, cutscene is null ? null : CutsceneEditor.ToFields(cutscene));
-        return _cutsceneJson.Json;
-    }
+        HasCards = true,
+        Fields = (static (cutscene, _) => CutsceneEditor.ToFields(cutscene), static (_, changed, json) => ReadCutscene(changed, json)),
+    };
 
     /// <summary>The Cutscene without the <paramref name="changed"/> field, when that is empty or has the value which it has anyway.</summary>
     private static CutsceneData ReadCutscene(BoundField changed, JsonObject json)
@@ -60,15 +59,9 @@ public sealed partial class InspectorPanel
     }
 
     /// <summary>The cards of a Cutscene: what is selected in it, and what holds for all of it.</summary>
-    private IEnumerable<UiNode> BuildCutscene(BuildContext ctx, string path)
+    private IEnumerable<UiNode> BuildCutscene(BuildContext ctx, string path, CutsceneData data)
     {
         var cutscenes = _options.Cutscenes!;
-        var doc = cutscenes.Documents.At(path);
-        if (doc.Doc is not { } data)
-        {
-            if (doc.Error is { } error) yield return Body([Row(Wrong(ctx, "cutscene-error", error))]);
-            yield break;
-        }
         var m = ctx.Messages;
         var isOpen = cutscenes.Open?.Path == path;
         string? told = null;
@@ -77,17 +70,17 @@ public sealed partial class InspectorPanel
             told = cutscenes.ProblemOf(m, part);
             var (title, icon) = KindOf(part.List);
             yield return BuildCard(ctx, "cutscene:part", m.Get(title), icon,
-                () => [.. PartFields(ctx, path, data, part, readOnly: !doc.Editable), .. told is null ? [] : (UiNode[])[Wrong(ctx, "cutscene-part-problem", told)]],
+                () => [.. PartFields(ctx, path, data, part), .. told is null ? [] : (UiNode[])[Wrong(ctx, "cutscene-part-problem", told)]],
                 menu: null, titleVerbatim: false);
         }
         var problem = isOpen && cutscenes.Problem != told ? cutscenes.Problem : null;
-        var owner = new FieldOwner(OwnerKind.Cutscene, path, [], "cutscene");
+        var owner = _cutscene!.Owner(path, "cutscene");
         yield return BuildCard(ctx, "cutscene:file", _options.Assets.NameOf(path), IconName.Keyframe,
             () =>
             [
-                BuildFieldNode(ctx, new("duration", "", null, Seconds), owner, ["duration"], !doc.Editable),
-                BuildFieldNode(ctx, new("bars", "", JsonValue.Create(0.0), new NumberFieldShape(new NumberSpec(Min: 0.0, Step: 0.05, Decimals: 2)), m.Get(I18nKeys.InspectorCutsceneBars)), owner, ["bars"], !doc.Editable),
-                BuildFieldNode(ctx, new("cast", "", null, new NamesFieldShape(), m.Get(I18nKeys.InspectorCutsceneCast)), owner, ["cast"], !doc.Editable),
+                BuildFieldNode(ctx, new("duration", "", null, Seconds), owner, ["duration"], readOnly: false),
+                BuildFieldNode(ctx, new("bars", "", JsonValue.Create(0.0), new NumberFieldShape(new NumberSpec(Min: 0.0, Step: 0.05, Decimals: 2)), m.Get(I18nKeys.InspectorCutsceneBars)), owner, ["bars"], readOnly: false),
+                BuildFieldNode(ctx, new("cast", "", null, new NamesFieldShape(), m.Get(I18nKeys.InspectorCutsceneCast)), owner, ["cast"], readOnly: false),
                 .. problem is null ? [] : (UiNode[])[Wrong(ctx, "cutscene-problem", problem)],
             ],
             menu: null);
@@ -104,13 +97,13 @@ public sealed partial class InspectorPanel
         };
     }
 
-    private IEnumerable<UiNode> PartFields(BuildContext ctx, string path, CutsceneData data, CutscenePart part, bool readOnly)
+    private IEnumerable<UiNode> PartFields(BuildContext ctx, string path, CutsceneData data, CutscenePart part)
     {
         var list = part.List.ToString().ToLowerInvariant();
         var (at, key) = (part.Index.ToString(CultureInfo.InvariantCulture), part.Key.ToString(CultureInfo.InvariantCulture));
-        var owner = new FieldOwner(OwnerKind.Cutscene, path, [], "cutscene");
+        var owner = _cutscene!.Owner(path, "cutscene");
         UiNode Field(string name, FieldShape shape, JsonNode? by = null) => At(name, shape, by, list, at, name);
-        UiNode At(string name, FieldShape shape, JsonNode? by, params string[] place) => BuildFieldNode(ctx, new(name, "", by, shape), owner, place, readOnly);
+        UiNode At(string name, FieldShape shape, JsonNode? by, params string[] place) => BuildFieldNode(ctx, new(name, "", by, shape), owner, place, readOnly: false);
         UiNode Number(string name, double by, NumberSpec spec) => Field(name, new NumberFieldShape(spec), JsonValue.Create(by));
         UiNode Time(string name, double by) => Field(name, Seconds, JsonValue.Create(by));
         // Without one of its own it is as long as what it plays.
@@ -122,7 +115,7 @@ public sealed partial class InspectorPanel
         // Who is in the Scene is known only of one who plays the Cutscene there.
         FieldShape Who(string component, Func<MessageCatalog, string>? nobody = null) => _options.Cutscenes!.Player is null ? new StringFieldShape() : new NameFieldShape(component, nobody);
         // What means something else here than in the rest of the file.
-        UiNode Own(string name, FieldShape shape, params string[] place) => BuildFieldNode(ctx, new(name, "", null, shape), owner with { SchemaId = $"cutscene.{list}" }, place, readOnly);
+        UiNode Own(string name, FieldShape shape, params string[] place) => BuildFieldNode(ctx, new(name, "", null, shape), owner with { SchemaId = $"cutscene.{list}" }, place, readOnly: false);
         static IReadOnlyList<T> With<T>(IReadOnlyList<T> blocks, int index, Func<T, T> change) => [.. blocks.Select((b, i) => i == index ? change(b) : b)];
 
         return part.List switch
@@ -134,14 +127,14 @@ public sealed partial class InspectorPanel
             ],
             CutsceneList.Clips =>
             [
-                Field("who", Who(CutsceneSession.PlayerComponent)), Field("clip", new AssetFieldShape(AnimationCodec.ClipKind.Id)), Field("mark", Who(TransformComponent, static m => m.Get(I18nKeys.InspectorNone))),
+                Field("who", Who(CutsceneSession.PlayerComponent)), Field("clip", new AssetFieldShape(AnimationCodec.ClipKind.Id, Required: true)), Field("mark", Who(TransformComponent, static m => m.Get(I18nKeys.InspectorNone))),
                 Field("at", Seconds), Length(data with { Clips = With(data.Clips, part.Index, static c => c with { Length = null }) }), Time("from", 0.0),
                 Number("speed", 1.0, new NumberSpec(Min: 0.01, Step: 0.05, Decimals: 2)), Field("loop", new BoolFieldShape(), false),
                 Time("fadeIn", CutsceneFadeSeconds), Time("fadeOut", CutsceneFadeSeconds),
             ],
             CutsceneList.Sounds =>
             [
-                Field("sound", new AssetFieldShape(SoundKind)), Own("who", Who(TransformComponent, static m => m.Get(I18nKeys.InspectorCutsceneEverywhere)), list, at, "who"),
+                Field("sound", new AssetFieldShape(SoundKind, Required: true)), Own("who", Who(TransformComponent, static m => m.Get(I18nKeys.InspectorCutsceneEverywhere)), list, at, "who"),
                 Field("at", Seconds), Length(data with { Sounds = With(data.Sounds, part.Index, static s => s with { Length = null }) }), Field("loop", new BoolFieldShape(), false),
                 Number("gain", 1.0, new NumberSpec(Min: 0.0, SoftMax: 2.0, Step: 0.05, Decimals: 2)), Field("bus", new EnumFieldShape([.. CutsceneSound.Buses]), CutsceneSound.DefaultBus),
                 Time("fadeIn", 0.0), Time("fadeOut", 0.0),
@@ -170,17 +163,9 @@ public sealed partial class InspectorPanel
             var field = (_componentSchemas?.GetValueOrDefault(component) is { } schema ? InspectorSchema.FieldsOf(schema).FirstOrDefault(f => f.Key == name) : null)
                 ?? new(name, InspectorSchema.Humanize(name), null, width == 1 ? new NumberFieldShape(NumberSpec.Default) : new VectorFieldShape(width, NumberSpec.Default));
             var place = keys.Interpolation == AnimationInterpolation.CubicSpline ? part.Key * 3 + 1 : part.Key;
-            return BuildFieldNode(ctx, field with { Default = null }, owner with { SchemaId = component }, [list, at, "values", place.ToString(CultureInfo.InvariantCulture)], readOnly);
+            return BuildFieldNode(ctx, field with { Default = null }, owner with { SchemaId = component }, [list, at, "values", place.ToString(CultureInfo.InvariantCulture)], readOnly: false);
         }
     }
-
-    /// <summary>What is wrong, in as many lines as it takes.</summary>
-    private static UiNode Wrong(BuildContext ctx, string key, string problem) => new()
-    {
-        Key = key,
-        Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger, Padding = new Edges(4.0, 0.0, 4.0, 0.0), MinWidth = 0.0 },
-        Text = new UiText(problem, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: true, Wrap: TextWrap.Word),
-    };
 
     /// <summary>Asks for one of <paramref name="names"/>, or for nobody.</summary>
     private async Task PickNameAsync(BoundField bound, IReadOnlyList<string> names, string? current, Func<MessageCatalog, string>? nobody, Func<string?, JsonNode?> encode, string anchor)

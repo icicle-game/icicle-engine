@@ -19,18 +19,17 @@ public sealed partial class InspectorPanel
     /// <summary>What a state changes or a condition asks: a Component, or one of its fields.</summary>
     private sealed record StateTreeSubject(string Component, SchemaField? Field);
 
-    private readonly AssetDocuments<StateTree> _stateTrees;
-    private (StateTree? Of, JsonObject? Json) _stateTreeJson;
+    private readonly AuthoredFile<StateTree> _stateTree;
     private string? _state;
     /// <summary>What <c>ai.state_tree</c> answers for the one selected Entity.</summary>
     private JsonObject? _stateTreeNow;
 
-    private JsonObject? StateTreeJson(string path)
+    private AuthoredFile<StateTree> StateTreeFile() => new(
+        this, StateTreeEditor.Documents(_options.Assets, Toast, Invalidate), BuildStateTree, static m => m.Get(I18nKeys.InspectorStateTreeEdit))
     {
-        var tree = _stateTrees.At(path).Doc;
-        if (!ReferenceEquals(tree, _stateTreeJson.Of)) _stateTreeJson = (tree, tree?.ToJson());
-        return _stateTreeJson.Json;
-    }
+        HasCards = true,
+        Fields = ((tree, field) => field is null ? tree.ToJson() : WithWholeArray(tree.ToJson(), field.Path), static (_, _, json) => StateTree.Parse(json)),
+    };
 
     /// <summary>The tree with an array field that the file leaves out written in full, for one of its elements is about to change.</summary>
     private JsonObject WithWholeArray(JsonObject tree, string[] path)
@@ -45,42 +44,14 @@ public sealed partial class InspectorPanel
             : new JsonObject(group.Fields.Select(static g => KeyValuePair.Create(g.Key, Default(g)))));
     }
 
-    private void ChangeStateTree(string path, Func<StateTree, StateTree> change)
+    private IReadOnlyList<UiNode> BuildStateTree(BuildContext ctx, string path, StateTree tree)
     {
-        var doc = _stateTrees.At(path);
-        if (!doc.HasFile || doc.File is not { } tree) return;
-        static string Label(MessageCatalog m) => m.Get(I18nKeys.InspectorStateTreeEdit);
-        StateTree next;
-        try
-        {
-            next = change(tree);
-        }
-        catch (FormatException ex)
-        {
-            Context()?.Toast(EditorToast.Failed(Label, ex.Message));
-            Invalidate();
-            return;
-        }
-        EditorAsync.Track(_options.Main.Undo.GroupAsync(Label, group => doc.CommitAsync(next, group)), "inspector.state_tree");
-    }
-
-    private IReadOnlyList<UiNode> BuildStateTree(BuildContext ctx, string path)
-    {
-        var doc = _stateTrees.At(path);
-        if (doc.Doc is not { } tree)
-            return doc.Error is null ? [] : [Body([Row(Caption(ctx, "state-tree-error", doc.Error, verbatim: true))])];
         if (_componentSchemas is null) return [];
         var m = ctx.Messages;
         var state = tree.States.FirstOrDefault(s => s.Name == _state) ?? StateTreeEditor.Rows(tree).First().State;
         var at = tree.States.ToList().IndexOf(state).ToString(CultureInfo.InvariantCulture);
         return
         [
-            .. doc.LoadError is not { } error ? (IEnumerable<UiNode>)[] : [Body([Row(new UiNode
-            {
-                Key = "state-tree-error",
-                Style = new UiStyle { Color = ctx.Tokens.Color.Status.Danger },
-                Text = new UiText(error, EditorControls.TextStyleOf(ctx.Tokens.Type.Caption), Verbatim: true, Wrap: TextWrap.Word),
-            })])],
             BuildCard(ctx, "state-tree:states", m.Get(I18nKeys.InspectorStateTreeStates), IconName.Hierarchy, () => StateRows(ctx, path, tree, state.Name),
                 menu: null, titleVerbatim: false),
             BuildCard(ctx, "state-tree:state", state.Name, IconName.Step, () => StateBody(ctx, path, tree, state, at), menu: null),
@@ -93,7 +64,7 @@ public sealed partial class InspectorPanel
     {
         var t = ctx.Tokens;
         var m = ctx.Messages;
-        void Add(string? parent) => ChangeStateTree(path, tree => StateTreeEditor.Add(tree, parent, out _state));
+        void Add(string? parent) => _stateTree.Change(path, tree => StateTreeEditor.Add(tree, parent, out _state));
         UiNode Tool(string key, IconName icon, string title, Action run, bool enabled = true) => EditorControls.IconButton(t, new IconButtonSpec(
             key, icon, new UiTooltip(m.Get(title)), Color: enabled ? null : t.Color.Text.Disabled, Size: t.Size.ControlSm,
             OnClick: _ => { if (enabled) run(); }));
@@ -110,11 +81,11 @@ public sealed partial class InspectorPanel
                     Tool("add", IconName.Add, I18nKeys.InspectorStateTreeAdd, () => Add(tree.States.First(s => s.Name == selected).Parent)),
                     Tool("add-inside", IconName.Hierarchy, I18nKeys.InspectorStateTreeAddInside, () => Add(selected)),
                     Tool("earlier", IconName.ChevronUp, I18nKeys.InspectorStateTreeEarlier,
-                        () => ChangeStateTree(path, tree => StateTreeEditor.Move(tree, selected, -1)), StateTreeEditor.Beside(tree, selected, -1) is not null),
+                        () => _stateTree.Change(path, tree => StateTreeEditor.Move(tree, selected, -1)), StateTreeEditor.Beside(tree, selected, -1) is not null),
                     Tool("later", IconName.ChevronDown, I18nKeys.InspectorStateTreeLater,
-                        () => ChangeStateTree(path, tree => StateTreeEditor.Move(tree, selected, 1)), StateTreeEditor.Beside(tree, selected, 1) is not null),
+                        () => _stateTree.Change(path, tree => StateTreeEditor.Move(tree, selected, 1)), StateTreeEditor.Beside(tree, selected, 1) is not null),
                     Tool("delete", IconName.Delete, I18nKeys.InspectorStateTreeDelete,
-                        () => ChangeStateTree(path, tree => StateTreeEditor.Remove(tree, selected)), StateTreeEditor.Within(tree, selected).Count < tree.States.Count),
+                        () => _stateTree.Change(path, tree => StateTreeEditor.Remove(tree, selected)), StateTreeEditor.Within(tree, selected).Count < tree.States.Count),
                 ],
             },
         };
@@ -157,7 +128,7 @@ public sealed partial class InspectorPanel
             fields.Text(ctx, new TextFieldSpec($"{path}/name", m.Get(I18nKeys.InspectorStateTreeName), state.Name, e =>
             {
                 if (e.Phase == FieldPhase.Cancel || e.Apply(state.Name).Trim() is not { Length: > 0 } name || name == state.Name) return;
-                ChangeStateTree(path, tree =>
+                _stateTree.Change(path, tree =>
                 {
                     var next = StateTreeEditor.Rename(tree, state.Name, name);
                     _state = name;
@@ -169,7 +140,7 @@ public sealed partial class InspectorPanel
                 e =>
                 {
                     if (e.Phase == FieldPhase.Cancel || e.Apply(parent) is not { } to || to == parent) return;
-                    ChangeStateTree(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Parent = to.Length == 0 ? null : to }));
+                    _stateTree.Change(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Parent = to.Length == 0 ? null : to }));
                 })),
         };
         rows.AddRange(ConditionItems(ctx, path, ["states", at, "when"], I18nKeys.InspectorStateTreeWhen, state.When,
@@ -180,7 +151,7 @@ public sealed partial class InspectorPanel
         rows.Add(ListHead(ctx, "components", I18nKeys.InspectorStateTreeComponents, anchor => PickSubjectAsync(anchor, fields: false,
             given: true, id => around.Contains(id), subject =>
             {
-                ChangeStateTree(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Components = With(s.Components, subject.Component, new JsonObject()) }));
+                _stateTree.Change(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Components = With(s.Components, subject.Component, new JsonObject()) }));
                 _openGroups.Add($"{path}/states/{at}/components/{subject.Component}");
             })));
         foreach (var (component, _) in state.Components)
@@ -189,12 +160,12 @@ public sealed partial class InspectorPanel
                 [Remove(ctx, path, tree => StateTreeEditor.Change(tree, state.Name, s => s with { Components = With(s.Components, component, null) }))],
                 () => _componentSchemas!.TryGetValue(component, out var schema)
                     ? InspectorSchema.FieldsOf(schema).Where(static f => f.Shape is not (JsonFieldShape or EntityFieldShape))
-                        .Select(f => BuildFieldNode(ctx, f, new FieldOwner(OwnerKind.StateTree, path, [], component), ["states", at, "components", component, f.Key], readOnly: false)).ToArray()
+                        .Select(f => BuildFieldNode(ctx, f, _stateTree.Owner(path, component), ["states", at, "components", component, f.Key], readOnly: false)).ToArray()
                     : [Row(Caption(ctx, "unknown", m.Format(I18nKeys.InspectorStateTreeUnknown, ("name", component))))]));
         }
 
         rows.Add(ListHead(ctx, "set", I18nKeys.InspectorStateTreeSet, anchor => PickSubjectAsync(anchor, fields: true, given: true, static _ => false,
-            subject => ChangeStateTree(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with
+            subject => _stateTree.Change(path, tree => StateTreeEditor.Change(tree, state.Name, s => s with
             {
                 Set = With(s.Set, subject.Component, Merged(s.Set.GetValueOrDefault(subject.Component), subject.Field!.Key, StartOf(subject.Field))),
             })))));
@@ -209,7 +180,7 @@ public sealed partial class InspectorPanel
                         var left = Merged(s.Set.GetValueOrDefault(component), field, null);
                         return s with { Set = With(s.Set, component, left.Count == 0 ? null : left) };
                     }))],
-                    () => subject?.Field is not { } schema ? [] : [BuildFieldNode(ctx, schema, new FieldOwner(OwnerKind.StateTree, path, [], component), ["states", at, "set", component, field], readOnly: false)]));
+                    () => subject?.Field is not { } schema ? [] : [BuildFieldNode(ctx, schema, _stateTree.Owner(path, component), ["states", at, "set", component, field], readOnly: false)]));
             }
         }
 
@@ -238,7 +209,7 @@ public sealed partial class InspectorPanel
         ListHead(ctx, state is null ? "transitions-all" : "transitions", I18nKeys.InspectorStateTreeTransitions, _ =>
         {
             var to = StateTreeEditor.Rows(tree).Select(static r => r.State.Name).FirstOrDefault(n => n != state) ?? tree.States[0].Name;
-            ChangeStateTree(path, tree => StateTreeEditor.WithTransitions(tree, state,
+            _stateTree.Change(path, tree => StateTreeEditor.WithTransitions(tree, state,
                 [.. StateTreeEditor.TransitionsOf(tree, state), state is null ? new StateTreeTransition(to, On: "event") : new StateTreeTransition(to, After: 1f)]));
             return Task.CompletedTask;
         });
@@ -267,7 +238,7 @@ public sealed partial class InspectorPanel
             if (index > 0)
             {
                 tools.Add(EditorControls.IconButton(ctx.Tokens, new IconButtonSpec("earlier", IconName.ChevronUp, new UiTooltip(m.Get(I18nKeys.InspectorStateTreeEarlier)),
-                    Size: ctx.Tokens.Size.ControlSm, OnClick: _ => ChangeStateTree(path, tree =>
+                    Size: ctx.Tokens.Size.ControlSm, OnClick: _ => _stateTree.Change(path, tree =>
                     {
                         var list = StateTreeEditor.TransitionsOf(tree, state).ToList();
                         (list[index - 1], list[index]) = (list[index], list[index - 1]);
@@ -281,19 +252,19 @@ public sealed partial class InspectorPanel
                     StateTreeEditor.Rows(tree).Select(static r => new DropdownOption(r.State.Name, r.State.Name)).ToArray(),
                     e =>
                     {
-                        if (e.Phase != FieldPhase.Cancel && e.Apply(transition.To) is var to && to != transition.To) ChangeStateTree(path, Change(t => t with { To = to }));
+                        if (e.Phase != FieldPhase.Cancel && e.Apply(transition.To) is var to && to != transition.To) _stateTree.Change(path, Change(t => t with { To = to }));
                     })),
                 fields.Text(ctx, new TextFieldSpec($"{key}/on", m.Get(I18nKeys.InspectorStateTreeOn), transition.On ?? string.Empty, e =>
                 {
                     if (e.Phase == FieldPhase.Cancel || e.Apply(transition.On ?? string.Empty).Trim() is var on && on == (transition.On ?? string.Empty)) return;
-                    ChangeStateTree(path, Change(t => t with { On = on.Length == 0 ? null : on }));
+                    _stateTree.Change(path, Change(t => t with { On = on.Length == 0 ? null : on }));
                 }, Placeholder: m.Get(I18nKeys.InspectorStateTreeAnyTime))),
                 // The time in a state means nothing to a transition out of every state.
                 .. state is null ? (IEnumerable<UiNode>)[] : [fields.Number(ctx, new NumberFieldSpec($"{key}/after", m.Get(I18nKeys.InspectorStateTreeAfter), transition.After ?? 0.0, e =>
                 {
                     if (e.Phase is FieldPhase.Cancel or FieldPhase.Drag) return;
                     var after = (float)Math.Max(0.0, e.Apply(transition.After ?? 0.0));
-                    ChangeStateTree(path, Change(t => t with { After = after > 0f ? after : null }));
+                    _stateTree.Change(path, Change(t => t with { After = after > 0f ? after : null }));
                 }, new NumberSpec(Unit: "s", Min: 0.0, Step: 0.1)))],
                 .. ConditionItems(ctx, path, [.. here, "when"], I18nKeys.InspectorStateTreeIf, transition.When, change => Change(t => t with { When = change(t.When) })),
             ]));
@@ -309,7 +280,7 @@ public sealed partial class InspectorPanel
         var rows = new List<UiNode>
         {
             ListHead(ctx, "when", title, anchor => PickSubjectAsync(anchor, fields: true, given: false, static _ => false,
-                subject => ChangeStateTree(path, change(list => [.. list, StartOf(subject)])))),
+                subject => _stateTree.Change(path, change(list => [.. list, StartOf(subject)])))),
         };
         for (var i = 0; i < conditions.Count; i++)
         {
@@ -327,12 +298,12 @@ public sealed partial class InspectorPanel
                         e =>
                         {
                             if (e.Phase == FieldPhase.Cancel || e.Apply(op) is not { } next || next == op) return;
-                            ChangeStateTree(path, change(list => [.. list.Select((c, n) => n == index
+                            _stateTree.Change(path, change(list => [.. list.Select((c, n) => n == index
                                 ? c with { Op = Enum.GetValues<StateTreeOp>().First(o => StateTree.WireName(o) == next) } : c)]));
                         })),
                     .. subject?.Field is not { } field ? (IEnumerable<UiNode>)[] : [BuildFieldNode(ctx,
                         IsPlace(field) ? new SchemaField("metres", m.Get(I18nKeys.InspectorStateTreeDistance), null, new NumberFieldShape(new NumberSpec(Unit: "m", Min: 0.0))) : field with { Default = null },
-                        new FieldOwner(OwnerKind.StateTree, path, [], condition.Component), [.. here, "value"], readOnly: false)],
+                        _stateTree.Owner(path, condition.Component), [.. here, "value"], readOnly: false)],
                 ]));
         }
         return rows;
@@ -414,7 +385,7 @@ public sealed partial class InspectorPanel
     }
 
     private UiNode Remove(BuildContext ctx, string path, Func<StateTree, StateTree> change) => EditorControls.IconButton(ctx.Tokens, new IconButtonSpec(
-        "remove", IconName.Remove, new UiTooltip(ctx.Messages.Get(I18nKeys.InspectorStateTreeRemove)), Size: ctx.Tokens.Size.ControlSm, OnClick: _ => ChangeStateTree(path, change)));
+        "remove", IconName.Remove, new UiTooltip(ctx.Messages.Get(I18nKeys.InspectorStateTreeRemove)), Size: ctx.Tokens.Size.ControlSm, OnClick: _ => _stateTree.Change(path, change)));
 
     private StateTreeSubject? SubjectOf(string component, string? field) =>
         field is null ? new(component, null)

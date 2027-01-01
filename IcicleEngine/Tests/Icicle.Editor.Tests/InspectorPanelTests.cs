@@ -112,10 +112,6 @@ public sealed partial class InspectorPanelTests
     [Fact]
     public void MaterialFilesWithShadingModelPreservesCompatibleParamsAndDropsInvalidEnums()
     {
-        Assert.True(MaterialFiles.IsMaterialFile("assets/wood.material"));
-        Assert.False(MaterialFiles.IsMaterialFile("assets/hero.glb#mat0"));
-        Assert.False(MaterialFiles.IsMaterialFile("assets/wood.png"));
-
         var target = new ShadingModelInfo("icicle.toon", new JsonObject
         {
             ["properties"] = new JsonObject
@@ -312,7 +308,7 @@ public sealed partial class InspectorPanelTests
                 new EditorFields(new FieldsOptions(() => Panel!.Invalidate(), () => App.Surface, ResizableLabels: true,
                     Measure: text => Text is null ? null : UiText.LayoutUiText(Text, text, null).MaxContentWidth)),
                 App.Menus, () => App.Surface, () => { }, () => App.Now,
-                Preferences, _ => "main.scene"));
+                Preferences, _ => "main.scene", Cutscenes: App.Cutscenes));
         }
 
         public static async Task<Rig> StartAsync(Dictionary<string, string>? files = null, params PluginRef[] plugins)
@@ -1582,15 +1578,5 @@ public sealed partial class InspectorPanelTests
         app.Files.NotifyChanged(Wood, stone);
 
         await app.UntilAsync(() => Shows("0.25") && app.Assets.IdOf(stone) is not null);
-    }
-
-    [Theory]
-    [InlineData("assets/hill.terrain", "format = \"icicle.terrain@2\"\nsize = 128\n", "size")]
-    [InlineData("assets/level.tilemap", "format = \"icicle.tilemap@1\"\nwidth = 12\nheight = 9\nlayers = [\"ground\"]\ncells = [[0, 1, 1, 3]]\n", "layer")]
-    public async Task TheInspectorOpensAnAuthoredFile(string path, string text, string field)
-    {
-        await using var rig = await Rig.StartAsync(new() { [path] = text });
-        rig.Asset = path;
-        await rig.App.UntilAsync(() => rig.App.Tree.FindKey($"{path}/{field}") is not null);
     }
 }

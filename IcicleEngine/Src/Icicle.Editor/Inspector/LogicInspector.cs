@@ -10,17 +10,17 @@ namespace Icicle.Editor.Inspector;
 
 public sealed partial class InspectorPanel
 {
-    private readonly AssetDocuments<LogicGraph> _logic;
+    private readonly AuthoredFile<LogicGraph> _logic;
     private LogicGraph? _previewGraph;
     private LogicState _previewState;
     private string? _logicNode;
     private LogicOp _addOp = LogicOp.Integer;
 
-    private IReadOnlyList<UiNode> BuildLogic(BuildContext ctx, string path)
+    private AuthoredFile<LogicGraph> LogicFile() => new(
+        this, LogicEditor.Documents(_options.Assets, Toast, Invalidate), BuildLogic, static m => m.Get(I18nKeys.InspectorLogicEdit));
+
+    private IReadOnlyList<UiNode> BuildLogic(BuildContext ctx, string path, LogicGraph graph)
     {
-        var doc = _logic.At(path);
-        if (doc.Doc is not { } graph)
-            return doc.Error is null ? [] : [Row(Caption(ctx, "logic-error", doc.Error, verbatim: true))];
         if (!ReferenceEquals(graph, _previewGraph))
         {
             _previewGraph = graph;
@@ -31,8 +31,7 @@ public sealed partial class InspectorPanel
         var fields = _options.Fields;
         var node = graph.Nodes.FirstOrDefault(n => n.Id == _logicNode) ?? graph.Nodes.First(n => n.Id == graph.Score);
         var nodes = new List<UiNode>();
-        void Save(LogicGraph next) => EditorAsync.Track(_options.Main.Undo.GroupAsync(
-            msg => msg.Get(I18nKeys.InspectorLogicEdit), g => doc.CommitAsync(next, g)), "inspector.logic");
+        void Change(Func<LogicGraph, LogicGraph> change) => _logic.Change(path, change);
         string Named(string word) => InspectorSchema.ValueLabel(LogicGraph.Kind.Id, word, m, out _);
         DropdownOption Option(LogicNode n) => new(n.Id, $"{n.Id} · {Named(n.Op.ToString())}");
         void Choose(string key, string label, string value, IEnumerable<DropdownOption> options, Action<string> apply)
@@ -62,10 +61,10 @@ public sealed partial class InspectorPanel
         }));
         Choose("score", m.Get(I18nKeys.InspectorLogicScore), graph.Score,
             graph.Nodes.Where(n => n.Type == LogicType.Integer).Select(Option),
-            id => Save(new LogicGraph(graph.Nodes, id, graph.Gate)));
+            id => Change(now => new LogicGraph(now.Nodes, id, now.Gate)));
         Choose("gate", m.Get(I18nKeys.InspectorLogicGate), graph.Gate,
             graph.Nodes.Where(n => n.Type == LogicType.Boolean).Select(Option),
-            id => Save(new LogicGraph(graph.Nodes, graph.Score, id)));
+            id => Change(now => new LogicGraph(now.Nodes, now.Score, id)));
         Choose("node", m.Get(I18nKeys.InspectorLogicNode), node.Id, graph.Nodes.Select(Option),
             id => { _logicNode = id; Invalidate(); });
         if (node.Op == LogicOp.Integer)
@@ -74,7 +73,7 @@ public sealed partial class InspectorPanel
             {
                 if (e.Phase is FieldPhase.Cancel or FieldPhase.Drag) return;
                 int value = (int)Math.Clamp(e.Apply(node.Value), int.MinValue, int.MaxValue);
-                if (node.Value != value) Save(LogicEditor.Constant(graph, node.Id, value));
+                if (node.Value != value) Change(now => LogicEditor.Constant(now, node.Id, value));
             }, new NumberSpec(Integer: true, Min: int.MinValue, Max: int.MaxValue, Step: 1))));
         }
         var blocked = LogicEditor.Downstream(graph, node.Id);
@@ -85,22 +84,22 @@ public sealed partial class InspectorPanel
             string value = (i == 0 ? node.A : i == 1 ? node.B : node.C)!;
             Choose($"pin/{node.Id}/{i}", $"{(char)('A' + i)} · {Named(type.ToString())}", value,
                 graph.Nodes.Where(n => n.Type == type && !blocked.Contains(n.Id)).Select(Option),
-                source => Save(LogicEditor.Connect(graph, node.Id, pin, source)));
+                source => Change(now => LogicEditor.Connect(now, node.Id, pin, source)));
         }
         if (LogicEditor.CanRemove(graph, node.Id))
             nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-delete", m.Get(I18nKeys.InspectorLogicDelete),
-                _ => Save(LogicEditor.Remove(graph, node.Id)), Icon: IconName.Delete))));
+                _ => Change(now => LogicEditor.Remove(now, node.Id)), Icon: IconName.Delete))));
         if (graph.Nodes.Count < LogicGraph.MaxNodes)
         {
             Choose("op", m.Get(I18nKeys.InspectorLogicOperation), _addOp.ToString(),
                 InspectorSchema.ValueOptions(LogicGraph.Kind.Id, Enum.GetNames<LogicOp>(), m),
                 value => { _addOp = Enum.Parse<LogicOp>(value); Invalidate(); });
-            nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-add", m.Get(I18nKeys.InspectorLogicAdd), _ =>
+            nodes.Add(Row(EditorControls.Button(t, new ButtonSpec("logic-add", m.Get(I18nKeys.InspectorLogicAdd), _ => Change(now =>
             {
-                var next = LogicEditor.Add(graph, _addOp);
+                var next = LogicEditor.Add(now, _addOp);
                 _logicNode = next.Nodes[^1].Id;
-                Save(next);
-            }, Icon: IconName.Add))));
+                return next;
+            }), Icon: IconName.Add))));
         }
         return nodes;
     }

@@ -33,7 +33,6 @@ public sealed class MaterialFiles
     public const int PreviewSize = 128;
 
     private readonly MaterialFilesOptions _options;
-    private readonly AssetDocuments<JsonObject> _documents;
     private ImmutableArray<ShadingModelInfo> _models = [];
     private AssetDocument<JsonObject>? _shown;
     private JsonObject? _drawnDoc;
@@ -44,7 +43,7 @@ public sealed class MaterialFiles
     public MaterialFiles(MaterialFilesOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
+        Documents = new AssetDocuments<JsonObject>(new AssetDocumentsOptions<JsonObject>(
             Assets: options.Assets,
             Kind: "icicle.material",
             Extension: AssetSuffixes.Material,
@@ -60,9 +59,7 @@ public sealed class MaterialFiles
             Rebuild: options.Rebuild));
     }
 
-    /// <summary>Whether <paramref name="path"/> names a standalone authored <c>.material</c> file.</summary>
-    public static bool IsMaterialFile(string path) =>
-        AssetId.EndsIn(path, AssetSuffixes.Material) && !path.Contains('#', StringComparison.Ordinal);
+    public AssetDocuments<JsonObject> Documents { get; }
 
     /// <summary>
     /// Converts <paramref name="doc"/> to <paramref name="model"/>, keeping compatible
@@ -112,27 +109,22 @@ public sealed class MaterialFiles
         return next;
     }
 
-    public AssetDocument<JsonObject> At(string path) => _documents.At(path);
-
     public MaterialThumbnail? Thumbnail(string path) =>
         string.Equals(path, _shown?.Path, StringComparison.Ordinal) ? _thumbnail : null;
 
     public IReadOnlyList<ShadingModelInfo> Models => _models;
 
-    /// <summary>Once per frame: refreshes the displayed material document and debounces sphere preview draws.</summary>
+    /// <summary>Once per frame, with the Material that is shown: debounces the draws of its preview sphere.</summary>
     public void Frame(string? path)
     {
         if (!string.Equals(path, _shown?.Path, StringComparison.Ordinal))
         {
-            _shown = path is null ? null : _documents.At(path);
+            _shown = path is null ? null : Documents.At(path);
             _thumbnail = null;
             _drawnDoc = null;
             _dueAt = null;
         }
-        if (_shown is null) return;
-        _shown.Frame();
-        var doc = _shown.Doc;
-        if (doc is null) return;
+        if (_shown?.Doc is not { } doc) return;
         if (!ReferenceEquals(doc, _drawnDoc))
         {
             _dueAt = _options.Now() + (_drawnDoc is not null ? ThumbnailDebounceMs : 0.0);

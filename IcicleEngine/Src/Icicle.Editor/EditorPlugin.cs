@@ -361,7 +361,8 @@ public static class EditorPlugin
                 ProjectName: () => _opened?.Path is { } path ? Paths.BaseName(path) : null,
                 ImportFiles: ImportDroppedFilesAsync,
                 Store: () => _opened?.Assets,
-                ThumbnailTexture: options.ThumbnailTexture));
+                ThumbnailTexture: options.ThumbnailTexture,
+                EditedInInspector: path => _inspector!.Edits(path)));
 
             _drops = new Drops(new DropOptions(
                 App: _main,
