@@ -1,0 +1,6 @@
+id = "tdmatspw01"
+shadingModel = "tide.spillway@1"
+
+[params]
+grain = "icicle.texture:tdgrane001"
+swell = 1.0

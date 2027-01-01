@@ -1,5 +1,12 @@
 format = "icicle.run@1"
 
+# These checks are about the controls. Without a graphics card the shadows of the forest would take most of the time.
+[[steps]]
+frame = 1
+call = "console.run"
+[steps.params]
+line = "render.sun.castShadows 0"
+
 [[steps]]
 frame = 1
 call = "tide.status"
@@ -149,6 +156,14 @@ call = "tide.status"
 gi = false
 
 [[steps]]
+frame = 30
+call = "world.get_resources"
+[steps.params]
+resources = ["icicle.GlobalIllumination"]
+[steps.expect]
+resources = { "icicle.GlobalIllumination" = { enabled = false } }
+
+[[steps]]
 frame = 31
 call = "input.send"
 [steps.params]
@@ -171,7 +186,7 @@ mode = "wireframe"
 frame = 36
 call = "render.view_info"
 [steps.expect]
-views = [{ path = "icicle.forwardPlus", mode = "wireframe" }]
+views = [{ path = "icicle.forwardPlus", mode = "wireframe" }, { path = "icicle.ui" }]
 
 [[steps]]
 frame = 37
@@ -190,7 +205,7 @@ only = true
 frame = 40
 call = "render.view_info"
 [steps.expect]
-views = [{ path = "icicle.forwardPlus", mode = "lit" }]
+views = [{ path = "icicle.forwardPlus", mode = "lit" }, { path = "icicle.ui" }]
 
 [[steps]]
 frame = 41
@@ -202,7 +217,7 @@ entities = []
 frame = 43
 call = "render.view_info"
 [steps.expect]
-views = [{ path = "tide.station", mode = "lit" }]
+views = [{ path = "icicle.forwardPlus", mode = "lit" }, { path = "icicle.ui" }]
 
 [[steps]]
 frame = 44
@@ -278,7 +293,7 @@ frame = 130
 call = "tide.status"
 [steps.expect]
 menu = true
-aa = "temporal"
+aa = "native"
 gi = false
 
 [[steps]]
@@ -292,7 +307,7 @@ frame = 133
 call = "tide.status"
 [steps.expect]
 menu = true
-aa = "spatial"
+aa = "off"
 zone = "gallery"
 
 [[steps]]
@@ -330,5 +345,5 @@ frame = 143
 call = "tide.status"
 [steps.expect]
 menu = false
-aa = "temporal"
+aa = "native"
 gi = true

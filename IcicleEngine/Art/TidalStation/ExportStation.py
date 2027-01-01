@@ -1,7 +1,8 @@
 """Export the evaluated meshes and node transforms of TidalStation.blend.
 blender -b TidalStation.blend -P ExportStation.py -- /path/to/project/Assets
 Without a path this writes into a new Export directory beside the blend.
-Back up engine edits before replacing Station.scene. Identifiers are mesh object names.
+In a Station.scene that is there, only the entities with a mesh of the blend and their parents are replaced.
+Identifiers are mesh object names.
 """
 import json
 from pathlib import Path
@@ -13,56 +14,30 @@ import numpy as np
 args = sys.argv[sys.argv.index('--')+1:] if '--' in sys.argv else []
 out = Path(args[0]) if args else Path(bpy.path.abspath('//Export'))
 (out/'Models').mkdir(parents=True,exist_ok=True)
-scene = '''id = "ts8s1t2v3w"
-format = "icicle.scene@1"
 
-[components]
-"tide.Rotor" = 1
-"tide.Displays" = 1
-"tide.Footsteps" = 1
-"icicle.Camera" = 1
-"icicle.ChildOf" = 1
-"icicle.MeshRenderer" = 1
-"icicle.DirectionalLight" = 1
-"icicle.Projection" = 1
-"icicle.Transform" = 1
-
-[[entities]]
-id = "visitor"
-
-[entities.components."tide.Footsteps"]
-concrete = ["icicle.audio:tdsteps001", "icicle.audio:tdsteps002", "icicle.audio:tdsteps003", "icicle.audio:tdsteps004", "icicle.audio:tdsteps005", "icicle.audio:tdsteps006", "icicle.audio:tdsteps007", "icicle.audio:tdsteps008"]
-steel = ["icicle.audio:tdsteps101", "icicle.audio:tdsteps102", "icicle.audio:tdsteps103", "icicle.audio:tdsteps104", "icicle.audio:tdsteps105", "icicle.audio:tdsteps106", "icicle.audio:tdsteps107", "icicle.audio:tdsteps108"]
-
-[entities.components."tide.Displays"]
-atlas = "icicle.texture:tdmntr7s01"
-branches = "icicle.texture:tdneed1e01"
-rock = "icicle.texture:tdsch1st01"
-
-[entities.components."icicle.Camera"]
-path = "tide.station"
-clearColor = [0.44, 0.61, 0.79, 1.0]
-
-[entities.components."icicle.Projection"]
-kind = "perspective"
-fovY = 1.05
-near = 0.06
-far = 1800.0
-
-[entities.components."icicle.Transform"]
-translation = [0.0, 1.68, 32.0]
-rotation = [0.0549723, 0.0, 0.0, 0.9984879]
-
-[[entities]]
-id = "Afternoon"
-[entities.components."icicle.DirectionalLight"]
-color = [1.0, 0.92, 0.78]
-intensity = 2.8
-castShadows = 1
-
-[entities.components."icicle.Transform"]
-rotation = [-0.20, -0.53, -0.12, 0.815]
-'''
+# Treatment in the blend -> Material of the station. The engine's own surfaces take colors as light does, the
+# station's square what was painted, which keeps dark colors apart in 8 bits.
+LINEAR = True
+finishes = {
+    1: ('Concrete','tdmatcnc01',not LINEAR), 2: ('Floor','tdmatgnd01',not LINEAR), 3: ('Steel','tdmatste01',not LINEAR),
+    4: ('Paint','tdmatpnt01',not LINEAR), 5: ('Rubber','tdmatrbr01',not LINEAR),
+    9: ('Cliff','tdmatcff01',not LINEAR), 10: ('Boughs','tdmatbgh01',LINEAR), 11: ('Display','tdmatdsp01',not LINEAR),
+    12: ('Beacon','tdmatbcn01',not LINEAR), 13: ('Spillway','tdmatspw01',not LINEAR), 14: ('Fabric','tdmatfab01',LINEAR),
+    15: ('Bark','tdmatbrk01',LINEAR),
+}
+# The river is a Water of the Scene. Of its mesh only the part stays on which the foam of the spillways lies, a little above the calm water.
+RIVER, FOAM = 8, 16
+finishes[FOAM] = ('Foam','tdmatfam01',not LINEAR)
+CHURNED, LIFT = ((-88,-56),(-21,-31)), .06
+# A lamp glows in the color it is painted, and each color is a Material.
+LAMP = 6
+lamps = {
+    20: ('LampCold','tdmatgaw01',(188,243,255)), 21: ('LampWarm','tdmatgaw02',(255,189,119)), 22: ('LampRed','tdmatgaw03',(255,72,36)),
+    23: ('LampGreen','tdmatgaw04',(74,243,173)), 24: ('LampTeal','tdmatgaw05',(110,214,207)),
+}
+finishes.update({key:(name,uid,LINEAR) for key,(name,uid,_) in lamps.items()})
+# Leaves are painted as dark as their shaded side; the texture is up to this much lighter than the paint.
+LEAF_GAIN = (.72+.84)**2
 def convert(a):
     return np.ascontiguousarray(a[:,[0,2,1]]*[1.,1.,-1.],dtype='<f4')
 
@@ -84,9 +59,11 @@ def add(a,kind,bounds=False):
 ids={'Valley':'tdstat1n01','Control':'tdstat1n02','Equipment':'tdstat1n03','Hydraulics':'tdstat1n04',
      'Approach':'tdstat1n05','PowerHouse':'tdstat1n06','Walkways':'tdstat1n07','Forest':'tdstat1n08'}
 deps=bpy.context.evaluated_depsgraph_get()
+scene=''
+made=set(ids)
 for group,uid in ids.items():
     payload=bytearray()
-    views,accessors,meshes,nodes=[],[],[],[]
+    views,accessors,meshes,nodes,painted=[],[],[],[],[]
     scene+=f'''
 [[entities]]
 id = "{group}"
@@ -122,22 +99,43 @@ id = "{group}"
         else: rgba[:]=.68
         rgba[:,3]=1
         kind=np.full(count,4,'i')
-        depth=np.zeros(count,'f')
         if 'Treatment' in mesh.attributes:
             mesh.attributes['Treatment'].data.foreach_get('value',kind)
-            mesh.attributes['Depth'].data.foreach_get('value',depth)
-        uv=np.column_stack((kind,depth)).astype('f')
+        uv=np.zeros((count,2),'f')
         if 'SprayUV' in mesh.attributes:
-            # Leaves store two UV coordinates alongside the material in UV0.
             spray=np.empty((count,3),'f')
             mesh.attributes['SprayUV'].data.foreach_get('vector',spray.ravel())
             mask=kind==10
-            uv[mask,0]+=spray[mask,0]*.5
-            uv[mask,1]=spray[mask,1]
-        attrib=dict(POSITION=add(xyz,'VEC3',True),NORMAL=add(n,'VEC3'),
-                    COLOR_0=add(np.rint(np.clip(rgba,0,1)*255).astype('B'),'VEC4'),TEXCOORD_0=add(uv,'VEC2'))
-        prim=dict(attributes=attrib,indices=add(indices.astype('H' if count<65536 else 'I').ravel(),'SCALAR'),material=0)
-        meshes.append(dict(name=obj.name,primitives=[prim]))
+            uv[mask]=spray[mask,:2]
+        for vertex in np.unique(rgba[kind==LAMP],axis=0) if (kind==LAMP).any() else []:
+            color=min(lamps,key=lambda key:np.abs(vertex[:3]*255-lamps[key][2]).sum())
+            kind[(kind==LAMP)&(rgba==vertex).all(1)]=color
+        # Leaves catch the light of the sky from above, whichever way their spray hangs.
+        leafy=kind==10
+        n[leafy]+=[0,.5,0]
+        n[leafy]/=np.maximum(np.linalg.norm(n[leafy],axis=1,keepdims=True),1e-7)
+        prims=[]
+        corner=kind[indices[:,0]]
+        if (corner==RIVER).any():
+            at=(xyz+convert(np.array([current.matrix_world.translation]))[0])[indices][:,:,[0,2]]
+            corner[(corner==RIVER)&((at.max(1)>CHURNED[0])&(at.min(1)<CHURNED[1])).all(1)]=FOAM
+            xyz[kind==RIVER,1]+=LIFT
+        for finish in np.unique(corner):
+            if finish==RIVER: continue
+            used,part=np.unique(indices[corner==finish],return_inverse=True)
+            paint=np.clip(rgba[used],0,1)
+            if finishes[finish][2]: paint[:,:3]**=2
+            if finish==10: paint[:,:3]=np.minimum(paint[:,:3]*LEAF_GAIN,1)
+            attrib=dict(POSITION=add(xyz[used],'VEC3',True),NORMAL=add(n[used],'VEC3'),
+                        COLOR_0=add(np.rint(paint*255).astype('B'),'VEC4'),TEXCOORD_0=add(uv[used],'VEC2'))
+            if finish not in painted: painted.append(finish)
+            prims.append(dict(attributes=attrib,material=painted.index(finish),
+                              indices=add(part.astype('H' if len(used)<65536 else 'I').ravel(),'SCALAR')))
+        if not prims:
+            current.to_mesh_clear()
+            continue
+        made.add(obj.name)
+        meshes.append(dict(name=obj.name,primitives=prims))
         pos=[round(float(i),6) for i in convert(np.array([current.matrix_world.translation]))[0]]
         nodes.append(dict(name=obj.name,mesh=len(meshes)-1,translation=pos))
         scene+=f'''
@@ -164,7 +162,7 @@ axis = {list(obj['axis'])}
     while len(payload)%4: payload.append(0)
     doc=dict(asset={'version':'2.0','generator':bpy.app.version_string+' / Blender Tidal Station'},
              scene=0,scenes=[dict(nodes=list(range(len(nodes))))],nodes=nodes,
-             materials=[dict(name='Paint',doubleSided=True,pbrMetallicRoughness=dict(metallicFactor=0,roughnessFactor=.62))],
+             materials=[dict(name=finishes[f][0]) for f in painted],
              meshes=meshes,buffers=[dict(byteLength=len(payload))],bufferViews=views,accessors=accessors)
     header=json.dumps(doc,separators=(',',':'),allow_nan=False).encode()
     header+=b' '*((-len(header))%4)
@@ -174,6 +172,14 @@ axis = {list(obj['axis'])}
         file.write(header)
         file.write(struct.pack('<I4s',len(payload),b'BIN\0'))
         file.write(payload)
-    path.with_suffix('.glb.import').write_text(f'id = "{uid}"\nsdfResolution = 0\nstreaming = false\n')
+    named=''.join(f'{finishes[f][0]} = "icicle.material:{finishes[f][1]}"\n' for f in painted)
+    # Leaves let light through; as a solid body the forest would keep it out of the valley.
+    fields='sdfResolution = 0\n' if group=='Forest' else ''
+    path.with_suffix('.glb.import').write_text(f'id = "{uid}"\n{fields}\n[materials]\n{named}')
     print(group,len(nodes),len(payload))
-(out/'Station.scene').write_text(scene,encoding='utf8')
+path=out/'Station.scene'
+if path.exists():
+    first,*blocks=path.read_text(encoding='utf8').rstrip().split('\n\n[[entities]]\n')
+    kept=[b for b in blocks if b.split('"',2)[1] not in made and 'mesh = "icicle.mesh:tdstat1n0' not in b]
+    scene='\n\n[[entities]]\n'.join([first,*kept])+'\n'+scene
+path.write_text(scene,encoding='utf8')

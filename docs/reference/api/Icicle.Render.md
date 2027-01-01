@@ -8,30 +8,22 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [CameraView](#cameraview): What a Camera shows in this frame: where it looks from, how, and into which picture.
 - [GiPreset](#gipreset): How finely bounced light is computed: finer looks better, reaches farther and costs more.
 - [GlobalIllumination](#globalillumination): Light that bounces between surfaces around the Camera, computed while the Game runs, so it follows lights and things that move.
-- [InheritedVisibility](#inheritedvisibility): Whether an Entity shows once all its parents are counted in.
 - [Lighting](#lighting): Primary directional sun and hemisphere sky/ground ambient lighting.
 - [LightingComponents](#lightingcomponents): Light, sky, and post-processing ECS components plus deterministic extraction with `VolumeMath` blending.
-- [LightmapBakeInput](#lightmapbakeinput): What `LightmapBaker` computes lightmaps and light probes from.
-- [LightmapBakeInstance](#lightmapbakeinstance): One mesh in the Scene that a bake computes light for, or that stands in its way.
-- [LightmapBakeResult](#lightmapbakeresult): What a bake computed.
-- [LightmapBakeSettings](#lightmapbakesettings): How fine a bake is, and how long it takes.
-- [LightmapBaker](#lightmapbaker): Deterministic CPU raytraced multi-bounce lightmap and 3D volumetric light probe baker.
-- [LightmapImportanceRegion](#lightmapimportanceregion): A box in the Scene where the bake is finer.
-- [LightmapProbeGrid](#lightmapprobegrid): Uniform 3D volumetric irradiance probe grid (`E / pi` linear RGB per probe).
+- [MaterialField](#materialfield): A single field inside a Shading Model's Material Schema (scalar, vector, enum, or texture reference).
 - [MaterialOverrides](#materialoverrides): Swaps Materials on the mesh of this Entity only, up to 8 pairs.
-- [MeshData](#meshdata): A mesh's vertex and cluster streams submitted to `GeometryPool`.
+- [MaterialSchema](#materialschema): Material Schema helpers: WGSL type mapping, snake_case conversion, and generated `<id>_params` WESL library.
 - [MeshRenderer](#meshrenderer): Draws a mesh where its Entity is.
-- [MeshSection](#meshsection): A section range inside a `MeshData`.
+- [ParamOptions](#paramoptions): Metadata options attached to a `MaterialField`.
 - [PointLight](#pointlight): Light that shines from the Entity in all directions.
 - [PostProcess](#postprocess): Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Render Path.
 - [Primitives](#primitives): Procedural primitive mesh generators producing clustered `MeshData`.
 - [ReflectionProbeBaker](#reflectionprobebaker): Offscreen 6-face `Rgba16Float` cubemap capture and GGX octahedral baking for local `icicle.ReflectionProbe`s.
-- [RenderFeatureContext](#renderfeaturecontext): What a render feature of the game is made with.
-- [RenderFeatureEntry](#renderfeatureentry): Registry entry for `icicle.renderFeature`, wrapping either a ready `IRenderFeature` or a lazy factory.
-- [RenderHiddenState](#renderhiddenstate): Non-world render-side hiding/isolation state updated by `render.set_hidden`.
-- [RenderPathEntry](#renderpathentry): Registry entry for `icicle.renderPath` (`Verb.Add` and `Verb.Replace`).
 - [RenderViews](#renderviews): What the Cameras show in each window, and how: the way it is drawn and the scaling.
-- [SceneLight](#scenelight): One light that is on in the Scene, the same for drawing, DDGI and the lightmap bake.
+- [ShaderLibrary](#shaderlibrary): Importable WESL shader modules keyed by library-relative path (for example, `./lighting.wesl`).
+- [ShadingModelDefinition](#shadingmodeldefinition): A registered Shading Model (`icicle.shadingModel`), supporting `Verb.Add` and `Verb.Replace`.
+- [ShadingModelOptions](#shadingmodeloptions): Input options for `ShadingModelDefinition.Define`.
+- [ShadingModelShader](#shadingmodelshader): Reference to the WESL module implementing a Shading Model.
 - [SkyEnvironment](#skyenvironment): The sky behind a 3D Scene, with the ambient light and the reflections it gives.
 - [Sorting](#sorting): Which Sprites cover which: first by layer, then by order, then by the position along the layer's Sort Axis.
 - [SpotLight](#spotlight): Light that shines from the Entity in a cone along its -Z.
@@ -42,7 +34,6 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [ViewMode](#viewmode): All 18 debug/render visualization modes in exact shader constant order (`0..17`).
 - [ViewTargets](#viewtargets): The pictures that Cameras draw into.
 - [Visibility](#visibility): Hides an Entity and everything below it in the Hierarchy.
-- [VisibilityComponents](#visibilitycomponents): `icicle.Visibility`, `icicle.InheritedVisibility`, hierarchy propagation, and `render.set_hidden`.
 - [VisibilityMode](#visibilitymode): Whether an Entity shows.
 
 ## BakedMesh
@@ -111,7 +102,7 @@ Used in: Benchmark, FirstPerson, LakeLights, Platformer, TidalStation.
 
 What a Camera shows in this frame: where it looks from, how, and into which picture.
 
-Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
+Used in: Benchmark, PhysicsPile, Swarm.
 
 - `static Entity NoCamera`
 - `string Id`
@@ -160,7 +151,7 @@ Used in: Benchmark.
 
 Light that bounces between surfaces around the Camera, computed while the Game runs, so it follows lights and things that move.
 
-Used in: Benchmark.
+Used in: Benchmark, TidalStation.
 
 - `bool Enabled`: Computes the bounced light. Off, indirect light comes only from the sky and from lightmaps.
 - `GiPreset Preset`: How much is computed: the number of cascades, of probes and of rays.
@@ -172,16 +163,6 @@ Used in: Benchmark.
 - `bool RelocationEnabled`: Moves probes out of walls and away from surfaces. Off, probes inside walls are left out instead.
 - `Vector3 CascadeRadii`: How far each cascade reaches from its middle, the finest first. 0 keeps the value of `GlobalIllumination.Preset`. The lower presets have fewer cascades and use the first ones.
 - `float DebugProbeRadius`: Radius of the spheres that stand for probes in the View Mode `giProbes`.
-
-## InheritedVisibility
-
-`struct InheritedVisibility`
-
-Whether an Entity shows once all its parents are counted in. The engine writes it; a Game only reads it.
-
-Used in: TidalStation.
-
-- `VisibilityState State`: Hidden when the Entity or any of its parents is.
 
 ## Lighting
 
@@ -222,109 +203,25 @@ Used in: Benchmark.
 - `ExtractedLightingData ExtractFromWorld(World world, ExtractedLightingData? previous = null, Vector3? cameraPosition = null)`: Extracts what drawing needs each frame: the lights packed for the GPU, sky, post-processing (`icicle.Volume`s blend at the camera), shadow casters and probes.
 - `List<ExtractedReflectionProbe> ExtractReflectionProbes(World world, RenderHiddenState? hidden = null)`: Extracts visible local `icicle.ReflectionProbe` entities sorted deterministically by `(priority DESC, volume ASC, entity ASC)`.
 
-## LightmapBakeInput
+## MaterialField
 
-`record LightmapBakeInput : IEquatable<LightmapBakeInput>`
+`class MaterialField`
 
-What `LightmapBaker` computes lightmaps and light probes from.
-
-Used in: TidalStation.
-
-- `IReadOnlyList<LightmapBakeInstance> Instances`: The meshes of the Scene.
-- `IReadOnlyList<SceneLight> Lights`: The lights of the Scene.
-- `<tuple> SkyColor`: The linear light that comes from straight above where nothing is in the way; it blends into `LightmapBakeInput.GroundColor` below.
-- `<tuple> GroundColor`: The linear light that comes from straight below where nothing is in the way.
-- `IReadOnlyList<LightmapImportanceRegion> ImportanceVolumes`: Boxes that are baked finer; when there are any, light probes stand only in them.
-- `LightmapBakeSettings Settings`: How fine the bake is.
-
-## LightmapBakeInstance
-
-`record LightmapBakeInstance : IEquatable<LightmapBakeInstance>`
-
-One mesh in the Scene that a bake computes light for, or that stands in its way.
+A single field inside a Shading Model's Material Schema (scalar, vector, enum, or texture reference).
 
 Used in: TidalStation.
 
-- `ulong Id`: A number of your own by which `LightmapBakeResult.Allocations` names the instance.
-- `MeshData Mesh`: Its shape.
-- `float[] World`: The world matrix as three rows of four numbers, with the position in 3, 7 and 11.
-- `<tuple> Albedo`: The linear color of its surface, when it has no `LightmapBakeInstance.SectionMaterials`.
-- `<tuple> Emissive`: The linear light that its surface gives off, when it has no `LightmapBakeInstance.SectionMaterials`.
-- `IReadOnlyList<LightmapBakeMaterial>? SectionMaterials`
-- `bool CastShadow`
-- `bool ReceiveLightmap`: Whether it gets a lightmap, if its mesh has a second UV set; without one it only blocks and reflects light for the others.
-- `float Scale`
-
-## LightmapBakeResult
-
-`record LightmapBakeResult : IEquatable<LightmapBakeResult>`
-
-What a bake computed.
-
-Used in: TidalStation.
-
-- `LightmapBakeResult(IReadOnlyList<BakedLightmapAtlas> Atlases, IReadOnlyDictionary<ulong, LightmapAllocation> Allocations, IReadOnlyList<LightmapProbeGrid> Probes, LightmapBakeStats Stats)`: What a bake computed.
-- `IReadOnlyList<BakedLightmapAtlas> Atlases`: The lightmaps.
-- `IReadOnlyDictionary<ulong, LightmapAllocation> Allocations`: Where in the lightmaps each instance is, by its `LightmapBakeInstance.Id`.
-- `IReadOnlyList<LightmapProbeGrid> Probes`: The light probes, for `LightmapBaker.SampleProbes`: a grid for each box that asks for a distance of its own, the closest first, and last the one around all. Empty when there was no mesh.
-- `LightmapBakeStats Stats`: How large it all became.
-
-## LightmapBakeSettings
-
-`record LightmapBakeSettings : IEquatable<LightmapBakeSettings>`
-
-How fine a bake is, and how long it takes.
-
-Used in: TidalStation.
-
-- `int AtlasSize`
-- `float TexelsPerUnit`
-- `int Samples`: Rays that each texel of a lightmap sends out, from 1 to 512; a light probe sends 8 to 32 of them.
-- `int Bounces`: How often light is reflected on its way to a lightmap or a light probe, from 0 to 6.
-- `bool BakeDirect`
-- `float ProbeSpacing`
-- `int ProbeBudget`: The most light probes a grid can have, from 8 to 65536; a grid that would need more has them further apart.
-- `float MaxRange`
-- `bool Denoise`
-
-## LightmapBaker
-
-`static class LightmapBaker`
-
-Deterministic CPU raytraced multi-bounce lightmap and 3D volumetric light probe baker. Computes linear irradiance in `E / pi` units using a median-split BVH, PCG hashing, stratified cosine-weighted hemisphere bounces, edge-preserving bilateral denoising, and gutter dilation.
-
-Used in: TidalStation.
-
-- `int MaxProbes = 1024`
-- `ProbeSample SampleProbes(IReadOnlyList<LightmapProbeGrid> grids, <tuple> worldPos)`: The light at `worldPos` between the probes of the first grid it lies in, or else that at the edge of the last grid.
-- `LightmapBakeResult Bake(LightmapBakeInput input)`: Runs a deterministic CPU multi-bounce raytraced bake returning RGBM atlases, chart UV rects, and a 3D probe grid.
-
-## LightmapImportanceRegion
-
-`record LightmapImportanceRegion : IEquatable<LightmapImportanceRegion>`
-
-A box in the Scene where the bake is finer.
-
-Used in: TidalStation.
-
-- `LightmapImportanceRegion(float[] Bounds, float TexelScale, float ProbeSpacing)`: A box in the Scene where the bake is finer.
-- `float[] Bounds`: Its least X, Y and Z, then its greatest, in meters.
-- `float TexelScale`: How many times finer lightmaps are in it, from 0.1; where boxes overlap the greatest counts.
-- `float ProbeSpacing`: Meters between light probes, from 0.25, and 0 for that of the settings; where boxes that name one overlap the smallest counts.
-
-## LightmapProbeGrid
-
-`record LightmapProbeGrid : IEquatable<LightmapProbeGrid>`
-
-Uniform 3D volumetric irradiance probe grid (`E / pi` linear RGB per probe).
-
-Used in: TidalStation.
-
-- `LightmapProbeGrid(<tuple> Origin, <tuple> Spacing, <tuple> Dims, float[] Irradiance)`: Uniform 3D volumetric irradiance probe grid (`E / pi` linear RGB per probe).
-- `<tuple> Origin`: The place of the first probe in the world.
-- `<tuple> Spacing`: Meters between two probes on each axis.
-- `<tuple> Dims`: How many probes there are on each axis.
-- `float[] Irradiance`: Red, green and blue for each probe, first along X, then Y, then Z.
+- `static MaterialField Texture`: Texture reference field (`icicle.texture:*`, `icicle.image:*`, or `null`), stored as a `u32` texture handle.
+- `FieldSchema? Field`
+- `bool IsTexture`
+- `string WgslType`
+- `int Align`
+- `int Size`
+- `JsonObject JsonSchema`
+- `static MaterialField From(FieldSchema field)`
+- `MaterialField With(ParamOptions options)`
+- `JsonNode? DefaultValue()`: Default JSON value used when a Material omits this field.
+- `void WriteJson(Span<uint> words, int wordOffset, JsonNode? value)`: Writes a validated JSON parameter value into `words` at `wordOffset`.
 
 ## MaterialOverrides
 
@@ -337,28 +234,20 @@ Used in: Benchmark, Crowd.
 - `MaterialOverrideSlots From`: The Materials to replace, as the mesh shows them without this Component.
 - `MaterialOverrideSlots To`: The Material to show instead of the one at the same place in `MaterialOverrides.From`. An empty one, or one that is not loaded, changes nothing.
 
-## MeshData
+## MaterialSchema
 
-`record MeshData : IEquatable<MeshData>`
+`static class MaterialSchema`
 
-A mesh's vertex and cluster streams submitted to `GeometryPool`.
+Material Schema helpers: WGSL type mapping, snake_case conversion, and generated `<id>_params` WESL library.
 
 Used in: TidalStation.
 
-- `float[] Bounds`: Axis-aligned bounding box: min xyz, max xyz (6 floats).
-- `IReadOnlyList<MeshSection> Sections`: The parts of the mesh that each have a Material of their own.
-- `uint[] Clusters`: Per cluster (4 u32): vertexOffset, triangleOffset (bytes), vertexCount, triangleCount.
-- `float[] ClusterBounds`: Per cluster (8 f32): bounding sphere (xyz, r), normal cone (xyz, cutoff).
-- `uint[]? ClusterLod`: Optional per cluster (12 u32): LOD hierarchy metadata.
-- `uint[] ClusterVertices`: The numbers of the vertices that each cluster uses, one cluster after the other.
-- `byte[] ClusterTriangles`: Three bytes per triangle, each the place of a corner among the vertices of its cluster in `MeshData.ClusterVertices`.
-- `float[] Positions`: Per vertex (3 f32): xyz.
-- `float[] Normals`: Per vertex (7 f32): normal xyz, tangent xyzw.
-- `uint[]? OutlineNormals`: Optional per vertex (1 u32): octahedral snorm16x2 outline normal.
-- `uint[] Attributes`: Per vertex (3 u32): uv0 (2 f32 bits), vertex color (unorm8x4).
-- `float[]? Uv1`: Optional per vertex (2 f32): second UV set.
-- `uint[]? Deform`: Optional deformer stream words (Stream 8).
-- `BakedMeshStreaming? Streaming`
+- `MaterialField Param(FieldSchema field, ParamOptions options)`: A param that is a number, a vector, a color or a choice, such as `FieldSchema.F32`.
+- `MaterialField Param(MaterialField field, ParamOptions options)`: A param that is a texture: `MaterialField.Texture`.
+- `JsonArray Vec(params double[] values)`
+- `string? WgslTypeOf(FieldSchema field)`: Returns the WGSL type of `field`, or null when unsupported in a Material Schema.
+- `string SnakeCase(string name)`: Converts `baseColor` to `base_color` and `icicle.positionOnly` to `icicle_position_only`.
+- `ShaderLibrary BuildParamsLibrary(string id, IReadOnlyList<KeyValuePair<string, MaterialField>> schema, MaterialLayout layout)`: Generates the `<snake_id>_params` WESL `ShaderLibrary` containing `struct Params` and `fn load(base: u32)`.
 
 ## MeshRenderer
 
@@ -366,24 +255,26 @@ Used in: TidalStation.
 
 Draws a mesh where its Entity is.
 
-Used in: Benchmark, CliffGate, FeatureGallery, LakeLights, Orrery, PhysicsPile, TidalStation.
+Used in: Benchmark, CliffGate, FeatureGallery, LakeLights, Orrery, PhysicsPile.
 
 - `AssetHandle Mesh`: The mesh to draw; empty draws nothing.
 - `AssetHandle Material`: Material of the whole mesh; empty takes those that the sections of the mesh name. The mesh does not show while a section has none that is loaded.
 - `bool ReceivesDecals`: Whether Decals show on the mesh.
 
-## MeshSection
+## ParamOptions
 
-`record struct MeshSection : IEquatable<MeshSection>`
+`record ParamOptions : IEquatable<ParamOptions>`
 
-A section range inside a `MeshData`.
+Metadata options attached to a `MaterialField`.
 
 Used in: TidalStation.
 
-- `MeshSection(int FirstCluster, int ClusterCount, int? LeafClusterCount = null)`: A section range inside a `MeshData`.
-- `int FirstCluster`: The number of its first cluster in the mesh.
-- `int ClusterCount`: How many clusters it has, those of the coarser levels included.
-- `int? LeafClusterCount`: How many of them, from the first on, are the finest level; null when all are.
+- `JsonNode? Default`: The value of a material that gives none.
+- `double? Min`: The smallest value allowed, for each number of a vector.
+- `double? Max`: The largest value allowed, for each number of a vector.
+- `string? Doc`: What the param does, in a sentence or two. The Inspector shows it.
+- `string? Title`: The name the Inspector shows; without one it is made from the name of the param.
+- `bool Evaluated`
 
 ## PointLight
 
@@ -391,7 +282,7 @@ Used in: TidalStation.
 
 Light that shines from the Entity in all directions.
 
-Used in: Benchmark, LakeLights.
+Used in: Benchmark, LakeLights, TidalStation.
 
 - `Vector3 Color`: Color of the light, multiplied by `PointLight.Intensity`.
 - `float Intensity`: Brightness one meter away; it falls with the square of the distance. 0 turns the light off.
@@ -406,7 +297,7 @@ Used in: Benchmark, LakeLights.
 
 Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Render Path. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.
 
-Used in: DawnCloister.
+Used in: DawnCloister, TidalStation.
 
 - `TonemapOperator Tonemap`: How light of any brightness is brought into the range a display shows.
 - `float Exposure`: Brightness of the picture in stops: each 1 more doubles it. It also applies on top of `PostProcess.AutoExposure`.
@@ -466,7 +357,7 @@ Used in: DawnCloister.
 
 Procedural primitive mesh generators producing clustered `MeshData`.
 
-Used in: CliffGate, TidalStation.
+Used in: CliffGate.
 
 - `MeshData BuildMeshData(IReadOnlyList<float> positions, IReadOnlyList<float> normals, IReadOnlyList<Vector2> uvs, IReadOnlyList<int> indices, IReadOnlyList<Vector2>? uv1s = null)`: Splits indexed triangles into meshlet clusters of at most 124 triangles and 64 vertices.
 - `MeshData CreateBox(float hx = 0.5, float hy = 0.5, float hz = 0.5)`: Creates an axis-aligned 3D box centered at the origin with half-extents `(hx, hy, hz)`.
@@ -490,71 +381,13 @@ Used in: FeatureGallery.
 - `IDisposable AttachStartupBake(PluginContext ctx, int faceSize = 128)`: Registers a non-blocking one-shot post-frame hook (executed inside the render step gate) that automatically bakes all unbaked scene-captured `icicle.ReflectionProbe` entities once startup assets and GPU pipelines finish settling.
 - `float[] CubemapFaceTransform(Vector3 pos, int faceIndex)`: Builds the right-handed 3x4 row-major world-from-camera transform for cubemap face 0..5 matching `EnvMapCache`.
 
-## RenderFeatureContext
-
-`record RenderFeatureContext : IEquatable<RenderFeatureContext>`
-
-What a render feature of the game is made with.
-
-Used in: TidalStation.
-
-- `RenderFeatureContext(GpuSession Session, World World, IHost? Host = null)`: What a render feature of the game is made with.
-- `GpuSession Session`: The GPU, on which it makes its buffers and pipelines.
-- `World World`: The World of the game.
-- `IHost? Host`: What the device offers; null when it is not known.
-
-## RenderFeatureEntry
-
-`class RenderFeatureEntry : IDefinedEntry`
-
-Registry entry for `icicle.renderFeature`, wrapping either a ready `IRenderFeature` or a lazy factory. A feature the factory builds belongs to the graph it is built for: if it is `IDisposable`, it is disposed when that graph's GPU Session ends.
-
-Used in: TidalStation.
-
-- `static RegistryKind<RenderFeatureEntry> RegistryKind`
-- `string Id`
-- `IRegistryKind Kind`
-- `RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null)` and 1 more
-- `IRenderFeature Resolve(RenderFeatureContext ctx)`
-- `void Apply(IAppBuilder app)`
-- `static RenderFeatureEntry Define(IRenderFeature feature, Anchors? anchors = null)` and 1 more
-- `static RenderFeatureEntry[] FromResource<T>(ResourceDefinition resource, Func<T, IReadOnlyList<IRenderFeature>> getFeatures, params string[] ids)`: Creates lazy `RenderFeatureEntry` definitions looking up each id from an object resource's feature list.
-
-## RenderHiddenState
-
-`record RenderHiddenState : IEquatable<RenderHiddenState>`
-
-Non-world render-side hiding/isolation state updated by `render.set_hidden`.
-
-Used in: TidalStation.
-
-- `RenderHiddenState(IReadOnlySet<Entity> Entities, bool Only, int Version)`: Non-world render-side hiding/isolation state updated by `render.set_hidden`.
-- `IReadOnlySet<Entity> Entities`
-- `bool Only`
-- `int Version`
-
-## RenderPathEntry
-
-`class RenderPathEntry : IDefinedEntry`
-
-Registry entry for `icicle.renderPath` (`Verb.Add` and `Verb.Replace`).
-
-Used in: TidalStation.
-
-- `RenderPathEntry(RenderPath path)`: Registry entry for `icicle.renderPath` (`Verb.Add` and `Verb.Replace`).
-- `static RegistryKind<RenderPathEntry> RegistryKind`
-- `RenderPath Path`
-- `string Id`
-- `IRegistryKind Kind`
-- `void Apply(IAppBuilder app)`
-
 ## RenderViews
 
 `class RenderViews : IResource<RenderViews>, IGoesBack`
 
 What the Cameras show in each window, and how: the way it is drawn and the scaling.
 
-Used in: Benchmark, PhysicsPile, Swarm.
+Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 
 - `static ResourceDefinition<RenderViews> Resource`
 - `Func<IReadOnlyDictionary<string, WindowSummary>>? WindowSummariesProvider`
@@ -587,33 +420,82 @@ Used in: Benchmark, PhysicsPile, Swarm.
 - `bool FrameRendered(World world)`: Records an advanced frame and returns whether a history-accumulating effect still needs another one to converge.
 - `void StepStarted(World world)`
 
-## SceneLight
+## ShaderLibrary
 
-`record struct SceneLight : IEquatable<SceneLight>`
+`record ShaderLibrary : IEquatable<ShaderLibrary>`
 
-One light that is on in the Scene, the same for drawing, DDGI and the lightmap bake. Owns the clamps, the 64-byte GPU record and the falloff, once in WESL and once in C#.
+Importable WESL shader modules keyed by library-relative path (for example, `./lighting.wesl`).
 
 Used in: TidalStation.
 
-- `static int RecordBytes = 64`
-- `static string Wesl = "import icicle::shading::{light_directional, light_spot};\n\nstruct GpuLight {\n  pos_range: vec4f,\n  dir_kind: vec4f,\n  color_inner: vec4f,\n  spot_outer: vec4f,\n}\n\nstruct LightBuffer {\n  count: u32,\n  _pad0: u32,\n  _pad1: u32,\n  _pad2: u32,\n  lights: array<GpuLight>,\n}\n\nstruct ArrivingLight {\n  toward: vec3f,\n  distance: f32,\n  color: vec3f,\n}\n\nfn light_kind(gl: GpuLight) -> u32 {\n  return u32(gl.dir_kind.w + 0.5);\n}\n\nfn arriving(gl: GpuLight, p: vec3f) -> ArrivingLight {\n  let kind = light_kind(gl);\n  if (kind == light_directional) {\n    return ArrivingLight(gl.dir_kind.xyz, 1e30, gl.color_inner.rgb);\n  }\n  let to_light = gl.pos_range.xyz - p;\n  let dist_sq = dot(to_light, to_light);\n  let range = max(gl.pos_range.w, 1e-4);\n  if (dist_sq >= range * range) {\n    return ArrivingLight(vec3f(0.0, 1.0, 0.0), 0.0, vec3f(0.0));\n  }\n  let dist = sqrt(dist_sq);\n  let toward = to_light / max(dist, 1e-5);\n  let ratio = dist / range;\n  let ratio2 = ratio * ratio;\n  let win = max(0.0, 1.0 - ratio2 * ratio2);\n  var atten = (win * win) / (dist_sq + 0.01);\n  if (kind == light_spot) {\n    let cos_theta = dot(-toward, gl.dir_kind.xyz);\n    let cos_outer = gl.spot_outer.x;\n    let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);\n    let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));\n    atten *= cone * cone;\n  }\n  return ArrivingLight(toward, dist, gl.color_inner.rgb * atten);\n}"`: `icicle::light`: the light buffer and the falloff.
-- `ulong Entity`
-- `uint Kind`
-- `Vector3 Position`
-- `Vector3 Direction`: Toward a Directional Light; the way a Spot Light shines.
-- `Vector3 Color`: Color times intensity.
-- `float Range`
-- `float CosInner`
-- `float CosOuter`
-- `float OuterAngle`
-- `bool CastShadows`
-- `SunShadowSettings? SunShadow`: How a Directional Light casts shadows; null leaves it to the renderer.
-- `float SourceRadius`: The size of a Point or Spot Light's lamp, in meters; 0 makes its shadows hard.
-- `float ShadowBias`
-- `static SceneLight Directional(Vector3 toward, Vector3 color, bool castShadows = true, SunShadowSettings? sunShadow = null, ulong entity = 0)`: A light as from the sun, the same everywhere.
-- `static SceneLight Point(Vector3 position, Vector3 color, float range, bool castShadows = false, float shadowBias = 0, ulong entity = 0, float sourceRadius = 0)`
-- `static SceneLight Spot(Vector3 position, Vector3 direction, Vector3 color, float range, float innerAngle, float outerAngle, bool castShadows = false, float shadowBias = 0, ulong entity = 0, float sourceRadius = 0)`
-- `ArrivingLight Arriving(Vector3 point)`: The light at a point nothing blocks: `icicle::light::arriving` in C#.
+- `string Name`
+- `string Edition`
+- `IReadOnlyDictionary<string, string> Modules`
+- `ShaderLibrary()` and 1 more
+
+## ShadingModelDefinition
+
+`class ShadingModelDefinition : IDefinedEntry`
+
+A registered Shading Model (`icicle.shadingModel`), supporting `Verb.Add` and `Verb.Replace`.
+
+Used in: TidalStation.
+
+- `static int MaxSwitchCombinations = 8`
+- `static RegistryKind<ShadingModelDefinition> RegistryKind`
+- `string Id`
+- `int Version`
+- `ShadingModelShader Shader`
+- `IReadOnlyList<KeyValuePair<string, MaterialField>> Schema`
+- `IReadOnlyDictionary<string, MaterialField> SchemaByName`
+- `IReadOnlyList<string> Switches`
+- `IReadOnlyList<ShadingModelPart> Parts`
+- `IReadOnlyList<string> Functions`
+- `Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates`
+- `Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach`
+- `Func<IReadOnlyDictionary<string, JsonNode?>, float>? DeformReach`
+- `Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? GiSurface`
+- `MaterialLayout Layout`
+- `ShaderLibrary ParamsLibrary`
+- `IRegistryKind Kind`
+- `bool HasFunction(string name)`
+- `string[] CompiledWith(MaterialData material)`: What the shaders of `material` are compiled with: the switches that are on in it, the parts it uses, and `ShadingModelDefinition.Deform` if it moves vertices.
+- `IEnumerable<KeyValuePair<string, bool>> ConditionsOf(IReadOnlyList<string>? active)`: The link conditions of the model's shaders compiled with what `ShadingModelDefinition.CompiledWith` says.
+- `void Apply(IAppBuilder app)`
+- `static void CheckBindings(string id, ShadingModelShader shader)`: Throws if the model's WESL module declares `@group` or `@binding`.
+- `static ShadingModelDefinition Define(ShadingModelOptions options)`: Validates and defines a new `ShadingModelDefinition`.
+
+## ShadingModelOptions
+
+`record ShadingModelOptions : IEquatable<ShadingModelOptions>`
+
+Input options for `ShadingModelDefinition.Define`.
+
+Used in: TidalStation.
+
+- `string Id`: The name that materials give as `shadingModel`, such as `star.metal`.
+- `int Version`
+- `ShadingModelShader Shader`: The library and the module in it that has `Surface` and the functions `surface`, `direct`, `indirect` and `resolve`.
+- `IReadOnlyList<KeyValuePair<string, MaterialField>> Schema`: What a material of the model can set, in the order the Inspector shows it. The shader reads it in snake case.
+- `IReadOnlyList<string>? Switches`
+- `IReadOnlyList<ShadingModelPart>? Parts`
+- `IReadOnlyList<string>? Functions`: The functions the module has that not every model needs, such as `coverage` for cut-out edges or `decal` to be painted on by decals.
+- `Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates`
+- `Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach`
+- `Func<IReadOnlyDictionary<string, JsonNode?>, float>? DeformReach`: How many meters the function `deform` may move a vertex of a material with these params. A material for which it is 0 is drawn without `deform`. Virtual shadow maps never move with it, so that they need not be drawn again in every frame.
+- `Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? GiSurface`
+
+## ShadingModelShader
+
+`record struct ShadingModelShader : IEquatable<ShadingModelShader>`
+
+Reference to the WESL module implementing a Shading Model.
+
+Used in: TidalStation.
+
+- `ShadingModelShader(ShaderLibrary Library, string Module)`: Reference to the WESL module implementing a Shading Model.
+- `ShaderLibrary Library`
+- `string Module`
 
 ## SkyEnvironment
 
@@ -632,6 +514,11 @@ Used in: FeatureGallery.
 - `float AmbientIntensity`: Multiplies the ambient light and the reflections of the sky. In the mode `SkyMode.Hdri` the visible sky too.
 - `AssetHandle EnvMap`: The Environment Map that is the sky in the mode `SkyMode.Hdri`; other modes ignore it.
 - `float EnvRotation`: Turns `SkyEnvironment.EnvMap` around the vertical axis.
+- `float SunHaloIntensity`: Brightness of the glow around the sun in the mode `SkyMode.Procedural`.
+- `float CloudCover`: How much of the sky is behind clouds, in the modes `SkyMode.Procedural` and `SkyMode.Gradient`. 0 is a clear sky.
+- `Vector3 CloudColor`: Color of the clouds where the sun shines on them. Where they are thick they are as dark as the sky behind them.
+- `float CloudSize`: How far it is from one cloud to the next, when they are 1000 meters up.
+- `Vector2 CloudDrift`: Where the clouds move, along X and Z.
 
 ## Sorting
 
@@ -706,7 +593,7 @@ Used in: Benchmark, FeatureGallery.
 
 How the 3D picture is drawn smaller and scaled up to the window.
 
-Used in: Benchmark.
+Used in: Benchmark, TidalStation.
 
 - `UpscalingSettings(string Backend = "auto", UpscaleQuality Quality = Quality, float Sharpness = 0, float? RenderScale = null)`: How the 3D picture is drawn smaller and scaled up to the window.
 - `string Backend`: The upscaler: `none`, `tsr`, `wgsl-fsr1`, `wgsl-fsr`, one that needs a certain GPU such as `dlss`, or `auto` for that of the GPU where it has one and `tsr` elsewhere.
@@ -763,20 +650,6 @@ Hides an Entity and everything below it in the Hierarchy. Simulation, physics an
 Used in: LakeLights.
 
 - `VisibilityMode Mode`: Whether this Entity hides itself.
-
-## VisibilityComponents
-
-`static class VisibilityComponents`
-
-`icicle.Visibility`, `icicle.InheritedVisibility`, hierarchy propagation, and `render.set_hidden`.
-
-Used in: TidalStation.
-
-- `ComponentDefinition<Visibility> Visibility`
-- `ComponentDefinition<InheritedVisibility> InheritedVisibility`
-- `ResourceDefinition<RenderHiddenState> RenderHidden`: What the Editor keeps from being drawn while someone works on the Scene; it is not part of the game.
-- `bool Drawn(VisibilityState inherited, RenderHiddenState? hidden, Entity entity)`: Whether the Entity is drawn: neither it nor an Entity above it is hidden, and the Editor does not hide it either.
-- `bool Drawn(in ColumnView inherited, int row, RenderHiddenState? hidden, Entity entity)`: The same for a row of the `VisibilityComponents.InheritedVisibility` column.
 
 ## VisibilityMode
 

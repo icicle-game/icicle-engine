@@ -116,7 +116,6 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [TouchInputEvent](#touchinputevent): A finger touched the screen, moved on it or left it; phones and browsers send it, the desktop does not.
 - [TouchPhase](#touchphase): What a finger on the screen did.
 - [Transform](#transform): Where an Entity is, how it is turned and how large it is, relative to its parent.
-- [TransformMath](#transformmath): Double-precision affine transform math, SIMD 4-wide root propagation, Shepperd quaternion decomposition, and local subtree recomputation.
 - [TransformPlugin](#transformplugin): Registers Transform, GlobalTransform, the `icicle.transform`, `icicle.pose` and `icicle.view` sets, and sliced propagation.
 - [UpscaleQuality](#upscalequality): How much smaller than the window the 3D picture is drawn before it is scaled up; most ways of scaling use the shares given here.
 - [Volume](#volume): A region of space around the Entity, in which the other Components on it that need one act, such as a `TriggerVolume` or fog.
@@ -200,7 +199,7 @@ Used in: Benchmark, Crowd, FirstPerson, LakeLights, Orrery, PhysicsPile, Platfor
 
 Status snapshot of one tracked Asset handle. `Path` is where its file is, or was last, with its `#` name; empty when no file is known, and starting with `#` for an anonymous Asset. While `Pending`, the latest request has yet to take effect and `State` is the earlier result.
 
-Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, TidalStation.
+Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail.
 
 - `AssetInfo(uint Handle, string Ref, string Kind, string Path, AssetState State, int Generation, string? Error, IReadOnlyList<string> Warnings, bool Previewed, bool Pending, AssetImport? Import = null, string? Id = null, JsonNode? Details = null)`: Status snapshot of one tracked Asset handle. `Path` is where its file is, or was last, with its `#` name; empty when no file is known, and starting with `#` for an anonymous Asset. While `Pending`, the latest request has yet to take effect and `State` is the earlier result.
 - `uint Handle`: The number of the Asset while the game runs.
@@ -543,7 +542,7 @@ Used in: TidalStation.
 
 WGSL host-shareable field layout descriptor with XOR-masked defaults and immutable JSON Schema 2020-12 hints. All read and write operations are thread-safe (no shared scratch buffers).
 
-Used in: DawnCloister.
+Used in: DawnCloister, TidalStation.
 
 - `FieldKind Kind`
 - `int Align`
@@ -771,7 +770,7 @@ Used in: CliffGate, FeatureGallery, TidalStation.
 
 Where an Entity is in the world, which the engine works out from its `Transform` and its parents. Each row is one axis of the world, with the translation in W.
 
-Used in: FeatureGallery, TidalStation.
+Used in: FeatureGallery.
 
 - `Vector4 X`
 - `Vector4 Y`
@@ -1353,7 +1352,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 
 A Component that a row of a Query may lack.
 
-Used in: LakeLights, NightWatch, TidalStation.
+Used in: LakeLights, NightWatch.
 
 - `bool HasValue`: Whether the Entity has the Component.
 - `bool TryGet(out T value)`: The Component; false when the Entity has none, and then the value is zeros and not to be used.
@@ -1487,7 +1486,7 @@ Used in: NightWatch.
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: LakeLights, NightWatch, Platformer, TidalStation.
+Used in: LakeLights, NightWatch, Platformer.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1, T2, T3, T4> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1555,7 +1554,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 
 A Resource that a System writes.
 
-Used in: Benchmark, FeatureGallery, LakeLights, PhysicsPile, StarCatch, Swarm.
+Used in: Benchmark, FeatureGallery, LakeLights, PhysicsPile, StarCatch, Swarm, TidalStation.
 
 - `T Value`: The Resource; setting it replaces it, and reading it throws while nothing has been inserted.
 
@@ -2003,24 +2002,6 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `Vector3 Scale`: Size factor along each of its own axes, which its children take over; a negative value mirrors.
 - `Transform(Vector3 translation)` and 2 more
 
-## TransformMath
-
-`static class TransformMath`
-
-Double-precision affine transform math, SIMD 4-wide root propagation, Shepperd quaternion decomposition, and local subtree recomputation.
-
-Used in: TidalStation.
-
-- `Quaternion MultiplyRotations(in Quaternion a, in Quaternion b)`: Composes unit quaternions [x, y, z, w], applying `b` followed by `a`.
-- `Transform Transform2D(float x, float y, float angle = 0, float sx = 1, float sy = 1)`: Creates a Transform in the XY plane rotated by `angle` radians about Z.
-- `float Angle2D(in Quaternion rotation)`: Extracts rotation about Z in [-pi, pi] from a unit quaternion [x, y, z, w].
-- `float[] GlobalMatrix(in Transform transform, ReadOnlySpan<float> parent = default(ReadOnlySpan<float>))`: Computes a row-major 3x4 affine global matrix in deterministic IEEE-754 float precision (no FMA).
-- `float[] CurrentGlobalMatrix(World world, Entity entity)`: Where `entity` is now: its Transform under the Transforms of its parents. That is right between Steps too, when a spawn or a write has not reached GlobalTransform yet. An Entity without a Transform is where its GlobalTransform says.
-- `ReadOnlySpan<float> CurrentGlobalMatrix(Hierarchy hierarchy, Entity entity, ReadOnlySpan<float> propagated)`: The same for a loop over rows, without walking the parents: what `propagated`, the matrix in the row's GlobalTransform, says. Only for an Entity that propagation has not reached yet is it `TransformMath.CurrentGlobalMatrix`. A Rigid Body between two Physics Steps is where interpolation shows it.
-- `Optional<Transform> TransformUnder(ReadOnlySpan<float> world, ReadOnlySpan<float> parent = default(ReadOnlySpan<float>), Vector3? scaleSigns = null)`: Decomposes a row-major 3x4 world matrix under an optional parent via Shepperd's method. Drops shear and returns `Optional.None` when either matrix has `|det| < 1e-12`, an axis is shorter than `1e-12`, the basis yields no rotation (an infinite axis, for instance), or the translation or scale is not a finite float. By default the scale is positive and a reflection is encoded as negative `Scale.X`. With `scaleSigns` (typically the Transform's current local scale) the scale takes those component signs, negating X when they disagree with the matrix handedness.
-- `void PlaceRootsSimd(float* transforms, float* globals, int count)`: Computes `count` root GlobalTransform 3x4 matrices directly from XOR-masked Transform columns (12 floats/row), using deterministic non-FMA IEEE-754 float SIMD (8-wide `Vector256` when hardware-accelerated, 4-wide `Vector128`, scalar tail).
-- `void PlaceSubtree(Entity root, Query nodes, Hierarchy hierarchy, ReadOnlySpan<float> parent = default(ReadOnlySpan<float>))`: Recomputes GlobalTransforms of `root` and all descendants without per-node heap allocations. Thread-safe via thread-static scratch buffers and intrusive sibling links.
-
 ## TransformPlugin
 
 `static class TransformPlugin`
@@ -2049,7 +2030,7 @@ Used in: FeatureGallery.
 
 How much smaller than the window the 3D picture is drawn before it is scaled up; most ways of scaling use the shares given here.
 
-Used in: Benchmark.
+Used in: Benchmark, TidalStation.
 
 - `NativeAA`: At full size: only the edges get smoother.
 - `UltraQuality`: 1/1.3 of the width and height.

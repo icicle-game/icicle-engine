@@ -132,6 +132,28 @@ public sealed class WaterGpuTests
         Assert.True(on.X > off.X + 60f && on.X > 3f * on.Y, $"on: {on}, off: {off}");
     }
 
+    /// <summary>Posts that stand close together 60 to 70 m away, before a white sky that shows nowhere between them.</summary>
+    [Fact]
+    public async Task WavesMirrorAFarShoreWithoutHolesThatShowTheSky()
+    {
+        await using var stage = await StageAsync();
+        stage.LightEvenly(Vector3.One);
+        stage.App.World.Set(stage.Sun, new DirectionalLight { Intensity = 0f });
+        for (var i = -60; i <= 60; i++) stage.Box($"post{i}", new(i, 30f, -60f - (i * i * 7 % 11)), new(1.5f, 32f, 0.5f), BuiltInShadingModels.Unlit, Red);
+        Fill(stage, new(0f, -5f, 0f), new(200f, 5f, 200f), new Water { Foam = 0f, Clarity = 0.1f, Color = default });
+        stage.LookFrom(new(0f, 2f, 6f), new(0f, 3f, -20f));
+        var image = await stage.ShootAsync(("ssrEnabled", 1u));
+        var (holes, all) = (0, 0);
+        for (var y = stage.At(new(0f, 0f, -40f)).Y; y < stage.At(new(0f, 0f, -6f)).Y; y++)
+        for (var x = 60; x < 196; x++)
+        {
+            var seen = ScreenSpaceStage.Pixel(image, (x, y));
+            all++;
+            if (seen.Y > 90f) holes++;
+        }
+        Assert.True(all > 1000 && holes < all / 100, $"{holes} of {all} show the sky");
+    }
+
     /// <summary>From a shore that goes down evenly the water gets darker evenly, also where one looks along it and the bent view meets the ground in front.</summary>
     [Fact]
     public async Task OverAnEvenSlopeTheWaterGetsDarkerWithoutAJump()

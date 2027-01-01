@@ -1,0 +1,6 @@
+id = "tdmatdsp01"
+shadingModel = "tide.display@1"
+
+[params]
+panels = "icicle.texture:tdmntr7s01"
+feed = "icicle.texture:tdfeed0001"

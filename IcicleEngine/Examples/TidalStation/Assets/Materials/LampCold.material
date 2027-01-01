@@ -1,0 +1,8 @@
+id = "tdmatgaw01"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.0, 0.0, 0.0, 1.0]
+metallicFactor = 0.0
+roughnessFactor = 0.5
+emissiveFactor = [2.61, 4.36, 4.8]

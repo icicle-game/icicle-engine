@@ -256,6 +256,32 @@ public sealed class RenderHardeningUnitTests
     }
 
     [Fact]
+    public async Task APoolCloseToItsLimitTakesTheRestOfItAtOnceAndStillFillsUp()
+    {
+        const ulong budget = 4UL << 20;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session, budget);
+        var mesh = Primitives.CreateSphere();
+        var moves = 0;
+        var buffer = geometry.Buffer;
+        void Fill()
+        {
+            while (true)
+            {
+                geometry.Add(mesh);
+                if (ReferenceEquals(buffer, geometry.Buffer)) continue;
+                buffer = geometry.Buffer;
+                moves++;
+            }
+        }
+        Assert.Throws<ArgumentOutOfRangeException>(Fill);
+
+        Assert.InRange(moves, 1, 20);
+        Assert.InRange(geometry.Stats().Bytes.Used, budget * 95 / 100, budget);
+    }
+
+    [Fact]
     public async Task ClusterCull_AccountsForLargeTransparentMeshClusters_WithoutDroppingTrailingOpaqueInstance()
     {
         const int transparentClusters = 4200; // ceil(4200 / 64) = 66 chunks > default 64-chunk floor

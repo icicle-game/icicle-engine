@@ -1,0 +1,15 @@
+id = "tdmatbgh01"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorTexture = "icicle.texture:tdneed1e01"
+baseColorFactor = [0.6, 0.78, 1.0, 1.0]
+metallicFactor = 0.0
+roughnessFactor = 0.9
+specularFactor = 0.3
+translucencyFactor = 0.9
+
+[renderState]
+alphaMode = "mask"
+alphaCutoff = 0.233
+doubleSided = true

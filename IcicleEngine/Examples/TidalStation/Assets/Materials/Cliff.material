@@ -1,0 +1,6 @@
+id = "tdmatcff01"
+shadingModel = "tide.cliff@1"
+
+[params]
+grain = "icicle.texture:tdgrane001"
+rock = "icicle.texture:tdsch1st01"

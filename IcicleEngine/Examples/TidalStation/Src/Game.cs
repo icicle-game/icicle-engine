@@ -5,7 +5,6 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Gpu;
 using Icicle.Render;
 
 /// <summary>The boot recordings of each surface: four takes, each of the left foot and then the right.</summary>
@@ -16,21 +15,19 @@ public partial struct Footsteps
     [IcicleField(AssetKind = "icicle.audio")] public InlineArray8<AssetHandle> Steel;
 }
 
-/// <summary>The textures that the station's own shader draws with.</summary>
-[IcicleComponent("tide.Displays")]
-public partial struct Displays
-{
-    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Atlas;
-    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Rock;
-    [IcicleField(AssetKind = "icicle.texture")] public AssetHandle Branches;
-}
-
 /// <summary>Turns with the machine <see cref="Unit"/>, counted from 0.</summary>
 [IcicleComponent("tide.Rotor")]
 public partial struct Rotor
 {
     public uint Unit;
     public Vector3 Axis;
+}
+
+/// <summary>Shines green while the machine <see cref="Unit"/>, counted from 0, is switched on, and red while it is off.</summary>
+[IcicleComponent("tide.StatusLight", Requires = [typeof(PointLight)])]
+public partial struct StatusLight
+{
+    public uint Unit;
 }
 
 /// <summary>Where the visitor is, what the machines do and whether the menu is open: all that the next Step goes by.</summary>
@@ -72,15 +69,8 @@ public static class Game
     public static IPlugin CreatePlugin() => new PluginDefinition("tide",
         register:
         [
-            Visit.Definition, Hearing.Definition, Choices.Definition, Visitor.Definition, Rotor.Definition, Displays.Definition, Footsteps.Definition,
-            new RenderFeatureEntry("tide.render", ctx => new StationView(ctx.World, ctx.Session.Device)),
-            new RenderPathEntry(new RenderPath("tide.station", ["tide.render"],
-                new System.Collections.Generic.Dictionary<string, object?>
-                {
-                    ["scenePath"] = "tide.scene", ["inspectionPath"] = "icicle.forwardPlus",
-                })),
-            new RenderPathEntry(new RenderPath("tide.scene",
-                ["icicle.cull", "icicle.prepass", "tide.render", "icicle.grid", "icicle.highlight", "icicle.debug_draw"])),
+            Visit.Definition, Hearing.Definition, Choices.Definition, Visitor.Definition, Rotor.Definition, StatusLight.Definition, Footsteps.Definition,
+            Surfaces.Concrete, Surfaces.Metal, Surfaces.Cliff, Surfaces.Foam, Surfaces.Display, Surfaces.Beacon, Surfaces.Spillway,
             // It takes the World because the visitor spawns and despawns the sounds and the menu.
             SystemDefinition.Define("tide.walk", on: CoreSchedules.Update, pinned: true,
                 run: static (World _, Visitor visitor, Query<Rotor, Mut<Transform>> rotors, Query<Mut<Transform>, With<Camera>, With<Footsteps>> eyes) =>
@@ -93,6 +83,31 @@ public static class Game
                         transform.Value = transform.Value with { Rotation = SimMath.AxisAngle(rotor.Axis, angles[(int)rotor.Unit]) };
                     }
                     foreach (var (transform, _, _) in eyes) transform.Value = new(visit.Eye, SimMath.YawPitchRoll(visit.Yaw, visit.Pitch, 0));
+                }),
+            SystemDefinition.Define("tide.lights", on: CoreSchedules.Update, after: ["tide.walk"],
+                run: static (Visit visit, Query<StatusLight, Mut<PointLight>> lights) =>
+                {
+                    foreach (var (status, light) in lights)
+                    {
+                        var (color, intensity) = (visit.Running >> (int)status.Unit & 1) != 0
+                            ? (new Vector3(.05f, 1, .85f), 3.96f) : (new Vector3(1, .045f, .011f), 5.65f);
+                        if (light.Value.Color != color) light.Value = light.Value with { Color = color, Intensity = intensity };
+                    }
+                }),
+            SystemDefinition.Define("tide.picture", on: CoreSchedules.Update, after: ["tide.walk"],
+                run: static (Choices choices, ResMut<GlobalIllumination> bounced, Query<Mut<PostProcess>> pictures) =>
+                {
+                    bool Shows(Effect effect) => (choices.Effects & effect) != 0;
+                    if (bounced.Value.Enabled != Shows(Effect.Indirect)) bounced.Value = bounced.Value with { Enabled = Shows(Effect.Indirect) };
+                    foreach (Mut<PostProcess> picture in pictures)
+                    {
+                        var chosen = picture.Value with
+                        {
+                            AoEnabled = Shows(Effect.Occlusion), SsrEnabled = Shows(Effect.Reflections),
+                            VolumetricFog = Shows(Effect.Shafts), BloomEnabled = Shows(Effect.Bloom),
+                        };
+                        if (!chosen.Equals(picture.Value)) picture.Value = chosen;
+                    }
                 }),
             InspectionMethodDefinition.DefineSync("tide.status", "Inspect the visitor and the station.",
                 InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
@@ -126,13 +141,12 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
     private static readonly string[] Bookmarks =
         ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9", "Digit0"];
     public GraphicsMenu Graphics { get; } = new(world);
-    public bool Indirect => Graphics.Enabled(Effect.Indirect);
-    // A minute of load history at two samples per second, one row per machine.
-    internal readonly float[] History = new float[6 * 124];
+    // What the monitors show: for each machine a row with a minute of its load at two samples per second, how fast it turns and whether it is on.
+    private readonly float[] _told = new float[6 * Telemetry.Columns];
+    private readonly AssetStore _assets = world.Resource<AssetStore>();
     private int _coasting, _sample = -1;
     private static float Load(int unit, float t) => .67f + .08f * SimMath.Sin(.33f*t + unit*2.6f)
         + .056f * SimMath.Sin(1.7f*t + unit) + .032f * SimMath.Sin(4.1f*t + unit*1.8f);
-    public bool ShowFps => Graphics.Enabled(Effect.Fps);
 
     public JsonObject Status()
     {
@@ -140,18 +154,17 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         var heard = world.Resource<Hearing>();
         return new()
         {
-            ["gi"] = Indirect,
+            ["gi"] = Graphics.Enabled(Effect.Indirect),
             ["menu"] = Graphics.Open,
             ["ecsPreference"] = Graphics.ThreadPreference,
-            ["aa"] = Graphics.Now.Antialiasing switch { 0 => "off", 1 => "spatial", _ => "temporal" },
+            ["aa"] = Graphics.Now.Antialiasing switch { 0 => "off", 1 => "native", _ => "upscaled" },
             ["ao"] = Graphics.Enabled(Effect.Occlusion),
             ["reflections"] = Graphics.Enabled(Effect.Reflections),
-            ["waterReflections"] = Graphics.Enabled(Effect.Water),
             ["shafts"] = Graphics.Enabled(Effect.Shafts),
             ["bloom"] = Graphics.Enabled(Effect.Bloom),
             ["coasting"] = _coasting,
             ["tourClear"] = Tour.Clear(),
-            ["fpsVisible"] = ShowFps,
+            ["fpsVisible"] = Graphics.Enabled(Effect.Fps),
             ["footfalls"] = heard.Footfalls,
             ["surface"] = heard.Footfalls == 0 ? "" : heard.OnSteel ? "steel" : "concrete",
             ["ambience"] = _sounds.Layers,
@@ -244,7 +257,7 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
         {
             for (int i = 0; i < speeds.Length; i++)
             {
-                var row = History.AsSpan(i * 124, 121);
+                var row = _told.AsSpan(i * Telemetry.Columns, Telemetry.Steps);
                 if (_sample < 0)
                     for (int k = 0; k < 120; k++) row[k] = Load(i, (k - 120) * .5f);
                 else row[1..].CopyTo(row);
@@ -252,6 +265,12 @@ internal sealed class Visitor(World world) : IResource<Visitor>, IAsyncDisposabl
             }
             _sample = sample;
         }
+        for (int i = 0; i < speeds.Length; i++)
+        {
+            _told[i * Telemetry.Columns + Telemetry.Speed] = speeds[i];
+            _told[i * Telemetry.Columns + Telemetry.Running] = _now.Running >> i & 1;
+        }
+        Telemetry.Show(_assets, _told);
         _sounds.Update(_now.Eye, dt, _now.Running, speeds, _now.Lift > 0, reset);
         world.SetResource(_now);
         return _now;

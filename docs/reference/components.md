@@ -334,6 +334,11 @@ The sky behind a 3D Scene, with the ambient light and the reflections it gives. 
 | `ambientIntensity` | number, 0 to 10 | `1` | Multiplies the ambient light and the reflections of the sky. In the mode Hdri the visible sky too. |
 | `envMap` | `icicle.envMap` Asset |  | The Environment Map that is the sky in the mode Hdri; other modes ignore it. |
 | `envRotation` | number, -6.2831855 to 6.2831855, in rad |  | Turns EnvMap around the vertical axis. |
+| `sunHaloIntensity` | number, 0 to 10 | `1` | Brightness of the glow around the sun in the mode Procedural. |
+| `cloudCover` | number, 0 to 1 |  | How much of the sky is behind clouds, in the modes Procedural and Gradient. 0 is a clear sky. |
+| `cloudColor` | 3 × number, a color | `[1, 1, 1]` | Color of the clouds where the sun shines on them. Where they are thick they are as dark as the sky behind them. |
+| `cloudSize` | number, 10 to 10000, in m | `1000` | How far it is from one cloud to the next, when they are 1000 meters up. |
+| `cloudDrift` | 2 × number, in m/s | `[8, 4]` | Where the clouds move, along X and Z. |
 
 ### icicle.SortKey
 

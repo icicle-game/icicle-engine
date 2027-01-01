@@ -1,3 +1,10 @@
 id = "tdstat1n04"
-sdfResolution = 0
-streaming = false
+
+[materials]
+Concrete = "icicle.material:tdmatcnc01"
+Steel = "icicle.material:tdmatste01"
+Paint = "icicle.material:tdmatpnt01"
+Rubber = "icicle.material:tdmatrbr01"
+Foam = "icicle.material:tdmatfam01"
+LampWarm = "icicle.material:tdmatgaw02"
+Spillway = "icicle.material:tdmatspw01"

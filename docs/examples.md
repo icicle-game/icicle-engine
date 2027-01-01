@@ -17,7 +17,7 @@ icicle run Trail --script Trail/checks.run          # 跑它自带的检查，�
 | `cliff-gate` | [山门](#山门)：用笔刷画出来的山谷，和一扇由逻辑图控制的门 |
 | `night-watch` | [守夜人](#守夜人)：由状态树控制的角色，加一段过场动画 |
 | `dawn-cloister` | [晨雾回廊](#晨雾回廊)：雾、阴影、反射、贴花、分层材质 |
-| `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、烘焙光照、画面设置 |
+| `tidal-station` | [潮汐水电站](../IcicleEngine/Examples/TidalStation/README.md)：第一人称场景、游戏自己的着色模型、实时全局光照、水和雾、画面设置 |
 | `feature-gallery` | 十一个展厅，每个讲一项功能：实时全局光照、虚拟几何、粒子、反射、卡通着色、动画、世界流送、世界里的界面、布娃娃、水、草地。草地里有小山、小路、树和风里的草，人走过时草会让开 |
 | `benchmark` | 六种压力负载，各四档。`icicle bench --stress all` 运行的就是它 |
 | `crowd`、`physics-pile`、`orrery`、`swarm` | 成千上万的动画角色、刚体、层级实体和精灵 |

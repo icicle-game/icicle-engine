@@ -9,10 +9,15 @@ namespace Icicle.Render.Materials;
 /// <summary>Metadata options attached to a <see cref="MaterialField"/>.</summary>
 public sealed record ParamOptions
 {
+    /// <summary>The value of a material that gives none.</summary>
     public JsonNode? Default { get; init; }
+    /// <summary>The smallest value allowed, for each number of a vector.</summary>
     public double? Min { get; init; }
+    /// <summary>The largest value allowed, for each number of a vector.</summary>
     public double? Max { get; init; }
+    /// <summary>What the param does, in a sentence or two. The Inspector shows it.</summary>
     public string? Doc { get; init; }
+    /// <summary>The name the Inspector shows; without one it is made from the name of the param.</summary>
     public string? Title { get; init; }
     public bool Evaluated { get; init; } = true;
 }
@@ -222,9 +227,11 @@ public sealed class MaterialLayout
 /// <summary>Material Schema helpers: WGSL type mapping, snake_case conversion, and generated <c>&lt;id&gt;_params</c> WESL library.</summary>
 public static class MaterialSchema
 {
+    /// <summary>A param that is a number, a vector, a color or a choice, such as <see cref="FieldSchema.F32"/>.</summary>
     public static MaterialField Param(FieldSchema field, ParamOptions options) =>
         MaterialField.From(field).With(options);
 
+    /// <summary>A param that is a texture: <see cref="MaterialField.Texture"/>.</summary>
     public static MaterialField Param(MaterialField field, ParamOptions options) =>
         field.With(options);
 

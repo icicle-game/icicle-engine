@@ -2,17 +2,33 @@ id = "ts8s1t2v3w"
 format = "icicle.scene@1"
 
 [components]
-"tide.Rotor" = 1
-"tide.Displays" = 1
 "tide.Footsteps" = 1
+"tide.Rotor" = 1
+"tide.StatusLight" = 1
+"icicle.AudioVolume" = 1
 "icicle.Camera" = 1
 "icicle.ChildOf" = 1
-"icicle.MeshRenderer" = 1
 "icicle.DirectionalLight" = 1
+"icicle.FogVolume" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PointLight" = 1
+"icicle.PostProcess" = 1
 "icicle.Projection" = 1
+"icicle.ReflectionProbe" = 1
+"icicle.BakedReflection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.SpotLight" = 1
 "icicle.Transform" = 1
 "icicle.Volume" = 1
-"icicle.AudioVolume" = 1
+"icicle.Water" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "low"
+giIntensity = 0.5
 
 [[entities]]
 id = "visitor"
@@ -21,13 +37,8 @@ id = "visitor"
 concrete = ["icicle.audio:tdsteps001", "icicle.audio:tdsteps002", "icicle.audio:tdsteps003", "icicle.audio:tdsteps004", "icicle.audio:tdsteps005", "icicle.audio:tdsteps006", "icicle.audio:tdsteps007", "icicle.audio:tdsteps008"]
 steel = ["icicle.audio:tdsteps101", "icicle.audio:tdsteps102", "icicle.audio:tdsteps103", "icicle.audio:tdsteps104", "icicle.audio:tdsteps105", "icicle.audio:tdsteps106", "icicle.audio:tdsteps107", "icicle.audio:tdsteps108"]
 
-[entities.components."tide.Displays"]
-atlas = "icicle.texture:tdmntr7s01"
-branches = "icicle.texture:tdneed1e01"
-rock = "icicle.texture:tdsch1st01"
-
 [entities.components."icicle.Camera"]
-path = "tide.station"
+path = "icicle.forwardPlus"
 clearColor = [0.44, 0.61, 0.79, 1.0]
 
 [entities.components."icicle.Projection"]
@@ -41,14 +52,995 @@ translation = [0.0, 1.68, 32.0]
 rotation = [0.0549723, 0.0, 0.0, 0.9984879]
 
 [[entities]]
-id = "Afternoon"
-[entities.components."icicle.DirectionalLight"]
-color = [1.0, 0.92, 0.78]
-intensity = 2.8
-castShadows = 1
+id = "Interface"
+
+[entities.components."icicle.Camera"]
+path = "icicle.ui"
+order = 100
+clear = "none"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1.0
+far = 1.0
 
 [entities.components."icicle.Transform"]
-rotation = [-0.20, -0.53, -0.12, 0.815]
+
+[[entities]]
+id = "Afternoon"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.6692, 0.3641]
+intensity = 12.252
+castShadows = 1
+shadowDistance = 220.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.184969, -0.52919, -0.119452, 0.819436]
+
+[[entities]]
+id = "Sky"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.06, 0.235, 0.48]
+horizonColor = [1.2, 1.22, 1.2]
+groundColor = [0.14, 0.19, 0.24]
+ambientIntensity = 0.85
+sunDiscSize = 0.0095
+sunDiscIntensity = 5.0
+sunHaloIntensity = 4.5
+cloudCover = 0.32
+cloudColor = [1.6, 1.6, 1.55]
+cloudSize = 420.0
+cloudDrift = [5.3, 2.5]
+
+[entities.components."icicle.PostProcess"]
+tonemap = "aces"
+gradeSaturation = 0.9
+gradeMidtones = [1.026, 0.998, 0.982]
+gradeShadows = [0.93, 1.0, 1.11]
+vignetteIntensity = 0.32
+vignetteSmoothness = 1.0
+aoEnabled = 1
+aoRadius = 1.0
+aoIntensity = 0.8
+ssrEnabled = 1
+bloomEnabled = 1
+fogMode = "exp2"
+fogColor = [1.12, 1.15, 1.17]
+fogDensity = 0.00098
+volumetricFog = 1
+volumetricFogDistance = 90.0
+fogAnisotropy = 0.3
+exposure = -0.494
+bloomThreshold = 0.43
+bloomIntensity = 0.08
+
+[[entities]]
+id = "River"
+
+[entities.components."icicle.Transform"]
+translation = [-9.0, -9.8, -16.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [1105.0, 6.0, 1425.0]
+
+[entities.components."icicle.Water"]
+waveHeight = 0.12
+waveLength = 7.5
+waveHeading = -2.09
+flow = [0.12, 0.38]
+color = [0.005, 0.036, 0.042]
+clarity = 1.3
+foam = 0.12
+
+[[entities]]
+id = "Spray"
+
+[entities.components."icicle.Transform"]
+translation = [-54.5, -2.75, -44.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [27.5, 1.25, 6.0]
+blendRadius = 3.0
+
+[entities.components."icicle.FogVolume"]
+density = 0.03
+color = [0.72, 0.95, 1.25]
+
+[[entities]]
+id = "Rooms"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "RoomHall"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 7.3, -27.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [13.1, 7.3, 27.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.35
+echoTime = 2.5
+echoBrightness = 0.4
+walls = 1.0
+
+[entities.components."icicle.PostProcess"]
+tonemap = "aces"
+gradeSaturation = 0.9
+gradeMidtones = [1.026, 0.998, 0.982]
+gradeShadows = [0.93, 1.0, 1.11]
+vignetteIntensity = 0.32
+vignetteSmoothness = 1.0
+aoEnabled = 1
+aoRadius = 1.0
+aoIntensity = 0.8
+ssrEnabled = 1
+bloomEnabled = 1
+fogMode = "exp2"
+fogColor = [1.12, 1.15, 1.17]
+fogDensity = 0.00098
+volumetricFog = 1
+volumetricFogDistance = 90.0
+fogAnisotropy = 0.3
+exposure = -0.03
+bloomThreshold = 0.64
+bloomIntensity = 0.1
+
+[[entities]]
+id = "RoomGallery"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.6, -61.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [2.6, 2.6, 7.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.3
+walls = 0.8
+
+[entities.components."icicle.PostProcess"]
+tonemap = "aces"
+gradeSaturation = 0.9
+gradeMidtones = [1.026, 0.998, 0.982]
+gradeShadows = [0.93, 1.0, 1.11]
+vignetteIntensity = 0.32
+vignetteSmoothness = 1.0
+aoEnabled = 1
+aoRadius = 1.0
+aoIntensity = 0.8
+ssrEnabled = 1
+bloomEnabled = 1
+fogMode = "exp2"
+fogColor = [1.12, 1.15, 1.17]
+fogDensity = 0.00098
+volumetricFog = 1
+volumetricFogDistance = 90.0
+fogAnisotropy = 0.3
+exposure = -0.03
+bloomThreshold = 0.64
+bloomIntensity = 0.1
+
+[[entities]]
+id = "RoomControl"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.0, -76.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [10.3, 3.0, 8.0]
+blendRadius = 2.0
+
+[entities.components."icicle.AudioVolume"]
+echo = 0.15
+echoTime = 0.4
+echoBrightness = 0.3
+walls = 0.9
+
+[entities.components."icicle.PostProcess"]
+tonemap = "aces"
+gradeSaturation = 0.9
+gradeMidtones = [1.026, 0.998, 0.982]
+gradeShadows = [0.93, 1.0, 1.11]
+vignetteIntensity = 0.32
+vignetteSmoothness = 1.0
+aoEnabled = 1
+aoRadius = 1.0
+aoIntensity = 0.8
+ssrEnabled = 1
+bloomEnabled = 1
+fogMode = "exp2"
+fogColor = [1.12, 1.15, 1.17]
+fogDensity = 0.00098
+volumetricFog = 1
+volumetricFogDistance = 90.0
+fogAnisotropy = 0.3
+exposure = -0.03
+bloomThreshold = 0.64
+bloomIntensity = 0.1
+
+[[entities]]
+id = "HallDust"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 6.7, -26.2]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [13.4, 6.5, 26.6]
+blendRadius = 3.0
+
+[entities.components."icicle.FogVolume"]
+density = 0.0016
+color = [2.2, 2.2, 2.2]
+
+[[entities]]
+id = "MirrorHall"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.5, -27.0]
+
+[entities.components."icicle.ReflectionProbe"]
+halfExtents = [13.6, 8.0, 27.3]
+blendDistance = 1.0
+
+[entities.components."icicle.BakedReflection"]
+lighting = "icicle.bakedLighting:jpq5phpdgc"
+map = 711806603
+
+[[entities]]
+id = "MirrorGallery"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.0, -61.0]
+
+[entities.components."icicle.ReflectionProbe"]
+halfExtents = [2.9, 2.9, 7.6]
+blendDistance = 0.6
+
+[entities.components."icicle.BakedReflection"]
+lighting = "icicle.bakedLighting:jpq5phpdgc"
+map = 947023486
+
+[[entities]]
+id = "MirrorControl"
+
+[entities.components."icicle.ChildOf"]
+parent = "Rooms"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.0, -74.0]
+
+[entities.components."icicle.ReflectionProbe"]
+halfExtents = [10.4, 3.4, 9.6]
+blendDistance = 0.8
+
+[entities.components."icicle.BakedReflection"]
+lighting = "icicle.bakedLighting:jpq5phpdgc"
+map = 3636340348
+
+[[entities]]
+id = "Lamps"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "HallLamp1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.12, -4.0]
+rotation = [-0.707106, -0.0, -0.0, 0.707107]
+
+[entities.components."icicle.SpotLight"]
+color = [0.619, 0.7619, 1.0]
+intensity = 65.973
+range = 17.0
+innerAngle = 0.45
+outerAngle = 1.55
+
+[[entities]]
+id = "HallLamp2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.12, -22.0]
+rotation = [-0.707106, -0.0, -0.0, 0.707107]
+
+[entities.components."icicle.SpotLight"]
+color = [0.619, 0.7619, 1.0]
+intensity = 65.973
+range = 17.0
+innerAngle = 0.45
+outerAngle = 1.55
+
+[[entities]]
+id = "HallLamp3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.12, -31.0]
+rotation = [-0.707106, -0.0, -0.0, 0.707107]
+
+[entities.components."icicle.SpotLight"]
+color = [0.619, 0.7619, 1.0]
+intensity = 65.973
+range = 17.0
+innerAngle = 0.45
+outerAngle = 1.55
+
+[[entities]]
+id = "HallLamp4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.12, -40.0]
+rotation = [-0.707106, -0.0, -0.0, 0.707107]
+
+[entities.components."icicle.SpotLight"]
+color = [0.619, 0.7619, 1.0]
+intensity = 65.973
+range = 17.0
+innerAngle = 0.45
+outerAngle = 1.55
+
+[[entities]]
+id = "HallLamp5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 8.12, -49.0]
+rotation = [-0.707106, -0.0, -0.0, 0.707107]
+
+[entities.components."icicle.SpotLight"]
+color = [0.619, 0.7619, 1.0]
+intensity = 65.973
+range = 17.0
+innerAngle = 0.45
+outerAngle = 1.55
+
+[[entities]]
+id = "Status1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 3.14, -10.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 0
+
+[[entities]]
+id = "Amber1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 5.24, -9.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "Status2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 3.14, -10.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 1
+
+[[entities]]
+id = "Amber2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 5.24, -9.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "Status3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 3.14, -24.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 2
+
+[[entities]]
+id = "Amber3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 5.24, -23.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "Status4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 3.14, -24.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 3
+
+[[entities]]
+id = "Amber4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 5.24, -23.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "Status5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 3.14, -38.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 4
+
+[[entities]]
+id = "Amber5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.81, 5.24, -37.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "Status6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 3.14, -38.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.0508, 1.0, 0.8492]
+intensity = 2.771
+range = 7.0
+
+[entities.components."tide.StatusLight"]
+unit = 5
+
+[[entities]]
+id = "Amber6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.81, 5.24, -37.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.3553, 0.0533]
+intensity = 12.378
+range = 14.0
+
+[[entities]]
+id = "GalleryLamp1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.73, -58.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.61, 0.28]
+intensity = 14.137
+range = 7.0
+
+[[entities]]
+id = "GalleryWest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.08, 1.56, -58.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "GalleryEast1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.08, 1.56, -58.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "GalleryLamp2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.73, -62.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.61, 0.28]
+intensity = 14.137
+range = 7.0
+
+[[entities]]
+id = "GalleryWest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.08, 1.56, -62.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "GalleryEast2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.08, 1.56, -62.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "GalleryLamp3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.73, -66.0]
+
+[entities.components."icicle.PointLight"]
+color = [1.0, 0.61, 0.28]
+intensity = 14.137
+range = 7.0
+
+[[entities]]
+id = "GalleryWest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-2.08, 1.56, -66.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "GalleryEast3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [2.08, 1.56, -66.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2871, 0.7954, 1.0]
+intensity = 4.284
+range = 4.0
+
+[[entities]]
+id = "ControlLamp1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 5.31, -70.5]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.31, -70.5]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [4.5, 5.31, -70.5]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 5.31, -75.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.31, -75.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [4.5, 5.31, -75.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp7"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 5.31, -80.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp8"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.31, -80.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ControlLamp9"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [4.5, 5.31, -80.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.7623, 0.9305, 1.0]
+intensity = 9.248
+range = 8.0
+
+[[entities]]
+id = "ScreenGlow1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-5.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ScreenGlow2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-3.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ScreenGlow3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-1.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ScreenGlow4"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [1.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ScreenGlow5"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [3.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ScreenGlow6"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [5.0, 1.66, -77.6]
+
+[entities.components."icicle.PointLight"]
+color = [0.0694, 1.0, 0.8497]
+intensity = 1.63
+range = 3.5
+
+[[entities]]
+id = "ControlWest1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-7.81, 3.82, -72.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
+
+[[entities]]
+id = "ControlEast1"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [7.81, 3.82, -72.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
+
+[[entities]]
+id = "ControlWest2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-7.81, 3.82, -76.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
+
+[[entities]]
+id = "ControlEast2"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [7.81, 3.82, -76.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
+
+[[entities]]
+id = "ControlWest3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [-7.81, 3.82, -80.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
+
+[[entities]]
+id = "ControlEast3"
+
+[entities.components."icicle.ChildOf"]
+parent = "Lamps"
+
+[entities.components."icicle.Transform"]
+translation = [7.81, 3.82, -80.0]
+
+[entities.components."icicle.PointLight"]
+color = [0.2211, 0.9211, 1.0]
+intensity = 5.969
+range = 8.0
 
 [[entities]]
 id = "Valley"
@@ -2417,66 +3409,3 @@ mesh = "icicle.mesh:tdstat1n08#mesh/Woodland69"
 
 [entities.components."icicle.Transform"]
 translation = [104.52243, 80.795609, -322.221466]
-
-[[entities]]
-id = "Rooms"
-
-[entities.components."icicle.Transform"]
-
-[[entities]]
-id = "RoomHall"
-
-[entities.components."icicle.ChildOf"]
-parent = "Rooms"
-
-[entities.components."icicle.Transform"]
-translation = [0.0, 7.3, -27.0]
-
-[entities.components."icicle.Volume"]
-shape = "box"
-halfExtents = [13.1, 7.3, 27.0]
-blendRadius = 2.0
-
-[entities.components."icicle.AudioVolume"]
-echo = 0.35
-echoTime = 2.5
-echoBrightness = 0.4
-walls = 1.0
-
-[[entities]]
-id = "RoomGallery"
-
-[entities.components."icicle.ChildOf"]
-parent = "Rooms"
-
-[entities.components."icicle.Transform"]
-translation = [0.0, 2.6, -61.0]
-
-[entities.components."icicle.Volume"]
-shape = "box"
-halfExtents = [2.6, 2.6, 7.0]
-blendRadius = 2.0
-
-[entities.components."icicle.AudioVolume"]
-echo = 0.3
-walls = 0.8
-
-[[entities]]
-id = "RoomControl"
-
-[entities.components."icicle.ChildOf"]
-parent = "Rooms"
-
-[entities.components."icicle.Transform"]
-translation = [0.0, 3.0, -76.0]
-
-[entities.components."icicle.Volume"]
-shape = "box"
-halfExtents = [10.3, 3.0, 8.0]
-blendRadius = 2.0
-
-[entities.components."icicle.AudioVolume"]
-echo = 0.15
-echoTime = 0.4
-echoBrightness = 0.3
-walls = 0.9

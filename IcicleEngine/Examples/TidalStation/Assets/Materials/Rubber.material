@@ -1,0 +1,7 @@
+id = "tdmatrbr01"
+shadingModel = "tide.metal@1"
+
+[params]
+grain = "icicle.texture:tdgrane001"
+metallic = 0.01
+matte = 1.0

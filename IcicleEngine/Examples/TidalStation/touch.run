@@ -1,5 +1,12 @@
 format = "icicle.run@1"
 
+# These checks are about the controls. Without a graphics card the shadows of the forest would take most of the time.
+[[steps]]
+frame = 1
+call = "console.run"
+[steps.params]
+line = "render.sun.castShadows 0"
+
 # First contact enables the overlay on the headless host. Coordinates use a 320 × 180 surface.
 
 [[steps]]

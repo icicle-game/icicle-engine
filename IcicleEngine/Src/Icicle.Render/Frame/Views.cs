@@ -38,7 +38,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private readonly Dictionary<string, ViewMode> _windowModes = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, ViewMode> _cameraModes = [];
     private readonly Dictionary<string, ViewMode> _resolvedModes = new(StringComparer.Ordinal);
-    private bool _inspectingVisibility;
     private bool _editing;
     private MainCameras _main = MainCameras.None;
     private readonly HashSet<string> _overriddenIds = new(StringComparer.Ordinal);
@@ -126,8 +125,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         if (!Enabled) return;
         _editing = editing;
         _console = world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource);
-        var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
-        _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
         _extracted = CameraComponents.ExtractViews(world, _targets, out _main);
 
         if (_replacements != world.Replacements)
@@ -385,7 +382,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
 
         // Cameraless synthetic views for windows that have a ViewOverride without matching cameras.
         var scenePath = _main.Scene?.Path;
-        var defaultPath = scenePath?.Id == "icicle.2d" || scenePath?.Options?.ContainsKey("scenePath") == true
+        var defaultPath = scenePath?.Id == "icicle.2d"
             ? scenePath
             : _targets.Paths.FirstOrDefault(p => p.Id == ForwardPlusRenderer.PathId);
         if (defaultPath is not null)
@@ -526,15 +523,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private RenderPath ResolvePath(CameraView view, ViewMode mode)
     {
         var path = view.Path;
-        var scene = (_editing && view.Window is not null) || IsOverridden(view.Id);
-        if (path.Options is { } options && (scene || mode != ViewMode.Lit || _inspectingVisibility))
-        {
-            // Perspective Scene cameras can keep custom lighting alongside editor picking and overlays.
-            var useScene = scene && mode == ViewMode.Lit && !_inspectingVisibility &&
-                           view.Projection[15] == 0 && options.ContainsKey("scenePath");
-            if (options.TryGetValue(useScene ? "scenePath" : "inspectionPath", out var value) && value is string id)
-                path = _targets.Paths.FirstOrDefault(p => p.Id == id) ?? path;
-        }
         // Forward+ doesn't rasterize per-pixel triangle IDs. Use the shared geometry pools
         // for this view only, leaving the authored camera path and sibling views unchanged.
         if (mode is ViewMode.Triangles or ViewMode.Clusters or ViewMode.Lod && path.Id == ForwardPlusRenderer.PathId)

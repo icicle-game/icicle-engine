@@ -671,7 +671,8 @@ import icicle::gi::lightmap_has_direct;
   let eye = view.camera.xyz;
   let from_clip = view.clip_from_world * vec4f(world, 1.0);
   let step_clip = view.clip_from_world * vec4f(toward, 0.0);
-  var reach = 60.0;
+  // On the picture a ray hardly gets any further after that.
+  var reach = 400.0;
   if (step_clip.w < 0.0) { reach = min(reach, (from_clip.w - 0.1) / -step_clip.w); }
   let to_clip = from_clip + step_clip * reach;
   let start = from_clip.xyz / from_clip.w;
@@ -687,8 +688,8 @@ import icicle::gi::lightmap_has_direct;
         if (depth_behind(start, way, middle) > start.z + way.z * middle * middle) { high = middle; } else { low = middle; }
       }
       let at = world + toward * meters_to(world, toward, start.z + way.z * high * high) - eye;
-      // A ray that passes far behind a thing does not end there.
-      if (length(at) - meters_to(eye, normalize(at), depth_behind(start, way, high)) < 1.5) {
+      // A ray that passes far behind a thing does not end there. Far away one cannot tell, and what shows would be holes.
+      if (length(at) - meters_to(eye, normalize(at), depth_behind(start, way, high)) < 1.5 + 0.1 * length(at)) {
         let edge = 1.0 - abs(start.xy + way.xy * high * high);
         return vec4f(textureSampleLevel(behind, behind_sampler, place_on(start, way, high), 1.0).rgb, saturate(min(edge.x, edge.y) * 6.0));
       }

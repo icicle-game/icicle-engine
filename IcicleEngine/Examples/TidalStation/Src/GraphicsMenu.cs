@@ -1,23 +1,25 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Icicle.Core;
+using Icicle.Render;
 using Icicle.Text;
 using Icicle.UI;
 
 [Flags]
 public enum Effect
 {
-    Indirect = 1, Occlusion = 2, Reflections = 4, Water = 8, Shafts = 16, Bloom = 32, Fps = 64,
+    Indirect = 1, Occlusion = 2, Reflections = 4, Shafts = 8, Bloom = 16, Fps = 32,
 }
 
 /// <summary>What the visitor has chosen in the menu, and the row that the arrow keys are at.</summary>
 [IcicleResource("tide.Choices")]
 public partial struct Choices
 {
-    /// <summary>0 without, 1 within a picture and 2 over several.</summary>
-    public int Antialiasing = 2;
+    /// <summary>0 without, 1 over several pictures of full size and 2 over several smaller ones.</summary>
+    public int Antialiasing = 1;
     public Effect Effects;
     public int Row;
 }
@@ -29,16 +31,15 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         (Effect.Indirect, "间接光照", "用反弹光照亮室内暗部。"),
         (Effect.Occlusion, "环境光遮蔽", "增加物体接触处和缝隙的阴影。"),
         (Effect.Reflections, "屏幕空间反射", "在湿润路面和金属上反射周围景物。"),
-        (Effect.Water, "水面倒影", "在水面上绘制岸边建筑和山林。"),
         (Effect.Shafts, "体积光", "显示穿过厂房窗户和水雾的光束。"),
         (Effect.Bloom, "辉光", "让亮部和仪表灯向周围柔和扩散。"),
         (Effect.Fps, "显示帧率", "在屏幕左上角显示实时帧率。"),
     ];
-    private static readonly string[] Modes = ["关闭", "空间", "时域 TAA"];
+    private static readonly string[] Modes = ["关闭", "时域 TAA", "时域超分"];
     private static readonly string[] ModeHints =
-        ["直接显示原始像素，边缘可能出现锯齿。", "仅平滑当前帧的边缘，适合快速运动。", "融合多帧细节，减少远处细线和植被的闪烁。"];
+        ["直接显示原始像素，边缘可能出现锯齿。", "融合多帧细节，减少远处细线和植被的闪烁。", "以较低分辨率绘制，再融合多帧放大，更流畅。"];
     private readonly World _world;
-    private Entity _camera = Entity.None;
+    private readonly RenderViews _views;
     private readonly UiRuntime _ui;
     private readonly UiTree _tree;
     private readonly Effect _defaults;
@@ -57,6 +58,9 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     private bool _closing, _dirty, _saveFailed;
     // What the menu shows.
     private Choices _shown;
+    private int _antialiasing = -1;
+    private long _countedFrom = Stopwatch.GetTimestamp();
+    private int _frames, _fps;
 
     public bool Open { get; private set; }
     public TouchControls Touch { get; }
@@ -71,10 +75,11 @@ internal sealed class GraphicsMenu : IAsyncDisposable
     {
         _world = world;
         _ui = world.Resource<UiRuntime>();
+        _views = world.Resource<RenderViews>();
         _tree = new UiTree(Build, 1280, 720);
         Touch = new TouchControls(_tree);
         var baked = world.Resource<AssetStore>().FindSource("Assets/Station.scene")?.Source.IsBaked == true;
-        _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Water | Effect.Shafts | Effect.Bloom;
+        _defaults = Effect.Indirect | Effect.Occlusion | Effect.Reflections | Effect.Shafts | Effect.Bloom;
         if (baked && !OperatingSystem.IsAndroid()) _defaults |= Effect.Fps;
         Now = new Choices { Effects = _defaults };
         _hasThreads = world.Resource<LaunchPolicy>().EcsPreference;
@@ -91,7 +96,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             if ((await _store.LoadAsync("graphics"))?.Data is not { } data) return;
             int aa = data["aa"]!.GetValue<int>();
             int flags = data["effects"]!.GetValue<int>();
-            if (aa is >= 0 and <= 2 && flags is >= 0 and <= 127)
+            if (aa is >= 0 and <= 2 && flags is >= 0 and <= 63)
                 Now = new Choices { Antialiasing = aa, Effects = (Effect)flags };
         }
         catch (Exception) { _saveFailed = true; }
@@ -183,7 +188,25 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             _shown = Now;
             _tree.Invalidate();
         }
+        if (_antialiasing != Now.Antialiasing)
+        {
+            _antialiasing = Now.Antialiasing;
+            _views.SetUpscaling("main", _antialiasing switch
+            {
+                0 => null, 1 => new("tsr", UpscaleQuality.NativeAA), _ => new("tsr", UpscaleQuality.Quality),
+            });
+        }
+        CountFrames();
         return taken;
+    }
+
+    private void CountFrames()
+    {
+        _frames++;
+        double elapsed = Stopwatch.GetElapsedTime(_countedFrom).TotalSeconds;
+        if (elapsed < .5) return;
+        (_fps, _frames, _countedFrom) = ((int)Math.Round(_frames / elapsed), 0, Stopwatch.GetTimestamp());
+        if (!Open && Enabled(Effect.Fps)) _tree.Invalidate();
     }
 
     private bool TakeInput(InputStateStore input, InputFrameStore frame, float dt)
@@ -200,12 +223,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
             _tree.Invalidate();
             if (!Open) Save();
         }
-        bool shown = Open || Touch.Active;
-        if (shown != _world.Alive(_camera))
-        {
-            if (shown) _camera = _world.Spawn([.. UiPlugin.UiHudCamera(), new Transform()]);
-            else _world.Despawn(_camera);
-        }
+        bool shown = Open || Touch.Active || Enabled(Effect.Fps);
         var surface = _ui.WindowSurface("main");
         if (shown && surface is null) _ui.SetWindowUi("main", _tree);
         else if (!shown && surface?.Tree == _tree) _ui.RemoveWindowUi("main");
@@ -229,9 +247,26 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         return true;
     }
 
+    private UiNode FrameRate() => new()
+    {
+        Key = "fps", PointerEvents = UiPointerEvents.None,
+        Style = new UiStyle
+        {
+            Position = PositionMode.Absolute, Left = DimensionValue.Px(14), Top = DimensionValue.Px(14), Width = DimensionValue.Px(92), Height = DimensionValue.Px(30),
+            Background = new UiColor(.035, .076, .102, .86), Color = new UiColor(.93, .97, 1, 1), Radius = 4,
+        },
+        Text = new UiText($"{_fps} FPS", new TextStyle("mono", 14, 30, 600), Align: TextAlign.Center),
+    };
+
     private UiNode Build(IUiBuildContext context)
     {
-        if (!Open) return Touch.Build();
+        if (!Open)
+        {
+            var seen = new List<UiNode>();
+            if (Touch.Active) seen.Add(Touch.Build());
+            if (Enabled(Effect.Fps)) seen.Add(FrameRate());
+            return new UiNode { Key = "seen", Children = seen, PointerEvents = UiPointerEvents.None };
+        }
         var now = Now;
         var nodes = new List<UiNode>();
         double w = _tree.Width, h = _tree.Height;
@@ -239,9 +274,9 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         var (width, height) = (mobile, compact) switch
         {
             (true, true) => (540, 304),
-            (true, false) => (348, 548),
+            (true, false) => (348, 500),
             (false, true) => (570, 286),
-            _ => (456, 600),
+            _ => (456, 552),
         };
         if (_hasThreads) height += 44;
         double scale = Math.Min(mobile ? 1 : 1.6, Math.Min(w / (width+32), h / (height+48)));
@@ -315,7 +350,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
                     int mode = j;
                     bool selected = now.Antialiasing == j;
                     Box("aa"+j, col-20-cell*(3-j), yy+(dy-33)/2, cell-3, 30, selected ? accent : track,
-                        (compact || mobile) && mode == 2 ? "时域" : Modes[j], mobile ? 13 : 14, selected ? ink : white, mobile ? 9 : 4, () => SelectMode(mode));
+                        (compact || mobile) && mode == 2 ? "超分" : Modes[j], mobile ? 13 : 14, selected ? ink : white, mobile ? 9 : 4, () => SelectMode(mode));
                 }
                 continue;
             }
@@ -328,7 +363,7 @@ internal sealed class GraphicsMenu : IAsyncDisposable
         if (_hasThreads)
         {
             bool focused = now.Row == ThreadRow;
-            double yThread = y + (compact ? 4 : 8)*dy;
+            double yThread = y + (compact ? 4 : Rows.Length + 1)*dy;
             string label = _threads.Mode switch
             {
                 ExecutorMode.Single => "单线程",

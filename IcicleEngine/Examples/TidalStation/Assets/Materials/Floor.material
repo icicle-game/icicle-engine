@@ -1,0 +1,7 @@
+id = "tdmatgnd01"
+shadingModel = "tide.concrete@1"
+
+[params]
+grain = "icicle.texture:tdgrane001"
+seams = 0.36
+puddles = 0.7

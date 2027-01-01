@@ -1,0 +1,9 @@
+id = "tdmatfam01"
+shadingModel = "tide.foam@1"
+
+[params]
+grain = "icicle.texture:tdgrane001"
+
+[renderState]
+alphaMode = "mask"
+alphaCutoff = 0.4

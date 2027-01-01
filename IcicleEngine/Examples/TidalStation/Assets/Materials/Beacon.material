@@ -1,0 +1,5 @@
+id = "tdmatbcn01"
+shadingModel = "tide.beacon@1"
+
+[params]
+feed = "icicle.texture:tdfeed0001"

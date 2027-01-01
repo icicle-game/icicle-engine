@@ -64,12 +64,17 @@ What the command line behind the ` key can change, in the Editor, in a Game star
 | `render.motionBlurShutter` | number, 0 to 0.1, in s | `0.008333334` | How long the shutter is open, in game time: the longer, the longer the streaks. 0 turns the blur off. |
 | `render.renderScale` | number, 0.1 to 1 | `1` | The part of the width and height that is drawn while render.upscaler is not none, in place of render.upscaleQuality. |
 | `render.sky.ambientIntensity` | number, 0 to 10 | `1` | Multiplies the ambient light and the reflections of the sky. In the mode Hdri the visible sky too. |
+| `render.sky.cloudColor` | 3 × number, a color | `[1, 1, 1]` | Color of the clouds where the sun shines on them. Where they are thick they are as dark as the sky behind them. |
+| `render.sky.cloudCover` | number, 0 to 1 |  | How much of the sky is behind clouds, in the modes Procedural and Gradient. 0 is a clear sky. |
+| `render.sky.cloudDrift` | 2 × number, in m/s | `[8, 4]` | Where the clouds move, along X and Z. |
+| `render.sky.cloudSize` | number, 10 to 10000, in m | `1000` | How far it is from one cloud to the next, when they are 1000 meters up. |
 | `render.sky.envRotation` | number, -6.2831855 to 6.2831855, in rad |  | Turns EnvMap around the vertical axis. |
 | `render.sky.groundColor` | 3 × number, a color | `[0.14, 0.12, 0.1]` | Color of the sky straight down, and of the ambient light from below. |
 | `render.sky.horizonColor` | 3 × number, a color | `[0.62, 0.76, 0.92]` | Color of the sky at the horizon, and of all of it in the mode Solid. |
 | `render.sky.mode` | `procedural`, `gradient`, `solid`, `hdri` |  | What the sky looks like. Each mode uses only some of the fields. |
 | `render.sky.sunDiscIntensity` | number, 0 to 200 | `20` | Brightness of the sun's disc in the mode Procedural. 0 leaves only the halo around it. |
 | `render.sky.sunDiscSize` | number, 0 to 0.5, in rad | `0.02` | Radius of the sun's disc in the mode Procedural. It does not change how soft shadows are. |
+| `render.sky.sunHaloIntensity` | number, 0 to 10 | `1` | Brightness of the glow around the sun in the mode Procedural. |
 | `render.sky.zenithColor` | 3 × number, a color | `[0.16, 0.34, 0.72]` | Color of the sky straight up. Ambient light from above is the mean of it and HorizonColor. |
 | `render.ssilEnabled` | whole number, 0 to 1 |  | Lets what is bright in the picture light the opaque surfaces near it (screen-space indirect light). |
 | `render.ssilIntensity` | number, 0 to 8 | `1` | Multiplies that light; 0 turns it off. |

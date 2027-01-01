@@ -889,25 +889,42 @@ fn uv1(v: u32) -> vec2f {
         return GrowableBuffer.StorageRefusal(_session, "The Geometry Pool", sizes, _budget);
     }
 
-    private bool RoomFor(int[] top)
+    private bool RoomFor(int[] top) => !IsShort(top) || Refusal(top) is null;
+
+    private bool IsShort(int[] top)
     {
-        var cap = _capacity.ToArray();
-        var same = true;
         for (var c = 0; c < CounterCount; c++)
         {
-            if (top[c] > cap[c])
-            {
-                cap[c] = top[c];
-                same = false;
-            }
+            if (top[c] > _capacity[c]) return true;
         }
-        return same || Refusal(cap) is null;
+        return false;
     }
 
     private void GrowFor(int[] top)
     {
-        var next = GrowableBuffer.GrownCapacity(_capacity, top, Refusal);
-        if (next is not null) Grow(next);
+        if (!IsShort(top)) return;
+        var next = _capacity.ToArray();
+        for (var c = 0; c < CounterCount; c++)
+        {
+            if (top[c] > next[c]) next[c] = (int)Math.Min(int.MaxValue, Math.Max(2L * next[c], top[c]));
+        }
+        Grow(Refusal(next) is null ? next : ShareOfTheRest(top));
+    }
+
+    // Close to the limit each stream gets its share of all that is left. To grow by just what is needed would move the whole pool for every page.
+    private int[] ShareOfTheRest(int[] top)
+    {
+        if (Refusal(top) is { } reason) throw new ArgumentOutOfRangeException(nameof(top), reason);
+        var fits = top;
+        var (least, most) = (1.0, 2.0);
+        for (var i = 0; i < 16; i++)
+        {
+            var times = 0.5 * (least + most);
+            var larger = Array.ConvertAll(top, count => (int)Math.Min(int.MaxValue, count * times));
+            if (Refusal(larger) is null) (least, fits) = (times, larger);
+            else most = times;
+        }
+        return fits;
     }
 
     private (int[] At, bool ReusedStaticVertices) Take(int[] need)

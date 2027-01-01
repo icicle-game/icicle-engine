@@ -32,8 +32,6 @@ public sealed class UnequalMathTests
         "Src/Icicle.Core/Data/Upscale.cs", // which size of a texture is drawn
         "Src/Icicle.Nature/PlantDrawing.cs", // which plants the graphics card draws, and where
         "Examples/LanternTrail/Src/Art.cs", // paints pictures
-        "Examples/TidalStation/Src/Geometry.cs", // meshes for its own shader
-        "Examples/TidalStation/Src/Weathering.cs", // paints textures
     ];
 
     private static readonly Regex Call = new(@"\b(\w+)\.(\w+)\(", RegexOptions.CultureInvariant);

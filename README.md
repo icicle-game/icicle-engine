@@ -64,7 +64,7 @@ ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 Examples are finished projects that show what the engine does. Copy one with `new <dir> --example <name>` and change it. [Examples](docs/examples.md) says what each of them shows. Every example ships with a deterministic `checks.run`.
 
 ```bash
-# Tidal Station: first-person coastal hydroelectric plant with baked GI & temporal AA (press T for the 96-second tour)
+# Tidal Station: first-person coastal hydroelectric plant with real-time GI, water, and fog (press T for the 96-second tour)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- new Station --example tidal-station
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- desktop Station --adapter hardware
 

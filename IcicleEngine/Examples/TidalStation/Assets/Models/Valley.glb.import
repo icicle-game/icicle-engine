@@ -1,3 +1,4 @@
 id = "tdstat1n01"
-sdfResolution = 0
-streaming = false
+
+[materials]
+Cliff = "icicle.material:tdmatcff01"

@@ -11,6 +11,10 @@ storageId = "cb965fabb9b34587b9c195d73a764fe7"
 
 [plugins."icicle.ui"]
 
+[plugins."icicle.water"]
+
 [plugins."icicle.render"]
 width = 1280
 height = 720
+upscaler = "tsr"
+quality = "nativeAA"

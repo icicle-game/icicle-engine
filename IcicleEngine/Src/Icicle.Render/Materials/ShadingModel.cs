@@ -25,12 +25,16 @@ public sealed record ShadingModelPart(string Name, params string[] UsedBy)
 /// <summary>Input options for <see cref="ShadingModelDefinition.Define"/>.</summary>
 public sealed record ShadingModelOptions
 {
+    /// <summary>The name that materials give as <c>shadingModel</c>, such as <c>star.metal</c>.</summary>
     public required string Id { get; init; }
     public int Version { get; init; } = 1;
+    /// <summary>The library and the module in it that has <c>Surface</c> and the functions <c>surface</c>, <c>direct</c>, <c>indirect</c> and <c>resolve</c>.</summary>
     public required ShadingModelShader Shader { get; init; }
+    /// <summary>What a material of the model can set, in the order the Inspector shows it. The shader reads it in snake case.</summary>
     public required IReadOnlyList<KeyValuePair<string, MaterialField>> Schema { get; init; }
     public IReadOnlyList<string>? Switches { get; init; }
     public IReadOnlyList<ShadingModelPart>? Parts { get; init; }
+    /// <summary>The functions the module has that not every model needs, such as <c>coverage</c> for cut-out edges or <c>decal</c> to be painted on by decals.</summary>
     public IReadOnlyList<string>? Functions { get; init; }
     public Func<string, IReadOnlyDictionary<string, JsonNode?>, bool>? Participates { get; init; }
     public Func<IReadOnlyDictionary<string, JsonNode?>, OutlineReach>? OutlineReach { get; init; }

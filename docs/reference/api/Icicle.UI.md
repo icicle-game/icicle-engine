@@ -555,7 +555,7 @@ Used in: FeatureGallery, LakeLights, LanternTrail, TidalStation.
 
 Registers the GPU UI system: `icicle.ui` Render Path, `icicle.ui.render` Render Feature, `UiRuntime` resource, `icicle.ui.input` consumption system, and `ui.*` RPCs.
 
-Used in: LanternTrail, TidalStation.
+Used in: LanternTrail.
 
 - `string PluginId = "icicle.ui"`
 - `string InputSystemId = "icicle.ui.input"`

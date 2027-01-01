@@ -376,6 +376,8 @@ public sealed class BenchAndStressTests : IDisposable
             "--adapter", "software", "--config", Small,
             "--frames", "21", "--out", _tempRoot, .. shots]);
         Assert.True(code == 0, stdout + stderr);
+        // Every surface of the station has its shader.
+        Assert.All(JsonNode.Parse(stdout)!["shots"]!.AsArray(), shot => Assert.True(shot!["failedPipelines"] is null && !shot["likelyBlank"]!.GetValue<bool>(), shot.ToJsonString()));
 
         byte[] Frame(int i) => PngCodec.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, $"frame{i}.png")), verifyCrc: true).Pixels;
         var previous = Frame(13);
@@ -386,123 +388,6 @@ public sealed class BenchAndStressTests : IDisposable
             Assert.InRange(Difference(previous.AsSpan(0, topHalf), current.AsSpan(0, topHalf)), 0, 3);
             previous = current;
         }
-    }
-
-    [Fact]
-    public async Task TidalStationRendersTheCauseway()
-    {
-        // Match the visitor's starting camera, then exercise the same controls as the Scene viewport.
-        var project = Path.Combine(RepoRoot(), "Examples/TidalStation");
-        var pickShot = Path.Combine(_tempRoot, "pick.png");
-        var script = Path.Combine(_tempRoot, "scene.run");
-        await File.WriteAllTextAsync(script, $$"""
-            format = "icicle.run@1"
-            [[steps]]
-            frame = 2
-            call = "render.set_view_override"
-            [steps.params]
-            override.transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
-            override.projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
-            [[steps]]
-            frame = 3
-            call = "render.set_view_mode"
-            [steps.params]
-            mode = "triangles"
-            [[steps]]
-            frame = 4
-            call = "render.set_view_mode"
-            [steps.params]
-            mode = "clusters"
-            [[steps]]
-            frame = 5
-            call = "render.set_view_mode"
-            [steps.params]
-            mode = "lod"
-            [[steps]]
-            frame = 6
-            call = "render.set_view_mode"
-            [steps.params]
-            mode = "lit"
-            [[steps]]
-            frame = 7
-            call = "render.screenshot"
-            [steps.params]
-            path = "{{Path.GetRelativePath(project, pickShot).Replace('\\', '/')}}"
-            [[steps]]
-            frame = 7
-            call = "render.pick"
-            [steps.params]
-            x = 160
-            y = 160
-            [steps.expect]
-            sceneId = "Causeway"
-            [[steps]]
-            frame = 7
-            call = "world.mutate_components"
-            [steps.params]
-            entity = "Causeway"
-            components = { "icicle.Transform" = { translation = [-3.5, -6.0, -8.5] } }
-            [[steps]]
-            frame = 9
-            call = "render.add_window"
-            [steps.params]
-            window = "viewport"
-            width = 320
-            height = 180
-            [[steps]]
-            frame = 9
-            call = "render.set_view_override"
-            [steps.params]
-            window = "viewport"
-            override.transform = { translation = [0.0, 1.68, 32.0], rotation = [0.0549723, 0.0, 0.0, 0.9984879] }
-            override.projection = { kind = "perspective", near = 0.06, far = 1800.0, fovY = 1.05 }
-            [[steps]]
-            frame = 9
-            call = "render.set_enabled"
-            [steps.params]
-            window = "main"
-            enabled = false
-            [[steps]]
-            frame = 10
-            call = "render.view_info"
-            [steps.expect]
-            views = [{ path = "tide.scene", window = "viewport" }]
-            """);
-        var (code, stdout, stderr) = await ExecAsync(["run", project,
-            "--adapter", "software", "--config", Small,
-            "--script", script, "--frames", "10", "--out", _tempRoot, "--shot", "1:causeway", "--shot", "2:scene",
-            "--shot", "3:triangles", "--shot", "4:clusters", "--shot", "5:lod", "--shot", "6:lit", "--shot", "8:moved"]);
-        // The temp directory goes with the test, so the frame the pick saw travels inside the message.
-        if (code != 0)
-            Assert.Fail($"{stdout}{stderr}\nFrame 7 before render.pick, PNG base64: " +
-                (File.Exists(pickShot) ? Convert.ToBase64String(File.ReadAllBytes(pickShot)) : "not written"));
-        byte[] Image(string name) => PngCodec.Decode(File.ReadAllBytes(Path.Combine(_tempRoot, name + ".png")), verifyCrc: true).Pixels;
-        static int Colors(byte[] data)
-        {
-            var colors = new HashSet<int>();
-            for (int i = 0; i < data.Length; i += 4)
-                colors.Add(data[i] << 16 | data[i + 1] << 8 | data[i + 2]);
-            return colors.Count;
-        }
-        var game = Image("causeway");
-        Assert.True(Colors(game) > 500);
-        // Temporal jitter and moving water can change the image slightly between frames.
-        Assert.InRange(Difference(game, Image("scene")), 0, 8);
-        Assert.InRange(Difference(game, Image("lit")), 0, 8);
-        var triangles = Image("triangles");
-        var clusters = Image("clusters");
-        var lod = Image("lod");
-        Assert.True(Colors(triangles) > Colors(clusters));
-        Assert.True(Colors(clusters) > 100);
-        Assert.InRange(Colors(lod), 3, 7);
-        Assert.True(Difference(game, triangles) > 8);
-        Assert.True(Difference(triangles, clusters) > 8);
-        Assert.True(Difference(clusters, lod) > 8);
-        // Moving the road changes the foreground while the facade stays in place.
-        var moved = Image("moved");
-        int foreground = game.Length * 2 / 3;
-        Assert.True(Difference(game.AsSpan(foreground), moved.AsSpan(foreground)) > 20);
-        Assert.InRange(Difference(game.AsSpan(0, game.Length / 2), moved.AsSpan(0, moved.Length / 2)), 0, 3);
     }
 
     // The driver of a card still works on pipelines while the process ends, and crashes there, unless its device went before.
