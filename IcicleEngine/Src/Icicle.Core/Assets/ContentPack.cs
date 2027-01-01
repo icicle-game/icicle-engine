@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -34,6 +35,9 @@ public enum ContentPackLookup
 /// <param name="Fonts">Whether the program has the built-in fonts.</param>
 public sealed record ContentRelease(JsonObject Plugins, string Engine, bool CodeInPacks, bool Fonts, ContentPackLookup Packs)
 {
+    /// <summary>The version of the engine that runs here.</summary>
+    public static string ThisEngine { get; } = typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "";
+
     internal JsonObject ToJson() => new()
     {
         ["plugins"] = Plugins.DeepClone(),

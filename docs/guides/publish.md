@@ -63,6 +63,7 @@ icicle patch Trail --base Trail/release/Trail-web --out Patches --assets-only # 
 `split` 的代码和素材一起放在 `content/base-<时间>.icpak` 里，所以补丁能换代码。`aot` 和网页版的代码编译在程序里，改了代码要重新发布。下面几种情况也要重新发布，`icicle patch --base` 会拒绝并说明原因：
 
 - 改了 `project.icicle` 里的插件。
+- 换了引擎版本，又改了代码。只改素材时可以打补丁。
 - 代码开始在屏幕上显示文字，而发布时没有带字体。以后可能用到文字的游戏，发布时加上 `--include-fonts`。
 - 手机版。它只打开自己带的内容包。
 
