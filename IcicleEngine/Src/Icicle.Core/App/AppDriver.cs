@@ -260,6 +260,8 @@ public sealed class AppDriver : IRedrawRequest
                 SetPaused(true, ex.Message);
                 return;
             }
+            // The Step paused the App: another frame now would take the place of a redraw that was asked for since.
+            if (_paused) return;
             if (!_onDemand)
             {
                 _lastTimestampMs = nowMs;

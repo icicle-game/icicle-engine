@@ -399,6 +399,36 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task ARedrawThatAStepAsksForWhenItPausesItsAppIsDrawn()
+    {
+        var (steps, draws) = (0, 0);
+        App app = null!;
+        var game = new PluginDefinition("game", register:
+        [
+            SystemDefinition.Define("game.stop", on: CoreSchedules.Update, run: _ =>
+            {
+                steps++;
+                AppDriver.Pause(app);
+                app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
+            }),
+            SystemDefinition.Define("game.draw", on: CoreSchedules.Render, edit: EditPolicy.Run, run: _ => draws++),
+        ]);
+        await using (app = App.Create(new AppOptions(Plugins: [game])))
+        {
+            await app.StartAsync();
+            // A Host keeps one frame of each App: the last it was asked for.
+            Action<double>? next = null;
+            AppDriver.Start(app, frame => next = frame);
+            for (var at = 1000.0; next is { } frame && at < 1100.0; at += 16.0)
+            {
+                next = null;
+                frame(at);
+            }
+        }
+        Assert.Equal((1, 2), (steps, draws));
+    }
+
+    [Fact]
     public void ExplicitParallelExecutorOnSingleThreadedHostThrowsAppBuildError()
     {
         var ex = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions(
