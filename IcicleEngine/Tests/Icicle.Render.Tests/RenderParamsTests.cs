@@ -13,24 +13,6 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class RenderParamsTests
 {
-    [Fact]
-    public async Task ABurstNamesItsEmitterByAWholeNumberInAnyForm()
-    {
-        await using var app = App.Create(new AppOptions([RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, InspectionPlugin.Instance]));
-        await app.StartAsync();
-        var system = app.World.Spawn(ParticlePlugin.ParticleSystem.Init());
-        var bursts = app.World.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)!;
-        var rpc = app.Inspection.CreateDirectTransport();
-
-        JsonNode[] forms = [JsonNode.Parse("1")!, JsonNode.Parse("1.0")!, 1, 1L, 1.0];
-        foreach (var form in forms)
-            await rpc.CallNodeAsync("particles.burst", new JsonObject { ["entity"] = system.Raw, ["emitter"] = form, ["count"] = 3 });
-        await rpc.CallNodeAsync("particles.burst", new JsonObject { ["entity"] = system.Raw, ["emitter"] = "core", ["count"] = 3 });
-        await rpc.CallNodeAsync("particles.burst", new JsonObject { ["entity"] = system.Raw, ["count"] = 3 });
-
-        Assert.Equal([1, 1, 1, 1, 1, "core", null], bursts.PendingBursts.Select(static b => b.Emitter));
-    }
-
     /// <summary>A drawn App with a box (Entity 0), a reflection probe (1), a particle system (2) and a Camera (3).</summary>
     private static async Task<App> NewAppAsync(IHost host)
     {
@@ -81,7 +63,7 @@ public sealed class RenderParamsTests
         ["lightmap.sample_probe"] = Json("""{"position":[0,0,0]}"""),
         ["particles.stats"] = Json("""{"entity":2}"""),
         ["particles.preview"] = Json("""{"entity":2,"time":3}"""),
-        ["particles.burst"] = Json("""{"entity":2,"emitter":1,"count":3}"""),
+        ["particles.burst"] = Json("""{"entity":2,"emitter":"core","count":3}"""),
     };
 
     [Fact]

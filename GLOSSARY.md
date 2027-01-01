@@ -813,7 +813,7 @@ VFX Effect 中按自身发射、形状、初始化、更新与渲染配置驱动
 _Avoid_: Spawner, Particle layer, Particle channel
 
 **Particle System**:
-挂在 Entity 上、引用一份 VFX Effect 并以确定性时钟控制播放、循环、倍率与随机种子的 Component。
+挂在 Entity 上、引用一份 VFX Effect 并以确定性时钟控制播放、循环、倍率与随机种子的 Component。发射多少由它的时刻决定，与画了几次无关；要当场多发一些，就发 `icicle.EmitParticles` 消息。
 _Avoid_: Particle emitter（Emitter 是资产内的单元）, VFX component, Particle controller
 
 **Particle Force Field**:

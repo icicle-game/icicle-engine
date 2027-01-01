@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -14,8 +14,7 @@ internal sealed class TrackedParticleSystem(
     uint resetNonce,
     List<ParticleEmitterHandle> emitterHandles,
     List<int> emitterCapacities,
-    List<int> spawnedLastStep,
-    List<int> extraSeqOffsets)
+    List<int> spawnedLastStep)
 {
     public uint EffectHandle = effectHandle;
     public int EffectGeneration = effectGeneration;
@@ -24,8 +23,6 @@ internal sealed class TrackedParticleSystem(
     public readonly List<ParticleEmitterHandle> EmitterHandles = emitterHandles;
     public readonly List<int> EmitterCapacities = emitterCapacities;
     public readonly List<int> SpawnedLastStep = spawnedLastStep;
-    public readonly List<int> ExtraSeqOffsets = extraSeqOffsets;
-    public float LastTime;
 }
 
 /// <summary>Render-side Edit Mode preview playback state (never mutates ECS World or World Hash).</summary>
@@ -34,7 +31,6 @@ public sealed class VfxPreviewState
     public bool Active { get; set; }
     public Entity? Entity { get; set; }
     public double Time { get; set; }
-    public double LastSimulatedTime { get; set; }
     public bool Playing { get; set; }
     public bool PendingReset { get; set; }
 }
@@ -68,7 +64,6 @@ public sealed class ParticleRuntime : IDisposable, IResource<ParticleRuntime>
                 Active = previousPreview.Active,
                 Entity = previousPreview.Entity,
                 Time = previousPreview.Time,
-                LastSimulatedTime = 0,
                 Playing = previousPreview.Playing,
                 PendingReset = previousPreview.Active,
             }
@@ -120,7 +115,6 @@ public static class ParticlePlugin
         entry.EmitterHandles.Clear();
         entry.EmitterCapacities.Clear();
         entry.SpawnedLastStep.Clear();
-        entry.ExtraSeqOffsets.Clear();
     }
 
     private static TrackedParticleSystem AllocateForEffect(
@@ -134,7 +128,6 @@ public static class ParticlePlugin
         var handles = new List<ParticleEmitterHandle>(effect.Emitters.Count);
         var caps = new List<int>(effect.Emitters.Count);
         var spawned = new List<int>(effect.Emitters.Count);
-        var extraSeq = new List<int>(effect.Emitters.Count);
         foreach (var em in effect.Emitters)
         {
             try
@@ -148,9 +141,8 @@ public static class ParticlePlugin
             }
             caps.Add(em.Capacity);
             spawned.Add(0);
-            extraSeq.Add(0);
         }
-        return new TrackedParticleSystem(effectHandle, effectGeneration, effectRef, resetNonce, handles, caps, spawned, extraSeq);
+        return new TrackedParticleSystem(effectHandle, effectGeneration, effectRef, resetNonce, handles, caps, spawned);
     }
 
     private static bool SameEmitterTopology(TrackedParticleSystem entry, VfxEffect effect)
@@ -208,6 +200,9 @@ public static class ParticlePlugin
         return handle is { } h ? residency.TextureHandleOf(h) : 0u;
     }
 
+    private static float[] PlaceOf(World world, Entity entity, in GlobalTransform at) =>
+        [.. TransformMath.CurrentGlobalMatrix(world, entity, [at.X.X, at.X.Y, at.X.Z, at.X.W, at.Y.X, at.Y.Y, at.Y.Z, at.Y.W, at.Z.X, at.Z.Y, at.Z.Z, at.Z.W])];
+
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.particles.extract",
         on: CoreSchedules.Extract,
@@ -217,9 +212,7 @@ public static class ParticlePlugin
         {
             ["world"] = SystemParam.World(),
             ["removed"] = SystemParam.ReadMessages(LifecycleMessage.Removed(ParticleSystem)),
-            ["systems"] = SystemParam.Query([QueryTerm.Read(ParticleSystem), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Read(VisibilityComponents.InheritedVisibility)]),
-            ["fields"] = SystemParam.Query([QueryTerm.Read(ParticleForceField), QueryTerm.Read(CoreComponents.GlobalTransform)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
+            ["bursts"] = SystemParam.ReadMessages(EmitParticles.Definition),
             ["log"] = SystemParam.Log(),
         },
         run: static ctx =>
@@ -237,8 +230,7 @@ public static class ParticlePlugin
             var assets = world.GetObjectResource<AssetStore>(CoreResources.Assets);
             var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
-            var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState);
-            var elapsed = world.GetResource(CoreResources.Time).Elapsed;
+            var time = world.Resource<TimeData>();
 
             sim.SetDepthHistoryCamera(world.GetObjectResource<RenderViews>(RenderViews.Resource)?.SceneView is { Path.Kind: RenderPathKind.Scene3D } view
                 ? ParticleRenderer.DepthCameraFromView(view)
@@ -255,59 +247,32 @@ public static class ParticlePlugin
                 }
             }
 
-            var cmdByEntity = new Dictionary<Entity, ParticleStepCommand>();
-            if (stepState is not null)
-            {
-                for (var i = 0; i < stepState.Count; i++)
-                {
-                    var cmd = stepState.Commands[i];
-                    cmdByEntity[cmd.Entity] = cmd;
-                }
-                stepState.Reset();
-            }
-
-            var burstsByEntity = new Dictionary<Entity, List<(object? Emitter, int Count)>>();
-            if (stepState is not null)
-            {
-                foreach (var b in stepState.DrainBursts())
-                {
-                    if (!burstsByEntity.TryGetValue(b.Entity, out var list))
-                    {
-                        list = [];
-                        burstsByEntity[b.Entity] = list;
-                    }
-                    list.Add((b.Emitter, b.Count));
-                }
-            }
+            var bursts = new List<EmitParticles>();
+            foreach (var burst in ctx.MessagesReader("bursts").Read<EmitParticles>()) bursts.Add(burst);
 
             var extractedFields = new List<ParticleForceFieldInput>();
             var fieldsLeftOut = 0;
-            ctx.Query("fields").ForEach((entity, row) =>
+            foreach (var (entity, field, at) in Query<ParticleForceField, GlobalTransform>.In(world))
             {
-                var ff = row.Read(ParticleForceField)!;
-                if ((uint)ff["enabled"]! == 0u) return;
+                if (!field.Enabled) continue;
                 if (extractedFields.Count >= ParticleSimulator.MaxForceFields)
                 {
                     fieldsLeftOut++;
-                    return;
+                    continue;
                 }
-                var m = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix"));
-                var d = (float[])ff["direction"]!;
-                var ext = (float[])ff["halfExtents"]!;
-                var wdx = m[0] * d[0] + m[1] * d[1] + m[2] * d[2];
-                var wdy = m[4] * d[0] + m[5] * d[1] + m[6] * d[2];
-                var wdz = m[8] * d[0] + m[9] * d[1] + m[10] * d[2];
+                var m = PlaceOf(world, entity, at);
+                var d = field.Direction;
                 extractedFields.Add(new ParticleForceFieldInput(
-                    (string)ff["kind"]!,
-                    (string)ff["shape"]!,
-                    (m[3], m[7], m[11]),
-                    (wdx, wdy, wdz),
-                    (ext[0], ext[1], ext[2]),
-                    (float)ff["strength"]!,
-                    (float)ff["radius"]!,
-                    (float)ff["falloff"]!,
-                    (float)ff["frequency"]!));
-            });
+                    field.Kind,
+                    field.Shape,
+                    new(m[3], m[7], m[11]),
+                    new(m[0] * d.X + m[1] * d.Y + m[2] * d.Z, m[4] * d.X + m[5] * d.Y + m[6] * d.Z, m[8] * d.X + m[9] * d.Y + m[10] * d.Z),
+                    field.HalfExtents,
+                    field.Strength,
+                    field.Radius,
+                    field.Falloff,
+                    field.Frequency));
+            }
             sim.SetForceFields(extractedFields);
             runtime.ForceFieldCount = extractedFields.Count;
             if (fieldsLeftOut > 0 && runtime.ForceFieldsLeftOut == 0)
@@ -322,24 +287,22 @@ public static class ParticlePlugin
             var draws = new List<ParticleDrawEntry>();
             var totalSpawned = 0;
 
-            ctx.Query("systems").ForEach((entity, row) =>
+            foreach (var (entity, system, at, visibility) in Query<ParticleSystem, GlobalTransform, InheritedVisibility>.In(world))
             {
                 aliveEntities.Add(entity);
-                var sys = row.Read(ParticleSystem)!;
-                var effectH = (uint)sys["effect"]!;
+                var effectH = (uint)system.Effect;
                 var effect = effectH != 0u ? assets?.GetData(effectH) as VfxEffect : null;
                 if (effect is null || effect.Emitters.Count == 0)
                 {
                     if (tracked.Remove(entity, out var old)) ReleaseTracked(sim, old);
-                    return;
+                    continue;
                 }
 
                 var info = assets?.GetInfo(effectH);
                 var gen = info?.Generation ?? 0;
                 var effectRef = info?.Ref ?? "";
-                var resetNonce = (uint)sys["resetNonce"]!;
                 tracked.TryGetValue(entity, out var entry);
-                var (forceReset, isNew) = (false, false);
+                var starts = false;
 
                 if (entry is not null && (entry.EffectHandle != effectH || entry.EffectGeneration != gen))
                 {
@@ -357,97 +320,60 @@ public static class ParticlePlugin
                 {
                     try
                     {
-                        entry = AllocateForEffect(sim, effect, effectH, gen, effectRef, resetNonce);
+                        entry = AllocateForEffect(sim, effect, effectH, gen, effectRef, system.ResetNonce);
                     }
                     catch (ArgumentOutOfRangeException ex)
                     {
                         var what = $"{effectH}@{gen}";
-                        if (refused.TryGetValue(entity, out var prevWhat) && prevWhat == what) return;
+                        if (refused.TryGetValue(entity, out var prevWhat) && prevWhat == what) continue;
                         refused[entity] = what;
                         ctx.Logger.Warn($"Entity {entity.Raw} has no particles of {effectRef}: {ex.Message}");
-                        return;
+                        continue;
                     }
                     tracked[entity] = entry;
                     refused.Remove(entity);
-                    forceReset = true;
-                    isNew = true;
+                    starts = true;
                 }
 
-                if (resetNonce != entry.ResetNonce)
+                if (system.ResetNonce != entry.ResetNonce)
                 {
-                    entry.ResetNonce = resetNonce;
-                    entry.LastTime = 0f;
-                    for (var i = 0; i < entry.ExtraSeqOffsets.Count; i++) entry.ExtraSeqOffsets[i] = 0;
-                    forceReset = true;
+                    entry.ResetNonce = system.ResetNonce;
+                    starts = true;
                 }
 
-                var isPreviewTarget = preview.Active && preview.Entity == entity;
-                double prevTime = (float)sys["time"]!;
-                double nextTime = prevTime;
-                var dt = 0f;
-                var stepCount = (uint)sys["stepCount"]!;
-
-                if (cmdByEntity.TryGetValue(entity, out var cmd))
+                // One that starts has emitted nothing yet of the last Step, nor, after the game went back, of any Step that nobody was shown.
+                var steps = !ctx.WentBack ? Math.Min(system.StepCount, 1u) : starts ? system.StepCount : 0u;
+                double now = system.Time;
+                var began = Math.Max(0.0, now - steps * (double)system.PlayedIn(time.Dt));
+                var (stepCount, elapsed) = (system.StepCount, time.Elapsed);
+                if (ctx.IsEditMode && preview.Active && preview.Entity == entity)
                 {
-                    nextTime = cmd.NextTime;
-                    // What it emitted in Steps that nobody was shown comes now, and nothing comes twice.
-                    prevTime = !ctx.WentBack ? cmd.PrevTime : isNew ? Math.Max(0.0, nextTime - cmd.StepCount * (double)cmd.Dt) : Math.Min(nextTime, entry.LastTime);
-                    dt = cmd.Dt;
-                    stepCount = cmd.StepCount;
-                    entry.LastTime = cmd.NextTime;
-                }
-                else if (isPreviewTarget)
-                {
-                    if (preview.PendingReset || preview.Time < preview.LastSimulatedTime)
-                    {
-                        forceReset = true;
-                        preview.PendingReset = false;
-                        preview.LastSimulatedTime = 0;
-                    }
+                    starts |= preview.PendingReset;
+                    preview.PendingReset = false;
                     if (preview.Playing)
                     {
                         preview.Time += 1.0 / 60.0;
                         // The preview advances one frame per frame, so a playing preview asks for the next one.
                         world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
                     }
-                    prevTime = preview.LastSimulatedTime;
-                    nextTime = preview.Time;
-                    dt = (float)Math.Max(0.0, nextTime - prevTime);
-                    preview.LastSimulatedTime = nextTime;
-                    stepCount = (uint)Math.Max(1, (int)Math.Round(nextTime * 60.0, MidpointRounding.AwayFromZero));
+                    (now, began, elapsed) = (preview.Time, 0.0, (float)preview.Time);
+                    stepCount = (uint)Math.Max(1, (int)Math.Round(now * 60.0, MidpointRounding.AwayFromZero));
                 }
 
-                var baseSeed = ResolveSeed(world, entity, (uint)sys["seed"]!);
-                var loopMode = (string)sys["loop"]!;
-                var emissionScale = (float)sys["emissionScale"]!;
+                var baseSeed = ResolveSeed(world, entity, system.Seed);
                 var subLinks = BuildSubEmitterLinks(effect, entry.EmitterHandles);
-                burstsByEntity.TryGetValue(entity, out var entityBursts);
-                var isVisible = VisibilityComponents.Drawn(world.Get<InheritedVisibility>(entity).State, hidden, entity);
-                var worldMat = TransformMath.CurrentGlobalMatrix(world, entity, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray();
+                var isVisible = VisibilityComponents.Drawn(visibility.State, hidden, entity);
+                var worldMat = PlaceOf(world, entity, at);
 
                 for (var i = 0; i < effect.Emitters.Count; i++)
                 {
                     var em = effect.Emitters[i];
                     var handle = entry.EmitterHandles[i];
-                    var interval = VfxAsset.CountIntervalSpawns(em, prevTime, nextTime, loopMode, emissionScale);
-                    var extraBurst = 0;
-                    if (entityBursts is not null)
+                    var extra = 0;
+                    foreach (var burst in bursts)
                     {
-                        foreach (var (target, cnt) in entityBursts)
-                        {
-                            if (target is null ||
-                                (target is int ti && ti == i) ||
-                                (target is string ts && string.Equals(ts, em.Name, StringComparison.Ordinal)))
-                            {
-                                extraBurst += Math.Max(0, cnt);
-                            }
-                        }
+                        if (burst.System == entity && burst.Emitter.ToString() is var name && (name.Length == 0 || name == em.Name)) extra += Math.Max(0, burst.Count);
                     }
-                    var spawnCount = interval.Count + extraBurst;
-                    var seqBase = interval.SpawnSeqBase + entry.ExtraSeqOffsets[i];
-                    entry.ExtraSeqOffsets[i] += extraBurst;
-                    entry.SpawnedLastStep[i] = spawnCount;
-                    totalSpawned += spawnCount;
 
                     var meshBinding = em.Render.Mode == "mesh"
                         ? ResolveMeshBinding(assets, residency, em.Render.Mesh)
@@ -455,29 +381,32 @@ public static class ParticlePlugin
                     var texHandle = ResolveTextureHandle(assets, residency, em.Render.Texture);
                     var emitterSeed = unchecked(baseSeed ^ ((uint)(i + 1) * 0x9e3779b9u));
 
-                    sim.SetEmitter(handle, new ParticleEmitterFrameParams
+                    entry.SpawnedLastStep[i] = sim.SetEmitter(handle, new ParticleEmitterFrameParams
                     {
                         Emitter = em,
                         World = worldMat,
                         Seed = emitterSeed,
-                        SpawnCount = spawnCount,
-                        SpawnSeqBase = seqBase,
+                        Time = now,
+                        Began = began,
+                        Starts = starts,
+                        Loop = system.Loop,
+                        EmissionScale = system.EmissionScale,
+                        Extra = extra,
                         StepCount = stepCount,
-                        Dt = dt,
-                        Elapsed = isPreviewTarget ? (float)nextTime : elapsed,
+                        Elapsed = elapsed,
                         TextureHandle = texHandle,
                         DrawVertexCount = em.Render.Mode == "mesh" ? MaxClusterVertices : 6,
                         ClusterCount = em.Render.Mode == "mesh" ? (meshBinding?.ClusterCount ?? 0) : 1,
                         Children = subLinks[i],
-                        Reset = forceReset,
                     });
+                    totalSpawned += entry.SpawnedLastStep[i];
 
                     if (isVisible && (em.Render.Mode != "mesh" || meshBinding is not null))
                     {
                         draws.Add(new ParticleDrawEntry(handle, em.Render.Mode, em.Render.Blend, em.Render.SortMode, meshBinding));
                     }
                 }
-            });
+            }
 
             var stale = tracked.Keys.Where(e => !aliveEntities.Contains(e)).ToArray();
             foreach (var e in stale)
@@ -535,9 +464,7 @@ public static class ParticlePlugin
             foreach (var (e, entry) in runtime.Tracked)
             {
                 if (targetEntity is { } te && e != te) continue;
-                var sys = world.Get(e, ParticleSystem);
-                var effect = sys is not null ? assets?.GetData((uint)sys["effect"]!) as VfxEffect : null;
-                if (sys is null || effect is null) continue;
+                if (!world.TryGet(e, out ParticleSystem system) || assets?.GetData<VfxEffect>(system.Effect) is not { } effect) continue;
                 var sid = world.GetObject<string>(e, CoreComponents.SceneId);
 
                 var emitterArr = new JsonArray();
@@ -561,8 +488,8 @@ public static class ParticlePlugin
                 {
                     ["entity"] = ValueCodec.EncodeEntityId(e),
                     ["effect"] = entry.EffectRef,
-                    ["playing"] = (uint)sys["playing"]! != 0u,
-                    ["time"] = (float)sys["time"]!,
+                    ["playing"] = system.Playing,
+                    ["time"] = system.Time,
                     ["emitters"] = emitterArr,
                 };
                 if (!string.IsNullOrEmpty(sid)) sysObj["sceneId"] = sid;
@@ -616,13 +543,12 @@ public static class ParticlePlugin
 
             if (args.EntityOrNull(world, "entity") is { } entity)
             {
-                if (world.Get(entity, ParticleSystem) is null)
+                if (!world.Has<ParticleSystem>(entity))
                     throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
                 if (preview.Entity != entity)
                 {
                     preview.Entity = entity;
                     preview.Time = 0;
-                    preview.LastSimulatedTime = 0;
                     preview.PendingReset = true;
                 }
                 preview.Active = true;
@@ -636,11 +562,12 @@ public static class ParticlePlugin
             if (reset)
             {
                 preview.Time = 0;
-                preview.LastSimulatedTime = 0;
                 preview.PendingReset = true;
             }
             if (timeVal is { } tv)
             {
+                // Nothing that lives can be taken back to an earlier second.
+                preview.PendingReset |= tv < preview.Time;
                 preview.Time = Math.Max(0.0, tv);
                 preview.Active = preview.Entity is not null;
             }
@@ -662,7 +589,7 @@ public static class ParticlePlugin
 
     public static InspectionMethodDefinition BurstMethod { get; } = InspectionMethodDefinition.DefineSync(
         "particles.burst",
-        "Queues a deterministic burst of particles on a ParticleSystem entity for the next step.",
+        "Queues a deterministic burst of particles on a ParticleSystem entity for the next step: of the Emitter with that name, or of every one.",
         InspectionEffect.Write,
         new JsonObject
         {
@@ -671,14 +598,7 @@ public static class ParticlePlugin
             ["properties"] = new JsonObject
             {
                 ["entity"] = ValueCodec.EntityRefSchema,
-                ["emitter"] = new JsonObject
-                {
-                    ["oneOf"] = new JsonArray
-                    {
-                        (JsonNode?)new JsonObject { ["type"] = "string" },
-                        (JsonNode?)new JsonObject { ["type"] = "integer" },
-                    },
-                },
+                ["emitter"] = new JsonObject { ["type"] = "string" },
                 ["count"] = new JsonObject { ["type"] = "integer" },
             },
             ["additionalProperties"] = false,
@@ -688,15 +608,10 @@ public static class ParticlePlugin
         {
             var world = ctx.App.World;
             var entity = p.Entity(world, "entity");
-            if (world.Get(entity, ParticleSystem) is null)
+            if (!world.Has<ParticleSystem>(entity))
                 throw new IcicleError(IcicleErrorCodes.BadState, $"Entity {entity.Raw} does not have an icicle.ParticleSystem component.");
-            var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState)
-                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Particle step buffer is not initialized.");
-
-            object? emitter = p.Json("emitter") is not { } named ? null : named.GetValueKind() == JsonValueKind.String ? p.String("emitter") : p.Integer("emitter");
             var clamped = Math.Max(0, p.Integer("count"));
-            if (clamped > 0)
-                stepState.QueueBurst(new PendingParticleBurst(entity, emitter, clamped));
+            if (clamped > 0) world.Send(new EmitParticles { System = entity, Emitter = p.StringOrNull("emitter") ?? "", Count = clamped });
             return new JsonObject { ["queued"] = clamped };
         });
 

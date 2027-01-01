@@ -566,10 +566,10 @@ public sealed class AdvancedRenderUnitTests
             var fineSum = 0;
             for (var s = 0; s < 60; s++)
             {
-                var r = VfxAsset.CountIntervalSpawns(em, s / 60.0, (s + 1) / 60.0, "asset", 1.0);
+                var r = VfxAsset.CountIntervalSpawns(em, s / 60.0, (s + 1) / 60.0, ParticleLoop.Asset, 1.0);
                 fineSum += r.Count;
             }
-            var coarse = VfxAsset.CountIntervalSpawns(em, 0.0, 1.0, "asset", 1.0);
+            var coarse = VfxAsset.CountIntervalSpawns(em, 0.0, 1.0, ParticleLoop.Asset, 1.0);
             Assert.Equal(coarse.Count, fineSum);
         }
 

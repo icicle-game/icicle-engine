@@ -47,8 +47,6 @@ public sealed class WentBackTests
             "icicle.input.drain: this machine",
             "icicle.input.step: this machine",
             "icicle.net.seal",
-            // It says what is new since the last picture, which is the last tick alone.
-            "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
             "icicle.physics.prepare", "icicle.physics.volumes",
             "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step",
