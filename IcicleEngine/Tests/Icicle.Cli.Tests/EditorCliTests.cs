@@ -559,7 +559,9 @@ public sealed class EditorCliTests : IDisposable
         var result = await CliApp.RunAsync(["editor-shot", project, "--out", output, "--theme", "glacier",
             "--state", state, "--size", "960x640", "--adapter", "software"], io, options);
         Assert.True(result == 0, stdout + stderr.ToString());
-        Assert.True(File.Exists(Path.Combine(output, $"glacier-{state}.png")));
+        var picture = AnalyzePixels(PngCodec.Decode(await File.ReadAllBytesAsync(Path.Combine(output, $"glacier-{state}.png")), verifyCrc: true));
+        // The Editor around the game is dark, at about 20, and both games are bright.
+        Assert.True(picture.MeanLuma > 35.0, $"Expected to see the game, got a mean brightness of {picture.MeanLuma:F1}.");
     }
 
     [Fact]

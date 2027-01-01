@@ -382,7 +382,8 @@ public sealed class UiRuntime : IDisposable, IResource<UiRuntime>
         ArgumentNullException.ThrowIfNull(resolveImage);
         if (view.Window is not null)
         {
-            return WindowSurface(view.Window);
+            // Only main has Cameras, so an interface in another window without a UI is that of main.
+            return WindowSurface(view.Window) ?? WindowSurface("main");
         }
         var image = resolveImage(view.Camera);
         return image.HasValue ? ImageSurface(image.Value) : null;

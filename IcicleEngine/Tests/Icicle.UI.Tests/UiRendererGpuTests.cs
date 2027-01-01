@@ -1443,6 +1443,55 @@ public sealed class UiRendererGpuTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheUiOfTheGameIsSeenInAWindowThatLooksAtTheScene(bool isMainShown)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestUiGpuHost(gpu, new HostInputQueue());
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, HostInputPlugin.Instance, UiPlugin.Plugin], Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 128, ["height"] = 128 });
+        await CallRpcAsync(app, "render.add_window", new JsonObject { ["window"] = "viewport", ["width"] = 128, ["height"] = 64 });
+        await CallRpcAsync(app, "render.set_view_override", JsonNode.Parse("""
+            {"window":"viewport","override":{"transform":{"translation":[0,0,5],"rotation":[0,0,0,1]},"projection":{"kind":"perspective","fovY":1,"near":0.1,"far":100}}}
+            """)!.AsObject());
+        if (!isMainShown) await CallRpcAsync(app, "render.set_enabled", new JsonObject { ["window"] = "main", ["enabled"] = false });
+        app.World.Spawn([.. UiPlugin.UiHudCamera(), new ComponentInit(CoreComponents.Transform)]);
+        // The right half of the window.
+        var all = DimensionValue.Percent(100);
+        var tree = new UiTree(new UiNode
+        {
+            Style = new UiStyle { Width = all, Height = all },
+            Children =
+            [
+                new UiNode
+                {
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute, Left = DimensionValue.Percent(50), Top = 0.0, Width = DimensionValue.Percent(50), Height = all,
+                        Background = new UiColor(0.92, 0.15, 0.15, 1.0),
+                    },
+                },
+            ],
+        });
+        app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!.SetWindowUi("main", tree);
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+
+        await CallRpcAsync(app, "render.screenshot", new JsonObject { ["window"] = "viewport", ["path"] = "viewport.png" });
+
+        var picture = host.Screenshots["viewport.png"];
+        bool IsRed(int x) => PixelAt(picture.Pixels, picture.Width, x, 32) is { R: > 200, B: < 60 };
+        // Beside the main window the UI keeps the square that it is laid out for there, in the middle of the other one.
+        var (left, right) = isMainShown ? (64, 96) : (64, 128);
+        Assert.Equal([false, true, true, false], [IsRed(left - 2), IsRed(left + 2), IsRed(right - 2), right < 128 && IsRed(right + 2)]);
+        Assert.Equal(isMainShown ? (128, 128) : (128, 64), (tree.Width, tree.Height));
+    }
+
     [Fact]
     public async Task TextEngineOnFacesChangedRequestsRedrawAndWorldImeProjectsToWindowCoords()
     {

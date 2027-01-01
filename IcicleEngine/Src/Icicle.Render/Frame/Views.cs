@@ -40,7 +40,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private readonly Dictionary<string, ViewMode> _resolvedModes = new(StringComparer.Ordinal);
     private bool _inspectingVisibility;
     private bool _editing;
-    private RenderPath? _sceneSource;
+    private MainCameras _main = MainCameras.None;
     private readonly HashSet<string> _overriddenIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, GridSettings> _grids = new(StringComparer.Ordinal);
     private ConsoleValues? _console;
@@ -127,7 +127,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         _console = world.FindObjectResource<ConsoleValues>(ConsoleValues.Resource);
         var hidden = world.FindObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
         _inspectingVisibility = hidden is { Only: true } or { Entities.Count: > 0 };
-        _extracted = CameraComponents.ExtractViews(world, _targets, out _sceneSource);
+        _extracted = CameraComponents.ExtractViews(world, _targets, out _main);
 
         if (_replacements != world.Replacements)
         {
@@ -380,8 +380,9 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         }
 
         // Cameraless synthetic views for windows that have a ViewOverride without matching cameras.
-        var defaultPath = _sceneSource?.Id == "icicle.2d" || _sceneSource?.Options?.ContainsKey("scenePath") == true
-            ? _sceneSource
+        var scenePath = _main.Scene?.Path;
+        var defaultPath = scenePath?.Id == "icicle.2d" || scenePath?.Options?.ContainsKey("scenePath") == true
+            ? scenePath
             : _targets.Paths.FirstOrDefault(p => p.Id == ForwardPlusRenderer.PathId);
         if (defaultPath is not null)
         {
@@ -400,13 +401,15 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                     Target = tex,
                     Order = 0,
                     Viewport = (0, 0, (int)tex.Width, (int)tex.Height),
-                    ClearColor = [0f, 0f, 0f, 1f],
+                    ClearColor = _main.Scene?.ClearColor ?? [0f, 0f, 0f, 1f],
                     Projection = [.. ViewMath.Identity4x4],
                     Transform = [.. ViewMath.Identity3x4],
                 };
                 synthetic = ApplyOverride(synthetic, ov);
                 _overriddenIds.Add(id);
                 next.Add(synthetic);
+                // While a game is edited, main shows its interface, and the other cells of the Viewport are for the Scene alone.
+                if (!_editing) next.AddRange(_main.Interfaces.Select(camera => InterfaceIn(winId, tex, camera)));
             }
         }
 
@@ -488,6 +491,32 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         }
 
         _views = next;
+    }
+
+    /// <summary>An interface of main in another window. While main shows it as well, it stays as it is laid out there, and is made to fit.</summary>
+    private CameraView InterfaceIn(string window, IGpuTexture target, MainCamera camera)
+    {
+        var main = _targets.Windows.GetValueOrDefault("main");
+        var (width, height) = main is null ? (target.Width, target.Height) : (main.Width, main.Height);
+        var part = camera.PartOf(width, height);
+        var fit = Math.Min((float)target.Width / width, (float)target.Height / height);
+        int Across(int x) => (int)MathF.Round((target.Width - width * fit) / 2f + x * fit);
+        int Down(int y) => (int)MathF.Round((target.Height - height * fit) / 2f + y * fit);
+        var (left, top) = (Across(part.X), Down(part.Y));
+        return new CameraView
+        {
+            Id = $"camera-{camera.Entity.Raw}:{window}",
+            Camera = CameraView.NoCamera,
+            Window = window,
+            Path = camera.Path,
+            Target = target,
+            Order = camera.Order,
+            Viewport = (left, top, Across(part.X + part.Width) - left, Down(part.Y + part.Height) - top),
+            LaidOutFor = main is null ? null : (part.Width, part.Height),
+            ClearColor = camera.ClearColor,
+            Projection = [.. ViewMath.Identity4x4],
+            Transform = [.. ViewMath.Identity3x4],
+        };
     }
 
     private RenderPath ResolvePath(CameraView view, ViewMode mode)

@@ -59,6 +59,8 @@ public sealed record CameraView
     public int Order { get; init; }
     /// <summary>The part of the window or image that the Camera fills, in pixels from the top left.</summary>
     public required (int X, int Y, int Width, int Height) Viewport { get; init; }
+    /// <summary>The size in pixels that an interface is laid out for, and then made to fit <see cref="Viewport"/>; null when it is laid out for that.</summary>
+    public (int Width, int Height)? LaidOutFor { get; init; }
     public float[]? ClearColor { get; init; }
     /// <summary>The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.</summary>
     public required float[] Projection { get; init; }
@@ -122,6 +124,26 @@ public sealed record ViewTargets(
     IReadOnlyDictionary<string, IGpuTexture> Windows,
     IReadOnlyList<RenderPath> Paths,
     IReadOnlyDictionary<int, IGpuTexture>? Images = null);
+
+/// <summary>What a Camera of the window main draws, known also while that is hidden.</summary>
+/// <param name="Viewport">The part of the window that the Camera fills: left, top, width and height, each from 0 to 1.</param>
+internal readonly record struct MainCamera(Entity Entity, int Order, RenderPath Path, float[] Viewport, float[]? ClearColor)
+{
+    /// <summary>The part that the Camera fills of a picture of this size, in pixels from the top left.</summary>
+    public (int X, int Y, int Width, int Height) PartOf(uint width, uint height)
+    {
+        var (x, y) = ((int)MathF.Round(Viewport[0] * width), (int)MathF.Round(Viewport[1] * height));
+        return (x, y, (int)MathF.Round((Viewport[0] + Viewport[2]) * width) - x, (int)MathF.Round((Viewport[1] + Viewport[3]) * height) - y);
+    }
+}
+
+/// <summary>What the window main shows, known also while it is hidden.</summary>
+/// <param name="Scene">The Camera that shows the Scene, a 3D one before a 2D one; null without any.</param>
+/// <param name="Interfaces">The Cameras that draw an interface over that, in the order in which they draw.</param>
+internal sealed record MainCameras(MainCamera? Scene, IReadOnlyList<MainCamera> Interfaces)
+{
+    public static MainCameras None { get; } = new(null, []);
+}
 
 public enum ProjectionKind
 {
@@ -345,9 +367,10 @@ public static class CameraComponents
     public static List<CameraView> ExtractViews(World world, ViewTargets targets) =>
         ExtractViews(world, targets, out _);
 
-    internal static List<CameraView> ExtractViews(World world, ViewTargets targets, out RenderPath? sceneSource)
+    internal static List<CameraView> ExtractViews(World world, ViewTargets targets, out MainCameras main)
     {
-        (bool Flat, int Order, ulong Entity, RenderPath Path)? source = null;
+        MainCamera? scene = null;
+        var interfaces = new List<MainCamera>();
         var windowOrder = targets.Windows.Keys.ToList();
         var items = new List<(string Key, CameraView View)>();
         var player = world.FindObjectResource<LocalPlayer>(LocalPlayer.Definition);
@@ -372,6 +395,9 @@ public static class CameraComponents
             var imageId = (int)(uint)cam["image"]!;
             string? window = isImage ? null : "main";
             IGpuTexture? target = null;
+            var order = (int)cam["order"]!;
+            var clearColor = (string)cam["clear"]! == "color" ? (float[])cam["clearColor"]! : null;
+            var drawn = new MainCamera(e, order, path, (float[])cam["viewport"]!, clearColor);
             if (isImage)
             {
                 if (targets.Images is null || !targets.Images.TryGetValue(imageId, out target))
@@ -379,26 +405,16 @@ public static class CameraComponents
             }
             else
             {
-                // During play the Game panel may be hidden while Scene still needs its camera's path: a 3D one before a 2D one.
-                if (path.Id != "icicle.ui")
-                {
-                    var (flat, priority) = (path.Id == "icicle.2d", (int)cam["order"]!);
-                    if (source is not { } best || (flat, priority, e.Raw).CompareTo((best.Flat, best.Order, best.Entity)) < 0)
-                        source = (flat, priority, e.Raw, path);
-                }
+                // During play the Game panel may be hidden while the Viewport still shows what these Cameras do.
+                if (path.Id == "icicle.ui") interfaces.Add(drawn);
+                else if (scene is not { } best || (path.Id == "icicle.2d", order, e.Raw).CompareTo((best.Path.Id == "icicle.2d", best.Order, best.Entity.Raw)) < 0)
+                    scene = drawn;
                 if (!targets.Windows.TryGetValue("main", out target)) return;
             }
 
-            var vp = (float[])cam["viewport"]!;
-            var x = (int)MathF.Round(vp[0] * target.Width);
-            var y = (int)MathF.Round(vp[1] * target.Height);
-            var w = (int)MathF.Round((vp[0] + vp[2]) * target.Width) - x;
-            var h = (int)MathF.Round((vp[1] + vp[3]) * target.Height) - y;
+            var (x, y, w, h) = drawn.PartOf(target.Width, target.Height);
             if (w <= 0 || h <= 0) return;
 
-            var clearMode = (string)cam["clear"]!;
-            var clearColor = clearMode == "color" ? (float[])cam["clearColor"]! : null;
-            var order = (int)cam["order"]!;
             CameraShown? shown = world.TryGet(e, out CameraShown now) ? now : null;
             if (now.FovY > 0f) proj = proj with { FovY = now.FovY };
 
@@ -420,7 +436,10 @@ public static class CameraComponents
                 }));
         });
 
-        sceneSource = source?.Path;
+        // What the Scene is drawn over is not seen.
+        if (scene is { } under) interfaces.RemoveAll(one => (one.Order, one.Entity.Raw).CompareTo((under.Order, under.Entity.Raw)) < 0);
+        interfaces.Sort(static (a, b) => (a.Order, a.Entity.Raw).CompareTo((b.Order, b.Entity.Raw)));
+        main = new(scene, interfaces);
         int Rank(CameraView v) => v.Window is null ? -1 : windowOrder.IndexOf(v.Window);
         items.Sort((a, b) =>
         {

@@ -1064,8 +1064,9 @@ fn tap(uv: vec2f) -> vec4f {
             return;
         }
 
-        var (vx, vy, vw, vh) = view.Viewport;
-        if (vw <= 0 || vh <= 0)
+        var (vx, vy, shownWidth, shownHeight) = view.Viewport;
+        var (vw, vh) = view.LaidOutFor ?? (shownWidth, shownHeight);
+        if (vw <= 0 || vh <= 0 || shownWidth <= 0 || shownHeight <= 0)
         {
             return;
         }
@@ -1097,9 +1098,10 @@ fn tap(uv: vec2f) -> vec4f {
 
         var wantSeparate = surface.SeparateOutput is not null || surface.PublishOverlay;
         var area = list.BackdropArea;
-        // Without a copyable target (or drawing into a separate overlay) backdrops show only their fill.
+        // Without a copyable target (or drawing into a separate overlay, or in another size) backdrops show only their fill.
         UiBackdropCapture? capture = area is { } backdropArea &&
             !wantSeparate &&
+            (vw, vh) == (shownWidth, shownHeight) &&
             (view.Target.Usage & GpuTextureUsage.CopySrc) != 0
             ? UiPaint.BackdropCapture(backdropArea, vw, vh)
             : null;
@@ -1190,8 +1192,7 @@ fn tap(uv: vec2f) -> vec4f {
             IGpuRenderPassEncoder pass,
             IPassResources resources,
             CachedPipeline<IGpuRenderPipeline> cached,
-            float originX,
-            float originY,
+            (int X, int Y, int Width, int Height) place,
             GraphTexture? backdropHandle,
             DrawBatch[] batches)
         {
@@ -1200,7 +1201,7 @@ fn tap(uv: vec2f) -> vec4f {
             {
                 return;
             }
-            pass.SetViewport(originX, originY, vw, vh, 0f, 1f);
+            pass.SetViewport(place.X, place.Y, place.Width, place.Height, 0f, 1f);
             pass.SetPipeline(pipeline);
             IGpuBindGroup CreateGroup(IGpuTextureView glyphView, IGpuTextureView backdropView) =>
                 _device.CreateBindGroup(new GpuBindGroupDescriptor
@@ -1267,7 +1268,7 @@ fn tap(uv: vec2f) -> vec4f {
             graph.RasterPass(
                 "uiOverlay",
                 new RasterPassDeclaration { Color = [overlay], Reads = uiReads },
-                (pass, resources) => EncodeDraws(pass, resources, overlayPipe, 0f, 0f, null, allBatches));
+                (pass, resources) => EncodeDraws(pass, resources, overlayPipe, (0, 0, vw, vh), null, allBatches));
 
             if (surface.PublishOverlay)
             {
@@ -1322,7 +1323,7 @@ fn tap(uv: vec2f) -> vec4f {
             graph.RasterPass(
                 "uiDraw",
                 new RasterPassDeclaration { Color = [context.Target], Reads = uiReads },
-                (pass, resources) => EncodeDraws(pass, resources, targetPipe, vx, vy, null, allBatches));
+                (pass, resources) => EncodeDraws(pass, resources, targetPipe, view.Viewport, null, allBatches));
             return;
         }
 
@@ -1341,7 +1342,7 @@ fn tap(uv: vec2f) -> vec4f {
         graph.RasterPass(
             "uiDraw",
             new RasterPassDeclaration { Color = [context.Target], Reads = uiReads },
-            (pass, resources) => EncodeDraws(pass, resources, targetPipe, vx, vy, null, below));
+            (pass, resources) => EncodeDraws(pass, resources, targetPipe, view.Viewport, null, below));
 
         var cx = (int)snap.Rect.X;
         var cy = (int)snap.Rect.Y;
@@ -1432,6 +1433,6 @@ fn tap(uv: vec2f) -> vec4f {
         graph.RasterPass(
             "uiDrawOverBackdrop",
             new RasterPassDeclaration { Color = [context.Target], Reads = overReads },
-            (pass, resources) => EncodeDraws(pass, resources, targetPipe, vx, vy, backdrop, above));
+            (pass, resources) => EncodeDraws(pass, resources, targetPipe, view.Viewport, backdrop, above));
     }
 }

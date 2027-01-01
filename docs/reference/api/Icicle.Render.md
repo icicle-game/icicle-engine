@@ -121,6 +121,7 @@ Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 - `IGpuTexture Target`
 - `int Order`
 - `<tuple> Viewport`: The part of the window or image that the Camera fills, in pixels from the top left.
+- `<tuple>? LaidOutFor`: The size in pixels that an interface is laid out for, and then made to fit `CameraView.Viewport`; null when it is laid out for that.
 - `float[]? ClearColor`
 - `float[] Projection`: The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.
 - `float[] Transform`: The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.
