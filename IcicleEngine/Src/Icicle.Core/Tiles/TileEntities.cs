@@ -27,36 +27,40 @@ internal abstract class TileEntities : IGoesBack
     /// <summary>Makes the Entities of a block.</summary>
     protected abstract IEnumerable<Entity> Spawn(World world, Entity map, Transform at, TileChunk chunk, TileSet set);
 
-    protected void Update(World world, AssetStore assets)
+    protected void Update(World world, Query<TileMapInstance> maps, AssetStore assets, SystemLogger log)
     {
-        var maps = new List<(Entity Entity, TileMapInstance Instance)>();
-        foreach (var (entity, instance) in Query<TileMapInstance>.In(world)) maps.Add((entity, instance));
-        if (maps.Count == 0 && _shown.Count == 0) return;
+        if (_shown.Count == 0 && !maps.Any()) return;
 
-        var next = new Dictionary<Entity, Shown>();
+        // What can be wrong with a map shows before the first tile is made, or an error would leave tiles that nobody takes away.
+        var wanted = new List<(Entity Entity, Source Source)>();
         foreach (var (entity, instance) in maps)
         {
             if (PlaceOf(world, entity, instance) is not { } at) continue;
-            var old = _shown.GetValueOrDefault(entity);
             var map = assets.GetData<TileMap>(instance.Map);
-            if (map is null || assets.GetData<TileSet>(map.TileSetHandle) is not { } set)
+            if (map is { TileSetHandle: 0, IsMissingSetTold: false, Chunks.Count: > 0 })
             {
-                if (old is not null && assets.GetState(map?.TileSetHandle ?? instance.Map) == AssetState.Loading) next[entity] = old;
-                continue;
+                map.IsMissingSetTold = true;
+                log.Warn($"The Tile Map \"{assets.GetRef(instance.Map)}\" has no Tile Set, so none of its tiles are there. Code that makes a map gives it one with tileSetHandle.");
             }
-            var source = new Source(map, set, instance.AreaOf(map), at);
+            if (map is not null && assets.GetData<TileSet>(map.TileSetHandle) is { } set) wanted.Add((entity, new Source(map, set, instance.AreaOf(map), at)));
+            else if (_shown.TryGetValue(entity, out var old) && assets.GetState(map?.TileSetHandle ?? instance.Map) == AssetState.Loading) wanted.Add((entity, old.Source));
+        }
+        var next = new Dictionary<Entity, Shown>();
+        foreach (var (entity, source) in wanted)
+        {
+            var old = _shown.GetValueOrDefault(entity);
             if (old?.Source == source)
             {
                 next[entity] = old;
                 continue;
             }
-            var stays = old is not null && (old.Source.Set, old.Source.At) == (set, at);
+            var stays = old is not null && (old.Source.Set, old.Source.At) == (source.Set, source.At);
             var blocks = new Dictionary<TileChunkKey, Block>();
-            foreach (var chunk in map.Visible(source.Area))
+            foreach (var chunk in source.Map.Visible(source.Area))
             {
                 blocks[chunk.Key] = stays && old!.Blocks.TryGetValue(chunk.Key, out var block) && block.Tiles == chunk
                     ? block
-                    : new Block(chunk, [.. Spawn(world, entity, at, chunk, set)]);
+                    : new Block(chunk, [.. Spawn(world, entity, source.At, chunk, source.Set)]);
             }
             next[entity] = new Shown(source, blocks);
         }

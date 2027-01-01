@@ -23,6 +23,7 @@ public partial struct TileMapInstance
     public Vector2 AreaCenter;
 
     /// <summary>How many tiles wide and high that part is at least: blocks of 16 by 16 tiles come and go as a whole. 0 is all there are in that direction.</summary>
+    [IcicleField(Min = 0)]
     public Vector2 AreaSize;
 
     /// <summary>The cells of <paramref name="map"/> that are to be there.</summary>

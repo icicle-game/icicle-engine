@@ -15,7 +15,7 @@ internal sealed class TileSprites : TileEntities, IResource<TileSprites>
         @in: [TransformPlugin.GenerateSetId],
         edit: EditPolicy.Run,
         pinned: true,
-        run: static (World world, TileSprites tiles, AssetStore assets) => tiles.Update(world, assets));
+        run: static (World world, TileSprites tiles, Query<TileMapInstance> maps, AssetStore assets, SystemLogger log) => tiles.Update(world, maps, assets, log));
 
     // They move with the map, so its place is no reason to make them anew.
     protected override Transform? PlaceOf(World world, Entity map, in TileMapInstance instance) => instance.Drawn ? new Transform() : null;

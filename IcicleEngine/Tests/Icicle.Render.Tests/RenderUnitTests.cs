@@ -163,6 +163,16 @@ public sealed class RenderUnitTests
         Assert.Null(world.GetObjectResource<SpritePool>(SpritePool.Resource)!.SlotOf(left));
     }
 
+    [Fact]
+    public async Task AGameWithoutTileMapsAllocatesNothingForThem()
+    {
+        var bytes = new SystemAllocations("icicle.tiles.sprites", CoreSchedules.First);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [bytes.After, TransformPlugin.Instance, VisibilityPlugin.Plugin, RenderAssetsPlugin.Plugin, SpritePlugin.Plugin, bytes.Before],
+            Host: new MinimalCpuHost(), ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        Assert.Equal(0L, bytes.Of(app));
+    }
 
     [Fact]
     public void RangeAllocatorSplitsAndCoalescesFreedRuns()

@@ -20,6 +20,10 @@ public sealed class TileMap
 
     /// <summary>The Asset handle of the Tile Set that the map is painted with, which comes with a map that was loaded; code that makes one gives it. 0 when there is none.</summary>
     public uint TileSetHandle { get; private set; }
+
+    /// <summary>Whether the log has told that there are tiles but no Tile Set. A painted copy has it too, so that is told once for a map.</summary>
+    internal bool IsMissingSetTold { get; set; }
+
     private const int MaxBrush = 1_048_576;
     private readonly ImmutableDictionary<TileChunkKey, TileChunk> _chunks;
     /// <summary>How many columns the map has.</summary>
@@ -47,8 +51,8 @@ public sealed class TileMap
     }
 
     private TileMap(TileMap map, ImmutableDictionary<TileChunkKey, TileChunk> chunks) =>
-        (Width, Height, Layers, TileSetRef, TileSetHandle, _chunks) =
-            (map.Width, map.Height, map.Layers, map.TileSetRef, map.TileSetHandle, chunks);
+        (Width, Height, Layers, TileSetRef, TileSetHandle, IsMissingSetTold, _chunks) =
+            (map.Width, map.Height, map.Layers, map.TileSetRef, map.TileSetHandle, map.IsMissingSetTold, chunks);
 
     public int this[int layer, int x, int y] =>
         (uint)x < Width && (uint)y < Height && _chunks.TryGetValue(new(layer, x / Size, y / Size), out var chunk)

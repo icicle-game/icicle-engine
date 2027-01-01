@@ -67,14 +67,16 @@ internal static class FollowCameras
         after: [PhysicsStep.InterpolateSystemId],
         edit: EditPolicy.Skip,
         pinned: true,
-        run: static (World world, TimeData time, Query<FollowCamera> cameras) =>
+        run: static (World world, TimeData time, Query<FollowCamera> cameras, Query<Transform, Mut<GlobalTransform>> places) =>
         {
+            if (!cameras.Any()) return;
+            // A jump may add a Component, which a loop over the rows does not survive.
             var all = new List<(Entity, FollowCamera)>();
             foreach (var (camera, follow) in cameras) all.Add((camera, follow));
-            foreach (var (camera, follow) in all) Move(world, camera, follow, time.Dt);
+            foreach (var (camera, follow) in all) Move(world, places.Rows, camera, follow, time.Dt);
         });
 
-    private static void Move(World world, Entity camera, FollowCamera follow, float seconds)
+    private static void Move(World world, Query places, Entity camera, FollowCamera follow, float seconds)
     {
         var state = world.Get<FollowCameraState>(camera);
         if (!world.TryGet(follow.Target, out GlobalTransform target))
@@ -91,7 +93,7 @@ internal static class FollowCameras
         world.Set(camera, state);
         if (follow.Jumps) world.Set(camera, follow with { Jumps = false });
         if (jumps) CameraShown.Jumped(world, camera);
-        TransformMath.PlaceSubtree(camera, world.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)])), world);
+        TransformMath.PlaceSubtree(camera, places, world);
     }
 
     private static string? WhyNot(World world, Entity camera, in FollowCamera follow, Vector3 target)
