@@ -330,4 +330,27 @@ public sealed class ThreadedBrowserPageTests() : BrowserPageContractTests(thread
         var error = Assert.Throws<InvalidOperationException>(() => node.Page($"{change};\njs.giveCanvasToWorker('{selector}', null, 'dotnet.js')"));
         Assert.Contains(expected, error.Message);
     }
+
+    [Fact]
+    public void AThreadThatStartsOnAWorkerWhichStillLoadsIsHeardWhenItHas()
+    {
+        using var node = new NodeBridge();
+        var heard = node.Page("""
+            const heard = [];
+            let loads;
+            class Worker { postMessage(...message) { heard.push(message); } }
+            const threads = { loadWasmModuleToWorker(worker) { worker.postMessage("load"); return new Promise((done) => { loads = done; }); } };
+            js.holdThreadStarts(threads);
+            const worker = new Worker();
+            const loaded = threads.loadWasmModuleToWorker(worker);
+            worker.postMessage("run", ["port"]);
+            worker.postMessage("check");
+            const before = [...heard];
+            loads(worker);
+            await loaded;
+            worker.postMessage("check again");
+            return [before, heard];
+            """);
+        Assert.Equal("""[[["load"]],[["load"],["run",["port"]],["check"],["check again"]]]""", heard!.ToJsonString());
+    }
 }

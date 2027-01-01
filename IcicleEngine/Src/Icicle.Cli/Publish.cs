@@ -610,7 +610,7 @@ public static partial class Publish
     /// <summary>Generates the Dedicated Worker ES module entry point for threaded Web bundles.</summary>
     public static string GenerateWebWorkerJs() =>
         """
-        import { receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
+        import { holdThreadStarts, receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
 
         self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
 
@@ -631,12 +631,14 @@ public static partial class Publish
               .withConfig({
                 jsThreadBlockingMode: 'DangerousAllowBlockingWait',
                 pthreadPoolInitialSize: poolSize,
-                pthreadPoolUnusedSize: 6,
+                // So many stay idle, and the next thread gets a new one. With 0, .NET 11 would give that one to two threads.
+                pthreadPoolUnusedSize: 1,
               })
               .create();
           } finally {
             if (savedWgs !== undefined) globalThis.WorkerGlobalScope = savedWgs;
           }
+          holdThreadStarts(runtime.Module.PThread);
           const { getAssemblyExports, getConfig } = runtime;
           const config = getConfig();
           const exports = await getAssemblyExports(config.mainAssemblyName);

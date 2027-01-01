@@ -185,6 +185,23 @@ export function receiveCanvas() {
   }));
 }
 
+/**
+ * Worker: to call with the threads of .NET as soon as it runs. It starts a thread by a message to a Web Worker, also to one that still
+ * loads and hears nothing yet: that thread would never run, and whoever starts it waits for it. Such messages are kept until it has loaded.
+ */
+export function holdThreadStarts(threads) {
+  const load = threads.loadWasmModuleToWorker;
+  threads.loadWasmModuleToWorker = (worker) => {
+    const loaded = load(worker), held = [];
+    worker.postMessage = (...message) => held.push(message);
+    loaded.then(() => {
+      delete worker.postMessage;
+      for (const message of held) worker.postMessage(...message);
+    });
+    return loaded;
+  };
+}
+
 function isOffscreenCanvas(canvas) {
   return typeof OffscreenCanvas === "function" && canvas instanceof OffscreenCanvas;
 }

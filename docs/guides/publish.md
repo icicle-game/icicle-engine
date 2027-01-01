@@ -43,6 +43,7 @@ window.addEventListener('icicle:started', () => document.querySelector('#loading
 - **声音从第一次点击或按键开始。** 浏览器不允许更早出声。游戏在这之前开始的声音会等着，到时候从该在的位置接上，已经放完的短声音不再补放。通常的做法是标题画面写一句“按任意键开始”。
 - **窗口可以是任何形状。** 刚好铺满 16:9 的背景在更宽的窗口里两侧会露空。把背景做宽一些，或者像 `platformer` 模板那样两侧各放一份镜像。
 - **第一次打开比较慢。** 浏览器要下载游戏，还要编译着色器。材质用到的效果种类越少（清漆、玻璃、绒面），要编译的着色器越少。
+- **`--wasm-threads` 要服务器多发两个响应头。** `Cross-Origin-Opener-Policy: same-origin` 和 `Cross-Origin-Embedder-Policy: require-corp`，少了它们浏览器不让网页用线程，页面会显示启动失败。`icicle preview` 会发，放到自己的服务器上要自己加。
 - **联机要用 `wss://`。** 用 `https` 打开的网页不能连没有加密的[中继](several-players.md#中继)。
 
 页面一直空白时打开浏览器的控制台（F12），没能加载的素材会在那里写明名字和原因。
