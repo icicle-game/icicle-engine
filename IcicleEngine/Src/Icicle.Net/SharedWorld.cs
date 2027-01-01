@@ -14,13 +14,21 @@ internal static class SharedWorld
         foreach (var entry in registry.GetEntries(SystemDefinition.Kind))
         {
             if (!entry.Enabled || !IsOfTheGame(entry.OverriddenBy ?? entry.Plugin)) continue;
-            if (entry.Value is not { TakesLocal: { } local, WritesForAll: { } written }) continue;
-            var isItsOwn = local.IsObject && IsOfTheGame(local.Id);
-            yield return new("net/not-shared",
-                $"The System \"{entry.Id}\" takes {local.Id}, {(isItsOwn ? "an object that is no part of the World" : "which is another on the machine of each player")}, and writes {written}: the Worlds of the players would come apart.",
-                entry.Plugin, entry.Id, SystemDefinition.Kind.Id, Hint: isItsOwn
-                    ? "Keep what it holds in a Component or a Resource. If it is only for the picture or the sound, read it in a System that writes nothing of the game."
-                    : "Read it in PlayerInput.Define and put what follows from it into the input, or leave the writing to another System.");
+            if (entry.Value is not { WritesForAll: { } written } system) continue;
+            BuildIssue Issue(string why, string hint) => new("net/not-shared",
+                $"The System \"{entry.Id}\" {why}, and writes {written}: the Worlds of the players would come apart.", entry.Plugin, entry.Id, SystemDefinition.Kind.Id, Hint: hint);
+            if (system.TakesLocal is { } local)
+            {
+                yield return local.IsObject && IsOfTheGame(local.Id)
+                    ? Issue($"takes {local.Id}, an object that is no part of the World",
+                        "Keep what it holds in a Component or a Resource. If it is only for the picture or the sound, read it in a System that writes nothing of the game.")
+                    : Issue($"takes {local.Id}, which is another on the machine of each player",
+                        "Read it in PlayerInput.Define and put what follows from it into the input, or leave the writing to another System.");
+            }
+            else if (system.IsLocal)
+            {
+                yield return Issue("is of one machine only, as its definition says", "Take `local` out of its definition, or leave the writing to another System.");
+            }
         }
     }
 
