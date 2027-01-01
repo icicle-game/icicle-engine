@@ -27,7 +27,7 @@ public sealed class I18nTests
         ("descriptions", 258),
         ("settings", 43),
         ("projectSettings", 30),
-        ("publish", 30),
+        ("publish", 32),
         ("plugins", 20),
         ("pluginHints", 20),
         ("optionHints", 19),

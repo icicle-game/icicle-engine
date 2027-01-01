@@ -789,6 +789,8 @@
     "splashHint": "游戏启动时显示引擎的标志和名称。",
     "devConsole": "命令行",
     "devConsoleHint": "玩家按 ` 打开它，调整运行中的游戏。",
+    "crashRecordings": "出错录制",
+    "crashRecordingsHint": "游戏出错时，在玩家的电脑上留下可以重演的录制。",
     "publish": "发布",
     "inBackground": "在后台继续",
     "stepCheck": "检查项目",

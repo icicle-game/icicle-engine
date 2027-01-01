@@ -789,6 +789,8 @@
     "splashHint": "Shows the logo and the name of the engine while the game starts.",
     "devConsole": "Dev Console",
     "devConsoleHint": "Players open it with ` and change settings of the running game.",
+    "crashRecordings": "Crash Recordings",
+    "crashRecordingsHint": "Leaves a recording on the player's computer when the game fails.",
     "publish": "Publish",
     "inBackground": "Continue in Background",
     "stepCheck": "Check the project",

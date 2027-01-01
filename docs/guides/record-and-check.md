@@ -47,7 +47,7 @@ macOS    ~/Library/Application Support/icicle/project-<存储 ID>/crash/3.run.gz
 - 游戏读过存档时，重演会说出是哪一个。存档不在录制里，结果可能因此不同。
 - 游戏自己从按键事件里读文字（例如自制的输名字界面）时，对那些按键调用 `InputFrameStore.MarkTyped`，它们就不会进录制。
 
-不想要这个功能，发布时加 `--no-crash-recordings`。网页版和手机版目前没有录制。
+不想要这个功能，就在发布窗口里关掉**出错录制**，或者发布时加 `--no-crash-recordings`。网页版和手机版目前没有录制。
 
 ## 写一个检查
 

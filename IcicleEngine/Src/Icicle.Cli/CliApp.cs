@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Icicle.Cli.Mcp;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
@@ -517,47 +518,12 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = CliFlagParser.ParseArgs(args, Launch.PublishFlags);
-        var targetText = bag.GetString("target", "desktop")!;
-        PublishTarget target = targetText switch
-        {
-            "desktop" => PublishTarget.Desktop,
-            "web" => PublishTarget.Web,
-            "android" => PublishTarget.Android,
-            "ios" => PublishTarget.Ios,
-            _ => throw CliFlagParser.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web for bundles, android or ios for native projects."),
-        };
-
-        if (target is PublishTarget.Android or PublishTarget.Ios && bag.GetString("profile") is not null)
-            throw CliFlagParser.UsageError("Mobile targets export a native project. Omit --profile.");
-        var profileText = CliFlagParser.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
-        var profile = profileText switch
-        {
-            "split" => PublishProfile.Split,
-            "aot" or null => PublishProfile.Aot,
-            _ => throw CliFlagParser.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
-        };
-        var rid = bag.GetString("rid");
-
-        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
-        var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
-        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
+        var request = RequestFlags.Read(PublishProjectRequest.Settings, bag);
         // A script that reads what the command prints gets no bar.
         using var bar = ReferenceEquals(io.Stderr, Console.Error) && !Console.IsErrorRedirected ? new PublishBar(io.Stderr) : null;
-        var result = await Publish.PublishProjectAsync(new PublishProjectOptions
+        var result = await Publish.PublishProjectAsync(new PublishProjectOptions(request)
         {
-            ProjectDir = dir,
-            Target = target,
-            OutDir = outDir,
-            Name = bag.GetString("name"),
-            BuildTimestamp = buildTimestamp,
-            Bake = !bag.GetBool("no-bake"),
-            Profile = profile,
-            RuntimeIdentifier = rid,
-            WasmThreads = bag.GetBool("wasm-threads"),
-            IncludeFonts = bag.GetBool("include-fonts"),
-            DevConsole = bag.GetBool("dev-console"),
-            CrashRecordings = !bag.GetBool("no-crash-recordings"),
-            Splash = !bag.GetBool("no-splash"),
+            ProjectDir = Launch.ProjectDirOf(bag.Positionals) ?? ".",
             Progress = bar,
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
@@ -566,7 +532,13 @@ public static class CliApp
         }, ct).ConfigureAwait(false);
         bar?.Dispose();
 
-        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
+        return await SayDoneAsync(io, result.ToJson()).ConfigureAwait(false);
+    }
+
+    private static async Task<int> SayDoneAsync(CliIo io, JsonObject result)
+    {
+        result.Insert(0, "ok", true);
+        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result)).ConfigureAwait(false);
         return 0;
     }
 
@@ -577,33 +549,15 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = CliFlagParser.ParseArgs(args, Launch.PatchFlags);
-        var basePath = bag.GetString("base");
-        var outPath = bag.GetString("out") ?? throw CliFlagParser.UsageError("Missing required flag --out <dir|pack.icpak>.");
-        var includeAssets = bag.GetList("asset");
-        var includeAssemblies = bag.GetList("assembly");
-        var deleteEntries = bag.GetList("delete");
-        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
-
-        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
-        var result = await Patch.BuildPatchAsync(new BuildPatchOptions
+        var result = await Patch.BuildPatchAsync(new BuildPatchOptions(RequestFlags.Read(PatchProjectRequest.Settings, bag))
         {
-            ProjectDir = dir,
-            BasePath = basePath,
-            OutPath = outPath,
-            BuildTimestamp = buildTimestamp,
-            Name = bag.GetString("name"),
-            IncludeAssets = includeAssets,
-            IncludeAssemblies = includeAssemblies,
-            DeleteEntries = deleteEntries,
-            AssetsOnly = bag.GetBool("assets-only"),
-            IncludeFonts = bag.GetBool("include-fonts"),
+            ProjectDir = Launch.ProjectDirOf(bag.Positionals) ?? ".",
             RepoRoot = opts.RepoRoot,
             Engine = opts.Engine,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
 
-        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
-        return 0;
+        return await SayDoneAsync(io, result.ToJson()).ConfigureAwait(false);
     }
 
     private static async Task<int> PreviewCommandAsync(

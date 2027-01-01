@@ -188,34 +188,9 @@ public static partial class Launch
         new("timestamp", "Positive 64-bit build timestamp (Int64); current UTC Unix ms by default", "<int64>"),
     ];
 
-    public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
-    [
-        new("target", "desktop (default) or web bundle, android or ios project", "<desktop|web|android|ios>"),
-        new("profile", "aot (full AOT, default) or split (desktop only: R2R engine + game DLL in content/*.icpak)", "<aot|split>"),
-        new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
-        new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
-        new("timestamp", "Positive 64-bit base content pack build timestamp (Int64); current UTC Unix ms by default", "<int64>"),
-        new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, osx-arm64)", "<rid>"),
-        new("no-bake", "Skip baking Assets before publishing (desktop aot only)", IsBoolean: true),
-        new("wasm-threads", "Enable WebAssembly multithreading (WasmEnableThreads); web bundles only", IsBoolean: true),
-        new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
-        new("dev-console", "Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts", IsBoolean: true),
-        new("no-splash", "Do not show the logo and the name of the engine while the game starts", IsBoolean: true),
-        new("no-crash-recordings", "Keep no recording on the computer of the player when the game fails (desktop only)", IsBoolean: true),
-    ];
+    public static IReadOnlyList<FlagSpec> PublishFlags { get; } = RequestFlags.Of(PublishProjectRequest.Settings);
 
-    public static IReadOnlyList<FlagSpec> PatchFlags { get; } =
-    [
-        new("base", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (optional when using --asset/--assembly/--delete)", "<path>"),
-        new("out", "Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path", "<path>"),
-        new("asset", "Asset file path or directory prefix to include selectively (repeatable; rejects .cs source files)", "<path|dir/>", Multiple: true),
-        new("assembly", "Compiled customer assembly (*.dll) to include selectively at assembly granularity (repeatable)", "<Name.dll>", Multiple: true),
-        new("delete", "Explicit deleted tombstone (asset path or *.dll assembly name; repeatable)", "<path|Name.dll>", Multiple: true),
-        new("timestamp", "Positive 64-bit build timestamp (Int64; strictly greater than base highest when --base is set; current UTC Unix ms by default)", "<int64>"),
-        new("name", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", "<name>"),
-        new("assets-only", "Diff and package Assets only without rebuilding customer assemblies", IsBoolean: true),
-        new("include-fonts", "Always link built-in embedded fonts when building customer assemblies", IsBoolean: true),
-    ];
+    public static IReadOnlyList<FlagSpec> PatchFlags { get; } = RequestFlags.Of(PatchProjectRequest.Settings);
 
     public static IReadOnlyList<FlagSpec> PreviewFlags { get; } =
     [

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 using Xunit;
 
@@ -198,7 +199,7 @@ public sealed class PatchCommandTests : IDisposable
         });
         await ListAsync("[plugins.\"icicle.nav\"]\n[plugins.\"icicle.physics.jolt\"]\nmaxBodies = 2000");
         var published = await PublishAsync("rel");
-        Task<BuildPatchResult> PatchAsync(string name) => Patch.BuildPatchAsync(new BuildPatchOptions
+        Task<PatchProjectResult> PatchAsync(string name) => Patch.BuildPatchAsync(new BuildPatchOptions
         {
             ProjectDir = projDir,
             BasePath = published.OutputDir,

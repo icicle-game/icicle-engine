@@ -13,20 +13,6 @@ using Icicle.UI;
 
 namespace Icicle.Cli;
 
-public enum PublishTarget
-{
-    Desktop,
-    Web,
-    Android,
-    Ios,
-}
-
-public enum PublishProfile
-{
-    Aot,
-    Split,
-}
-
 /// <summary>What of the engine a published Game carries beside what every Game has.</summary>
 /// <param name="Plugins">The ids of the Optional Plugins its Project turns on.</param>
 /// <param name="Text">Whether it draws text without a Plugin that needs the fonts.</param>
@@ -46,60 +32,21 @@ public delegate Task<PublishProcessResult> PublishProcessRunner(
     string workingDirectory,
     CancellationToken cancellationToken);
 
-public sealed record PublishProjectOptions
+/// <summary>A publish as it was asked for, and what it works with.</summary>
+public sealed record PublishProjectOptions : PublishProjectRequest
 {
+    public PublishProjectOptions() { }
+
+    public PublishProjectOptions(PublishProjectRequest request) : base(request) { }
+
     public required string ProjectDir { get; init; }
-    public PublishTarget Target { get; init; } = PublishTarget.Desktop;
-    public required string OutDir { get; init; }
-    public string? Name { get; init; }
-    public bool Bake { get; init; } = true;
-    /// <summary>Build packaging profile (<see cref="PublishProfile.Aot"/> or desktop-only <see cref="PublishProfile.Split"/>).</summary>
-    public PublishProfile Profile { get; init; } = PublishProfile.Aot;
-    /// <summary>Optional positive 64-bit build timestamp stamped into <c>content/base-&lt;timestamp&gt;.icpak</c> (defaults to current UTC Unix ms).</summary>
-    public long? BuildTimestamp { get; init; }
-    /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
-    public bool WasmThreads { get; init; }
-    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even where the Game is not seen to draw text.</summary>
-    public bool IncludeFonts { get; init; }
-    /// <summary>Whether <c>`</c> opens the Dev Console in the published Game.</summary>
-    public bool DevConsole { get; init; }
-    /// <summary>Whether the published desktop Game keeps a recording on the computer of the player when it fails.</summary>
-    public bool CrashRecordings { get; init; } = true;
-    /// <summary>Whether the published Game shows the logo and the name of the engine while it starts.</summary>
-    public bool Splash { get; init; } = true;
     /// <summary>Is told from any thread how far the publish is.</summary>
     public IProgress<PublishProgress>? Progress { get; init; }
-    public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
     public IPlugin? GamePlugin { get; init; }
     public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
-}
-
-public sealed record PublishProjectResult(
-    PublishTarget Target,
-    string OutputDir,
-    string Entry,
-    int BakedAssets,
-    string Profile = "aot",
-    long? BuildTimestamp = null)
-{
-    public JsonObject ToJson()
-    {
-        var obj = new JsonObject
-        {
-            ["ok"] = true,
-            ["target"] = Target.ToString().ToLowerInvariant(),
-            ["profile"] = Profile,
-            ["outputDir"] = OutputDir,
-            ["entry"] = Entry,
-            ["bakedAssets"] = BakedAssets,
-        };
-        if (BuildTimestamp is { } ts)
-            obj["buildTimestamp"] = ts;
-        return obj;
-    }
 }
 
 public sealed record NamedArtifact(string FileName, string SourcePath);
@@ -818,26 +765,13 @@ public static partial class Publish
         ArgumentNullException.ThrowIfNull(options);
         var mobile = options.Target is PublishTarget.Android or PublishTarget.Ios;
         var web = options.Target == PublishTarget.Web;
-        if (!web && options.WasmThreads)
-            throw CliFlagParser.UsageError("--wasm-threads is only valid for web bundles.");
-        if (!options.CrashRecordings && options.Target != PublishTarget.Desktop)
-            throw CliFlagParser.UsageError("Only desktop bundles keep crash recordings. Omit --no-crash-recordings.");
-        if (mobile && (!options.Bake || options.RuntimeIdentifier is not null || options.Profile != PublishProfile.Aot))
-            throw CliFlagParser.UsageError("Mobile project export requires packaged content. Omit --no-bake, --rid and --profile.");
-        if (web && options.Profile != PublishProfile.Aot)
-            throw CliFlagParser.UsageError("Web publishing only supports full AOT mode (--profile aot).");
-        if (web && options.RuntimeIdentifier is not null)
-            throw CliFlagParser.UsageError("--rid is only valid for desktop bundles.");
-        if (!options.Bake && (web || options.Profile == PublishProfile.Split))
-            throw CliFlagParser.UsageError(web
-                ? "Web publishing requires packaged content (omit --no-bake)."
-                : "Desktop split publishing requires packaged content (omit --no-bake).");
+        RequestFlags.Refuse(PublishProjectRequest.Settings, options.Conflict());
 
         var suffix = web || mobile ? options.Target.ToString().ToLowerInvariant() : options.RuntimeIdentifier ?? ResolveCurrentRid();
         if (!web && !mobile) new DesktopLibraryTarget(suffix).ValidateProfile(options.Profile);
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-        var target = new PublishStageOptions(options.ProjectDir, options.OutDir, suffix, options.Name,
+        var target = new PublishStageOptions(options.ProjectDir, options.OutDir ?? Path.Combine(options.ProjectDir, "release"), suffix, options.Name,
             options.Bake, options.GamePlugin, options.Engine ?? CliEnginePlugins.Default);
 
         var meter = new PublishMeter(options.Progress, options.Target, options.Profile);

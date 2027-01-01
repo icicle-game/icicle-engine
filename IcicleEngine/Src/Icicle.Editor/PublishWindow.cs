@@ -26,13 +26,11 @@ internal sealed class PublishWindow(PublishWindowOptions options)
     private const double Margin = 16.0;
     private const double NameWidth = 220.0;
 
-    private sealed record Choices(PublishTarget Target, string Profile, string Name, string OutDir, bool Splash = true, bool DevConsole = false, bool WasmThreads = false);
-
     private sealed record Running(string Name, DateTimeOffset Started, PublishProgress At);
 
     private (TaskCompletionSource<JsonObject?> Answer, CommandContext Context)? _asked;
     private string? _project;
-    private Choices? _choices;
+    private PublishProjectRequest? _choices;
     private Running? _running;
     private bool _watched;
 
@@ -45,7 +43,7 @@ internal sealed class PublishWindow(PublishWindowOptions options)
     public Task<JsonObject?> AskAsync(CommandContext context, string project, string name)
     {
         Answer(publish: false);
-        if (_project != project) (_project, _choices) = (project, new Choices(PublishTarget.Desktop, "split", name, $"{project}/release"));
+        if (_project != project) (_project, _choices) = (project, new() { Profile = PublishProfile.Split, Name = name, OutDir = $"{project}/release" });
         var answer = new TaskCompletionSource<JsonObject?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _asked = (answer, context);
         options.Rebuild();
@@ -98,26 +96,19 @@ internal sealed class PublishWindow(PublishWindowOptions options)
             return;
         }
         var chosen = _choices!;
-        var web = chosen.Target == PublishTarget.Web;
         // The same window goes on with the publish.
         _watched = true;
-        Begin(chosen.Name);
-        asked.Answer.TrySetResult(new JsonObject
-        {
-            ["target"] = chosen.Target.ToProtocolName(),
-            ["profile"] = web ? "aot" : chosen.Profile,
-            ["outDir"] = chosen.OutDir,
-            ["name"] = chosen.Name,
-            ["splash"] = chosen.Splash,
-            ["devConsole"] = chosen.DevConsole,
-            ["wasmThreads"] = web && chosen.WasmThreads,
-        });
+        Begin(chosen.Name!);
+        // What the other platform was given stays chosen, and is not asked for.
+        asked.Answer.TrySetResult(PublishProjectRequest.Settings.ArgsOf(chosen.Target == PublishTarget.Web
+            ? chosen with { Profile = PublishProfile.Aot, CrashRecordings = true }
+            : chosen with { WasmThreads = false }));
     }
 
     private Func<MessageCatalog, string>? Problem() =>
         ContentPackPatch.IsSafeBundleName(_choices!.Name) ? null : static m => m.Get(I18nKeys.CommandsProjectNameInvalid);
 
-    private void Choose(Choices choices)
+    private void Choose(PublishProjectRequest choices)
     {
         _choices = choices;
         options.Rebuild();
@@ -125,7 +116,7 @@ internal sealed class PublishWindow(PublishWindowOptions options)
 
     private async Task PickFolderAsync(CommandContext context)
     {
-        if (await options.PickFolder(context, _choices!.OutDir) is { } folder) Choose(_choices with { OutDir = folder });
+        if (await options.PickFolder(context, _choices!.OutDir!) is { } folder) Choose(_choices with { OutDir = folder });
     }
 
     /// <summary>The window, or null while it is closed.</summary>
@@ -187,7 +178,7 @@ internal sealed class PublishWindow(PublishWindowOptions options)
     {
         var (t, msg) = (ctx.Tokens, ctx.Messages);
         var chosen = _choices!;
-        var web = chosen.Target == PublishTarget.Web;
+        var (web, split) = (chosen.Target == PublishTarget.Web, chosen.Profile == PublishProfile.Split);
 
         UiNode Pick(string key, string title, string hint, string value, Action<string> change, params SegmentedOption[] picks) =>
             EditorControls.CardRow(t, new CardRowSpec(key, title, hint), EditorControls.Segmented(t, new SegmentedSpec("pick", title, value, picks, change)));
@@ -203,37 +194,40 @@ internal sealed class PublishWindow(PublishWindowOptions options)
             [
                 EditorControls.Card(t, "what",
                 [
-                    Pick("target", msg.Get(I18nKeys.PublishPlatform), msg.Get(web ? I18nKeys.PublishWebHint : I18nKeys.PublishDesktopHint), chosen.Target.ToProtocolName(),
+                    Pick("target", msg.Get(I18nKeys.PublishPlatform), msg.Get(web ? I18nKeys.PublishWebHint : I18nKeys.PublishDesktopHint), web ? "web" : "desktop",
                         value => Choose(_choices! with { Target = value == "web" ? PublishTarget.Web : PublishTarget.Desktop }),
                         new("desktop", msg.Get(I18nKeys.PublishDesktop)), new("web", msg.Get(I18nKeys.PublishWeb))),
                     web
                         ? Turn("threads", msg.Get(I18nKeys.PublishThreads), msg.Get(I18nKeys.PublishThreadsHint), chosen.WasmThreads, on => Choose(_choices! with { WasmThreads = on }))
-                        : Pick("profile", msg.Get(I18nKeys.PublishPackaging), msg.Get(chosen.Profile == "split" ? I18nKeys.PublishSplitHint : I18nKeys.PublishAotHint), chosen.Profile,
-                            value => Choose(_choices! with { Profile = value }),
+                        : Pick("profile", msg.Get(I18nKeys.PublishPackaging), msg.Get(split ? I18nKeys.PublishSplitHint : I18nKeys.PublishAotHint), split ? "split" : "aot",
+                            value => Choose(_choices! with { Profile = value == "split" ? PublishProfile.Split : PublishProfile.Aot }),
                             new("split", msg.Get(I18nKeys.PublishSplit)), new("aot", msg.Get(I18nKeys.PublishAot))),
                     EditorControls.CardRow(t, new CardRowSpec("name", msg.Get(I18nKeys.PublishName)), NameField(t, msg, chosen)),
                     EditorControls.CardRow(
                         t,
-                        new CardRowSpec("folder", msg.Get(I18nKeys.PublishFolder), options.Shown(chosen.OutDir), HintVerbatim: true, Tooltip: new UiTooltip(chosen.OutDir)),
+                        new CardRowSpec("folder", msg.Get(I18nKeys.PublishFolder), options.Shown(chosen.OutDir!), HintVerbatim: true, Tooltip: new UiTooltip(chosen.OutDir!)),
                         EditorControls.Button(t, new ButtonSpec("choose", msg.Get(I18nKeys.PublishChoose), _ => EditorAsync.Track(PickFolderAsync(asking), "publish.pick_folder")))),
                 ]),
                 EditorControls.Card(t, "extras",
                 [
                     Turn("splash", msg.Get(I18nKeys.PublishSplash), msg.Get(I18nKeys.PublishSplashHint), chosen.Splash, on => Choose(_choices! with { Splash = on })),
                     Turn("console", msg.Get(I18nKeys.PublishDevConsole), msg.Get(I18nKeys.PublishDevConsoleHint), chosen.DevConsole, on => Choose(_choices! with { DevConsole = on })),
+                    .. web
+                        ? (UiNode[])[]
+                        : [Turn("recordings", msg.Get(I18nKeys.PublishCrashRecordings), msg.Get(I18nKeys.PublishCrashRecordingsHint), chosen.CrashRecordings, on => Choose(_choices! with { CrashRecordings = on }))],
                 ]),
             ],
         };
     }
 
-    private UiNode NameField(DesignTokens t, MessageCatalog msg, Choices chosen) => new()
+    private UiNode NameField(DesignTokens t, MessageCatalog msg, PublishProjectRequest chosen) => new()
     {
         Key = "field",
         Role = UiRole.Textbox,
         Name = msg.Get(I18nKeys.PublishName),
         TextInput = new UiTextInput
         {
-            Value = chosen.Name,
+            Value = chosen.Name!,
             Style = EditorControls.TextStyleOf(t.Type.Body),
             SelectionColor = t.Color.Selection.Focused,
             OnChange = text => Choose(_choices! with { Name = text }),

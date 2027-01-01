@@ -715,7 +715,7 @@ public sealed class CliCommandsTests : IDisposable
     {
         var (badCode, badOut, _) = await ExecAsync(["publish", _tempRoot, "--target", "mobile"]);
         Assert.Equal(2, badCode);
-        Assert.Contains("desktop or web", badOut);
+        Assert.Equal("""--target must be one of "desktop", "web", "android", "ios".""", (string?)JsonNode.Parse(badOut)!["errors"]![0]!["message"]);
 
         var projDir = CreateProject("cli-pub-proj");
         var outDir = Path.Combine(_tempRoot, "cli-rel");
@@ -734,7 +734,7 @@ public sealed class CliCommandsTests : IDisposable
 
     [Fact]
     public async Task PublishDesktopRejectsWasmThreads() =>
-        await AssertPublishUsageErrorAsync(["--wasm-threads"], "--wasm-threads is only valid for web bundles.");
+        await AssertPublishUsageErrorAsync(["--wasm-threads"], "--wasm-threads is only for web bundles.");
 
     [Fact]
     public async Task PublishRejectsOldThreadsFlag() =>

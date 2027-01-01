@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 
 namespace Icicle.Cli.Tests;

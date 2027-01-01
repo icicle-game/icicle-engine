@@ -21,10 +21,10 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 | `--no-splash` | 游戏启动时不显示引擎的标志和名称 |
 | `--dev-console` | 玩家可以打开[命令行](dev-console.md) |
 | `--include-fonts` | 带上全部内置字体 |
-| `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下录制 |
+| `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下[录制](record-and-check.md#玩家那里出错了)，与窗口里的**出错录制**开关相同 |
 | `--timestamp <int64>` | 指定构建时间，补丁按它比较新旧 |
 
-全部选项见 `icicle publish --help`。
+全部选项见 `icicle publish --help`。编辑器的 `project.publish` 命令接受同样的选项，只是目标限于桌面和网页；窗口里有其中常用的几个。
 
 ## 启动画面
 

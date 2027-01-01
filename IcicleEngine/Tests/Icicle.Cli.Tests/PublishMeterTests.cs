@@ -1,5 +1,4 @@
 using Icicle.Editor;
-using CliPublishTarget = Icicle.Cli.PublishTarget;
 
 namespace Icicle.Cli.Tests;
 
@@ -18,7 +17,7 @@ public sealed class PublishMeterTests : IDisposable
         }
     }
 
-    private PublishMeter Meter(CliPublishTarget target, PublishProfile profile = PublishProfile.Aot) => new(new Listener(_told), target, profile);
+    private PublishMeter Meter(PublishTarget target, PublishProfile profile = PublishProfile.Aot) => new(new Listener(_told), target, profile);
 
     // game refers to Engine and Base, and Engine to Base.
     private string Project()
@@ -41,7 +40,7 @@ public sealed class PublishMeterTests : IDisposable
     [Fact]
     public void ABuildCountsTheProjectsThatDotnetHasCompiled()
     {
-        var meter = Meter(CliPublishTarget.Desktop);
+        var meter = Meter(PublishTarget.Desktop);
         meter.BeginBuild(PublishStep.Code, Project());
         foreach (var line in new[]
         {
@@ -63,7 +62,7 @@ public sealed class PublishMeterTests : IDisposable
     [Fact]
     public void ABrowserBuildGoesOnThroughEachToolThatCountsFromTheStart()
     {
-        var meter = Meter(CliPublishTarget.Web);
+        var meter = Meter(PublishTarget.Web);
         meter.BeginBuild(PublishStep.Code, Project());
         meter.Line("  game -> /cache/bin/game/release/game.dll");
         meter.Line("  Optimizing assemblies for size. This process might take a while.");
@@ -85,7 +84,7 @@ public sealed class PublishMeterTests : IDisposable
     [Fact]
     public void FilesThatAreImportedSideBySideNeverTakeItBack()
     {
-        var meter = Meter(CliPublishTarget.Android);
+        var meter = Meter(PublishTarget.Android);
         meter.Begin(PublishStep.Content);
         Parallel.For(0, 200, i => meter.Part(i + 1, 200));
         Assert.Equal((200, 200), (_told[^1].Done, _told[^1].Total));

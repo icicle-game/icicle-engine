@@ -1,60 +1,29 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 
 namespace Icicle.Cli;
 
-public sealed record BuildPatchOptions
+/// <summary>A patch as it was asked for, and what it works with.</summary>
+public sealed record BuildPatchOptions : PatchProjectRequest
 {
+    public BuildPatchOptions() { }
+
+    public BuildPatchOptions(PatchProjectRequest request) : base(request) { }
+
     public required string ProjectDir { get; init; }
-    /// <summary>Optional base published bundle directory (containing <c>content/*.icpak</c>), directory of <c>*.icpak</c> files, or single <c>.icpak</c> file. Required when no explicit selectors are supplied.</summary>
-    public string? BasePath { get; init; }
-    /// <summary>Output directory (writes <c>patch-&lt;timestamp&gt;.icpak</c>) or explicit destination <c>.icpak</c> file path.</summary>
-    public required string OutPath { get; init; }
-    /// <summary>Optional positive 64-bit build timestamp (defaults to current UTC Unix ms); when <see cref="BasePath"/> is set, must be strictly greater than the base highest build timestamp.</summary>
-    public long? BuildTimestamp { get; init; }
-    public string? Name { get; init; }
-    /// <summary>Optional asset file paths or directory prefixes to pack selectively (source <c>.cs</c> files are rejected; code must be selected per assembly).</summary>
-    public IReadOnlyList<string>? IncludeAssets { get; init; }
-    /// <summary>Optional compiled customer assembly file names (<c>*.dll</c>) to pack selectively at assembly granularity.</summary>
-    public IReadOnlyList<string>? IncludeAssemblies { get; init; }
-    /// <summary>Optional explicit <c>deleted</c> tombstones (asset paths or <c>*.dll</c> assembly names; source <c>.cs</c> files are rejected).</summary>
-    public IReadOnlyList<string>? DeleteEntries { get; init; }
-    public bool AssetsOnly { get; init; }
-    public bool IncludeFonts { get; init; }
     public string? RepoRoot { get; init; }
     public IPlugin? GamePlugin { get; init; }
     public EnginePlugins? Engine { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
 }
 
-public sealed record BuildPatchResult(
-    long BuildTimestamp,
-    string PackPath,
-    int AddedAssets,
-    int ChangedAssets,
-    int DeletedEntries,
-    int UpdatedAssemblies,
-    int UnchangedSkipped)
-{
-    public JsonObject ToJson() => new()
-    {
-        ["ok"] = true,
-        ["buildTimestamp"] = BuildTimestamp,
-        ["packPath"] = PackPath,
-        ["addedAssets"] = AddedAssets,
-        ["changedAssets"] = ChangedAssets,
-        ["deletedEntries"] = DeletedEntries,
-        ["updatedAssemblies"] = UpdatedAssemblies,
-        ["unchangedSkipped"] = UnchangedSkipped,
-    };
-}
-
 /// <summary>Builds incremental or selective <c>.icpak</c> packs stamped with positive 64-bit build timestamps (code is packaged strictly per <c>.dll</c> assembly).</summary>
 public static class Patch
 {
     /// <summary>Builds a single immutable incremental or selective <c>.icpak</c> archive.</summary>
-    public static async Task<BuildPatchResult> BuildPatchAsync(
+    public static async Task<PatchProjectResult> BuildPatchAsync(
         BuildPatchOptions options,
         CancellationToken cancellationToken = default)
     {
@@ -67,32 +36,17 @@ public static class Patch
                 $"Invalid 64-bit build timestamp {buildTimestamp}; expected a positive Int64 integer.");
         }
 
-        if (string.IsNullOrWhiteSpace(options.OutPath))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--out is required.");
-
-        var hasBase = !string.IsNullOrWhiteSpace(options.BasePath);
-        var rawAssets = options.IncludeAssets is { Count: > 0 } ia ? ia : [];
-        var rawAssemblies = options.IncludeAssemblies is { Count: > 0 } im ? im : [];
-        var rawDeletes = options.DeleteEntries is { Count: > 0 } de ? de : [];
-        var hasExplicitSelection = rawAssets.Count > 0 || rawAssemblies.Count > 0 || rawDeletes.Count > 0;
-
-        if (!hasBase && !hasExplicitSelection)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "Specify --base <path> for a full diff, or at least one of --asset, --assembly, or --delete for a selective pack.");
-        }
-        if (options.AssetsOnly && rawAssemblies.Count > 0)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "--assets-only cannot be combined with --assembly.");
-        }
-
         var projectDir = Path.GetFullPath(options.ProjectDir);
         var opened = await GameLoader.OpenProjectAsync(projectDir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{options.ProjectDir}\" is not a Project directory.");
         var codeDirRel = opened.Manifest.CodeDir.Replace('\\', '/').Trim('/');
+        RequestFlags.Refuse(PatchProjectRequest.Settings, options.Conflict(codeDirRel));
+
+        var hasBase = options.BasePath is not null;
+        var rawAssets = options.IncludeAssets ?? [];
+        var rawAssemblies = options.IncludeAssemblies ?? [];
+        var rawDeletes = options.DeleteEntries ?? [];
+        var hasExplicitSelection = rawAssets.Count > 0 || rawAssemblies.Count > 0 || rawDeletes.Count > 0;
 
         var assetSelectors = ContentPackPatch.ParseAssetSelectors(rawAssets, codeDirRel);
         var selectedAssemblies = ContentPackPatch.ParseAssemblySelectors(rawAssemblies);
@@ -137,7 +91,7 @@ public static class Patch
                     hint: "Publish the Game again.");
         }
 
-        var outPackPath = ResolveOutputPackPath(options.OutPath, buildTimestamp, basePackPaths);
+        var outPackPath = ResolveOutputPackPath(options.OutPath ?? Path.Combine(projectDir, "patches"), buildTimestamp, basePackPaths);
 
         var bundleName = ResolveBundleName(options.Name, baseManifest, projectDir);
         Publish.ValidateBundleName(bundleName);
@@ -235,7 +189,7 @@ public static class Patch
             delta.WriteRequest,
             cancellationToken).ConfigureAwait(false);
 
-        return new BuildPatchResult(
+        return new PatchProjectResult(
             buildTimestamp,
             outPackPath,
             delta.AddedAssets,
