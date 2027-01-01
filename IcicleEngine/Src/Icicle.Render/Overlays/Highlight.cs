@@ -169,7 +169,7 @@ fn entry(id: u32) -> i32 {
                 {
                     foreach (var e in shown[rank].Entities)
                     {
-                        var slots = meshes?.Instances.SlotsOf(e.Raw);
+                        var slots = meshes?.Instances.SlotsOf(e);
                         if (slots is { Count: > 0 } sr)
                         {
                             for (var s = 1; s <= sr.Count; s++) ranks[(uint)(sr.First + s)] = rank;

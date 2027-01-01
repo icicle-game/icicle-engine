@@ -1150,7 +1150,7 @@ import icicle::light::{GpuLight, arriving};
         var baked = LightmapPlugin.ReadScene(app).Instances.ToDictionary(static i => i.Id);
         foreach (var e in spawned)
         {
-            var slots = pool.SlotsOf(e.Raw);
+            var slots = pool.SlotsOf(e);
             Assert.Equal(slots is { Count: > 0 }, baked.ContainsKey(e.Raw));
             if (slots is not { Count: > 0 } drawn) continue;
             var materials = baked[e.Raw].SectionMaterials!;

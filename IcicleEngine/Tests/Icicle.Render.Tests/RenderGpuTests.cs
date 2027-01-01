@@ -395,24 +395,14 @@ public sealed class RenderGpuTests
 
         // Verify InstancePool 128 B slot layout, 64-bit Entity.Raw key, prevWorlds, and Free clearing cluster_count.
         using var instances = new InstancePool(session);
-        var entityRaw = (7ul << 32) | 42ul;
-        var slot = instances.Allocate(entityRaw, 1);
-        Assert.Equal(entityRaw, instances.EntityOf(slot));
+        var entity = Entity.FromParts(42, 7);
+        var mesh = ResidentMesh.Of(1f, new GeometryMeshSection(2, 5, 3));
+        Assert.True(instances.Reserve(entity, mesh));
+        var slot = instances.SlotsOf(entity)!.Value.First;
+        Assert.Equal(entity, instances.OwnerOf(slot)?.Entity);
         var world = (float[])ViewMath.Identity3x4.Clone();
         world[3] = 3.5f;
-        instances.Write(slot, new InstanceRecord
-        {
-            World = world,
-            Bounds = [0f, 0f, 0f, 1f],
-            FirstCluster = 2u,
-            ClusterCount = 5u,
-            Material = 1u,
-            Flags = 0u,
-            DeformVertexBase = 0u,
-            StaticVertexBase = 0u,
-            SdfId = 9u,
-            PageBase = 4u,
-        });
+        instances.Place(entity, 0, new(mesh, [1u], [9u]), world);
         var buf = instances.Upload(session);
         var slotBytes = await session.ReadBufferAsync(buf, (ulong)(slot * InstancePool.RecordBytes), (ulong)InstancePool.RecordBytes);
         var slotU32 = MemoryMarshal.Cast<byte, uint>(slotBytes.AsSpan());
@@ -420,16 +410,17 @@ public sealed class RenderGpuTests
         Assert.Equal(3.5f, slotF32[3]);
         Assert.Equal(2u, slotU32[16]); // first_cluster
         Assert.Equal(5u, slotU32[17]); // cluster_count
-        Assert.Equal(5u, slotU32[23]); // leaf_cluster_count
+        Assert.Equal(1u, slotU32[18]); // material
+        Assert.Equal(3u, slotU32[23]); // leaf_cluster_count
         Assert.Equal(9u, slotU32[24]); // sdf_id
-        Assert.Equal(4u, slotU32[25]); // page_base
+        Assert.Equal(uint.MaxValue, slotU32[25]); // page_base
 
         instances.AdvancePrevWorlds();
         var prevBuf = instances.UploadPrevWorlds(session);
         var prevBytes = await session.ReadBufferAsync(prevBuf, (ulong)(slot * InstancePool.PrevWorldBytes), 48);
         Assert.Equal(3.5f, MemoryMarshal.Cast<byte, float>(prevBytes.AsSpan())[3]);
 
-        instances.Free(entityRaw);
+        instances.Free(entity);
         buf = instances.Upload(session);
         var freedBytes = await session.ReadBufferAsync(buf, (ulong)(slot * InstancePool.RecordBytes), (ulong)InstancePool.RecordBytes);
         Assert.Equal(0u, MemoryMarshal.Cast<byte, uint>(freedBytes.AsSpan())[17]); // cluster_count zeroed
@@ -1007,18 +998,8 @@ public sealed class RenderGpuTests
         var regionBase = deformer.Place(entity, geomMesh);
         Assert.NotNull(regionBase);
 
-        var slot = instances.Allocate(entity.Raw, 1);
-        instances.Write(slot, new InstanceRecord
-        {
-            World = ViewMath.Identity3x4,
-            Bounds = [0f, 0f, 0f, 0.5f],
-            FirstCluster = 0u,
-            ClusterCount = 1u,
-            Material = 0u,
-            Flags = InstancePool.FlagDeformed,
-            DeformVertexBase = regionBase.Value,
-            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(entity, geomMesh));
+        instances.Place(entity, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regionBase });
 
         // Joint 0 translates +5 on X; morph target 0 has weight 0.5 -> +1 on Y.
         float[] jointWorld = [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0];
@@ -1048,7 +1029,7 @@ public sealed class RenderGpuTests
 
         // Verify bounds pass updated InstancePool.bounds (words 12..15 = sphere center xyz + radius).
         var instBuf = instances.Upload(session);
-        var instBytes = await session.ReadBufferAsync(instBuf, (ulong)(slot * InstancePool.RecordBytes + 48), 16);
+        var instBytes = await session.ReadBufferAsync(instBuf, (ulong)(instances.SlotsOf(entity)!.Value.First * InstancePool.RecordBytes + 48), 16);
         var bounds = MemoryMarshal.Cast<byte, float>(instBytes.AsSpan());
         Assert.InRange(bounds[0], 4.99f, 5.01f);
         Assert.InRange(bounds[1], 0.99f, 1.01f);
@@ -1105,18 +1086,8 @@ public sealed class RenderGpuTests
         var regionBase = deformer.Place(entity, geomMesh);
         Assert.NotNull(regionBase);
 
-        var slot = instances.Allocate(entity.Raw, 1);
-        instances.Write(slot, new InstanceRecord
-        {
-            World = ViewMath.Identity3x4,
-            Bounds = [0f, 0f, 0f, 0.5f],
-            FirstCluster = 0u,
-            ClusterCount = 1u,
-            Material = 0u,
-            Flags = InstancePool.FlagDeformed,
-            DeformVertexBase = regionBase.Value,
-            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(entity, geomMesh));
+        instances.Place(entity, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regionBase });
 
         using var prevReadback = session.CreateBuffer(new GpuBufferDescriptor
         {
@@ -1204,22 +1175,12 @@ public sealed class RenderGpuTests
 
         // Free and re-place: range allocator reuses the freed previous-position region.
         deformer.Free(entity);
-        instances.Free(entity.Raw);
+        instances.Free(entity);
         var entity2 = new Entity(203ul);
         var region2 = deformer.Place(entity2, geomMesh);
         Assert.NotNull(region2);
-        var slot2 = instances.Allocate(entity2.Raw, 1);
-        instances.Write(slot2, new InstanceRecord
-        {
-            World = ViewMath.Identity3x4,
-            Bounds = [0f, 0f, 0f, 0.5f],
-            FirstCluster = 0u,
-            ClusterCount = 1u,
-            Material = 0u,
-            Flags = InstancePool.FlagDeformed,
-            DeformVertexBase = region2.Value,
-            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(entity2, geomMesh));
+        instances.Place(entity2, 0, new(geomMesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = region2 });
         deformer.Pose(new DeformFrame(
             jointFrame2,
             [0.75f],

@@ -192,41 +192,41 @@ public sealed class ExtractHotPathTests
     private static float[] Translate(float x, float y, float z) =>
         [1f, 0f, 0f, x, 0f, 1f, 0f, y, 0f, 0f, 1f, z];
 
-    private static InstanceRecord MakeInstance(float[] world, uint material = 0u) => new()
-    {
-        World = world,
-        Bounds = [0f, 0f, 0f, 1f],
-        FirstCluster = 0u,
-        ClusterCount = 1u,
-        Material = material,
-    };
+    private static readonly ResolvedMesh Triangle = new(ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1)), [0u]);
 
     [Fact]
     public void InstancePoolAdvancePrevWorldsAndDenseLookupHandleAllSlotTransitions()
     {
         using var pool = new InstancePool();
 
-        // Dense edge cases: Entity(0), generation collision at same index, temp bit 63, overflow index.
-        var eZero = 0UL;
-        var eZeroGen1 = 1UL << 32;
-        var eTemp = Entity.Temporary(0u).Raw;
-        var eOverflow = 2_200_000UL;
+        // Dense edge cases: Entity(0), generation collision at same index, something an Entity has beside its mesh, overflow index.
+        var eZero = new Entity(0);
+        var eZeroGen1 = Entity.FromParts(0, 1);
+        var grass = pool.NewPartOf(eZero);
+        var eOverflow = new Entity(2_200_000);
 
-        var s0 = pool.Allocate(eZero, 1);
-        var s1 = pool.Allocate(eZeroGen1, 1);
-        var s2 = pool.Allocate(eTemp, 1);
-        var s3 = pool.Allocate(eOverflow, 2);
+        int Allocate(InstanceOwner owner, int count)
+        {
+            Assert.True(pool.Reserve(owner, Triangle.Mesh, count));
+            return pool.SlotsOf(owner)!.Value.First;
+        }
+        var s0 = Allocate(eZero, 1);
+        var s1 = Allocate(eZeroGen1, 1);
+        var s2 = Allocate(grass, 1);
+        var s3 = Allocate(eOverflow, 2);
 
-        Assert.Equal(4, pool.Entities);
+        Assert.Equal(4, pool.Owners);
         Assert.Equal(new InstanceSlots(s0, 1), pool.SlotsOf(eZero));
         Assert.Equal(new InstanceSlots(s1, 1), pool.SlotsOf(eZeroGen1));
-        Assert.Equal(new InstanceSlots(s2, 1), pool.SlotsOf(eTemp));
+        Assert.Equal(new InstanceSlots(s2, 1), pool.SlotsOf(grass));
         Assert.Equal(new InstanceSlots(s3, 2), pool.SlotsOf(eOverflow));
-        Assert.Null(pool.SlotsOf(2UL << 32));
+        Assert.Null(pool.SlotsOf(Entity.FromParts(0, 2)));
+        Assert.Equal(grass, pool.OwnerOf(s2));
+        Assert.Equal((eZero, true), (grass.Entity, grass.IsPart));
 
         // Fresh slot gets initial world mirrored into prevWorlds.
         var w1 = Translate(1f, 2f, 3f);
-        pool.Write(s0, MakeInstance(w1));
+        pool.Place(eZero, 0, Triangle, w1);
         Assert.Equal(w1, pool.PrevWorlds.Slice(s0 * 12, 12).ToArray());
 
         // Second write while still fresh updates prevWorlds immediately.
@@ -255,35 +255,35 @@ public sealed class ExtractHotPathTests
         pool.WriteWorld(s0, 1, Translate(20f, 0f, 0f));
         pool.AdvancePrevWorlds(); // drawnWorlds[s0] = 20, _drawnSlots has s0
         pool.Free(eZero);
-        Assert.Equal(3, pool.Entities);
+        Assert.Equal(3, pool.Owners);
         Assert.Null(pool.SlotsOf(eZero));
         Assert.Equal(new float[12], pool.PrevWorlds.Slice(s0 * 12, 12).ToArray());
 
-        var eReuse = Entity.FromParts(0, 2).Raw;
-        var sReuse = pool.Allocate(eReuse, 1);
+        var eReuse = Entity.FromParts(0, 2);
+        var sReuse = Allocate(eReuse, 1);
         Assert.Equal(s0, sReuse);
         var wNew = Translate(99f, 1f, 2f);
-        pool.Write(sReuse, MakeInstance(wNew));
+        pool.Place(eReuse, 0, Triangle, wNew);
         pool.AdvancePrevWorlds();
         Assert.Equal(wNew, pool.PrevWorlds.Slice(sReuse * 12, 12).ToArray());
 
         // Written + freed + reallocated WITHOUT write before AdvancePrevWorlds must keep slot fresh for next frame's write.
         pool.WriteWorld(sReuse, 1, Translate(50f, 0f, 0f));
         pool.Free(eReuse);
-        var eReuse2 = Entity.FromParts(0, 3).Raw;
-        var sReuse2 = pool.Allocate(eReuse2, 1);
+        var eReuse2 = Entity.FromParts(0, 3);
+        var sReuse2 = Allocate(eReuse2, 1);
         Assert.Equal(s0, sReuse2);
         pool.AdvancePrevWorlds();
         var wDelayed = Translate(77f, 8f, 9f);
-        pool.Write(sReuse2, MakeInstance(wDelayed));
+        pool.Place(eReuse2, 0, Triangle, wDelayed);
         Assert.Equal(wDelayed, pool.PrevWorlds.Slice(sReuse2 * 12, 12).ToArray());
 
         // Free remaining slots and confirm no stale entries resurrect on AdvancePrevWorlds.
         pool.Free(eReuse2);
         pool.Free(eZeroGen1);
-        pool.Free(eTemp);
+        pool.Free(grass);
         pool.Free(eOverflow);
-        Assert.Equal(0, pool.Entities);
+        Assert.Equal(0, pool.Owners);
         pool.AdvancePrevWorlds();
         Assert.Equal(new float[12], pool.PrevWorlds.Slice(s0 * 12, 12).ToArray());
     }
@@ -985,8 +985,8 @@ public sealed class ExtractHotPathGpuTests
 
             var target = app.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!;
             var instances = target.Instances;
-            var floorSlots = instances.SlotsOf(floor.Raw)!.Value;
-            var dynSlots = instances.SlotsOf(dynamicBox.Raw)!.Value;
+            var floorSlots = instances.SlotsOf(floor)!.Value;
+            var dynSlots = instances.SlotsOf(dynamicBox)!.Value;
             var floorAt = floorSlots.First * InstancePool.RecordWords;
             var dynAt = dynSlots.First * InstancePool.RecordWords;
 

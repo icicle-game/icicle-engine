@@ -40,7 +40,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         };
     }
 
-    private readonly IGpu _gpu;
+    private readonly RecordingGpu _gpu;
     private readonly TestGpuHost _host;
     private readonly Entity _post;
     public Entity Sun { get; }
@@ -49,7 +49,10 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
     private (Vector3 Eye, Quaternion Look) _view = (Eye, Look);
     public App App { get; }
 
-    private ScreenSpaceStage(IGpu gpu, TestGpuHost host, App app)
+    /// <summary>What the device allows; null for what it can.</summary>
+    public GpuLimits? Limits { set => _gpu.LastDevice!.OverrideLimits = value; }
+
+    private ScreenSpaceStage(RecordingGpu gpu, TestGpuHost host, App app)
     {
         (_gpu, _host, App) = (gpu, host, app);
         _post = app.World.Spawn(LightingComponents.PostProcess.Init());
@@ -117,7 +120,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
 
     private static async Task<ScreenSpaceStage> StartAsync(string path, bool orthographic, IReadOnlyDictionary<string, JsonObject>? configure = null, params PluginRef[] plugins)
     {
-        var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var gpu = new RecordingGpu(NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software));
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
             Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin, .. plugins],

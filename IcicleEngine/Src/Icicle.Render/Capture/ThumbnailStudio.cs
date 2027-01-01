@@ -57,7 +57,7 @@ public static class ThumbnailStudio
         }
     }
 
-    private sealed record MeshDrawItem(GeometryMesh Mesh, uint[] Slots, float[] World);
+    private sealed record MeshDrawItem(ResolvedMesh Mesh, float[] World);
     private sealed record Shot(IReadOnlyList<MeshDrawItem> Draws, float[] Center, float Radius, float[] Box, bool Round = false);
     private sealed record SpriteDrawItem(Sprite Sprite, float[] World, SortKeyValue Key);
 
@@ -244,31 +244,17 @@ public static class ThumbnailStudio
         var fitted = new float[6];
         for (var i = 0; i < 6; i++) fitted[i] = (shot.Box[i] - shot.Center[i % 3]) * s;
 
-        var totalSlots = 0;
-        foreach (var d in shot.Draws) totalSlots += d.Mesh.Sections.Count;
-        var slot = studio.Instances.Allocate(1ul, totalSlots);
         try
         {
-            foreach (var draw in shot.Draws)
+            Span<float> placed = stackalloc float[12];
+            for (var n = 0; n < shot.Draws.Count; n++)
             {
-                var placed = new float[12];
+                var (draw, owner) = (shot.Draws[n], (InstanceOwner)new Entity((ulong)n));
+                if (!studio.Instances.Reserve(owner, draw.Mesh.Mesh))
+                    throw new IcicleError(IcicleErrorCodes.BadState, studio.Instances.Refused[owner]);
                 for (var i = 0; i < 12; i++)
                     placed[i] = (i & 3) == 3 ? (draw.World[i] - shot.Center[i >> 2]) * s : draw.World[i] * s;
-                for (var i = 0; i < draw.Mesh.Sections.Count; i++)
-                {
-                    var sec = draw.Mesh.Sections[i];
-                    studio.Instances.Write(slot++, new InstanceRecord
-                    {
-                        World = placed,
-                        Bounds = draw.Mesh.Bounds,
-                        FirstCluster = (uint)sec.FirstCluster,
-                        ClusterCount = (uint)sec.ClusterCount,
-                        Material = draw.Slots[i],
-                        Flags = 0u,
-                        DeformVertexBase = (uint)draw.Mesh.VertexBase,
-                        StaticVertexBase = (uint)draw.Mesh.StaticVertexBase,
-                    });
-                }
+                studio.Instances.Place(owner, 0, draw.Mesh, placed);
             }
 
             var proj = new ProjectionData { Kind = "perspective", FovY = FovY, Near = 0.1f, Far = 10f };
@@ -278,7 +264,7 @@ public static class ThumbnailStudio
         }
         finally
         {
-            studio.Instances.Free(1ul);
+            for (var n = 0; n < shot.Draws.Count; n++) studio.Instances.Free(new Entity((ulong)n));
         }
     }
 
@@ -387,7 +373,7 @@ public static class ThumbnailStudio
 
     private static Shot Alone(GeometryMesh mesh, uint[] slots, bool round = false) =>
         new(
-            [new MeshDrawItem(mesh, slots, Identity)],
+            [new MeshDrawItem(new(mesh, slots), Identity)],
             [mesh.Bounds[0], mesh.Bounds[1], mesh.Bounds[2]],
             mesh.Bounds[3],
             mesh.Aabb,
@@ -556,7 +542,7 @@ public static class ThumbnailStudio
                             overrides = new MaterialOverridePairs(fromArr, toArr);
                         }
                         var slots = ResolveMaterialSlots(app, meshHandle, mats, studio.SlotOf, overrides);
-                        draws.Add(new MeshDrawItem(resident.Mesh, slots, w));
+                        draws.Add(new MeshDrawItem(new(resident.Mesh, slots), w));
                         var aabb = resident.Mesh.Aabb;
                         for (var c = 0; c < 8; c++)
                         {

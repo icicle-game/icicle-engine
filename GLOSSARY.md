@@ -765,7 +765,7 @@ _Avoid_: Mega buffer, Vertex buffer, Mesh buffer
 _Avoid_: Meshlet, Chunk（留给 ECS）, Submesh
 
 **Instance Pool**:
-GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个生命周期里占同一个槽位。
+GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个生命周期里占同一个槽位，并且属于一个 Entity：要么是它的网格，要么是它另外带着的东西，比如一块地上的草、一片水的水面。
 _Avoid_: Instance buffer, Object buffer, Scene buffer
 
 **Draw Bucket**:

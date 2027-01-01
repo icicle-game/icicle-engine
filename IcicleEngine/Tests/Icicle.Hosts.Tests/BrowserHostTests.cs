@@ -51,7 +51,7 @@ public sealed class BrowserHostTests
         Assert.Equal(2, live.Session.Generation);
         var target = app.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!;
         Assert.Same(live.Session, target.Session);
-        Assert.NotNull(target.Instances.SlotsOf(cube.Raw));
+        Assert.NotNull(target.Instances.SlotsOf(cube));
     }
 
     [Fact]

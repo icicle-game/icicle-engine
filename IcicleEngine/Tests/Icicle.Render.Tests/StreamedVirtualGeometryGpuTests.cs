@@ -251,14 +251,9 @@ public sealed class StreamedVirtualGeometryGpuTests
             const int size = 64;
             await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
 
-            var meshHandle = app.Assets.Create("icicle.mesh:streamed_quad.mesh", streamedMesh);
-            var redBlendMat = app.Assets.Create("icicle.material:vg_red_blend", MaterialData.Create(
-                BuiltInShadingModels.Unlit,
-                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
-                {
-                    ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 0.5),
-                },
-                new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
+            const string Red = "icicle.material:vg_red_blend";
+            var redBlendMat = app.Assets.Create(Red, RedGlass);
+            var meshHandle = app.Assets.Create("icicle.mesh:streamed_quad.mesh", streamedMesh with { BakedSections = [new BakedMeshSection(Red, 0, 3, 2)] });
 
             app.World.Spawn(
                 CoreComponents.Transform.Init(),
@@ -289,10 +284,16 @@ public sealed class StreamedVirtualGeometryGpuTests
             var leftWingRgb = RegionMeanRgb(img, 12, 24, 18, 40);
             var rightWingRgb = RegionMeanRgb(img, 46, 24, 52, 40);
 
-            // Linear 0.5 premultiplied over black -> sRGB(0.5) * 255 = 187.5; double-blended (0.75) = 224.6; missing leaf = 0.
+            // Linear 0.51 premultiplied over black -> sRGB(0.51) * 255 = 189; double-blended (0.76) = 226; missing leaf = 0.
             Assert.InRange(centerRgb.R, 170.0, 202.0);
             Assert.InRange(leftWingRgb.R, 170.0, 202.0);
             Assert.InRange(rightWingRgb.R, 170.0, 202.0);
+
+            var thumbnail = await ThumbnailAsync(app, "icicle.mesh:streamed_quad.mesh");
+            byte[] At(int x) => thumbnail[((32 * 64 + x) * 4)..((32 * 64 + x + 1) * 4)];
+            Assert.Equal(new byte[] { 255, 0, 0, 130 }, At(32));
+            Assert.Equal(At(32), At(19));
+            Assert.Equal(At(32), At(45));
 
             var err = await device.PopErrorScopeAsync();
             Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
@@ -301,6 +302,44 @@ public sealed class StreamedVirtualGeometryGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    // An alpha of 0.5 lies between two bytes and is rounded to either.
+    private static MaterialData RedGlass => MaterialData.Create(
+        BuiltInShadingModels.Unlit,
+        new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 0.51) },
+        new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true });
+
+    private static async Task<byte[]> ThumbnailAsync(App app, string mesh)
+    {
+        var drawn = await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = mesh, ["size"] = 64, ["file"] = false, ["inline"] = "preview" });
+        return PngCodec.Decode(Convert.FromBase64String(drawn!["preview"]!["base64"]!.GetValue<string>())).Pixels;
+    }
+
+    /// <summary>Glass with levels of detail would look denser with every level that is blended over the others.</summary>
+    [Fact]
+    public async Task AThumbnailBlendsOnlyTheFinestLevelOfAMesh()
+    {
+        const string Glass = "icicle.material:glass";
+        var pane = BakedMesh.FromMeshData(Primitives.CreateQuad(2f, 2f), Glass);
+        var lod = new uint[24];
+        WriteLod(lod, 0, Vector3.Zero, 1.5f, Vector3.Zero, 1.5f, lodError: 0f, parentError: 5f, packedMeta: 0x100u, localPage: 0u, childPage: 0xffffu);
+        WriteLod(lod, 1, Vector3.Zero, 1.5f, Vector3.Zero, 1.5f, lodError: 5f, parentError: -1f, packedMeta: 0x201u, localPage: 0u, childPage: 0xffffu);
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        app.Assets.Create(Glass, RedGlass);
+        app.Assets.Create("icicle.mesh:pane", pane);
+        app.Assets.Create("icicle.mesh:levels", pane with
+        {
+            Sections = [new MeshSection(0, ClusterCount: 2, LeafClusterCount: 1)],
+            BakedSections = [new BakedMeshSection(Glass, 0, 2, 1)],
+            Clusters = [.. pane.Clusters, .. pane.Clusters],
+            ClusterBounds = [.. pane.ClusterBounds, .. pane.ClusterBounds],
+            ClusterLod = lod,
+        });
+        app.Step(1.0 / 60.0);
+        Assert.Equal(await ThumbnailAsync(app, "icicle.mesh:pane"), await ThumbnailAsync(app, "icicle.mesh:levels"));
     }
 
     [Theory]

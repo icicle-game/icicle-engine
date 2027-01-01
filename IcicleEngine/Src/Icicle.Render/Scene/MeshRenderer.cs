@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Materials;
@@ -40,6 +39,9 @@ public readonly record struct MaterialOverridePairs(uint[] From, uint[] To)
     }
 }
 
+/// <summary>A mesh on the GPU and what its sections are drawn with.</summary>
+/// <param name="Materials">The slot of a Material for every section.</param>
+/// <param name="SdfIds">The distance field of every section, 0 for none.</param>
 public sealed record ResolvedMesh(
     GeometryMesh Mesh,
     uint[] Materials,
@@ -141,8 +143,6 @@ public static class MeshRendererPlugin
         public int? LastHiddenVersion;
         public int Replacements;
         public bool Initialized;
-        public readonly Dictionary<Entity, string> Refused = [];
-        public readonly HashSet<Entity> PreviouslyWarned = [];
         public readonly HashSet<Chunk> Done = new(ReferenceEqualityComparer.Instance);
         public readonly float[] MatScratch = new float[12];
         public readonly uint[] OvFromScratch = new uint[MeshRendererComponents.MaxOverrides];
@@ -184,7 +184,6 @@ public static class MeshRendererPlugin
 
     private static void PlaceEntity(
         MeshExtractTarget target,
-        World world,
         Entity entity,
         float[] worldMatrix,
         uint mesh,
@@ -193,55 +192,27 @@ public static class MeshRendererPlugin
         uint number,
         bool shown,
         bool isDeforming,
-        MaterialOverridePairs? overrides,
-        Dictionary<Entity, string> full)
+        MaterialOverridePairs? overrides)
     {
         var instances = target.Instances;
         var deformer = target.Deformer;
 
-        var resolved = shown ? target.Resolve(mesh, material, overrides) : null;
-        var count = resolved?.Mesh.Sections.Count ?? 0;
-        full.Remove(entity);
-
-        if (instances.SlotsOf(entity.Raw)?.Count != count)
+        if ((shown ? target.Resolve(mesh, material, overrides) : null) is not { } drawn)
         {
-            instances.Free(entity.Raw);
-            try
-            {
-                if (count > 0) instances.Allocate(entity.Raw, count);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                full[entity] = ex.Message;
-            }
+            instances.Free(entity);
+            deformer?.Free(entity);
+            return;
         }
-
-        var slots = instances.SlotsOf(entity.Raw);
-        var deformed = resolved is not null && slots is not null && isDeforming;
-        uint? region = deformed ? deformer?.Place(entity, resolved!.Mesh) : null;
-        if (region is null) deformer?.Free(entity);
-        if (resolved is null || slots is null) return;
-
-        var gm = resolved.Mesh;
-        for (var i = 0; i < gm.Sections.Count; i++)
+        var hasRoom = instances.Reserve(entity, drawn.Mesh);
+        var vertices = hasRoom && isDeforming ? deformer?.Place(entity, drawn.Mesh) : null;
+        if (vertices is null) deformer?.Free(entity);
+        if (!hasRoom) return;
+        instances.Place(entity, 0, drawn, worldMatrix, new InstanceLook
         {
-            var s = gm.Sections[i];
-            instances.Write(slots.Value.First + i, new InstanceRecord
-            {
-                World = worldMatrix,
-                Bounds = gm.Bounds,
-                FirstCluster = (uint)s.FirstCluster,
-                ClusterCount = (uint)s.ClusterCount,
-                LeafClusterCount = (uint)s.LeafClusterCount,
-                Material = i < resolved.Materials.Length ? resolved.Materials[i] : 0u,
-                Flags = (region is null ? 0u : InstancePool.FlagDeformed) | (receivesDecals ? 0u : InstancePool.FlagWithoutDecals),
-                Number = number,
-                DeformVertexBase = region ?? (uint)gm.VertexBase,
-                StaticVertexBase = (uint)gm.StaticVertexBase,
-                SdfId = resolved.SdfIds is not null && i < resolved.SdfIds.Length ? resolved.SdfIds[i] : 0u,
-                PageBase = region is null && gm.PageBase is int pb ? (uint)pb : GeometryPool.NoStreamingPageBase,
-            });
-        }
+            Flags = receivesDecals ? 0u : InstancePool.FlagWithoutDecals,
+            Number = number,
+            DeformedVertices = vertices,
+        });
     }
 
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
@@ -280,28 +251,25 @@ public static class MeshRendererPlugin
             tracker.LastHiddenVersion = hidden?.Version;
             tracker.Replacements = world.Replacements;
 
-            var full = tracker.Refused;
-            var previouslyWarned = tracker.PreviouslyWarned;
-            previouslyWarned.Clear();
-            foreach (var k in full.Keys) previouslyWarned.Add(k);
+            var instances = target.Instances;
+            InstanceOwner[] refused = instances.Refused.Count == 0 ? [] : [.. instances.Refused.Keys.Where(static owner => !owner.IsPart)];
             if (replaced)
             {
                 // Slots of their own again, so nothing seems to have moved here from where it was in the other content.
-                for (var s = 0; s < target.Instances.Length; s++)
+                for (var s = 0; s < instances.Length; s++)
                 {
-                    // Not what is no Entity of the World, such as grass: who drew it keeps it.
-                    if (target.Instances.EntityOf(s) is not { } owner || owner >> 63 != 0) continue;
-                    target.Instances.Free(owner);
-                    target.Deformer?.Free(new Entity(owner));
+                    // Not what an Entity has beside its mesh, such as grass: who drew it keeps it.
+                    if (instances.OwnerOf(s) is not { IsPart: false } owner) continue;
+                    instances.Free(owner);
+                    target.Deformer?.Free(owner.Entity);
                 }
-                full.Clear();
+                foreach (var owner in refused) instances.Free(owner);
             }
 
             foreach (var e in ctx.MessagesReader("removed").ReadEntities())
             {
-                target.Instances.Free(e.Raw);
+                instances.Free(e);
                 target.Deformer?.Free(e);
-                full.Remove(e);
             }
 
             var all = ctx.Query("all");
@@ -320,14 +288,14 @@ public static class MeshRendererPlugin
                 TransformMath.CurrentGlobalMatrix(world, e, gCol.Floats.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12)).CopyTo(tracker.MatScratch);
                 var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                 var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
-                PlaceEntity(target, world, e, tracker.MatScratch, mCol.Get(MeshField, r),
-                    mCol.Get(MaterialField, r), mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
+                PlaceEntity(target, e, tracker.MatScratch, mCol.Get(MeshField, r),
+                    mCol.Get(MaterialField, r), mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, IsDeformingArchetype(chunk.Archetype), overrides);
             }
 
-            foreach (var e in previouslyWarned)
+            foreach (var owner in refused)
             {
-                PlaceOne(e);
-                if (full.ContainsKey(e)) break;
+                PlaceOne(owner.Entity);
+                if (instances.Refused.ContainsKey(owner)) break;
             }
             for (var c = 0; c < LifecycleChannels.Length; c++)
             {
@@ -357,8 +325,8 @@ public static class MeshRendererPlugin
                     TransformMath.CurrentGlobalMatrix(world, e, gf.Slice(r * gStride + GlobalMatrixAt, 12)).CopyTo(matBuf);
                     var shown = VisibilityComponents.Drawn(vCol, r, hidden, e);
                     var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
-                    PlaceEntity(target, world, e, matBuf, mCol.Get(MeshField, r), mCol.Get(MaterialField, r),
-                        mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, isDeforming, overrides, full);
+                    PlaceEntity(target, e, matBuf, mCol.Get(MeshField, r), mCol.Get(MaterialField, r),
+                        mCol.Get(ReceivesDecalsField, r) != 0u, mCol.Get(NumberField, r), shown, isDeforming, overrides);
                 }
             }
 
@@ -382,37 +350,23 @@ public static class MeshRendererPlugin
                 var gStride = gCol.StrideWords;
                 for (var r = from; r < to; r++)
                 {
-                    var slots = target.Instances.SlotsOf(ents[r].Raw);
-                    if (slots is { } s)
-                        target.Instances.WriteWorld(s.First, s.Count, TransformMath.CurrentGlobalMatrix(world, ents[r], gf.Slice(r * gStride + GlobalMatrixAt, 12)));
+                    if (instances.SlotsOf(ents[r]) is { } s)
+                        instances.WriteWorld(s.First, s.Count, TransformMath.CurrentGlobalMatrix(world, ents[r], gf.Slice(r * gStride + GlobalMatrixAt, 12)));
                 }
             });
             done.Clear();
 
-            if (full.Count > 0)
-            {
-                var newlyRefused = full.Keys.Where(e => !previouslyWarned.Contains(e)).ToArray();
-                if (newlyRefused.Length > 0)
-                {
-                    var reason = full[newlyRefused[0]];
-                    var who = newlyRefused.Length == 1 ? "1 MeshRenderer is" : $"{newlyRefused.Length} MeshRenderers are";
-                    ctx.Logger.Warn($"{who} not drawn: {reason}", new JsonObject
-                    {
-                        ["entities"] = new JsonArray(newlyRefused.Take(16).Select(ValueCodec.EncodeEntityId).ToArray()),
-                        ["reason"] = reason,
-                    });
-                }
-            }
+            instances.TellRefused(ctx.Logger);
 
             var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
             if (views is null || (views.Enabled && !views.Redraws(world)))
-                target.Instances.AdvancePrevWorlds();
-            target.Instances.Upload(target.Session);
+                instances.AdvancePrevWorlds();
+            instances.Upload(target.Session);
         });
 
     public static PerfCounter InstancesCounter { get; } = new(
         "icicle.render.instances",
-        static world => world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)?.Instances.Entities ?? 0);
+        static world => world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)?.Instances.Owners ?? 0);
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.meshRenderer",

@@ -566,7 +566,7 @@ public static class LightmapPlugin
                     var ents = chunk.Entities;
                     for (var r = from; r < to; r++)
                     {
-                        var slots = instances.SlotsOf(ents[r].Raw);
+                        var slots = instances.SlotsOf(ents[r]);
                         if (slots is { } sl && instances.WriteLightmap(sl.First, sl.Count, 0u, 0u, 0f, 0f, 0f, 0f))
                             clearedDirty = true;
                     }
@@ -593,7 +593,7 @@ public static class LightmapPlugin
                 for (var r = from; r < to; r++)
                 {
                     var e = ents[r];
-                    var slots = instances.SlotsOf(e.Raw);
+                    var slots = instances.SlotsOf(e);
                     if (slots is not { } sl) continue;
 
                     if (hasLm)
