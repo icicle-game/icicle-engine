@@ -36,9 +36,7 @@ public static class RootMotionPlugin
         },
         run: static ctx =>
         {
-            var travels = ctx.Resource<PhysicsSyncState>("state").CharacterTravels;
-            travels.Clear();
-            if (ctx.Query("figures").Any()) TakeTravels(ctx, travels);
+            if (ctx.Query("figures").Any()) TakeTravels(ctx, ctx.Resource<PhysicsSyncState>("state").CharacterTravels);
         });
 
     private static void TakeTravels(SystemContext ctx, Dictionary<Entity, CharacterTravel> travels)

@@ -209,15 +209,19 @@ public sealed class WaterFloatTests
     }
 
     // Its capsules push 91 liters aside and weigh 70 kg.
-    [Fact]
-    public async Task ALimpFigureFloats()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALimpFigureFloats(bool whereAVolumeOfPhysicsHasAGravityOfItsOwn)
     {
         await using var app = await StartAsync(RagdollPlugin.Plugin);
         Lake(app, Still);
+        if (whereAVolumeOfPhysicsHasAGravityOfItsOwn)
+            app.World.Spawn(new Transform(), new Volume { HalfExtents = new(50f) }, new PhysicsVolume { Flags = PhysicsVolumeFlags.OverrideGravity, Gravity = new(0f, -4f, 0f) });
         var person = RagdollFigure.Stand(app.World, new(0f, 1f, 0f));
         app.Step(1.0 / 60);
         person.GoLimp();
-        Run(app, 20f);
+        Run(app, 30f);
         Assert.InRange(person.Shown("hips").Y, -0.4f, 0f);
         Assert.InRange(person.Shown("torso").Y, -0.4f, 0.1f);
         Assert.True(RagdollFigure.Parts.All(part => app.World.Get<Velocity>(person.Joints[part.Name]).Linear.Length() < 0.1f), "It does not come to rest.");
@@ -321,6 +325,34 @@ public sealed class WaterFloatTests
             return WorldHasher.Compute(app.World).Hash;
         }
         Assert.Equal(await Hash(), await Hash());
+    }
+
+    // As when a guess fails in a game for several players.
+    [Fact]
+    public async Task WhatPushedInAStepThatFailedDoesNotPushInTheNext()
+    {
+        async Task<string> Hash(bool fails)
+        {
+            var broken = false;
+            await using var app = await StartAsync(new PluginDefinition("game", register: [SystemDefinition.Define(
+                "game.breaks", on: CoreSchedules.FixedUpdate, @in: [PhysicsPlugin.PhysicsSetId], after: ["icicle.water.float"], before: [PhysicsStep.PrepareSystemId],
+                run: (World world) => { if (broken) throw new InvalidOperationException("It broke."); })]));
+            Lake(app, Still);
+            Body(app, new(0f, 0.5f, 0f), Box(new(0.4f), 300f));
+            Person(app, new(3f, 0.5f, 0f));
+            Run(app, 1f);
+            if (fails)
+            {
+                var before = app.Capture();
+                broken = true;
+                Assert.ThrowsAny<Exception>(() => app.Step(1.0 / 60));
+                broken = false;
+                app.GoBack(before);
+            }
+            Run(app, 1f);
+            return WorldHasher.Compute(app.World).Hash;
+        }
+        Assert.Equal(await Hash(false), await Hash(true));
     }
 
     /// <summary>A person 1.8 m tall who walks as the Game says.</summary>

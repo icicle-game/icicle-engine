@@ -43,6 +43,8 @@ graph.Value = graph.Value.WithParam(lies.FaceUp ? OnBackParam : OnBellyParam, 1f
 - “躺稳了”由游戏判断，例如所有部位的 `icicle.Velocity` 都低于 0.1 米每秒，并保持一秒。
 - `Friction` 越大，关节越硬。轻的人物如果有肢体悬在空中，把它调小。
 - 射线会打到躺着的部位。找地面时，用 `Layers` 把部位和地面分到不同的组。
+- 瘫软的部位和动态刚体一样受力：重力、物理体积里的重力、风、阻力和浮力，以及水。物理体积按每个胶囊体的中心判断部位在不在里面，用布娃娃的 `Layers` 和它的 `filterMask` 比较。要单独推一个部位，把 `icicle.ExternalImpulse` 或 `icicle.ExternalForce` 写在它的关节上。
+- 抓住或吊起一个部位，用 `icicle.PhysicsJoint` 指向它的关节。锚点和轴都写在那个关节自己的空间里：前臂的 `To` 是手腕，锚点写 `To` 就抓在手腕上。
 - 用关节连在一起的刚体互不碰撞，任何 `icicle.PhysicsJoint` 都是这样。需要碰撞的，在 `flags` 里勾上刚体互碰（`BodiesCollide`）。
 - 只有启用了布娃娃的游戏才会带上它。
 

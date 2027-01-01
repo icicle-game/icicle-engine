@@ -40,6 +40,9 @@ internal readonly record struct BodyFingerprint(
 /// <summary>What the Physics World and the World last had in common for a body: what differs from it, the game has changed.</summary>
 internal struct SyncedBody
 {
+    /// <summary>What a dynamic body goes by where no Physics Volume is.</summary>
+    public BodyDynamicProperties Own;
+    /// <summary>What it goes by now.</summary>
     public BodyDynamicProperties Dynamic;
     /// <summary>The scale of the Transform that the Collider was last read with.</summary>
     public Vector3 Scale;
@@ -55,7 +58,36 @@ internal sealed class TrackedBody
     public required bool IsPlanar { get; init; }
     public required RigidBodyKind Kind { get; init; }
     public required BodyFingerprint Fingerprint { get; init; }
+
+    /// <summary>
+    /// How the body lies in the space of its Entity, in meters: that of a limp Joint is in the middle of its capsule and turned along it.
+    /// Null for the body of a RigidBody, which lies in it as the Transform says.
+    /// </summary>
+    public Placement? Lies { get; init; }
+
     public SyncedBody Last;
+
+    /// <summary>A point in the space of the Entity as the body sees it, in meters.</summary>
+    public Vector3 Point(Vector3 point)
+    {
+        point *= Last.Scale;
+        return Lies is { } lies ? lies.Under(point, Quaternion.Identity).Position : point;
+    }
+
+    /// <summary>A direction in the space of the Entity as the body sees it.</summary>
+    public Vector3 Direction(Vector3 direction) =>
+        Lies is { } lies ? Placement.Rotate(Quaternion.Conjugate(lies.Rotation), direction) : direction;
+
+    /// <summary>Where the Entity is when its body is at the last pose.</summary>
+    public (Vector3 Position, Quaternion Rotation) EntityPose
+    {
+        get
+        {
+            if (Lies is not { } lies) return (Last.Translation, Last.Rotation);
+            var rotation = TransformMath.MultiplyRotations(Last.Rotation, Quaternion.Conjugate(lies.Rotation));
+            return (Last.Translation - Placement.Rotate(rotation, lies.Position), rotation);
+        }
+    }
 
     /// <summary>Remembers the pose the body was created at or written back to.</summary>
     public void WrotePose(Vector3 translation, Quaternion rotation) => (Last.Translation, Last.Rotation) = (translation, rotation);
@@ -88,16 +120,19 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
     public Dictionary<Entity, (string Reason, Vector3 Translation, Vector3 Scale)> RefusedCharacters { get; } = [];
     /// <summary>Characters whose figure lies limp: the Physics World has the bodies of the figure in place of their capsule.</summary>
     public HashSet<Entity> LimpCharacters { get; } = [];
-    /// <summary>A Ragdoll made or took away bodies, which a PhysicsJoint may hang on.</summary>
-    public bool RagdollsChanged { get; set; }
+    /// <summary>A body that a PhysicsJoint may hold was made, taken away, moved by hand or scaled.</summary>
+    public bool AnchorsChanged { get; set; }
     public TeleportLedger Teleports { get; } = new();
-    public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
-    public bool HadVolumeOverrides { get; set; }
-    public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
-    /// <summary>What water does to dynamic bodies in the next physics step, in newtons and newton meters at the center of mass.</summary>
-    public List<(Entity Body, Vector3 Force, Vector3 Torque)> WaterForces { get; } = [];
+    /// <summary>The Physics Volumes of this physics step, and whether the one before had any.</summary>
+    public List<PlacedVolume<PhysicsVolume>> Volumes { get; set; } = s_none;
+    public bool HadVolumes { get; set; }
+    /// <summary>What pulls in this physics step where no Physics Volume is.</summary>
+    public Vector3 Gravity { get; private set; }
+    /// <summary>What else pushes characters in this physics step.</summary>
+    public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterForces { get; } = [];
     public Dictionary<Entity, CharacterTravel> CharacterTravels { get; } = [];
-    public List<PlacedVolume<PhysicsVolume>> ActiveVolumes { get; set; } = [];
+    /// <summary>What else pushes dynamic bodies in this physics step, in newtons and newton meters at the center of mass.</summary>
+    public List<(Entity Body, Vector3 Force, Vector3 Torque)> Forces { get; } = [];
     public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
     /// <summary>Ground is still loading: bodies are made and placed, but nothing moves, or it would fall through the World.</summary>
@@ -108,7 +143,87 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
     public List<ContactEvent> StartedEvents { get; } = [];
     public List<ContactEndEvent> EndedEvents { get; } = [];
 
+    private static readonly List<PlacedVolume<PhysicsVolume>> s_none = [];
     private readonly Stack<Image> _spare = [];
+
+    /// <summary>
+    /// Begins a physics step that nothing acts on yet, whatever became of the one before. All who push in it only add, between here and
+    /// <see cref="PhysicsStep.PrepareSystem"/>.
+    /// </summary>
+    public void BeginStep(Vector3 gravity)
+    {
+        Gravity = gravity;
+        Volumes = s_none;
+        Forces.Clear();
+        CharacterForces.Clear();
+        CharacterTravels.Clear();
+        LimpCharacters.Clear();
+    }
+
+    /// <summary>Makes a body and keeps it, or returns null when the Physics World takes none. <paramref name="scale"/> is that of the Entity.</summary>
+    public TrackedBody? MakeBody(PhysicsWorld physics, Entity entity, in RigidBodyDesc desc, Vector3 scale, Placement? lies = null)
+    {
+        var acting = desc.Kind == RigidBodyKind.Dynamic ? DynamicAt(desc.Position, desc.Dynamic, desc.Surface.Layers.Membership) : desc.Dynamic;
+        var handle = physics.CreateBody(entity, desc with { Dynamic = acting });
+        if (handle == PhysicsConstants.NoBodyHandle) return null;
+        var body = new TrackedBody
+        {
+            Handle = handle,
+            IsPlanar = desc.IsPlanar,
+            Kind = desc.Kind,
+            Fingerprint = BodyFingerprint.Of(desc),
+            Lies = lies,
+            Last = new SyncedBody { Own = desc.Dynamic, Dynamic = acting, Scale = scale },
+        };
+        body.WrotePose(desc.Position, desc.Rotation);
+        body.WroteVelocity(desc.LinearVelocity, desc.AngularVelocity);
+        Bodies[entity] = body;
+        if (desc.Kind == RigidBodyKind.Kinematic) Kinematics.Add(entity);
+        AnchorsChanged = true;
+        return body;
+    }
+
+    public void RemoveBody(PhysicsWorld physics, Entity entity)
+    {
+        physics.DestroyBody(entity);
+        Bodies.Remove(entity);
+        Kinematics.Remove(entity);
+        AnchorsChanged = true;
+    }
+
+    /// <summary>What moves a body at a place in this physics step: what it goes by itself, changed by the Physics Volumes there.</summary>
+    public BodyDynamicProperties DynamicAt(Vector3 place, in BodyDynamicProperties own, uint layers) => PhysicsVolumes.Over(Volumes, place, own, layers, Gravity);
+
+    /// <summary>Gives a dynamic body at a place what moves it there.</summary>
+    public void Weigh(PhysicsWorld physics, Entity entity, TrackedBody body, Vector3 place)
+    {
+        var acting = DynamicAt(place, body.Last.Own, body.Fingerprint.Surface.Layers.Membership);
+        if (acting == body.Last.Dynamic) return;
+        physics.SetBodyDynamicProperties(entity, in acting);
+        body.Last.Dynamic = acting;
+    }
+
+    /// <summary>
+    /// Goes through all that physics moves in the next step in 3D, as it goes into it: first the <paramref name="rows"/>, also those whose
+    /// body is not made yet, then the parts of limp figures, as if each had a RigidBody and a Collider of its own.
+    /// </summary>
+    public void ForEachMoving(Query<RigidBody, Collider, Transform, Velocity> rows, Action<Entity, RigidBody, Collider, Transform, Velocity> visit)
+    {
+        foreach (var (entity, body, collider, place, velocity) in rows)
+        {
+            if (body.Kind == RigidBodyKind.Dynamic) visit(entity, body, collider, place, velocity);
+        }
+        foreach (var (entity, body) in Bodies)
+        {
+            if (body.Lies is null) continue;
+            var (made, last) = (body.Fingerprint, body.Last);
+            visit(entity,
+                new RigidBody { Kind = made.Kind, Mass = made.Mass },
+                new Collider { Shape = (ColliderShapeKind)made.ShapeKind, Radius = made.Size.X, HalfHeight = made.Size.Y, Layers = made.Surface.Layers.Membership },
+                new Transform(last.Translation, last.Rotation),
+                new Velocity { Linear = last.Linear, Angular = last.Angular });
+        }
+    }
 
     /// <summary>What the next Step goes by. The rest is worked out anew in every FixedUpdate before it is read.</summary>
     private sealed class Image(PhysicsSyncState of) : IDisposable
@@ -118,7 +233,7 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
         public Entity[] TouchedJoints = [];
         public Entity[] TouchedCharacters = [];
         public KeyValuePair<Entity, (string, Vector3, Vector3)>[] RefusedBodies = [];
-        public bool HadVolumeOverrides;
+        public bool HadVolumes;
         public TeleportLedger.Image Teleports;
 
         public void Dispose()
@@ -136,7 +251,7 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
         image.TouchedJoints = [.. TouchedJoints];
         image.TouchedCharacters = [.. TouchedCharacters];
         image.RefusedBodies = [.. RefusedBodies];
-        image.HadVolumeOverrides = HadVolumeOverrides;
+        image.HadVolumes = HadVolumes;
         image.Teleports = Teleports.Capture();
         return image;
     }
@@ -160,7 +275,7 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
         TouchedCharacters.UnionWith(was.TouchedCharacters);
         RefusedBodies.Clear();
         foreach (var (entity, why) in was.RefusedBodies) RefusedBodies.Add(entity, why);
-        HadVolumeOverrides = was.HadVolumeOverrides;
+        HadVolumes = was.HadVolumes;
         Teleports.GoBack(was.Teleports);
     }
 }
@@ -200,9 +315,6 @@ public static class PhysicsStep
 
     // RigidBody and RigidBody2D hold one schema, as CharacterController and CharacterController2D do.
     internal static readonly ColumnField<uint> RbKind = PhysicsComponents.RigidBody.Schema.Column<uint>("kind");
-    internal static readonly ColumnField<float> RbLinearDamping = PhysicsComponents.RigidBody.Schema.Column<float>("linearDamping");
-    internal static readonly ColumnField<float> RbAngularDamping = PhysicsComponents.RigidBody.Schema.Column<float>("angularDamping");
-    internal static readonly ColumnField<float> RbGravityScale = PhysicsComponents.RigidBody.Schema.Column<float>("gravityScale");
     private static readonly ColumnField<float> CcRadius = PhysicsComponents.CharacterController.Schema.Column<float>("radius");
     private static readonly ColumnField<float> CcHalfHeight = PhysicsComponents.CharacterController.Schema.Column<float>("halfHeight");
     private static readonly ColumnField<float> CcMaxSlope = PhysicsComponents.CharacterController.Schema.Column<float>("maxSlopeAngle");
@@ -349,7 +461,7 @@ public static class PhysicsStep
         return true;
     }
 
-    /// <summary>The Joint with its anchors in metres: an anchor on a body is a point of that Entity, so its Transform scales it.</summary>
+    /// <summary>The Joint as its bodies see it: what it says of a body is in the space of that Entity, which is scaled and may lie otherwise than the body.</summary>
     private static JointDesc ReadJoint(Entity joint, RowCursor row, Dictionary<Entity, TrackedBody> bodies)
     {
         var j = row.Get(PhysicsComponents.PhysicsJoint);
@@ -360,12 +472,9 @@ public static class PhysicsStep
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
         if (desc.BodyA.IsNone && !desc.FixedToWorld)
             throw new InvalidOperationException($"Physics Joint {joint} has no bodyA Entity and is not fixed to the world.");
-        Vector3 ScaleOf(Entity body) => bodies.TryGetValue(body, out var tracked) ? tracked.Last.Scale : Vector3.One;
-        return desc with
-        {
-            AnchorA = desc.FixedToWorld ? desc.AnchorA : desc.AnchorA * ScaleOf(desc.BodyA),
-            AnchorB = desc.AnchorB * ScaleOf(desc.BodyB),
-        };
+        if (!desc.FixedToWorld && bodies.TryGetValue(desc.BodyA, out var a)) desc = desc with { AnchorA = a.Point(desc.AnchorA), AxisA = a.Direction(desc.AxisA) };
+        if (bodies.TryGetValue(desc.BodyB, out var b)) desc = desc with { AnchorB = b.Point(desc.AnchorB), AxisB = b.Direction(desc.AxisB) };
+        return desc;
     }
 
     private static CharacterDesc ReadCharacterDesc(bool planar, in ColumnView cc, int row) =>
@@ -466,9 +575,9 @@ public static class PhysicsStep
             ["pushed"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(PhysicsComponents.Velocity)], new QueryFilter(Changed: [PhysicsComponents.Velocity])),
             ["pushed2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Read(PhysicsComponents.Velocity2D)], new QueryFilter(Changed: [PhysicsComponents.Velocity2D])),
             ["poses"] = SystemParam.Query([QueryTerm.Read(CoreComponents.Transform)]),
-            ["forces"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Read(PhysicsComponents.ExternalForce)]),
+            ["forces"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.ExternalForce)]),
             ["forces2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Read(PhysicsComponents.ExternalForce2D)]),
-            ["impulses"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody), QueryTerm.Write(PhysicsComponents.ExternalImpulse)], new QueryFilter(Changed: [PhysicsComponents.ExternalImpulse])),
+            ["impulses"] = SystemParam.Query([QueryTerm.Write(PhysicsComponents.ExternalImpulse)], new QueryFilter(Changed: [PhysicsComponents.ExternalImpulse])),
             ["impulses2d"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.RigidBody2D), QueryTerm.Write(PhysicsComponents.ExternalImpulse2D)], new QueryFilter(Changed: [PhysicsComponents.ExternalImpulse2D])),
             ["jointRows"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.PhysicsJoint)]),
             ["changedJoints"] = SystemParam.Query([], new QueryFilter(Changed: [PhysicsComponents.PhysicsJoint])),
@@ -508,8 +617,6 @@ public static class PhysicsStep
             ctx.Query("changedBodies2d").ForEach((e, _) => s.TouchedBodies.Add(e));
             ctx.Query("changedColliders2d").ForEach((e, _) => s.TouchedBodies.Add(e));
 
-            var bodiesChanged = false;
-            var anchorsMoved = false;
             void SyncTouchedBodies()
             {
                 if (s.TouchedBodies.Count == 0) return;
@@ -519,7 +626,8 @@ public static class PhysicsStep
                 // Pass 1: remove missing/structurally-changed bodies, or update dynamic properties in-place.
                 foreach (var entity in ordered)
                 {
-                    if (!s.Bodies.TryGetValue(entity, out var tracked)) continue;
+                    // The body of a limp Joint comes and goes with its Ragdoll.
+                    if (!s.Bodies.TryGetValue(entity, out var tracked) || tracked.Lies is not null) continue;
                     if (TryReadWanted(entity, bodies3d, bodies2d, out var now) &&
                         now.IsRoot &&
                         tracked.Fingerprint == BodyFingerprint.Of(now.Desc))
@@ -527,7 +635,7 @@ public static class PhysicsStep
                         if (!SameVec3(tracked.Last.Scale, now.Scale))
                         {
                             tracked.Last.Scale = now.Scale;
-                            anchorsMoved = true;
+                            s.AnchorsChanged = true;
                         }
                         if (now.CurrentHandle != tracked.Handle)
                         {
@@ -535,21 +643,14 @@ public static class PhysicsStep
                         }
                         if (tracked.Kind == RigidBodyKind.Dynamic)
                         {
-                            var eff = s.VolumeOverrides.TryGetValue(entity, out var ov) ? ov : now.Desc.Dynamic;
-                            if (eff != tracked.Last.Dynamic)
-                            {
-                                pw.SetBodyDynamicProperties(entity, in eff);
-                                tracked.Last.Dynamic = eff;
-                            }
+                            tracked.Last.Own = now.Desc.Dynamic;
+                            s.Weigh(pw, entity, tracked, now.Desc.Position);
                         }
                         continue;
                     }
 
-                    pw.DestroyBody(entity);
-                    s.Bodies.Remove(entity);
-                    s.Kinematics.Remove(entity);
+                    s.RemoveBody(pw, entity);
                     WriteHandle(handles, entity, PhysicsConstants.NoBodyHandle, ref loc);
-                    bodiesChanged = true;
                 }
 
                 // Pass 2: create new/rebuilt bodies in ascending Entity order.
@@ -577,12 +678,6 @@ public static class PhysicsStep
                         continue;
                     }
 
-                    var desc = now.Desc;
-                    if (desc.Kind == RigidBodyKind.Dynamic && s.VolumeOverrides.TryGetValue(entity, out var ov))
-                    {
-                        desc = desc with { Dynamic = ov };
-                    }
-
                     if (pw.IsFull)
                     {
                         if (!s.RefusedBodies.TryGetValue(entity, out var why) || why.Reason != NoRoom) without++;
@@ -590,10 +685,9 @@ public static class PhysicsStep
                         continue;
                     }
 
-                    var handle = pw.CreateBody(entity, in desc);
-                    if (handle == PhysicsConstants.NoBodyHandle)
+                    if (s.MakeBody(pw, entity, now.Desc, now.Scale) is not { } made)
                     {
-                        var isGround = !desc.IsPlanar && desc.Shape3D.Kind == ColliderShapeKind.HeightField;
+                        var isGround = !now.Desc.IsPlanar && now.Desc.Shape3D.Kind == ColliderShapeKind.HeightField;
                         if (isGround && s.IsWaiting) continue;
                         WarnOnce(ctx.Logger, s.RefusedBodies, entity,
                             isGround
@@ -604,54 +698,31 @@ public static class PhysicsStep
                     }
 
                     s.RefusedBodies.Remove(entity);
-                    var tracked = new TrackedBody
-                    {
-                        Handle = handle,
-                        IsPlanar = desc.IsPlanar,
-                        Kind = desc.Kind,
-                        Fingerprint = BodyFingerprint.Of(now.Desc),
-                        Last = new SyncedBody { Dynamic = desc.Dynamic, Scale = now.Scale },
-                    };
-                    tracked.WrotePose(now.Translation, now.Rotation);
-                    tracked.WroteVelocity(desc.LinearVelocity, desc.AngularVelocity);
-                    s.Bodies[entity] = tracked;
-                    if (desc.Kind == RigidBodyKind.Kinematic) s.Kinematics.Add(entity);
-                    WriteHandle(handles, entity, handle, ref loc);
-                    bodiesChanged = true;
+                    // As the Transform has it, which may be at a depth in 2D or not quite a rotation.
+                    made.WrotePose(now.Translation, now.Rotation);
+                    WriteHandle(handles, entity, made.Handle, ref loc);
                 }
                 if (without > 0) ctx.Logger.Warn($"The Physics World has as many bodies as there may be, so {without} Entities get none. Its Plugin takes more with maxBodies.");
             }
             SyncTouchedBodies();
 
-            // Apply PhysicsVolume dynamic property overrides in-place without rebuilding any body handle.
-            if (s.VolumeOverrides.Count > 0 || s.HadVolumeOverrides)
+            // What a Physics Volume does ends with it, so the step after the last one counts as well.
+            var poses = ctx.Query("poses");
+            if (s.Volumes.Count > 0 || s.HadVolumes)
             {
                 foreach (var (entity, tracked) in s.Bodies)
                 {
                     if (tracked.Kind != RigidBodyKind.Dynamic) continue;
-                    BodyDynamicProperties target;
-                    if (s.VolumeOverrides.TryGetValue(entity, out var ov))
+                    var place = tracked.Last.Translation;
+                    if (tracked.Lies is null)
                     {
-                        target = ov;
+                        if (!poses.Locate(entity, ref loc) || loc.Chunk is null || !loc.Chunk.TryGetColumn(CoreComponents.Transform, out var tfCol)) continue;
+                        place = tfCol.Get(TfTranslation, loc.Row);
+                        if (tracked.IsPlanar) place.Z = 0f;
                     }
-                    else
-                    {
-                        var rbQ = tracked.IsPlanar ? bodies2d : bodies3d;
-                        ComponentDefinition rbDef = tracked.IsPlanar ? PhysicsComponents.RigidBody2D : PhysicsComponents.RigidBody;
-                        if (!rbQ.Locate(entity, ref loc) || loc.Chunk is null || !loc.Chunk.TryGetColumn(rbDef, out var rbCol))
-                            continue;
-                        target = new BodyDynamicProperties(
-                            rbCol.Get(RbGravityScale, loc.Row),
-                            rbCol.Get(RbLinearDamping, loc.Row),
-                            rbCol.Get(RbAngularDamping, loc.Row));
-                    }
-                    if (target != tracked.Last.Dynamic)
-                    {
-                        pw.SetBodyDynamicProperties(entity, in target);
-                        tracked.Last.Dynamic = target;
-                    }
+                    s.Weigh(pw, entity, tracked, place);
                 }
-                s.HadVolumeOverrides = s.VolumeOverrides.Count > 0;
+                s.HadVolumes = s.Volumes.Count > 0;
             }
 
             // Detect direct Transform writes: a new pose teleports dynamic and static bodies, a new scale rebuilds any body.
@@ -682,14 +753,13 @@ public static class PhysicsStep
                             ? AboutZ(TransformMath.Angle2D(in rot))
                             : NormalizeOrIdentity(rot);
                         pw.SetBodyPose(entity, pos, quat, activate: tracked.Kind == RigidBodyKind.Dynamic);
-                        if (tracked.Kind == RigidBodyKind.Static) bodiesChanged = true;
+                        if (tracked.Kind == RigidBodyKind.Static) s.AnchorsChanged = true;
                     }
                 });
             }
             SyncMovedQuery(ctx.Query("moved"));
             SyncMovedQuery(ctx.Query("moved2d"));
             SyncTouchedBodies();
-            s.VolumeOverrides.Clear();
 
             // Detect direct Velocity writes for dynamic bodies.
             ctx.Query("pushed").ForEachChunk((chunk, from, to) =>
@@ -730,7 +800,7 @@ public static class PhysicsStep
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
-                    if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
+                    if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic || tracked.IsPlanar) continue;
                     var (f, t) = (fCol.Get(Force, row), fCol.Get(Torque, row));
                     if (f != Vector3.Zero || t != Vector3.Zero) pw.AddForce(e, f, t);
                 }
@@ -749,8 +819,7 @@ public static class PhysicsStep
             });
 
             if (!s.IsWaiting)
-                foreach (var (body, force, torque) in s.WaterForces) pw.AddForce(body, force, torque);
-            s.WaterForces.Clear();
+                foreach (var (body, force, torque) in s.Forces) pw.AddForce(body, force, torque);
 
             // One-shot external impulses (cleared after application).
             ctx.Query("impulses").ForEachChunk((chunk, from, to) =>
@@ -760,7 +829,7 @@ public static class PhysicsStep
                 for (var row = from; row < to; row++)
                 {
                     var e = entities[row];
-                    if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic) continue;
+                    if (!s.Bodies.TryGetValue(e, out var tracked) || tracked.Kind != RigidBodyKind.Dynamic || tracked.IsPlanar) continue;
                     var (lin, ang) = (iCol.Get(ImpLinear, row), iCol.Get(ImpAngular, row));
                     if (lin == Vector3.Zero && ang == Vector3.Zero) continue;
                     pw.AddImpulse(e, lin, ang);
@@ -787,7 +856,6 @@ public static class PhysicsStep
             // Kinematic movement drives velocity from previous pose toward current Transform.
             if (s.Kinematics.Count > 0)
             {
-                var poses = ctx.Query("poses");
                 var orderedKin = s.OrderedKinematics;
                 orderedKin.Clear();
                 orderedKin.AddRange(s.Kinematics);
@@ -817,9 +885,9 @@ public static class PhysicsStep
             // Reconcile joints in deterministic ascending Entity order.
             var jointRows = ctx.Query("jointRows");
             ctx.Query("changedJoints").ForEach((e, _) => s.TouchedJoints.Add(e));
-            if (bodiesChanged || anchorsMoved || s.RagdollsChanged)
+            if (s.AnchorsChanged)
             {
-                s.RagdollsChanged = false;
+                s.AnchorsChanged = false;
                 jointRows.ForEach((e, _) => s.TouchedJoints.Add(e));
             }
             if (s.TouchedJoints.Count > 0)
@@ -904,7 +972,7 @@ public static class PhysicsStep
                 if (travel.Height) flags |= CharacterMoveFlags.Jump;
             }
             if (s.Teleports.CharacterTeleports(e, tr, planar, (flags & CharacterMoveFlags.Teleport) != 0)) flags |= CharacterMoveFlags.Teleport;
-            s.CharacterVolumeForces.TryGetValue(e, out var volume);
+            s.CharacterForces.TryGetValue(e, out var pushed);
             pw.UpsertCharacter(e, in desc, tr);
             pw.PrepareCharacter(e, new CharacterStepInput(
                 tr,
@@ -913,8 +981,8 @@ public static class PhysicsStep
                 desc.StepUpHeight,
                 desc.StickToFloorDistance,
                 desc.GravityScale,
-                volume.Acceleration,
-                volume.Drag));
+                pushed.Acceleration,
+                pushed.Drag));
         }
     }
 
@@ -1120,22 +1188,22 @@ public static class PhysicsStep
                 }
                 else
                 {
+                    if (snap.Kind == RigidBodyKind.Dynamic) tracked.WrotePose(snap.Position, snap.Rotation);
+                    tracked.WroteVelocity(snap.LinearVelocity, snap.AngularVelocity);
+                    // The Joint of a limp figure has no RigidBody.
                     if (!bodies3d.Locate(snap.Entity, ref loc) || loc.Chunk is null) continue;
                     var c = loc.Chunk;
                     var r = loc.Row;
                     if (snap.Kind == RigidBodyKind.Dynamic && c.TryGetColumn(CoreComponents.Transform, out var tfCol))
                     {
-                        var rot = snap.Rotation;
                         tfCol.Set(TfTranslation, r, snap.Position);
-                        tfCol.Set(TfRotation, r, rot);
-                        tracked.WrotePose(snap.Position, rot);
+                        tfCol.Set(TfRotation, r, snap.Rotation);
                     }
                     if (c.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
                     {
                         vCol.Set(VelLinear, r, snap.LinearVelocity);
                         vCol.Set(VelAngular, r, snap.AngularVelocity);
                     }
-                    tracked.WroteVelocity(snap.LinearVelocity, snap.AngularVelocity);
                 }
             }
         });

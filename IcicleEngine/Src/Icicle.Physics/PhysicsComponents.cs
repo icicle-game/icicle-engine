@@ -105,7 +105,7 @@ public partial struct Collider
     public ColliderFlags Flags;
 }
 
-/// <summary>Pushes a dynamic body in every physics step for as long as the values stay.</summary>
+/// <summary>Pushes a dynamic body, or a part of a limp figure, in every physics step for as long as the values stay.</summary>
 [IcicleComponent("icicle.ExternalForce")]
 public partial struct ExternalForce
 {
@@ -115,7 +115,7 @@ public partial struct ExternalForce
     public Vector3 Torque;
 }
 
-/// <summary>Pushes a dynamic body once: the next physics step applies the values and sets them to 0.</summary>
+/// <summary>Pushes a dynamic body, or a part of a limp figure, once: the next physics step applies the values and sets them to 0.</summary>
 [IcicleComponent("icicle.ExternalImpulse")]
 public partial struct ExternalImpulse
 {
@@ -437,7 +437,7 @@ public partial struct PhysicsVolume
 
     /// <summary><see cref="PhysicsVolumeFlags.OverrideGravity"/> replaces gravity by <see cref="Gravity"/>, <see cref="PhysicsVolumeFlags.Fluid"/> turns on <see cref="Buoyancy"/>, and <see cref="PhysicsVolumeFlags.AffectCharacters"/> acts on characters as well.</summary>
     public PhysicsVolumeFlags Flags = PhysicsVolumeFlags.AffectCharacters;
-    /// <summary>Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, not by their shape.</summary>
+    /// <summary>Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, a part of a limp figure by the middle of its capsule, not by their shape.</summary>
     public uint FilterMask = PhysicsConstants.AllLayers;
 }
 

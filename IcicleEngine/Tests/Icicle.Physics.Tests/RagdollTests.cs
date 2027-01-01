@@ -263,22 +263,113 @@ public sealed class RagdollTests
             world.Set(person.Figure, world.Get<Transform>(person.Figure) with { Scale = new Vector3(1f, 2f, 1f) })));
     }
 
+    /// <summary>Whether the model is in meters or centimeters, and whichever of the two bodies the part is.</summary>
+    [Theory]
+    [InlineData(1f, false)]
+    [InlineData(1f, true)]
+    [InlineData(100f, false)]
+    [InlineData(100f, true)]
+    public async Task AJointHoldsAPartOfALimpFigureInTheSpaceOfItsEntity(float units, bool isFirst)
+    {
+        await using var app = await RagdollFigure.StartAppAsync();
+        var world = app.World;
+        world.SetResource(new Gravity { Value = Vector3.Zero });
+        var person = RagdollFigure.Stand(world, new Vector3(0f, 2f, 0f), units: units);
+        var (hand, wrist, hook) = (person.Joints["left_forearm"], new Vector3(0f, -0.28f, 0f) * units, new Vector3(-0.225f, 2.835f, 0f));
+        // It touches nothing, or it would push the character away that it is in.
+        var beam = world.Spawn(new Transform(hook), new RigidBody(), new Collider { HalfExtents = new(0.02f), Mask = 0u });
+        // The joint waits until there is something to hold.
+        world.Spawn(isFirst
+            ? new PhysicsJoint { Kind = PhysicsJointKind.Hinge, BodyA = hand, AnchorA = wrist, BodyB = beam, AxisA = Vector3.UnitZ, AxisB = Vector3.UnitZ }
+            : new PhysicsJoint { Kind = PhysicsJointKind.Hinge, BodyA = beam, BodyB = hand, AnchorB = wrist, AxisA = Vector3.UnitZ, AxisB = Vector3.UnitZ });
+        Run(app, 5);
+        Assert.Equal(0, world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!.GetStats().Joints);
+
+        // It swings around its wrist, and only around the axis.
+        person.GoLimp(new Vector3(0.5f, 0f, 0f));
+        for (var i = 0; i < 60; i++)
+        {
+            Run(app, 1);
+            Assert.InRange(Vector3.Distance(hook, person.Shown("left_forearm", wrist)), 0f, 0.005f);
+            Assert.Equal(1f, (person.Shown("left_forearm", Vector3.UnitZ * units) - person.Shown("left_forearm")).Z, 0.001f);
+        }
+        Assert.InRange(person.Shown("left_forearm").X, hook.X + 0.1f, hook.X + 0.28f);
+    }
+
+    [Theory]
+    [InlineData("no gravity")]
+    [InlineData("a gravity of its own")]
+    [InlineData("wind")]
+    [InlineData("a fluid")]
+    [InlineData("not for its group")]
+    public async Task ALimpFigureFeelsAPhysicsVolume(string what)
+    {
+        var (volume, acceleration) = what switch
+        {
+            "no gravity" => (new PhysicsVolume { GravityScale = 0f }, Vector3.Zero),
+            "a gravity of its own" => (new PhysicsVolume { Flags = PhysicsVolumeFlags.OverrideGravity, Gravity = new(0f, 2f, 0f) }, new Vector3(0f, 2f, 0f)),
+            "wind" => (new PhysicsVolume { GravityScale = 0f, Acceleration = new(4f, 0f, 1f) }, new Vector3(4f, 0f, 1f)),
+            "a fluid" => (new PhysicsVolume { Flags = PhysicsVolumeFlags.Fluid, Buoyancy = 1f }, Vector3.Zero),
+            _ => (new PhysicsVolume { GravityScale = 0f, FilterMask = 2u }, new Vector3(0f, -9.81f, 0f)),
+        };
+        await using var app = await RagdollFigure.StartAppAsync();
+        var place = app.World.Spawn(new Transform(new Vector3(0f, 50f, 0f)), new Volume { HalfExtents = new(40f) }, volume);
+        var person = RagdollFigure.Stand(app.World, new Vector3(0f, 50f, 0f));
+        person.GoLimp();
+        Run(app, 30);
+        // Half a second, in which the damping of a body takes 1.2 % away.
+        foreach (var joint in person.Joints.Values) Assert.True(Vector3.Distance(acceleration * 0.494f, app.World.Get<Velocity>(joint).Linear) < 0.01f, $"{what}: {app.World.Get<Velocity>(joint).Linear}");
+
+        app.World.Despawn(place);
+        Run(app, 30);
+        Assert.Equal(-9.81f * 0.494f, app.World.Get<Velocity>(person.Joints["head"]).Linear.Y - acceleration.Y * 0.494f * 0.975f, 0.02f);
+    }
+
     [Fact]
-    public async Task ALimpFigureTakesOverChangesAndCanBeHeldByAJoint()
+    public async Task AVolumeWithDragSlowsALimpFigureDown()
+    {
+        await using var app = await RagdollFigure.StartAppAsync();
+        app.World.Spawn(new Transform(new Vector3(0f, 50f, 0f)), new Volume { HalfExtents = new(40f) }, new PhysicsVolume { GravityScale = 0f, LinearDrag = 2f });
+        var person = RagdollFigure.Stand(app.World, new Vector3(0f, 50f, 0f));
+        person.GoLimp(new Vector3(3f, 0f, 0f));
+        Run(app, 60);
+        // By 2.05 per second for one second.
+        Assert.Equal(3f * MathF.Exp(-2.05f), app.World.Get<Velocity>(person.Joints["torso"]).Linear.X, 0.02f);
+    }
+
+    [Fact]
+    public async Task AGamePushesAPartOfALimpFigureLikeAnyBody()
+    {
+        await using var app = await RagdollFigure.StartAppAsync();
+        var world = app.World;
+        world.SetResource(new Gravity { Value = Vector3.Zero });
+        var person = RagdollFigure.Stand(world, new Vector3(0f, 5f, 0f));
+        float Momentum() => RagdollFigure.Parts.Sum(part => part.Mass * world.Get<Velocity>(person.Joints[part.Name]).Linear.X);
+
+        person.GoLimp();
+        world.Set(person.Joints["torso"], new ExternalImpulse { Linear = new(70f, 0f, 0f) });
+        Run(app, 1);
+        Assert.Equal(70f, Momentum(), 0.2f);
+        Assert.Equal(Vector3.Zero, world.Get<ExternalImpulse>(person.Joints["torso"]).Linear);
+
+        world.Set(person.Joints["hips"], new ExternalForce { Force = new(-140f, 0f, 0f) });
+        Run(app, 30);
+        Assert.Equal(0f, Momentum(), 2f);
+    }
+
+    [Fact]
+    public async Task ALimpFigureTakesOverChanges()
     {
         await using var app = await RagdollFigure.StartAppAsync();
         var world = app.World;
         var person = RagdollFigure.Stand(world);
-        var hand = person.Joints["left_forearm"];
-        // The joint waits until there is something to hold.
-        world.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Point, BodyB = hand, AnchorA = new Vector3(0f, 2.5f, 0f), AnchorB = new Vector3(0f, -0.14f, 0f), Flags = PhysicsJointFlags.FixedToWorld });
-        Run(app, 5);
-        var physics = world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
-        Assert.Equal(0, physics.GetStats().Joints);
+        world.Spawn(new PhysicsJoint { Kind = PhysicsJointKind.Point, BodyB = person.Joints["left_forearm"], AnchorA = new Vector3(0f, 2.5f, 0f), Flags = PhysicsJointFlags.FixedToWorld });
         person.GoLimp();
         Run(app, 300);
-        Assert.InRange(person.Shown("hips").Y, 1.2f, 1.9f);
+        var physics = world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
 
+        // A Collider without a RigidBody is nothing to the physics, and the Joint keeps its body.
+        world.Set(person.Joints["torso"], new Collider());
         world.Set(person.Joints["head"], world.Get<RagdollPart>(person.Joints["head"]) with { Radius = 0.2f });
         var before = Shown(person);
         Run(app, 1);

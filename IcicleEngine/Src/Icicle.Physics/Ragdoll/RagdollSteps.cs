@@ -73,11 +73,6 @@ internal sealed class LimpPart
     public required LimpPart? Parent;
     public required RagdollPart Data;
 
-    /// <summary>The body in the space of the Joint: the middle of the capsule in meters of the world, and the rotation that lays Y along it.</summary>
-    public Vector3 Center;
-    public Quaternion Along;
-    public QueryShape Shape;
-
     /// <summary>Where the Joint is shown.</summary>
     public Vector3 Position;
     public Quaternion Rotation;
@@ -165,7 +160,6 @@ internal static class RagdollSteps
                 if (!ragdolls.Has(owner)) work.Add(owner);
             }
             var state = sync.Value;
-            state.LimpCharacters.Clear();
             if (work.Count == 0 && figures.All.Count == 0) return;
 
             var world = (World)hierarchy;
@@ -176,14 +170,12 @@ internal static class RagdollSteps
                 figures.All.Remove(owner, out var before);
                 if (before is { IsReleased: false })
                 {
-                    foreach (var part in before.Parts) bodies.DestroyBody(part.Joint);
-                    state.RagdollsChanged = true;
+                    foreach (var part in before.Parts) state.RemoveBody(bodies, part.Joint);
                 }
                 if (!ragdolls.TryGet(owner, out var ragdoll)) continue;
                 if (ragdoll.Limp)
                 {
-                    figures.All[owner] = GoLimp(world, bodies, owner, ragdoll, before, moving, characters);
-                    state.RagdollsChanged = true;
+                    figures.All[owner] = GoLimp(world, state, bodies, owner, ragdoll, before, moving, characters);
                 }
                 else
                 {
@@ -205,9 +197,9 @@ internal static class RagdollSteps
                 if (!ragdolls.TryGet(owner, out var ragdoll) || ragdoll.Velocity == Vector3.Zero) continue;
                 foreach (var part in figure.Parts)
                 {
-                    if (!moving.TryGet(part.Joint, out var velocity, out _)) continue;
-                    velocity.Value = velocity.Value with { Linear = velocity.Value.Linear + ragdoll.Velocity };
-                    bodies.SetBodyVelocity(part.Joint, velocity.Value.Linear, velocity.Value.Angular);
+                    if (!state.Bodies.TryGetValue(part.Joint, out var body)) continue;
+                    body.WroteVelocity(body.Last.Linear + ragdoll.Velocity, body.Last.Angular);
+                    bodies.SetBodyVelocity(part.Joint, body.Last.Linear, body.Last.Angular);
                 }
                 if (settings.TryGet(owner, out var written)) written.Value = ragdoll with { Velocity = Vector3.Zero };
             }
@@ -226,7 +218,7 @@ internal static class RagdollSteps
     }
 
     private static LimpFigure GoLimp(
-        World world, PhysicsWorld bodies, Entity owner, in Ragdoll ragdoll, LimpFigure? before, Query<Mut<Velocity>, Mut<StepPoses>> moving, Query<CharacterController> characters)
+        World world, PhysicsSyncState state, PhysicsWorld bodies, Entity owner, in Ragdoll ragdoll, LimpFigure? before, Query<Mut<Velocity>, Mut<StepPoses>> moving, Query<CharacterController> characters)
     {
         var parts = new List<LimpPart>();
         Collect(world, owner, null, parts);
@@ -242,9 +234,8 @@ internal static class RagdollSteps
             Check(part);
             var place = Placement.Of(world, part.Joint);
             (part.Position, part.Rotation) = (place.Position, place.Rotation);
-            part.Along = AlongY(Direction(data));
-            part.Center = (data.From + data.To) * (0.5f * place.Scale);
-            part.Shape = QueryShape.Capsule(data.Radius * place.Scale, Placement.Length(data.To - data.From) * 0.5f * place.Scale);
+            // The middle of the capsule, and the rotation that lays Y along it.
+            var lies = new Placement((data.From + data.To) * (0.5f * place.Scale), AlongY(Direction(data)), 1f);
 
             // A Joint without an animation keeps its own pose while the Ragdoll is on it, also when it falls again on its way up.
             part.Own = part.Written = world.Get<Transform>(part.Joint);
@@ -252,24 +243,23 @@ internal static class RagdollSteps
 
             if (!moving.TryGet(part.Joint, out var velocity, out var poses)) continue;
             poses.Value = new StepPoses { PreviousTranslation = part.Position, PreviousRotation = part.Rotation, Translation = part.Position, Rotation = part.Rotation };
-            var handle = bodies.CreateBody(part.Joint, new RigidBodyDesc(
+            var body = state.MakeBody(bodies, part.Joint, new RigidBodyDesc(
                 RigidBodyKind.Dynamic,
                 IsPlanar: false,
-                part.Position + Placement.Rotate(part.Rotation, part.Center),
-                TransformMath.MultiplyRotations(part.Rotation, part.Along),
+                part.Position + Placement.Rotate(part.Rotation, lies.Position),
+                TransformMath.MultiplyRotations(part.Rotation, lies.Rotation),
                 velocity.Value.Linear,
                 velocity.Value.Angular,
                 data.Mass,
                 RigidBodyFlags.CanSleep,
                 BodyDynamicProperties.Default,
                 surface,
-                part.Shape));
-            if (handle == PhysicsConstants.NoBodyHandle)
-                throw new InvalidOperationException($"The Physics World has no room for the RagdollPart of {part.Joint}.");
+                QueryShape.Capsule(data.Radius * place.Scale, Placement.Length(data.To - data.From) * 0.5f * place.Scale)), new Vector3(place.Scale), lies);
+            if (body is null) throw new InvalidOperationException($"The Physics World has no room for the RagdollPart of {part.Joint}.");
         }
         foreach (var part in parts)
         {
-            if (part.Parent is { } parent) Join(bodies, parent, part, ragdoll.Friction);
+            if (part.Parent is { } parent) Join(state, bodies, parent, part, ragdoll.Friction);
         }
 
         var character = Entity.None;
@@ -320,7 +310,7 @@ internal static class RagdollSteps
     private static Quaternion AlongY(Vector3 direction) =>
         direction.Y < -0.99999f ? new Quaternion(1f, 0f, 0f, 0f) : Placement.Unit(new Quaternion(direction.Z, 0f, -direction.X, 1f + direction.Y));
 
-    private static void Join(PhysicsWorld bodies, LimpPart parent, LimpPart part, float friction)
+    private static void Join(PhysicsSyncState state, PhysicsWorld bodies, LimpPart parent, LimpPart part, float friction)
     {
         var data = part.Data;
         var length = Direction(data);
@@ -328,21 +318,25 @@ internal static class RagdollSteps
         axis /= Placement.Length(axis);
         // The solver only knows limits that are the same both ways, so the joint counts from the middle of the bend.
         var middle = Placement.Rotate(SimMath.AxisAngle(axis, (data.BendMin + data.BendMax) * 0.5f), length);
-        var rest = TransformMath.MultiplyRotations(Quaternion.Conjugate(parent.Along), Placement.Unit(data.Rest));
-        var (toParent, toPart) = (Quaternion.Conjugate(parent.Along), Quaternion.Conjugate(part.Along));
-        var joined = bodies.CreateSwingTwistJoint(new SwingTwistJointDesc(
-            parent.Joint,
-            part.Joint,
-            Placement.Rotate(toParent, Placement.Rotate(Quaternion.Conjugate(parent.Rotation), part.Position - parent.Position) - parent.Center),
-            Placement.Rotate(toPart, -part.Center),
-            Placement.Rotate(rest, middle),
-            Placement.Rotate(toPart, length),
-            Placement.Rotate(rest, axis),
-            Placement.Rotate(toPart, axis),
-            (data.BendMax - data.BendMin) * 0.5f,
-            data.Side,
-            data.Twist,
-            friction));
+        var joined = false;
+        if (state.Bodies.TryGetValue(parent.Joint, out var above) && state.Bodies.TryGetValue(part.Joint, out var body))
+        {
+            var hangs = new Placement(parent.Position, parent.Rotation, above.Last.Scale.X).Under(part.Position, part.Rotation).Position;
+            var rest = Placement.Unit(data.Rest);
+            joined = bodies.CreateSwingTwistJoint(new SwingTwistJointDesc(
+                parent.Joint,
+                part.Joint,
+                above.Point(hangs),
+                body.Point(Vector3.Zero),
+                above.Direction(Placement.Rotate(rest, middle)),
+                body.Direction(length),
+                above.Direction(Placement.Rotate(rest, axis)),
+                body.Direction(axis),
+                (data.BendMax - data.BendMin) * 0.5f,
+                data.Side,
+                data.Twist,
+                friction));
+        }
         if (!joined) throw new InvalidOperationException($"The RagdollPart of {part.Joint} could not be joined to that of {parent.Joint}.");
     }
 
@@ -373,34 +367,13 @@ internal static class RagdollSteps
                 if (figure.IsReleased) continue;
                 foreach (var part in figure.Parts)
                 {
-                    if (!moving.TryGet(part.Joint, out var velocity, out var poses)) continue;
-                    var was = poses.Value;
-                    var now = was with { PreviousTranslation = was.Translation, PreviousRotation = was.Rotation };
-                    if (FindBody(sync.ActiveSnapshots, part.Joint) is { } body)
-                    {
-                        now.Rotation = TransformMath.MultiplyRotations(body.Rotation, Quaternion.Conjugate(part.Along));
-                        now.Translation = body.Position - Placement.Rotate(now.Rotation, part.Center);
-                        velocity.Value = new Velocity { Linear = body.LinearVelocity, Angular = body.AngularVelocity };
-                    }
-                    poses.Value = now;
+                    if (!moving.TryGet(part.Joint, out var velocity, out var poses) || !sync.Bodies.TryGetValue(part.Joint, out var body)) continue;
+                    var (was, (at, turned)) = (poses.Value, body.EntityPose);
+                    poses.Value = new StepPoses { PreviousTranslation = was.Translation, PreviousRotation = was.Rotation, Translation = at, Rotation = turned };
+                    velocity.Value = new Velocity { Linear = body.Last.Linear, Angular = body.Last.Angular };
                 }
             }
         });
-
-    /// <summary>The state of a body that moved or went to sleep in this step; they are in the order of their Entities.</summary>
-    private static BodyStateSnapshot? FindBody(List<BodyStateSnapshot> states, Entity entity)
-    {
-        var (low, high) = (0, states.Count - 1);
-        while (low <= high)
-        {
-            var middle = (low + high) / 2;
-            var raw = states[middle].Entity.Raw;
-            if (raw == entity.Raw) return states[middle];
-            if (raw < entity.Raw) low = middle + 1;
-            else high = middle - 1;
-        }
-        return null;
-    }
 
     public static SystemDefinition PoseSystem { get; } = SystemDefinition.Define(
         PoseSystemId,
