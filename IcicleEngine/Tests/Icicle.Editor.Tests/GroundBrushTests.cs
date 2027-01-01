@@ -29,7 +29,7 @@ public sealed class GroundBrushTests
                 [Hills] = TomlEmitter.Emit(new TerrainField(size).ToJson()),
                 [Meadow] = TomlEmitter.Emit(new PlantField(64, [new() { Name = "Grass" }, new() { Name = "Poppies", Shape = PlantShape.Flower }]).ToJson()),
             });
-            var files = new GroundFiles(Apps.Main, Apps.Services.Toast, () => { Panel!.Invalidate(); Inspector!.Invalidate(); });
+            var files = new GroundFiles(Apps.Assets, Apps.Services.Toast, () => { Panel!.Invalidate(); Inspector!.Invalidate(); });
             Panel = new ViewportPanel(new ViewportPanelOptions(
                 Apps.Play, Apps.Selection, () => Apps.Surface, () => { }, () => { }, new CorePanelTestHarness.StubFeed(), Ground: files, Assets: Apps.Assets));
             Inspector = new InspectorPanel(new InspectorPanelOptions(

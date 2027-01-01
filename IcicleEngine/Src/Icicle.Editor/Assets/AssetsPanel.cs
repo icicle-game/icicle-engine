@@ -38,7 +38,8 @@ public sealed record AssetsPanelOptions(
     Func<string?>? ProjectName = null,
     Func<IReadOnlyList<string>, string, Task>? ImportFiles = null,
     Func<ILayoutStore?>? Store = null,
-    Func<string, IGpuTexture?>? ThumbnailTexture = null);
+    Func<string, IGpuTexture?>? ThumbnailTexture = null,
+    Func<string, bool>? EditedInInspector = null);
 
 /// <summary>
 /// The Assets browser panel: breadcrumb + folder navigation, virtualized grid/list views,
@@ -485,8 +486,8 @@ public sealed partial class AssetsPanel : IEditorPanel
                     case "icicle.shader":
                         await OpenCodeAsync(ctx, path);
                         break;
-                    case "icicle.material":
-                        await commands.RunAsync("panel.focus.inspector", null, ctx.Source, interactive: false);
+                    default:
+                        if (_options.EditedInInspector?.Invoke(path) == true) await commands.RunAsync("panel.focus.inspector", null, ctx.Source, interactive: false);
                         break;
                 }
                 return null;

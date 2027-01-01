@@ -45,12 +45,11 @@ public sealed partial class CutsceneSession
     public CutsceneSession(AppSession main, AssetCatalogue assets, Func<string, AppSession> appOf, Action<EditorToast> toast, Action rebuild)
     {
         (_main, _assets, _appOf, _rebuild) = (main, assets, appOf, rebuild);
-        Documents = CutsceneEditor.Documents(main, toast, Bump);
+        Documents = CutsceneEditor.Documents(assets, toast, Bump);
         _stateRead = main.Poll("cutscene.state", 200.0, ReadStateAsync, ShowState);
         _lengthsRead = main.Poll("cutscene.lengths", 100.0, ReadLengthsAsync, ShowLengths);
         assets.OnChanged(changed =>
         {
-            if (Open is { } open) Documents.Changed([open.Path]);
             _loading.UnionWith(_lengths.Keys.Where(reference => _assets.PathOf(reference) is { } path && changed.Contains(Paths.FileOf(path))));
             Resolve();
             Bump();

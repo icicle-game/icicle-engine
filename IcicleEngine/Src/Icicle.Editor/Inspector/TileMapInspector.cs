@@ -10,16 +10,16 @@ namespace Icicle.Editor.Inspector;
 
 public sealed partial class InspectorPanel
 {
-    private readonly AssetDocuments<TileMap> _tileMaps;
+    private readonly AuthoredFile<TileMap> _tileMap;
     private string _brush = "paint";
     private int _tileId = 1, _tileSize = 1, _tileLayer, _tileX, _tileY;
     private bool _overFillLimit;
 
-    private IReadOnlyList<UiNode> BuildTileMap(BuildContext ctx, string path)
+    private AuthoredFile<TileMap> TileMapFile() => new(
+        this, TileBrush.Documents(_options.Assets, Toast, Invalidate), BuildTileMap, static m => m.Get(I18nKeys.InspectorTileBrush));
+
+    private IReadOnlyList<UiNode> BuildTileMap(BuildContext ctx, string path, TileMap map)
     {
-        var doc = _tileMaps.At(path);
-        if (doc.Doc is not { } map)
-            return doc.Error is null ? [] : [Row(Caption(ctx, "tile-error", doc.Error, verbatim: true))];
         var t = ctx.Tokens;
         var m = ctx.Messages;
         var layer = Math.Min(_tileLayer, map.Layers.Count - 1);
@@ -62,17 +62,20 @@ public sealed partial class InspectorPanel
         {
             var area = new TileArea(x, y, Math.Min(_tileSize, map.Width - x), Math.Min(_tileSize, map.Height - y));
             var tile = _brush == "erase" ? 0 : _tileId;
-            var fill = _brush == "fill";
             _overFillLimit = false;
-            EditorAsync.Track(_options.Main.Undo.GroupAsync(msg => msg.Get(I18nKeys.InspectorTileBrush), async group =>
+            _tileMap.Change(path, now =>
             {
-                try { await TileBrush.ApplyAsync(doc, group, layer, area, tile, fill); }
+                try
+                {
+                    return _brush == "fill" ? now.Fill(layer, x, y, tile) : now.Paint(layer, area, tile);
+                }
                 catch (TileFillLimitException)
                 {
                     _overFillLimit = true;
                     Invalidate();
+                    return now;
                 }
-            }), "inspector.tile_brush");
+            });
         }
 
         for (int row = Math.Min(side, map.Height - firstY) - 1; row >= 0; row--)

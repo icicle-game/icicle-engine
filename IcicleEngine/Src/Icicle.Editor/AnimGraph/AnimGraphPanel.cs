@@ -247,7 +247,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
 
         var documents = new AssetDocuments<AnimationGraphData>(new AssetDocumentsOptions<AnimationGraphData>(
-            Main: options.Main,
+            Assets: options.Assets,
             Kind: GraphKind,
             Extension: AssetSuffixes.AnimGraph,
             Decode: static (info, json) =>

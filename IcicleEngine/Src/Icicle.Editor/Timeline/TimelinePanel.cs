@@ -140,7 +140,7 @@ public sealed partial class TimelinePanel : IEditorPanel
             new LinkedTargetReader<TargetState>([PlayerComponent, InstanceComponent, ChildOfComponent, CutsceneSession.Component], ReadTargetAsync),
             Followed));
         _documents = new AssetDocuments<ClipData>(new AssetDocumentsOptions<ClipData>(
-            Main: options.Main,
+            Assets: options.Assets,
             Kind: ClipKind,
             Extension: AssetSuffixes.Anim,
             Decode: DecodeClipAsync,
@@ -157,8 +157,6 @@ public sealed partial class TimelinePanel : IEditorPanel
 
         options.Assets.OnChanged(() =>
         {
-            if (_document is not null)
-                _documents.Changed([Paths.FileOf(_document.Path)]);
             OpenClip();
             Bump();
         });

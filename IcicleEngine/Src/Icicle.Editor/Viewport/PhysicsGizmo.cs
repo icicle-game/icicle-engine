@@ -2,7 +2,6 @@ using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Editor.Selection;
 
 namespace Icicle.Editor.Viewport;
 
@@ -28,8 +27,9 @@ internal static class PhysicsGizmo
     private static readonly double[] TwistColor = [0.95, 0.50, 0.92, 0.9];
 
     /// <summary>What <see cref="ShapesJson"/> needs: a row for each Entity it draws, and for those that their joints hang on.</summary>
-    public static async Task<JsonArray> ReadAsync(AppSession app, EntityIndex index, IEnumerable<ulong> entities)
+    public static async Task<JsonArray> ReadAsync(AppSession app, ulong[] entities)
     {
+        if (app.LastIndex is not { } index) return [];
         var rows = new Dictionary<ulong, JsonObject>();
         async Task<JsonObject> AddAsync(ulong entity, bool shown)
         {

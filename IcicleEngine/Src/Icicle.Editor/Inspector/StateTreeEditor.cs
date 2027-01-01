@@ -1,4 +1,5 @@
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 
 namespace Icicle.Editor.Inspector;
@@ -6,8 +7,8 @@ namespace Icicle.Editor.Inspector;
 /// <summary>Edits of a State Tree. Each gives a tree that the runtime takes, or throws a <see cref="FormatException"/> that says why not.</summary>
 public static class StateTreeEditor
 {
-    public static AssetDocuments<StateTree> Documents(AppSession main, Action<EditorToast> toast, Action rebuild) =>
-        new(new(main, StateTree.KindId, AssetSuffixes.StateTree,
+    public static AssetDocuments<StateTree> Documents(AssetCatalogue assets, Action<EditorToast> toast, Action rebuild) =>
+        new(new(assets, StateTree.KindId, AssetSuffixes.StateTree,
             static (_, json) => Task.FromResult(StateTree.Parse(json ?? throw new FormatException("Missing State Tree."))),
             Paths.BaseName, static tree => tree.ToJson(), toast, rebuild));
 

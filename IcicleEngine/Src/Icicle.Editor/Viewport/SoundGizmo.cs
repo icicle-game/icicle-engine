@@ -1,7 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Editor.Selection;
 
 namespace Icicle.Editor.Viewport;
 
@@ -16,8 +15,9 @@ internal static class SoundGizmo
     private static readonly double[] EndColor = [1.0, 0.94, 0.34, 0.65];
 
     /// <summary>What <see cref="ShapesJson"/> needs of those of <paramref name="entities"/> that have a sound.</summary>
-    public static async Task<JsonArray> ReadAsync(AppSession app, EntityIndex index, IEnumerable<ulong> entities)
+    public static async Task<JsonArray> ReadAsync(AppSession app, ulong[] entities)
     {
+        if (app.LastIndex is not { } index) return [];
         var rows = new JsonArray();
         foreach (var entity in entities)
         {

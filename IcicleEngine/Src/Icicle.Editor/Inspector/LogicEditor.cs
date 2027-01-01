@@ -1,4 +1,5 @@
 using Icicle.Core;
+using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 
 namespace Icicle.Editor.Inspector;
@@ -6,8 +7,8 @@ namespace Icicle.Editor.Inspector;
 /// <summary>Edits only produce graphs that pass the runtime's complete type and cycle checks.</summary>
 public static class LogicEditor
 {
-    public static AssetDocuments<LogicGraph> Documents(AppSession main, Action<EditorToast> toast, Action rebuild) =>
-        new(new(main, LogicGraph.Kind.Id, AssetSuffixes.Logic,
+    public static AssetDocuments<LogicGraph> Documents(AssetCatalogue assets, Action<EditorToast> toast, Action rebuild) =>
+        new(new(assets, LogicGraph.Kind.Id, AssetSuffixes.Logic,
             static (_, json) => Task.FromResult(LogicGraph.Parse(json ?? throw new FormatException("Missing Logic Graph."))),
             Paths.BaseName, static graph => graph.ToJson(), toast, rebuild));
 

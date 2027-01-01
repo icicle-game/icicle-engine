@@ -1193,8 +1193,8 @@ public sealed class ViewportAndGamePanelTests
         (rig.Refused, rig.Hold) = ("volume.list", ("volume.list", gone.Task));
         await rig.UntilAsync(() => rig.Sent("volume.list", "play").Count > 0);
         (rig.Refused, rig.Hold) = (null, null);
-        await rig.PlayAsync();
         rig.Calls.Clear();
+        await rig.PlayAsync();
         gone.SetResult();
         await rig.SettleAsync();
 
@@ -1777,7 +1777,7 @@ public sealed class ViewportAndGamePanelTests
         var hierarchy = new HierarchyPanel(new HierarchyPanelOptions(sel, main, game, () => main, () => null, menus, () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))), () => { }, () => { }, _ => { }));
         var inspector = new InspectorPanel(new InspectorPanelOptions(main, cat, () => main, () => sel.Current, () => null, fields, menus, () => null, () => { }, () => 0.0));
         var play = CorePanelTestHarness.Play(main, game);
-        var viewport = new ViewportPanel(new ViewportPanelOptions(play, sel, () => null, () => { }, () => { }, feed, Ground: new GroundFiles(main, _ => { }, () => { }), Assets: cat));
+        var viewport = new ViewportPanel(new ViewportPanelOptions(play, sel, () => null, () => { }, () => { }, feed, Ground: new GroundFiles(cat, _ => { }, () => { }), Assets: cat));
         var gameView = new GameViewPanel(new GameViewOptions(play, () => null, () => { }));
 
         DndCommands.Register(registry, new DndCommandOptions(main, cat, () => main.IndexAsync()));

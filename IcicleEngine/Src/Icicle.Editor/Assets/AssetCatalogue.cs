@@ -67,6 +67,9 @@ public sealed partial class AssetCatalogue : IAssetFileSource
         _main.OnReplaced(Forget);
     }
 
+    /// <summary>The App whose files these are.</summary>
+    internal AppSession Main => _main;
+
     public IReadOnlyList<string> Paths => _own;
 
     public string KindOf(string path)

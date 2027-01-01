@@ -23,7 +23,8 @@ public sealed record FlagsFieldShape(ImmutableArray<(string Name, long Bit)> Fla
 /// <param name="Number">Whether it is kept as the number 0 or 1.</param>
 public sealed record BoolFieldShape(bool Number = false) : FieldShape;
 public sealed record StringFieldShape : FieldShape;
-public sealed record AssetFieldShape(string AssetKind) : FieldShape;
+/// <param name="Required">Whether there has to be one.</param>
+public sealed record AssetFieldShape(string AssetKind, bool Required = false) : FieldShape;
 public sealed record GroupFieldShape(ImmutableArray<SchemaField> Fields) : FieldShape;
 public sealed record EntityFieldShape : FieldShape;
 public sealed record JsonFieldShape : FieldShape;
