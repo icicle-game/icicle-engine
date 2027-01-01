@@ -281,6 +281,9 @@ public sealed class OpaqueGeometry : IDisposable
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
         _instances.IsTransparentMaterial = mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null;
         _instances.DeformReachOf = Materials.DeformReachOf;
+        // At most what WriteBases gives a cluster: one list in every pass but that of glass, one for what the second culling pass reveals, and one
+        // for each further square of the sun's shadow.
+        _instances.ListsOfClusters = MaterialPasses.Count + SunCascades.Most - 1;
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);

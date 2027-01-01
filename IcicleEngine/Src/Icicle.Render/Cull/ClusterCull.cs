@@ -96,6 +96,7 @@ public sealed class ClusterCuller : IDisposable
     public const int CullUniformWords = 128 + 24 * SunCascades.Most;
     public const int StatsWords = 16;        // 64 B
     public const int WorkHeaderWords = 20;
+    internal const ulong VisibleClusterBytes = 8;
 
     private const uint FlagIsOrtho = 1u << 0;
     private const uint FlagPrevIsOrtho = 1u << 1;
@@ -1022,7 +1023,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var prevWorlds = graph.ImportBuffer(PublishedResources.PrevWorlds, _instances.UploadPrevWorlds(_session));
         var bases = graph.ImportBuffer("icicle.cullBases", frame.BasesBuffer);
         var draws = graph.CreateBuffer(PublishedResources.DrawBuckets, new GraphBufferDescriptor((ulong)(16 * (1 + shadowLists) * Math.Max(1, frame.BucketCount))));
-        var visibleBytes = Math.Max(16UL, 8UL * (ulong)Math.Max(1, frame.TotalCapacity));
+        var visibleBytes = Math.Max(16UL, VisibleClusterBytes * (ulong)Math.Max(1, frame.TotalCapacity));
         if (GrowableBuffer.StorageRefusal(_session, "The Visible Clusters buffer", [visibleBytes]) is string visibleRefusal)
         {
             Console.Error.WriteLine($"[icicle.render] {visibleRefusal}");

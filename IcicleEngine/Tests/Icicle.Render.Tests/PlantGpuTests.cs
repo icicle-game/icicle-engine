@@ -129,6 +129,53 @@ public sealed class PlantGpuTests
     }
 
     [Fact]
+    public async Task BushesOfMoreClustersThanAPictureHasRoomForAreToldOfAndComeWhenThereIsSome()
+    {
+        var (stage, ground) = await StageAsync("icicle.forwardPlus", Grass with { Name = "Bush", Shape = PlantShape.Bush, PerSquareMeter = 2f });
+        await using var _ = stage;
+        stage.LookFrom(new(300f, 4f, 0.01f), new(300f, 0f, 0f));
+        Assert.Equal(0, Red(await stage.ShootAsync()));
+        stage.Limits = new() { MaxStorageBufferBindingSize = 6 << 20, MaxBufferSize = 6 << 20 };
+        stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
+        for (var i = 0; i < 10; i++) stage.App.Step(1.0 / 60.0);
+        var told = Assert.Single(stage.App.Log.Read().Records, static record => record.Level >= LogLevel.Warn);
+        Assert.Contains("The Visible Clusters buffer needs", told.Message, StringComparison.Ordinal);
+        Assert.Equal(ground.Raw, Assert.Single(told.Data!["entities"]!.AsArray())!.GetValue<ulong>());
+        var some = Red(await stage.ShootAsync());
+
+        stage.Limits = null;
+        for (var i = 0; i < 10; i++) stage.App.Step(1.0 / 60.0);
+        var all = Red(await stage.ShootAsync());
+        Assert.True(0 < some && some < all, $"{some} pixels of {all}");
+        Assert.Single(stage.App.Log.Read().Records, static record => record.Level >= LogLevel.Warn);
+    }
+
+    /// <summary>A mesh that is loaded anew may have more clusters in as many sections.</summary>
+    [Fact]
+    public async Task AnOwnerWhoseMeshChangesIsCountedAnew()
+    {
+        await using var stage = await ScreenSpaceStage.SunlitAsync("icicle.forwardPlus", Vector3.UnitY);
+        stage.Box("floor", Vector3.Zero, Vector3.One, BuiltInShadingModels.Unlit, Vector3.One);
+        await stage.ShootAsync();
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        stage.Limits = new() { MaxStorageBufferBindingSize = 1 << 20, MaxBufferSize = 1 << 20 };
+        static GeometryMesh Of(int clusters) => ResidentMesh.Of(1f, new GeometryMeshSection(0, clusters, clusters));
+        var (one, other) = (new Entity(1000), new Entity(1001));
+        Assert.True(instances.Reserve(one, Of(10_000)));
+        Assert.False(instances.Reserve(other, Of(10_000)));
+        Assert.True(instances.Reserve(one, Of(5_000)));
+        Assert.True(instances.Reserve(other, Of(10_000)));
+        var slots = instances.SlotsOf(one);
+        Assert.True(instances.Reserve(one, Of(6_000)));
+        Assert.Equal(slots, instances.SlotsOf(one));
+        Assert.False(instances.Reserve(one, Of(10_000)));
+        Assert.Null(instances.SlotsOf(one));
+        instances.Free(other);
+        Assert.True(instances.Reserve(one, Of(10_000)));
+        Assert.Empty(instances.Refused);
+    }
+
+    [Fact]
     public async Task TreesAreHiddenWithTheirGround()
     {
         var tree = new PlantKind { Name = "Tree", Shape = PlantShape.Tree, PerSquareMeter = 0.1f, Trunk = new(0.2f, 3f), Material = "icicle.material:#red" };
