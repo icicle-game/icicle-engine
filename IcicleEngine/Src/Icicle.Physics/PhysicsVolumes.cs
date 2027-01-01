@@ -90,7 +90,7 @@ public static class PhysicsVolumes
     }
 
     /// <summary>
-    /// Begins the physics step: finds the active <c>PhysicsVolume</c> regions in ascending <c>(priority, entity)</c> order, which
+    /// Finds the active <c>PhysicsVolume</c> regions in ascending <c>(priority, entity)</c> order, which
     /// <see cref="PhysicsStep.PrepareSystem"/> then applies to each body in place (zero body fingerprint rebuilds), and pushes
     /// the characters in them by an acceleration and a drag that the backend integrates without touching <c>CharacterMove</c>.
     /// </summary>
@@ -103,8 +103,6 @@ public static class PhysicsVolumes
         paramsMap: new()
         {
             ["state"] = SystemParam.ResMut(PhysicsResources.SyncState),
-            ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
-            ["console"] = SystemParam.Res(ConsoleValues.Resource),
             ["hierarchy"] = SystemParam.Hierarchy(),
             ["volumes"] = SystemParam.Query([
                 QueryTerm.Read(PhysicsComponents.PhysicsVolume),
@@ -123,7 +121,6 @@ public static class PhysicsVolumes
         run: static ctx =>
         {
             var sync = ctx.Resource<PhysicsSyncState>("state");
-            sync.BeginStep(PhysicsStep.GravityOf(ctx));
             var volQuery = ctx.Query("volumes");
             if (!volQuery.Any()) return;
 

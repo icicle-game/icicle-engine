@@ -69,6 +69,7 @@ public static class PhysicsPlugin
             PhysicsVolumeSet,
             PhysicsVolumes.SyncBlockingVolumesSystem,
             PhysicsVolumes.ApplyPhysicsVolumesSystem,
+            PhysicsStep.BeginSystem,
             PhysicsStep.CollectSystem,
             PhysicsStep.PrepareSystem,
             PhysicsStep.StepSystem,

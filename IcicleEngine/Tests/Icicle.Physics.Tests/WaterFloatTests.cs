@@ -355,6 +355,21 @@ public sealed class WaterFloatTests
         Assert.Equal(await Hash(false), await Hash(true));
     }
 
+    [Fact]
+    public async Task WaterPushesOnceInEachStepAlsoInAGameWithoutPhysicsVolumes()
+    {
+        async Task<Vector3> Floats(params PluginRef[] game)
+        {
+            await using var app = await StartAsync(game);
+            Lake(app, Still);
+            var crate = Body(app, new(0f, 0.5f, 0f), Box(new(0.4f), 300f));
+            Run(app, 3f);
+            return Place(app, crate);
+        }
+        var without = new PluginDefinition("game", register: [RegistryOverrides.Disable(SystemDefinition.Kind, PhysicsVolumes.ApplySystemId)]);
+        Assert.Equal(await Floats(), await Floats(without));
+    }
+
     /// <summary>A person 1.8 m tall who walks as the Game says.</summary>
     private static Entity Person(App app, Vector3 at, Vector3 walks = default) =>
         app.World.Spawn(new Transform(at), new CharacterController(), new CharacterMove { Velocity = walks });

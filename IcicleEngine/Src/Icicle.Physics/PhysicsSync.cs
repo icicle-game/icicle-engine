@@ -286,6 +286,7 @@ internal sealed class PhysicsSyncState : IResource<PhysicsSyncState>, IGoesBack
 public static class PhysicsStep
 {
     public const string CollectSystemId = "icicle.physics.collect";
+    public const string BeginSystemId = "icicle.physics.begin";
     public const string PrepareSystemId = "icicle.physics.prepare";
     public const string StepSystemId = "icicle.physics.step";
     public const string WritebackSystemId = "icicle.physics.writeback";
@@ -475,6 +476,20 @@ public static class PhysicsStep
             cc.Get(CcMaxStrength, row),
             cc.Get(CcGravityScale, row),
             new CollisionLayers(cc.Get(CcLayers, row), cc.Get(CcMask, row)));
+
+    /// <summary>Forgets what acted on bodies in the physics step before. It is a System of its own, so that a Game can turn off any that pushes.</summary>
+    public static SystemDefinition BeginSystem { get; } = SystemDefinition.Define(
+        BeginSystemId,
+        on: CoreSchedules.FixedUpdate,
+        before: [PhysicsPlugin.PhysicsVolumeSetId, PhysicsPlugin.PhysicsSetId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["state"] = SystemParam.ResMut(PhysicsResources.SyncState),
+            ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
+            ["console"] = SystemParam.Res(ConsoleValues.Resource),
+        },
+        run: static ctx => ctx.Resource<PhysicsSyncState>("state").BeginStep(GravityOf(ctx)));
 
     /// <summary>Captures lifecycle add/remove messages every Step so they never expire between FixedUpdates.</summary>
     public static SystemDefinition CollectSystem { get; } = SystemDefinition.Define(
