@@ -61,7 +61,28 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
         },
     });
 
-    private static readonly PluginDefinition Plugin = new("test.pushed", register: [Pushed]);
+    /// <summary>A surface that glows green up to 4 m from the camera and red from there on, and bluer the more of the world a pixel covers.</summary>
+    private static readonly ShadingModelDefinition Near = ShadingModelDefinition.Define(new ShadingModelOptions
+    {
+        Id = "test.near",
+        Shader = new(new("test_near", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./near.wesl"] = """
+import test_near_params::Params;
+import icicle::shading::{SurfaceInput, LightSample, eye};
+
+struct Surface { color: vec3f }
+
+fn surface(p: Params, i: SurfaceInput) -> Surface { return Surface(select(vec3f(1.0, 0.0, 0.0), p.base_color_factor.rgb, distance(eye(), i.position) < 4.0) + vec3f(0.0, 0.0, 8.0 * length(i.position_ddx))); }
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return vec3f(0.0); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return s.color; }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(lit, 1.0); }
+""",
+        }), "test_near::near"),
+        Schema = [new("baseColorFactor", MaterialSchema.Param(FieldSchema.Vec4f, new ParamOptions { Default = MaterialSchema.Vec(1, 1, 1, 1) }))],
+    });
+
+    private static readonly PluginDefinition Plugin = new("test.pushed", register: [Pushed, Near]);
 
     private static async Task<ScreenSpaceStage> FloorAsync(string path, bool lamp = false, bool pages = false)
     {
@@ -128,6 +149,26 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
         if (how != "blended") Assert.Equal((expected.Ball, actual.Ball), (expected.Middle, actual.Middle));
 
         static (int, int) PixelOfThere() => (Size / 2, Size / 2 - 10);
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
+    public async Task AnyShadingModelKnowsWhereTheCameraIsAndHowMuchAPixelCovers(string path)
+    {
+        await using var stage = await FloorAsync(path);
+        stage.Box("slab", new(0f, 0.3f, 0f), new(6f, 0.1f, 12f), Near, new(0f, 1f, 0f));
+        stage.LookFrom(new(0f, 2f, 0f), new(0f, 0.4f, -4f));
+        var image = await stage.ShootAsync();
+        var (close, far) = (Pixel(image, stage.At(new(0f, 0.4f, -2f))), Pixel(image, stage.At(new(0f, 0.4f, -6f))));
+        Assert.True(close.Y > 200f && close.X < 20f && far.X > 200f && far.Y < 20f, $"{close} {far}");
+        foreach (var at in new[] { new Vector3(0f, 0.4f, -2f), new Vector3(0f, 0.4f, -6f) })
+        {
+            // How deep in the picture it lies, along the way the camera looks.
+            var deep = Vector3.Dot(at - new Vector3(0f, 2f, 0f), Vector3.Normalize(new(0f, -1.6f, -4f)));
+            var covered = 8.0 * 2.0 * Math.Tan(Math.PI / 6) * deep / Size;
+            Assert.Equal(255.0 * (1.055 * Math.Pow(covered, 1 / 2.4) - 0.055), Pixel(image, stage.At(at)).Z, 6.0);
+        }
     }
 
     [Theory]

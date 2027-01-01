@@ -30,6 +30,9 @@ struct SurfaceInput {
   color: vec4f,
   instance: u32,
   front_facing: bool,
+  // How far it is on the surface to the next pixel to the right, and below: for textures that are laid out in the world.
+  position_ddx: vec3f,
+  position_ddy: vec3f,
 }
 
 struct LightSample {
@@ -94,10 +97,10 @@ struct Air {
 @if(icicle_deform) fn air() -> Air { return at_air; }
 @if(icicle_deform) fn set_air(now: Air) { at_air = now; }
 
-// Where the camera is, or the light whose shadow is drawn, for a model with a function `deform` or `through`.
-@if(icicle_deform || icicle_through) var<private> at_eye: vec3f;
-@if(icicle_deform || icicle_through) fn eye() -> vec3f { return at_eye; }
-@if(icicle_deform || icicle_through) fn set_eye(at: vec3f) { at_eye = at; }
+// Where the camera is, or the light whose shadow is drawn.
+@if(icicle_eye) var<private> at_eye: vec3f;
+@if(icicle_eye) fn eye() -> vec3f { return at_eye; }
+@if(icicle_eye) fn set_eye(at: vec3f) { at_eye = at; }
 
 const outline_none = 0u;
 const outline_world = 1u;

@@ -256,6 +256,7 @@ public sealed class LightingExtractTests
             {
                 bool on => on ? 1u : 0u,
                 Vector3 v => new[] { v.X, v.Y, v.Z },
+                Vector2 v => new[] { v.X, v.Y },
                 Enum named => JsonNamingPolicy.CamelCase.ConvertName(named.ToString()),
                 _ => typed,
             });

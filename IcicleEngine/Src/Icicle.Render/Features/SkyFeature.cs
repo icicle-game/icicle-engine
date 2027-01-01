@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Fog;
@@ -19,7 +20,7 @@ public static class SkyFeature
 {
     public const string FeatureId = "icicle.sky";
 
-    private const string SkyCommonShaderBody = FogUniform.Wesl + """
+    private static readonly string SkyCommonShaderBody = FogUniform.Wesl + string.Create(CultureInfo.InvariantCulture, $$"""
 struct SkyUniforms {
   world_from_view: mat4x4f,
   inv_proj: mat4x4f,
@@ -28,6 +29,10 @@ struct SkyUniforms {
   ground_intensity: vec4f, // rgb = groundColor, w = sunDiscIntensity
   sun_direction: vec4f,    // xyz = normalized
   sun_color: vec4f,
+  sun_tint: vec4f,         // rgb = color of the disc and the halo, w = brightness of the halo
+  cloud_color: vec4f,      // rgb = where the sun shines on them, w = cover
+  cloud_shade: vec4f,      // rgb = where they are thick, w = how many there are to a slope of 1
+  cloud_drift: vec4f,      // xy = how far they have moved, in clouds
   env: vec4f,              // x = bitcast<f32>(envHandle), y = envIntensity, z = envRotCos, w = envRotSin
   fog: Fog,
 }
@@ -71,6 +76,51 @@ fn sky_fog(uv: vec2f, depth: f32) -> vec4f {
   return fog + background * (1.0 - fog.a);
 }
 
+fn cloud_hash(at: vec2i) -> f32 {
+  var h = u32(at.x) * 374761393u + u32(at.y) * 668265263u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  return f32((h ^ (h >> 16u)) & 0xffffffu) / 16777215.0;
+}
+
+fn cloud_noise(p: vec2f) -> f32 {
+  let cell = vec2i(floor(p));
+  let f = fract(p);
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return mix(
+    mix(cloud_hash(cell), cloud_hash(cell + vec2i(1, 0)), u.x),
+    mix(cloud_hash(cell + vec2i(0, 1)), cloud_hash(cell + vec2i(1, 1)), u.x), u.y);
+}
+
+// From 0 to 1 and 0.5 on average; each octave is turned, so that no grid shows.
+fn cloud_density(at: vec2f, octaves: i32) -> f32 {
+  var p = at;
+  var sum = 0.0;
+  var share = 0.516;
+  for (var i = 0; i < octaves; i++) {
+    sum += share * cloud_noise(p);
+    p = vec2f(0.8 * p.x - 0.6 * p.y, 0.6 * p.x + 0.8 * p.y) * 2.03 + 17.3;
+    share *= 0.5;
+  }
+  return sum;
+}
+
+// The color of the clouds in this direction, and in alpha how much of the sky they hide.
+fn clouds(dir: vec3f) -> vec4f {
+  let cover = sky.cloud_color.w;
+  let fade = smoothstep({{SkyGradient.CloudsFrom}}, {{SkyGradient.CloudsTo}}, dir.y);
+  if (cover <= 0.0 || fade == 0.0) { return vec4f(0.0); }
+  // The layer bends down toward the horizon with the earth.
+  let at = dir.xz / (dir.y + 0.12) * sky.cloud_shade.w - sky.cloud_drift.xy;
+  let density = cloud_density(at, 5);
+  let edge = mix(0.78, 0.18, cover);
+  let thick = smoothstep(edge - 0.02, edge + 0.42, density);
+  // The side toward the sun, where there is less cloud, is the bright one.
+  let sunward = sky.sun_direction.xz / max(length(sky.sun_direction.xz), 1e-4);
+  let rim = cloud_density(at, 3) - cloud_density(at + 0.22 * sunward, 3);
+  let lit = saturate(0.95 - 0.95 * thick + 3.2 * rim);
+  return vec4f(mix(sky.cloud_shade.rgb, sky.cloud_color.rgb, lit), smoothstep(edge - 0.06, edge + 0.14, density) * fade);
+}
+
 fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
   if (mode == 2u) {
     return vec4f(sky.horizon_size.rgb, 1.0);
@@ -84,21 +134,22 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
     let t = pow(saturate(-up), 0.45);
     col = mix(sky.horizon_size.rgb, sky.ground_intensity.rgb, t);
   }
+  let cloud = clouds(dir);
+  col = mix(col, cloud.rgb, cloud.a);
   if (mode == 0u) {
     let sun_dir = sky.sun_direction.xyz;
     let cos_angle = dot(dir, sun_dir);
     let angle = acos(clamp(cos_angle, -1.0, 1.0));
     let sun_radius = max(sky.horizon_size.w, 1e-4);
     let sun_intensity = sky.ground_intensity.w;
-    let halo = pow(saturate(cos_angle), 24.0) * 0.35 + pow(saturate(cos_angle), 256.0) * 0.8;
+    let halo = (pow(saturate(cos_angle), 24.0) * 0.35 + pow(saturate(cos_angle), 256.0) * 0.8) * sky.sun_tint.w;
     let horizon_fade = smoothstep(-0.05, 0.05, dir.y);
     let disc = (1.0 - smoothstep(sun_radius * 0.85, sun_radius * 1.15, angle)) * sun_intensity;
-    let sun_tint = vec3f(1.0, 0.96, 0.88);
-    col += sun_tint * (halo + disc) * horizon_fade;
+    col += sky.sun_tint.rgb * (halo + disc * (1.0 - cloud.a)) * horizon_fade;
   }
   return vec4f(col, 1.0);
 }
-""";
+""");
 
     private static readonly ShaderSource StandaloneSkyShader = ShaderSource.RawShader(
         FeatureId,
@@ -276,7 +327,7 @@ fn sky_background(uv: vec2f) -> vec4f {
                 var sLen = MathF.Sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
                 if (sLen <= 0f) sLen = 1f;
 
-                const int fogAt = 56;
+                const int fogAt = 72;
                 Span<float> data = stackalloc float[fogAt + FogUniform.Words];
                 data.Clear();
                 ViewMath.FromAffine(view.Transform).AsSpan().CopyTo(data);
@@ -299,10 +350,22 @@ fn sky_background(uv: vec2f) -> vec4f {
                 data[48] = frame.Lighting.SunColor[0];
                 data[49] = frame.Lighting.SunColor[1];
                 data[50] = frame.Lighting.SunColor[2];
-                data[52] = BitConverter.UInt32BitsToSingle(envHandle);
-                data[53] = envIntensity;
-                data[54] = envRotCos;
-                data[55] = envRotSin;
+                if (sky is not null)
+                {
+                    EnvMapCache.SunTintFromColor(new(frame.Lighting.SunColor)).CopyTo(data[52..]);
+                    data[55] = sky.SunHaloIntensity;
+                    sky.CloudColor.CopyTo(data[56..]);
+                    data[59] = sky.CloudCover;
+                    SkyGradient.ShadeOf(sky).CopyTo(data[60..]);
+                    // Two clouds to each CloudSize, 1000 meters up.
+                    var perMeter = 2f / MathF.Max(sky.CloudSize, 1f);
+                    data[63] = 1000f * perMeter;
+                    (sky.CloudDrift * frame.Time * perMeter).CopyTo(data[64..]);
+                }
+                data[68] = BitConverter.UInt32BitsToSingle(envHandle);
+                data[69] = envIntensity;
+                data[70] = envRotCos;
+                data[71] = envRotSin;
                 MemoryMarshal.Write(MemoryMarshal.AsBytes(data[fogAt..]), fog);
 
                 var uniforms = graph.UploadBuffer<float>("icicle.sky.uniforms", data);

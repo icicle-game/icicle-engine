@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.Textures;
 
 namespace Icicle.Render.Gi;
@@ -14,7 +15,10 @@ public readonly record struct EnvMapKey(
     int SunSizeQ,
     int SunIntensityQ,
     int SunDirX, int SunDirY, int SunDirZ,
-    int SunColR, int SunColG, int SunColB);
+    int SunColR, int SunColG, int SunColB,
+    int SunHaloQ,
+    int CloudCoverQ,
+    int CloudR, int CloudG, int CloudB);
 
 /// <summary>
 /// Session-scoped cache of a 256x256 linear <c>rgba8unorm</c> RGBM (<c>maxRange = 32</c>) octahedral
@@ -123,7 +127,10 @@ public sealed class EnvMapCache : IDisposable
             isProc ? Q(sky.SunDiscSize, 500f) : 0,
             isProc ? Q(sky.SunDiscIntensity, 10f) : 0,
             isProc ? Q(sunDir.X, 20f) : 0, isProc ? Q(sunDir.Y, 20f) : 0, isProc ? Q(sunDir.Z, 20f) : 0,
-            isProc ? Q(sunTint.X, 64f) : 0, isProc ? Q(sunTint.Y, 64f) : 0, isProc ? Q(sunTint.Z, 64f) : 0);
+            isProc ? Q(sunTint.X, 64f) : 0, isProc ? Q(sunTint.Y, 64f) : 0, isProc ? Q(sunTint.Z, 64f) : 0,
+            isProc ? Q(sky.SunHaloIntensity, 50f) : 0,
+            Q(sky.CloudCover, 100f),
+            Q(sky.CloudColor.X, 255f), Q(sky.CloudColor.Y, 255f), Q(sky.CloudColor.Z, 255f));
     }
 
     /// <summary>
@@ -197,14 +204,13 @@ public sealed class EnvMapCache : IDisposable
     /// <summary>Bakes a 256x256 octahedral linear RGBM (<c>maxRange = 32</c>) GGX-prefiltered mip chain (mips 0..8).</summary>
     public static BakedTexture BakeSkyEnvMap(SkySettings sky, Vector3 sunDirection, Vector3 sunColor)
     {
-        var zenith = sky.ZenithColor;
-        var horizon = sky.HorizonColor;
-        var ground = sky.GroundColor;
+        var gradient = SkyGradient.Of(sky);
         var sunDir = NormalizeOr(sunDirection, Vector3.UnitY);
         var sunTint = sky.Mode == SkyMode.Procedural ? SunTintFromColor(sunColor) : Vector3.Zero;
         var hasSun = sky.Mode == SkyMode.Procedural && (sunTint.X > 1e-5f || sunTint.Y > 1e-5f || sunTint.Z > 1e-5f);
         var sunRadius = MathF.Max(sky.SunDiscSize, 1e-4f);
         var sunIntensity = MathF.Max(sky.SunDiscIntensity, 0f);
+        var halo = MathF.Max(sky.SunHaloIntensity, 0f);
 
         const int mipCount = 9; // 256 down to 1
         var levels = new byte[mipCount][];
@@ -219,7 +225,7 @@ public sealed class EnvMapCache : IDisposable
 
             if (sky.Mode != SkyMode.Solid && mip > 0)
             {
-                PrefilterElevationTable(elevTable, zenith, horizon, ground, alpha);
+                PrefilterElevationTable(elevTable, gradient, alpha);
             }
 
             ForRows(dim, y =>
@@ -233,11 +239,11 @@ public sealed class EnvMapCache : IDisposable
                     Vector3 col;
                     if (sky.Mode == SkyMode.Solid)
                     {
-                        col = horizon;
+                        col = gradient.Horizon;
                     }
                     else if (mip == 0)
                     {
-                        col = EvaluateSkyGradient(dir.Y, zenith, horizon, ground);
+                        col = gradient.At(dir.Y);
                     }
                     else
                     {
@@ -247,8 +253,8 @@ public sealed class EnvMapCache : IDisposable
                     if (hasSun)
                     {
                         col += mip == 0
-                            ? EvaluateSunMip0(dir, sunDir, sunTint, sunRadius, sunIntensity)
-                            : EvaluateSunPrefiltered(dir, sunDir, sunTint, sunRadius, sunIntensity, alpha);
+                            ? EvaluateSunMip0(dir, sunDir, sunTint, sunRadius, sunIntensity, halo)
+                            : EvaluateSunPrefiltered(dir, sunDir, sunTint, sunRadius, sunIntensity, halo, alpha);
                     }
 
                     var (r8, g8, b8, a8) = EncodeRgbm(col.X, col.Y, col.Z);
@@ -700,22 +706,9 @@ public sealed class EnvMapCache : IDisposable
         for (var y = 0; y < rows; y++) body(y);
     }
 
-    private static Vector3 EvaluateSkyGradient(float up, Vector3 zenith, Vector3 horizon, Vector3 ground)
-    {
-        if (up >= 0f)
-        {
-            var t = MathF.Pow(Math.Clamp(up, 0f, 1f), 0.55f);
-            return Vector3.Lerp(horizon, zenith, t);
-        }
-        var tg = MathF.Pow(Math.Clamp(-up, 0f, 1f), 0.45f);
-        return Vector3.Lerp(horizon, ground, tg);
-    }
-
     private static void PrefilterElevationTable(
         Vector3[] table,
-        Vector3 zenith,
-        Vector3 horizon,
-        Vector3 ground,
+        SkyGradient sky,
         float alpha)
     {
         var a2 = MathF.Max(alpha * alpha, 1e-4f);
@@ -736,13 +729,13 @@ public sealed class EnvMapCache : IDisposable
                 if (ndl <= 0f) continue;
                 var hy = nz * sinTheta * MathF.Sin(phi) + ny * cosTheta;
                 var ly = Math.Clamp(2f * cosTheta * hy - ny, -1f, 1f);
-                sum += EvaluateSkyGradient(ly, zenith, horizon, ground) * ndl;
+                sum += sky.At(ly) * ndl;
                 weightSum += ndl;
             }
 
             table[i] = weightSum > 1e-5f
                 ? sum / weightSum
-                : EvaluateSkyGradient(ny, zenith, horizon, ground);
+                : sky.At(ny);
         }
     }
 
@@ -754,12 +747,12 @@ public sealed class EnvMapCache : IDisposable
         return Vector3.Lerp(table[i0], table[i1], f - i0);
     }
 
-    private static Vector3 EvaluateSunMip0(Vector3 dir, Vector3 sunDir, Vector3 sunTint, float sunRadius, float sunIntensity)
+    private static Vector3 EvaluateSunMip0(Vector3 dir, Vector3 sunDir, Vector3 sunTint, float sunRadius, float sunIntensity, float haloIntensity)
     {
         var cosAngle = Vector3.Dot(dir, sunDir);
         var angle = MathF.Acos(Math.Clamp(cosAngle, -1f, 1f));
         var c = Math.Clamp(cosAngle, 0f, 1f);
-        var halo = MathF.Pow(c, 24f) * 0.35f + MathF.Pow(c, 256f) * 0.8f;
+        var halo = (MathF.Pow(c, 24f) * 0.35f + MathF.Pow(c, 256f) * 0.8f) * haloIntensity;
         var horizonFade = Smoothstep(-0.05f, 0.05f, dir.Y);
         var disc = (1f - Smoothstep(sunRadius * 0.85f, sunRadius * 1.15f, angle)) * sunIntensity;
         return sunTint * ((halo + disc) * horizonFade);
@@ -771,6 +764,7 @@ public sealed class EnvMapCache : IDisposable
         Vector3 sunTint,
         float sunRadius,
         float sunIntensity,
+        float haloIntensity,
         float alpha)
     {
         var cosAngle = Vector3.Dot(dir, sunDir);
@@ -782,8 +776,8 @@ public sealed class EnvMapCache : IDisposable
 
         var eff24 = 24f / (1f + 12f * alpha * alpha);
         var eff256 = 256f / (1f + 128f * alpha * alpha);
-        var halo = 0.35f * ((eff24 + 1f) / 25f) * MathF.Pow(c, eff24)
-                 + 0.8f * ((eff256 + 1f) / 257f) * MathF.Pow(c, eff256);
+        var halo = haloIntensity * (0.35f * ((eff24 + 1f) / 25f) * MathF.Pow(c, eff24)
+                 + 0.8f * ((eff256 + 1f) / 257f) * MathF.Pow(c, eff256));
 
         var horizonFade = Smoothstep(-0.05f - alpha, 0.05f + alpha, dir.Y);
         return sunTint * ((halo + discLobe) * horizonFade);
@@ -803,7 +797,8 @@ public sealed class EnvMapCache : IDisposable
         return !float.IsFinite(len) || len < 1e-6f ? fallback : v / len;
     }
 
-    private static Vector3 SunTintFromColor(Vector3 sunColor)
+    /// <summary>The color that the sky has around a sun with this light, and its disc; no brighter than 1.</summary>
+    internal static Vector3 SunTintFromColor(Vector3 sunColor)
     {
         var peak = MathF.Max(sunColor.X, MathF.Max(sunColor.Y, sunColor.Z));
         if (!float.IsFinite(peak) || peak <= 1e-5f) return Vector3.Zero;

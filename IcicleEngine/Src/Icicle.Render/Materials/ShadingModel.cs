@@ -101,6 +101,17 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     internal const string Through = "through";
     internal const string ThroughCondition = "icicle_through";
 
+    /// <summary>What the shaders of a model that asks where the camera is are compiled with.</summary>
+    internal const string EyeCondition = "icicle_eye";
+
+    // An import under a condition of its own does not count.
+    [GeneratedRegex(@"^import icicle::shading::(\{[^}]*\beye\b|eye\b)", RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    private static partial Regex ImportsEyeRegex();
+
+    private bool AsksForEye => _asksForEye ??= Shader.Library.Modules.Values.Any(static source => ImportsEyeRegex().IsMatch(source));
+
+    private bool? _asksForEye;
+
     /// <summary>Whether the shader of the model asks for the time, so that a surface may change while nothing else does.</summary>
     internal bool AsksForTime => _asksForTime ??= Shader.Library.Modules.Values.Any(static source => source.Contains("icicle::frame", StringComparison.Ordinal));
 
@@ -129,9 +140,11 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     public IEnumerable<KeyValuePair<string, bool>> ConditionsOf(IReadOnlyList<string>? active)
     {
         var model = MaterialSchema.SnakeCase(Id);
+        var moves = active is not null && active.Contains(Deform, StringComparer.Ordinal);
         return Switches.Concat(Parts.Select(static part => part.Name))
             .Select(name => KeyValuePair.Create($"{model}_{MaterialSchema.SnakeCase(name)}", active is not null && active.Contains(name, StringComparer.Ordinal)))
-            .Append(KeyValuePair.Create(DeformCondition, active is not null && active.Contains(Deform, StringComparer.Ordinal)))
+            .Append(KeyValuePair.Create(DeformCondition, moves))
+            .Append(KeyValuePair.Create(EyeCondition, moves || AsksForEye))
             .Append(KeyValuePair.Create(ThroughCondition, HasFunction(Through)));
     }
 

@@ -254,13 +254,12 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
   let tile_count = min(atomicLoad(&tile_light_count), 256u);
   let b = seen.at;
   let l = b.lambda;
-  set_time(view.frame.x);
+  set_time(view.frame.x);@if(icicle_eye) icicle::shading::set_eye(view.camera.xyz);
   let input = surface_input_of(seen, inst, slot);
 
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
   textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
-  set_footprint(seen.world_ddx * view.frame.z, seen.world_ddy * view.frame.z);
   let s = with_decals(model::surface(params::load(mat_params), input), input, vec2f(px), inst.flags);
   let v = normalize(view.camera.xyz - seen.world);
   let mode = view.mode.x;

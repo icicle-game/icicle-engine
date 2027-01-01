@@ -50,7 +50,7 @@ struct Looked {
   let h = header(inst.material);
   if (h.shading_bin != looked.bin) { return; }
   @if(!icicle_deform) let seen = triangle_at(inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / vec2f(size), vec2f(looked.size));@if(icicle_deform) let seen = moved_triangle_at(entry.x, inst, entry.y, payload & 0x7fu, (vec2f(px) + 0.5) / vec2f(size), vec2f(looked.size));
-  set_time(view.frame.x);
+  set_time(view.frame.x);@if(icicle_eye) icicle::shading::set_eye(view.camera.xyz);
   _ = model::surface(params::load(h.params), surface_input_of(seen, inst, entry.x));
 }
 """;

@@ -106,7 +106,6 @@ import icicle_draw::view_mode::{
 
 fn shade_opaque(in: Varyings, front: bool) -> vec4f {
   let input = surface_input(in, front);
-  set_footprint(dpdx(in.world) * view.frame.z, dpdy(in.world) * view.frame.z);
   let s = with_decals(model::surface(params::load(header(in.material).params), input), input, in.clip.xy, instances[in.slot].flags);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;

@@ -154,6 +154,26 @@ public partial struct SkyEnvironment
     /// <summary>Turns <see cref="EnvMap"/> around the vertical axis.</summary>
     [IcicleField(Min = -6.2831855, Max = 6.2831855, Unit = "rad", Animatable = true)]
     public float EnvRotation;
+
+    /// <summary>Brightness of the glow around the sun in the mode <see cref="SkyMode.Procedural"/>.</summary>
+    [IcicleField(Min = 0, Max = 10, Animatable = true)]
+    public float SunHaloIntensity = 1f;
+
+    /// <summary>How much of the sky is behind clouds, in the modes <see cref="SkyMode.Procedural"/> and <see cref="SkyMode.Gradient"/>. 0 is a clear sky.</summary>
+    [IcicleField(Min = 0, Max = 1, Slider = [0, 1], Animatable = true)]
+    public float CloudCover;
+
+    /// <summary>Color of the clouds where the sun shines on them. Where they are thick they are as dark as the sky behind them.</summary>
+    [IcicleField(Color = true, Animatable = true)]
+    public Vector3 CloudColor = Vector3.One;
+
+    /// <summary>How far it is from one cloud to the next, when they are 1000 meters up.</summary>
+    [IcicleField(Min = 10, Max = 10000, Unit = "m")]
+    public float CloudSize = 1000f;
+
+    /// <summary>Where the clouds move, along X and Z.</summary>
+    [IcicleField(Unit = "m/s")]
+    public Vector2 CloudDrift = new(8f, 4f);
 }
 
 /// <summary>Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Render Path. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.</summary>
@@ -748,7 +768,7 @@ public static class LightingComponents
             }
             else
             {
-                skyAmbient = Rgb((sky.ZenithColor * 0.5f + sky.HorizonColor * 0.5f) * a);
+                skyAmbient = Rgb(SkyGradient.Of(sky).Mean * a);
                 groundAmbient = Rgb(sky.GroundColor * a);
             }
         }

@@ -83,6 +83,11 @@ public sealed record SkySettings() : SettingsRow(LightingComponents.SkyEnvironme
     private static readonly ColumnField<float> AmbientIntensityField = LightingComponents.SkyEnvironment.Schema.Column<float>("ambientIntensity");
     private static readonly ColumnField<uint> EnvMapField = LightingComponents.SkyEnvironment.Schema.Column<uint>("envMap");
     private static readonly ColumnField<float> EnvRotationField = LightingComponents.SkyEnvironment.Schema.Column<float>("envRotation");
+    private static readonly ColumnField<float> SunHaloIntensityField = LightingComponents.SkyEnvironment.Schema.Column<float>("sunHaloIntensity");
+    private static readonly ColumnField<float> CloudCoverField = LightingComponents.SkyEnvironment.Schema.Column<float>("cloudCover");
+    private static readonly ColumnField<Vector3> CloudColorField = LightingComponents.SkyEnvironment.Schema.Column<Vector3>("cloudColor");
+    private static readonly ColumnField<float> CloudSizeField = LightingComponents.SkyEnvironment.Schema.Column<float>("cloudSize");
+    private static readonly ColumnField<Vector2> CloudDriftField = LightingComponents.SkyEnvironment.Schema.Column<Vector2>("cloudDrift");
 
     public SkyMode Mode { get => (SkyMode)Get(ModeField); init => Set(ModeField, (uint)value); }
     public Vector3 ZenithColor { get => Get(ZenithColorField); init => Set(ZenithColorField, value); }
@@ -93,6 +98,11 @@ public sealed record SkySettings() : SettingsRow(LightingComponents.SkyEnvironme
     public float AmbientIntensity { get => Get(AmbientIntensityField); init => Set(AmbientIntensityField, value); }
     public uint EnvMap { get => Get(EnvMapField); init => Set(EnvMapField, value); }
     public float EnvRotation { get => Get(EnvRotationField); init => Set(EnvRotationField, value); }
+    public float SunHaloIntensity { get => Get(SunHaloIntensityField); init => Set(SunHaloIntensityField, value); }
+    public float CloudCover { get => Get(CloudCoverField); init => Set(CloudCoverField, value); }
+    public Vector3 CloudColor { get => Get(CloudColorField); init => Set(CloudColorField, value); }
+    public float CloudSize { get => Get(CloudSizeField); init => Set(CloudSizeField, value); }
+    public Vector2 CloudDrift { get => Get(CloudDriftField); init => Set(CloudDriftField, value); }
 
     /// <summary>The loaded asset of <see cref="EnvMap"/>, when the mode draws it.</summary>
     public BakedEnvMap? ResolvedEnvMap { get; init; }

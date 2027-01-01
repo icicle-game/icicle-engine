@@ -51,7 +51,7 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 70),
         ("components", 98),
-        ("inspectorFields", 499),
+        ("inspectorFields", 504),
         ("inspectorValues", 177),
     ];
 

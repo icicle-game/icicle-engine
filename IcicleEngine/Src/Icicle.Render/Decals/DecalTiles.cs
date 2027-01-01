@@ -35,9 +35,7 @@ internal static class DecalTiles
     /// <summary>The block of a View without Decals.</summary>
     public static IGpuBuffer None(GpuSession session) => session.Shared(NoneKey);
 
-    /// <summary>
-    /// <c>icicle_draw::decals</c>. <c>set_footprint</c> says how far the surface goes to the next pixels, for the mips of the textures.
-    /// </summary>
+    /// <summary><c>icicle_draw::decals</c>.</summary>
     public static readonly string Wesl = $$"""
 import icicle_instance_pool::instance_without_decals;
 import icicle_material_table::header;
@@ -70,13 +68,7 @@ struct DecalTiles {
 
 @group(2) @binding(5) var<uniform> shown: DecalTiles;
 
-var<private> footprint_x: vec3f;
-var<private> footprint_y: vec3f;
 
-fn set_footprint(x: vec3f, y: vec3f) {
-  footprint_x = x;
-  footprint_y = y;
-}
 
 // How many words of a tile's mask may have bits.
 fn decal_words(instance_flags: u32) -> u32 {
@@ -101,14 +93,14 @@ fn decal_layer(index: u32, on: SurfaceInput) -> DecalLayer {
   if (cover <= 0.0) { return layer; }
 
   let uv = vec2f(0.5 + p.x, 0.5 - p.y);
-  let uv_ddx = vec2f(dot(d.x.xyz, footprint_x), -dot(d.y.xyz, footprint_x));
-  let uv_ddy = vec2f(dot(d.x.xyz, footprint_y), -dot(d.y.xyz, footprint_y));
+  let uv_ddx = vec2f(dot(d.x.xyz, on.position_ddx), -dot(d.y.xyz, on.position_ddx));
+  let uv_ddy = vec2f(dot(d.x.xyz, on.position_ddy), -dot(d.y.xyz, on.position_ddy));
   let right = normalize(d.x.xyz);
   let along = right - n * dot(right, n);
   let params = load(header(d.material).params);
   let s = surface(params, SurfaceInput(
     on.position, n, vec4f(select(right, along, dot(along, along) > 1e-6), 1.0),
-    uv, uv_ddx, uv_ddy, uv, uv_ddx, uv_ddy, vec4f(1.0), on.instance, true,
+    uv, uv_ddx, uv_ddy, uv, uv_ddx, uv_ddy, vec4f(1.0), on.instance, true, on.position_ddx, on.position_ddy,
   ));
   layer.cover = cover * saturate(s.alpha);
   layer.normal_cover = select(0.0, layer.cover, params.normal_texture != 0u);
@@ -123,7 +115,7 @@ fn decal_layer(index: u32, on: SurfaceInput) -> DecalLayer {
 """;
 
     /// <summary>What <see cref="LayOver"/> needs at the top of an entry.</summary>
-    public const string LayOverImports = "import icicle_draw::decals::{set_footprint, decal_words, decals_at, decal_layer};\n";
+    public const string LayOverImports = "import icicle_draw::decals::{decal_words, decals_at, decal_layer};\n";
 
     /// <summary>What a shading entry calls after <c>model::surface</c>: lays the Decals over it, for a Shading Model that says how.</summary>
     public static string LayOver(bool taken) => taken

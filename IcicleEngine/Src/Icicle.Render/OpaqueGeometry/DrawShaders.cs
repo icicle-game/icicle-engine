@@ -17,7 +17,7 @@ public static class DrawShaders
             ["materials_binding"] = 3,
         };
 
-    /// <summary>An entry that shades opaque surfaces: <see cref="ModelEntry"/> with <c>set_footprint</c> and <c>with_decals</c>.</summary>
+    /// <summary>An entry that shades opaque surfaces: <see cref="ModelEntry"/> with <c>with_decals</c>.</summary>
     public static string OpaqueModelEntry(ShadingModelDefinition model, string entry) =>
         ModelEntry(model, DecalTiles.LayOverImports + entry + DecalTiles.LayOver(model.HasFunction("decal")));
 
@@ -231,7 +231,7 @@ fn outward(vertex_index: u32, instance_index: u32) -> vec3f {
 }
 
 fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
-  set_time(view.frame.x);@if(icicle_deform || icicle_through) icicle::shading::set_eye(view.camera.xyz);
+  set_time(view.frame.x);@if(icicle_eye) icicle::shading::set_eye(view.camera.xyz);
   let n = select(-in.normal, in.normal, front);
   let g = view.frame.z;
   return SurfaceInput(
@@ -247,6 +247,8 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
     in.color,
     in.slot,
     front,
+    dpdx(in.world) * g,
+    dpdy(in.world) * g,
   );
 }
 
@@ -376,6 +378,8 @@ fn surface_input_of(t: Triangle, inst: Instance, slot: u32) -> SurfaceInput {
     color(t.still.x) * l.x + color(t.still.y) * l.y + color(t.still.z) * l.z,
     slot,
     t.at.front_facing,
+    t.world_ddx * grad_scale,
+    t.world_ddy * grad_scale,
   );
 }
 """;
