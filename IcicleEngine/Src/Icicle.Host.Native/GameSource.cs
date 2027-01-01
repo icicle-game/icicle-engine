@@ -1,5 +1,4 @@
 using System.IO.Enumeration;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using Icicle.Core;
@@ -43,12 +42,12 @@ public sealed record GameSource(string CodeRoot, string EntryScript, string? Pro
         ProjectDir is null ? [] : LibraryProject.ReferencedBy(ProjectDir);
 
     /// <summary>
-    /// The SHA-256 of all that the code of a Project is built from: the version of the engine, the C# files of the Game and of its
+    /// The SHA-256 of all that the code of a Project is built from beside the engine: the C# files of the Game and of its
     /// libraries, and the Project Manifest. It is the same on every machine, wherever the files lie and however their lines end.
     /// </summary>
     public string Hash()
     {
-        var all = new StringBuilder(typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+        var all = new StringBuilder();
         var files = CollectFiles().Concat(CollectLibraries().SelectMany(static library => FilesUnder(library.Directory).Append(library.ProjectFile)))
             .Append(Path.Combine(ProjectDir!, ProjectManifestCodec.FileName));
         foreach (var (name, file) in files.Select(file => (Name: Path.GetRelativePath(ProjectDir!, file).Replace('\\', '/'), file)).OrderBy(static entry => entry.Name, StringComparer.Ordinal))

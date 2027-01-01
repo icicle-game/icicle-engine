@@ -834,13 +834,8 @@ public static partial class Publish
 
         if (profile == PublishProfile.Split)
         {
-            var bakeRes = await stage.BakeIntoAsync(
-                stage.StagingDir,
-                meter,
-                ct,
-                buildTimestamp: options.BuildTimestamp,
-                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct, meter),
-                codeHash: prepared.CodeHash).ConfigureAwait(false);
+            var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Folder, options.BuildTimestamp, ct,
+                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct, meter)).ConfigureAwait(false);
             bakedAssets = bakeRes.Assets;
             buildTimestamp = bakeRes.BuildTimestamp;
 
@@ -869,7 +864,7 @@ public static partial class Publish
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, meter, ct, buildTimestamp: options.BuildTimestamp, codeHash: prepared.CodeHash).ConfigureAwait(false);
+                var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Folder, options.BuildTimestamp, ct).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
@@ -1123,13 +1118,7 @@ public static partial class Publish
             ct).ConfigureAwait(false);
 
         // Bake before calling dotnet publish so broken asset refs fail fast.
-        var bakeRes = await stage.BakeIntoAsync(
-            stage.StagingDir,
-            meter,
-            ct,
-            buildTimestamp: options.BuildTimestamp,
-            writePackIndex: true,
-            codeHash: prepared.CodeHash).ConfigureAwait(false);
+        var bakeRes = await stage.BakeAsync(prepared, meter, ContentPackLookup.Listed, options.BuildTimestamp, ct).ConfigureAwait(false);
         var bakedAssets = bakeRes.Assets;
 
         var artifactsDir = PublishCacheDir(stage.ProjectDir, options.WasmThreads ? "web-mt" : "web", profile);

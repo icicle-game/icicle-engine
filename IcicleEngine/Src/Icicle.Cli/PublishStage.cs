@@ -35,29 +35,31 @@ public sealed class PublishStageContext(
     public string StagingDir { get; } = stagingDir;
     public bool ShouldBake { get; } = shouldBake;
 
-    /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
-    internal async Task<BakeResult> BakeIntoAsync(
-        string destDir,
+    /// <summary>Writes the base Content Pack of a release into <see cref="StagingDir"/>.</summary>
+    /// <param name="packs">How the program of the release finds it.</param>
+    /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good; null for a program that has the code in it.</param>
+    internal async Task<BakeResult> BakeAsync(
+        PreparedProjectBuild build,
         PublishMeter meter,
-        CancellationToken cancellationToken = default,
-        long? buildTimestamp = null,
-        Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
-        bool writePackIndex = false,
-        string? codeHash = null)
+        ContentPackLookup packs,
+        long? buildTimestamp,
+        CancellationToken cancellationToken,
+        Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null)
     {
         meter.Begin(PublishStep.Content);
         var result = await ProjectBaker.BakeAsync(
             ProjectDir,
-            destDir,
+            StagingDir,
             engine,
             gamePlugin,
             cancellationToken,
             buildTimestamp,
             buildCode,
-            writePackIndex,
+            packs,
             Opened,
-            codeHash,
-            meter.Part).ConfigureAwait(false);
+            build.CodeHash,
+            meter.Part,
+            build.Features.Fonts).ConfigureAwait(false);
         Refuse(result.Problems);
         return result;
     }

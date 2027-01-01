@@ -153,7 +153,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --dev-consol
 # Publish without the logo and the name of the engine while the game starts
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --no-splash
 
-# Build an incremental diff or selective .icpak patch (64-bit UTC Unix ms build timestamp by default; code is packaged per .dll assembly)
+# Build an incremental diff or selective .icpak patch (64-bit UTC Unix ms build timestamp by default; code is packaged per .dll assembly; a NativeAOT or Web release takes --assets-only alone)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --out patches --asset Assets/UI/ --assembly my-game.Game.dll
 

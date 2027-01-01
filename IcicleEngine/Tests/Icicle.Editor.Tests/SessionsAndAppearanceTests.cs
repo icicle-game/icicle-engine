@@ -172,7 +172,7 @@ public sealed class SessionsAndAppearanceTests
             var packPath = request.OutPath!.EndsWith(".icpak", StringComparison.OrdinalIgnoreCase)
                 ? request.OutPath
                 : $"{request.OutPath}/patch-{ts}.icpak";
-            return Task.FromResult(new PatchProjectResult(ts, packPath, 1, 2, request.DeleteEntries?.Count ?? 0, request.IncludeAssemblies?.Count ?? 0, 3));
+            return Task.FromResult(new PatchProjectResult(ts, packPath, null, 1, 2, request.DeleteEntries?.Count ?? 0, request.IncludeAssemblies?.Count ?? 0, 3));
         }
 
         public Task RevealPathAsync(string path) { Revealed.Add(path); return Task.CompletedTask; }
@@ -857,7 +857,7 @@ public sealed class SessionsAndAppearanceTests
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);
 
-        // Patch interactive Ask flow: diff mode, selective mode with live .cs/non-.dll input validators, and empty cancel
+        // Patch interactive Ask flow: diff mode, its like for assets alone, selective mode with live .cs/non-.dll input validators, and empty cancel
         var patchCmd = registry.Get("project.patch")!;
         Assert.NotNull(patchCmd.Ask);
         var askCtx = registry.CreateContext(CommandSource.Menu, true);
@@ -871,6 +871,13 @@ public sealed class SessionsAndAppearanceTests
         Assert.True(diffOk);
         Assert.Equal("/home/dev", diffArgs?["basePath"]?.GetValue<string>());
         Assert.Equal("/home/dev", diffArgs?["outPath"]?.GetValue<string>());
+        Assert.Null(diffArgs?["assetsOnly"]);
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "assets").Value)
+            : (false, null);
+        var (assetsOk, assetsArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(assetsOk);
+        Assert.Equal("""{"basePath":"/home/dev","assetsOnly":true,"outPath":"/home/dev"}""", assetsArgs!.ToJsonString());
 
         // 2) selective mode validates .cs rejection in assets & non-.dll rejection in assemblies, then emits CSV arrays
         var inputStep = 0;

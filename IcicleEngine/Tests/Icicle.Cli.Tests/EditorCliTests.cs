@@ -171,11 +171,11 @@ public sealed class EditorCliTests : IDisposable
             }
             """);
         Same(PatchProjectRequest.Settings, Launch.PatchFlags,
-            ["--base", "b", "--out", "o", "--asset", "Assets/a.png", "--assembly", "A.dll", "--delete", "B.dll", "--timestamp", "7", "--name", "n", "--assets-only", "--include-fonts"],
+            ["--base", "b", "--out", "o", "--asset", "Assets/a.png", "--assembly", "A.dll", "--delete", "B.dll", "--timestamp", "7", "--name", "n", "--assets-only"],
             """
             {
               "basePath": "b", "outPath": "o", "assets": ["Assets/a.png"], "assemblies": ["A.dll"], "delete": ["B.dll"], "timestamp": 7,
-              "name": "n", "assetsOnly": true, "includeFonts": true
+              "name": "n", "assetsOnly": true
             }
             """);
     }

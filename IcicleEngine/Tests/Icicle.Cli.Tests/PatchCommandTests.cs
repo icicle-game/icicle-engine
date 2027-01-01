@@ -233,6 +233,7 @@ public sealed class PatchCommandTests : IDisposable
         {
             BuildTimestamp = baseTs,
             Assets = new Dictionary<string, byte[]>(),
+            Release = SplitRelease,
         });
 
         var opts = new CliAppOptions();
@@ -246,8 +247,19 @@ public sealed class PatchCommandTests : IDisposable
         // Equal or lower build timestamp fails closed.
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1c"), "--timestamp", baseTs.ToString(), "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1d"), "--timestamp", (baseTs - 1).ToString(), "--assets-only"], opts)).Code);
-        // Overwriting an opened base pack file fails closed.
-        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", basePack, "--timestamp", (baseTs + 1).ToString(), "--assets-only"], opts)).Code);
+        // So does the name of a base pack, here or in any folder, for the patch is put beside it.
+        foreach (var folder in new[] { _tempRoot, Path.Combine(_tempRoot, "elsewhere") })
+        {
+            var named = await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(folder, Path.GetFileName(basePack)), "--timestamp", (baseTs + 1).ToString(), "--assets-only"], opts);
+            Assert.NotEqual(0, named.Code);
+            Assert.Contains("must not have the name of a base content pack", named.Stdout);
+        }
+        // All else is right.
+        Assert.Equal(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o4"), "--timestamp", (baseTs + 1).ToString(), "--assets-only"], opts)).Code);
+        // A pack that is no release says nothing of what it can take.
+        var loose = await RunCliAsync(["patch", projDir, "--base", Path.Combine(_tempRoot, "o4"), "--out", Path.Combine(_tempRoot, "o5"), "--assets-only"], opts);
+        Assert.Equal(2, loose.Code);
+        Assert.Contains("has no base Content Pack of a published Game", loose.Stdout);
 
         // Removing only a .uid sidecar must NOT tombstone a still-present asset.
         var uidProj = CreateProject("uid-proj");
@@ -336,12 +348,20 @@ public sealed class PatchCommandTests : IDisposable
             Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], opened.Toc.Deleted!);
         }
 
+        var release = Path.Combine(_tempRoot, "base-5000.icpak");
+        await ContentPackStore.WritePackAtomicAsync(release, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 5000,
+            Assets = new[] { "Assets/UI/hud.txt", "Assets/UI/icon.txt", "Assets/msg.txt" }.ToDictionary(static path => path, path => File.ReadAllBytes(Path.Combine(projDir, path))),
+            Release = SplitRelease,
+        });
+
         // 4. Selective diff combined with --base only diffs chosen assets (ignores unrelated changes).
         await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "msg.txt"), "msg-v2"u8.ToArray());
         await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "UI", "hud.txt"), "hud-v2"u8.ToArray());
         var scopedDiff = Path.Combine(_tempRoot, "scoped-diff.icpak");
         var (rc4, _, _) = await RunCliAsync(
-            ["patch", projDir, "--base", assetPack, "--out", scopedDiff, "--timestamp", "5500", "--asset", "Assets/UI/"],
+            ["patch", projDir, "--base", release, "--out", scopedDiff, "--timestamp", "5500", "--asset", "Assets/UI/"],
             cliOpts);
         Assert.Equal(0, rc4);
         using (var opened = OpenedContentPack.Open(scopedDiff))
@@ -365,7 +385,7 @@ public sealed class PatchCommandTests : IDisposable
         var overlapPack = Path.Combine(_tempRoot, "sel-overlap-del.icpak");
         var (rc7, _, err7) = await RunCliAsync(
             [
-                "patch", projDir, "--base", assetPack, "--out", overlapPack, "--timestamp", "8000", "--name", "Demo",
+                "patch", projDir, "--base", release, "--out", overlapPack, "--timestamp", "8000", "--name", "Demo",
                 "--asset", "Assets/UI/", "--delete", "Assets/UI/icon.txt",
                 "--assembly", "Demo.Game.dll", "--assembly", "Demo.Shared.dll", "--delete", "Demo.Shared.dll",
             ],
@@ -382,7 +402,7 @@ public sealed class PatchCommandTests : IDisposable
         }
         var mergedDir = Path.Combine(_tempRoot, "merged-overlap");
         Directory.CreateDirectory(mergedDir);
-        File.Copy(assetPack, Path.Combine(mergedDir, "base-5000.icpak"));
+        File.Copy(release, Path.Combine(mergedDir, "base-5000.icpak"));
         File.Copy(overlapPack, Path.Combine(mergedDir, "patch-8000.icpak"));
         using (var set = ContentPackSet.OpenDirectory(mergedDir))
         {
@@ -390,6 +410,112 @@ public sealed class PatchCommandTests : IDisposable
             Assert.True(set.Index.ContainsAsset("Assets/UI/hud.txt"));
             await Assert.ThrowsAsync<InvalidDataException>(() => set.Index.ReadAssemblyAsync("Demo.Shared.dll"));
         }
+    }
+
+    private static readonly ContentRelease SplitRelease = new([], "1.0.0", CodeInPacks: true, Fonts: false, ContentPackLookup.Folder);
+
+    /// <summary>Stands in for <c>dotnet</c>: what is compiled is one assembly and one program.</summary>
+    private static async Task<PublishProcessResult> CompileAsync(string file, IReadOnlyList<string> args, string directory, CancellationToken ct)
+    {
+        var outDir = args[args.ToList().IndexOf("-o") + 1];
+        Directory.CreateDirectory(outDir);
+        await File.WriteAllBytesAsync(Path.Combine(outDir, args[0] == "build" ? "Demo.Game.dll" : OperatingSystem.IsWindows() ? "Demo.exe" : "Demo"), ReadSampleDll(typeof(PluginDefinition).Assembly), ct);
+        return new PublishProcessResult(0, "ok", string.Empty);
+    }
+
+    private async Task<string> ReleaseAsync(string projDir, PublishTarget target, PublishProfile profile = PublishProfile.Aot, bool includeFonts = false) =>
+        (await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = target,
+            Profile = profile,
+            IncludeFonts = includeFonts,
+            OutDir = Path.Combine(_tempRoot, $"{Path.GetFileName(projDir)}-{target}-{profile}-{includeFonts}"),
+            Name = "Demo",
+            BuildTimestamp = 1_000L,
+            NativeBuildDir = CreateFakeNativeDir(),
+            RunProcess = CompileAsync,
+        })).OutputDir;
+
+    private async Task<(int Code, string Stdout)> PatchAsync(string projDir, string release, params string[] flags)
+    {
+        var (code, stdout, _) = await RunCliAsync(["patch", projDir, "--base", release, "--out", Path.Combine(_tempRoot, "patch-out"), "--name", "Demo", .. flags], new CliAppOptions { ProcessRunner = CompileAsync });
+        return (code, stdout);
+    }
+
+    [Theory]
+    [InlineData(PublishTarget.Desktop)]
+    [InlineData(PublishTarget.Web)]
+    public async Task AReleaseWithItsCodeInTheProgramTakesAssetsAlone(PublishTarget target)
+    {
+        var projDir = CreateProject($"compiled-{target}");
+        var release = await ReleaseAsync(projDir, target);
+        await File.WriteAllTextAsync(Path.Combine(projDir, "Assets", "msg.txt"), "hello-v2");
+
+        foreach (var code in new string[][] { [], ["--assembly", "Demo.Game.dll"], ["--delete", "Demo.Shared.dll"] })
+        {
+            var refused = await PatchAsync(projDir, release, code);
+            Assert.Equal(2, refused.Code);
+            Assert.Contains("compiled into its program", refused.Stdout);
+            Assert.Contains("Publish the Game again", refused.Stdout);
+        }
+
+        var (patched, stdout) = await PatchAsync(projDir, release, "--assets-only");
+        Assert.True(patched == 0, stdout);
+        var written = Directory.GetFiles(Path.Combine(_tempRoot, "patch-out"));
+        Assert.Equal(target == PublishTarget.Web ? 2 : 1, written.Length);
+        var content = Path.Combine(release, AssetManifest.ContentDirName);
+        foreach (var file in written) File.Copy(file, Path.Combine(content, Path.GetFileName(file)), overwrite: true);
+        if (target == PublishTarget.Web)
+        {
+            // A page finds no pack but those that are listed.
+            Assert.Equal(
+                ["base-1000.icpak", Path.GetFileName(JsonNode.Parse(stdout)!["packPath"]!.GetValue<string>())],
+                ContentPack.ParsePackIndex(await File.ReadAllTextAsync(Path.Combine(content, ContentPack.IndexFileName))));
+        }
+        using var packs = ContentPackSet.OpenDirectory(content);
+        Assert.Equal("hello-v2", Encoding.UTF8.GetString(await packs.Index.ReadAssetAsync("Assets/msg.txt")));
+    }
+
+    [Fact]
+    public async Task AMobileProjectTakesNoPatch()
+    {
+        var projDir = CreateProject("phone");
+
+        var (code, stdout) = await PatchAsync(projDir, await ReleaseAsync(projDir, PublishTarget.Android), "--assets-only");
+
+        Assert.Equal(2, code);
+        Assert.Contains("opens only the Content Pack it was built with", stdout);
+    }
+
+    [Fact]
+    public async Task APatchThatBeginsToDrawTextNeedsAReleaseWithFonts()
+    {
+        var projDir = CreateProject("text");
+        var (without, with) = (await ReleaseAsync(projDir, PublishTarget.Desktop, PublishProfile.Split), await ReleaseAsync(projDir, PublishTarget.Desktop, PublishProfile.Split, includeFonts: true));
+        await File.AppendAllTextAsync(Path.Combine(projDir, "Src", "SampleGame.cs"), "\npublic static class Words { public const string From = nameof(ScreenPrinter); }\n");
+
+        var (code, stdout) = await PatchAsync(projDir, without);
+        Assert.Equal(2, code);
+        Assert.Contains("has no fonts", stdout);
+
+        Assert.Equal(0, (await PatchAsync(projDir, with)).Code);
+        // The text of the code that is there already is no matter of a patch without code.
+        Assert.Equal(0, (await PatchAsync(projDir, without, "--assets-only")).Code);
+    }
+
+    [Theory]
+    [InlineData("--assembly", "Demo.Game.dll")]
+    [InlineData("--delete", "Demo.Shared.dll")]
+    public async Task AGameForSeveralPlayersTakesItsCodeWhole(string flag, string assembly)
+    {
+        var projDir = CreateProject("several");
+        await File.AppendAllTextAsync(Path.Combine(projDir, "project.icicle"), "\n[plugins.\"icicle.net\"]\n");
+
+        var (code, stdout) = await PatchAsync(projDir, await ReleaseAsync(projDir, PublishTarget.Desktop, PublishProfile.Split), flag, assembly);
+
+        Assert.Equal(2, code);
+        Assert.Contains("the same code", stdout);
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)

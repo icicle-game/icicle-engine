@@ -617,6 +617,12 @@ public sealed class ProjectController
                             Keys: static m => m.Get(I18nKeys.CommandsPatchModeDiffHint),
                             Icon: IconName.Folder),
                         new QuickPickItem<string>(
+                            Id: "assets",
+                            Value: "assets",
+                            Label: static m => m.Get(I18nKeys.CommandsPatchModeAssets),
+                            Keys: static m => m.Get(I18nKeys.CommandsPatchModeAssetsHint),
+                            Icon: IconName.Folder),
+                        new QuickPickItem<string>(
                             Id: "selective",
                             Value: "selective",
                             Label: static m => m.Get(I18nKeys.CommandsPatchModeSelective),
@@ -629,11 +635,12 @@ public sealed class ProjectController
                 var browseRoot = startDir.Length > 0 ? startDir : openPath;
                 var argsObj = new JsonObject();
 
-                if (mode == "diff")
+                if (mode is "diff" or "assets")
                 {
                     var baseDir = await PickFolderAsync(ctx, browseRoot, static (m, dir) => m.Format(I18nKeys.CommandsPatchBaseIn, ("path", dir)));
                     if (baseDir is null) return (false, null);
                     argsObj["basePath"] = baseDir;
+                    if (mode == "assets") argsObj["assetsOnly"] = true;
                 }
                 else
                 {

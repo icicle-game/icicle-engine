@@ -49,13 +49,24 @@ window.addEventListener('icicle:started', () => document.querySelector('#loading
 
 ## 补丁
 
-`split` 和网页版的代码与素材在 `content/base-<时间>.icpak` 里。改了游戏以后，只发变了的部分：
+改了游戏以后，可以只发变了的部分：
 
 ```bash
-icicle patch Trail --base Trail/release/Trail-linux-x64 --out Patches
+icicle patch Trail --base Trail/release/Trail-linux-x64 --out Patches         # split：代码和素材
+icicle patch Trail --base Trail/release/Trail-web --out Patches --assets-only # aot 和网页版：只有素材
 ```
 
-把得到的 `patch-<时间>.icpak` 放进玩家的 `content/`，时间最新的生效。如果这期间改了 `project.icicle` 里的插件，补丁会被拒绝，需要重新发布。
+桌面版把得到的 `patch-<时间>.icpak` 放进玩家的 `content/`，时间最新的生效。
+
+网页版得到两个文件，`patch-<时间>.icpak` 和新的 `packs.json`，都放到服务器的 `content/` 里，先传补丁，再传 `packs.json`。网页只加载 `packs.json` 里列出的包。
+
+`split` 的代码和素材一起放在 `content/base-<时间>.icpak` 里，所以补丁能换代码。`aot` 和网页版的代码编译在程序里，改了代码要重新发布。下面几种情况也要重新发布，`icicle patch --base` 会拒绝并说明原因：
+
+- 改了 `project.icicle` 里的插件。
+- 代码开始在屏幕上显示文字，而发布时没有带字体。以后可能用到文字的游戏，发布时加上 `--include-fonts`。
+- 手机版。它只打开自己带的内容包。
+
+[几个人一起玩](several-players.md)的游戏，所有人要用同样的补丁。这种游戏的代码要换就整个换，不能用 `--assembly` 只带其中一个程序集。
 
 ## 玩家的线程设置
 

@@ -176,8 +176,8 @@ public record PatchProjectRequest
     public long? BuildTimestamp { get; init; }
     /// <summary>The name of the release without it.</summary>
     public string? Name { get; init; }
+    /// <summary>Leaves the code as it is. A release with its code compiled into the program takes nothing else.</summary>
     public bool AssetsOnly { get; init; }
-    public bool IncludeFonts { get; init; }
 
     public static RequestSettings<PatchProjectRequest> Settings { get; } = new RequestSettings<PatchProjectRequest>(new())
         .Text("basePath", "base", "<path>", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (optional when using --asset/--assembly/--delete)", static r => r.BasePath, static (r, v) => r with { BasePath = v })
@@ -187,8 +187,7 @@ public record PatchProjectRequest
         .Texts("delete", "delete", "<path|Name.dll>", "Explicit deleted tombstone (asset path or *.dll assembly name; repeatable)", static r => r.DeleteEntries, static (r, v) => r with { DeleteEntries = v })
         .Timestamp("Positive 64-bit build timestamp (Int64; strictly greater than base highest when --base is set; current UTC Unix ms by default)", static r => r.BuildTimestamp, static (r, v) => r with { BuildTimestamp = v })
         .Text("name", "name", "<name>", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", static r => r.Name, static (r, v) => r with { Name = v })
-        .Switch("assetsOnly", "Diff and package Assets only without rebuilding customer assemblies", static r => r.AssetsOnly, static (r, v) => r with { AssetsOnly = v })
-        .Switch("includeFonts", "Always link built-in embedded fonts when building customer assemblies", static r => r.IncludeFonts, static (r, v) => r with { IncludeFonts = v });
+        .Switch("assetsOnly", "Diff and package Assets only without rebuilding customer assemblies; a release published with --profile aot or for the web takes nothing else", static r => r.AssetsOnly, static (r, v) => r with { AssetsOnly = v });
 
     /// <summary>The setting that cannot be, and why; null when all can.</summary>
     /// <param name="codeDir">Where the Project has its code, which no patch takes file by file.</param>
@@ -209,23 +208,30 @@ public record PatchProjectRequest
 }
 
 /// <summary>What a patch has written.</summary>
+/// <param name="IndexPath">The new <c>packs.json</c> of a Web release, which goes into its <c>content/</c> with the pack; null for any other.</param>
 public sealed record PatchProjectResult(
     long BuildTimestamp,
     string PackPath,
+    string? IndexPath,
     int AddedAssets,
     int ChangedAssets,
     int DeletedEntries,
     int UpdatedAssemblies,
     int UnchangedSkipped)
 {
-    public JsonObject ToJson() => new()
+    public JsonObject ToJson()
     {
-        ["buildTimestamp"] = BuildTimestamp,
-        ["packPath"] = PackPath,
-        ["addedAssets"] = AddedAssets,
-        ["changedAssets"] = ChangedAssets,
-        ["deletedEntries"] = DeletedEntries,
-        ["updatedAssemblies"] = UpdatedAssemblies,
-        ["unchangedSkipped"] = UnchangedSkipped,
-    };
+        var obj = new JsonObject
+        {
+            ["buildTimestamp"] = BuildTimestamp,
+            ["packPath"] = PackPath,
+            ["addedAssets"] = AddedAssets,
+            ["changedAssets"] = ChangedAssets,
+            ["deletedEntries"] = DeletedEntries,
+            ["updatedAssemblies"] = UpdatedAssemblies,
+            ["unchangedSkipped"] = UnchangedSkipped,
+        };
+        if (IndexPath is not null) obj["indexPath"] = IndexPath;
+        return obj;
+    }
 }

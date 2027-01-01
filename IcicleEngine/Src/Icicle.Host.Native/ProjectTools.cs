@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -435,7 +436,9 @@ public static class ProjectBaker
         ProjectIds.WithProjectAppAsync(dir, gamePlugin, engine, static (app, own) => AssetAuthoring.FindUnregisteredAsync(app, own), cancellationToken, openedProject);
 
     /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
+    /// <param name="packs">How the program that the pack is for finds it. One that goes by the list gets that as well.</param>
     /// <param name="codeHash">The <see cref="GameSource.Hash"/> of a Game for several players.</param>
+    /// <param name="fonts">Whether the program has the built-in fonts.</param>
     /// <param name="imported"><inheritdoc cref="CollectContentAsync" path="/param[@name='imported']"/></param>
     public static async Task<BakeResult> BakeAsync(
         string dir,
@@ -445,10 +448,11 @@ public static class ProjectBaker
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
         Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
-        bool writePackIndex = false,
+        ContentPackLookup packs = ContentPackLookup.Folder,
         OpenedProject? openedProject = null,
         string? codeHash = null,
-        Action<int, int>? imported = null)
+        Action<int, int>? imported = null,
+        bool fonts = false)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
@@ -485,7 +489,12 @@ public static class ProjectBaker
                 Chunks = collected.Chunks.Count > 0 ? collected.Chunks : null,
                 Assemblies = code.Assemblies,
                 GameEntry = code.GameEntry,
-                Plugins = project.Manifest.Plugins ?? new JsonObject(),
+                Release = new(
+                    project.Manifest.Plugins ?? [],
+                    typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "",
+                    CodeInPacks: buildCode is not null,
+                    fonts,
+                    packs),
                 Code = codeHash,
             },
             cancellationToken).ConfigureAwait(false);
@@ -498,12 +507,8 @@ public static class ProjectBaker
             File.Delete(oldPack);
         }
 
-        if (writePackIndex)
-        {
-            var indexPath = Path.Combine(contentDir, ContentPack.IndexFileName);
-            var indexJson = ContentPack.FormatPackIndex([packFileName]);
-            await AtomicFile.WriteWholeAsync(indexPath, Utf8NoBom.GetBytes(indexJson), cancellationToken).ConfigureAwait(false);
-        }
+        if (packs == ContentPackLookup.Listed)
+            await ContentPackStore.WriteIndexAsync(contentDir, [packFileName], cancellationToken).ConfigureAwait(false);
 
         return new BakeResult([], collected.Assets.Count, packPath, timestamp);
     }

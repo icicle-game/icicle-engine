@@ -118,9 +118,9 @@ public sealed class ContentPackTests
         using var badStream = new MemoryStream();
         await Assert.ThrowsAsync<FormatException>(() => ContentPack.WriteAsync(badStream, req with { BuildTimestamp = 0 }));
         await Assert.ThrowsAsync<FormatException>(() => ContentPack.WriteAsync(badStream, req with { BuildTimestamp = -5 }));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":"123","entries":{},"assets":{},"ids":{}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":123.5,"entries":{},"assets":{},"ids":{}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":0,"entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":"123","entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":123.5,"entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":0,"entries":{},"assets":{},"ids":{}}"""));
 
         // Legacy v1 magic fails closed.
         var v1Magic = (byte[])raw1.Clone();
@@ -155,6 +155,31 @@ public sealed class ContentPackTests
         raw1.CopyTo(trailing, 0);
         using var trailingStream = new MemoryStream(trailing);
         await Assert.ThrowsAsync<InvalidDataException>(() => ContentPack.VerifyFileCrc32Async(trailingStream));
+    }
+
+    [Fact]
+    public async Task APatchBringsNewCodeToAGameForSeveralPlayersButNoOtherEngine()
+    {
+        async Task<string?> BuildOfAsync(string engine, params string[] codes)
+        {
+            var layers = new List<ContentPackLayer>();
+            foreach (var code in codes)
+            {
+                using var file = new MemoryStream();
+                var (header, _) = await ContentPack.WriteAsync(file, new ContentPackWriteRequest
+                {
+                    BuildTimestamp = TsBase + layers.Count,
+                    Assets = new Dictionary<string, byte[]> { ["Assets/map.txt"] = [1] },
+                    Release = layers.Count > 0 ? null : new([], engine, CodeInPacks: true, Fonts: false, ContentPackLookup.Folder),
+                    Code = new string(code[0], 64),
+                });
+                layers.Add(new(ContentPack.VerifyAndParseToc(header, file.ToArray().AsSpan(ContentPack.HeaderSize, header.TocLength)), static (_, _) => throw new InvalidOperationException()));
+            }
+            return ContentPackIndex.Build(layers).GameBuild;
+        }
+
+        Assert.Equal(await BuildOfAsync("1.0", "b"), await BuildOfAsync("1.0", "a", "b"));
+        Assert.NotEqual(await BuildOfAsync("2.0", "b"), await BuildOfAsync("1.0", "a", "b"));
     }
 
     [Fact]
@@ -307,9 +332,9 @@ public sealed class ContentPackTests
         Assert.False(ContentPack.IsSafePackFileName("base-1.icpak\n"));
         var sha = new string('a', 64);
         Assert.Throws<FormatException>(() => ContentPackToc.Parse(
-            $"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
+            $"{{\"format\":\"icicle.contentPack@3\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
         Assert.Throws<FormatException>(() => ContentPackToc.Parse(
-            $"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":-1,\"length\":1}}}},\"assets\":{{}},\"ids\":{{}}}}"));
+            $"{{\"format\":\"icicle.contentPack@3\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":-1,\"length\":1}}}},\"assets\":{{}},\"ids\":{{}}}}"));
     }
 
     [Fact]
@@ -332,13 +357,15 @@ public sealed class ContentPackTests
         Assert.Equal(4096L, asmJson["bytes"]!.GetValue<long>());
 
         // ContentPackToc.Parse is the single fail-closed parser (rejects non-strings & bad entries).
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{"Assets/a.txt":123},"ids":{}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":123}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"deleted":"not-array"}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"game":42}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":10}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":\"{hashA}\"}}}}"));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":{"Game.dll":"not-hex"}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":0}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":\"{hashA}\"}}}}"));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":1,"entries":{},"assets":{"Assets/a.txt":123},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":123}"""));
+        foreach (var release in new[] { "42", "{}", """{"plugins":{"icicle.nav":1},"engine":"1","codeInPacks":true,"fonts":true,"packs":"folder"}""", """{"plugins":{},"engine":"1","codeInPacks":true,"fonts":true,"packs":"elsewhere"}""" })
+            Assert.Throws<FormatException>(() => ContentPackToc.Parse("{\"format\":\"icicle.contentPack@3\",\"buildTimestamp\":1,\"entries\":{},\"assets\":{},\"ids\":{},\"release\":" + release + "}"));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"deleted":"not-array"}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"game":42}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@3\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":10}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":\"{hashA}\"}}}}"));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@3","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":{"Game.dll":"not-hex"}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@3\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":0}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":\"{hashA}\"}}}}"));
 
         var projToml = TestProject.Manifest(startScene: "abcd123456");
         var opened = await ProjectManifestCodec.OpenProjectAsync(
