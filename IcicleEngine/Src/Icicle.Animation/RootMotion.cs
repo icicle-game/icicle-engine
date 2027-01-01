@@ -34,6 +34,8 @@ public partial struct RootMotionStep
     public float Share;
     /// <summary>Whether one of the clips moves up and down as well. A character then goes exactly that high, and gravity rests.</summary>
     public bool Height;
+
+    internal readonly RootTravel Travel => new(Move, Turn);
 }
 
 /// <summary>
@@ -139,6 +141,28 @@ internal readonly record struct RootTravel(Vector3 Move, float Turn)
             step = step.Then(step);
         }
         return total;
+    }
+
+    /// <summary>This travel, made in the space of something that stands at <paramref name="place"/>, as it is outside of it.</summary>
+    public RootTravel OutOf(in Transform place) => new(
+        Vector3.Transform(Move * place.Scale, place.Rotation),
+        // In a mirror a turn to the left is one to the right.
+        place.Scale.X * place.Scale.Z < 0f ? -Turn : Turn);
+
+    /// <summary>
+    /// This travel of the Animation Player <paramref name="player"/> in the space of <paramref name="top"/>, which is the Player or an
+    /// Entity above it: as the Player and what is in between stand.
+    /// </summary>
+    /// <param name="places">Reads Transform.</param>
+    /// <param name="parents">Reads ChildOf.</param>
+    public RootTravel UpTo(Entity top, Entity player, Query places, Query parents)
+    {
+        var (travel, at) = (this, new RowLocation());
+        for (Entity? next = player; next is { } entity && entity != top; next = JointPose.ParentOf(parents, entity))
+        {
+            if (places.Locate(entity, ref at) && at.Chunk!.TryGetColumn(CoreComponents.Transform, out var place)) travel = travel.OutOf(place.Get<Transform>(at.Row));
+        }
+        return travel;
     }
 
     private static Vector3 Turned(Vector3 v, float angle)

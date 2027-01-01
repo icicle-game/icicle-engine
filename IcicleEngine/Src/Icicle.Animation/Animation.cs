@@ -2071,10 +2071,9 @@ public static class AnimationPlugin
                     at.Chunk.TryGetColumn(CoreComponents.Transform, out var places))
                 {
                     var place = places.Get<Transform>(at.Row);
-                    place.Translation += Vector3.Transform(step.Move * place.Scale, place.Rotation);
-                    // In a mirror a turn to the left is one to the right.
-                    var turn = place.Scale.X * place.Scale.Z < 0f ? -step.Turn : step.Turn;
-                    place.Rotation = Quaternion.Normalize(place.Rotation * SimMath.AxisAngle(Vector3.UnitY, turn));
+                    var way = step.Travel.OutOf(place);
+                    place.Translation += way.Move;
+                    place.Rotation = Quaternion.Normalize(place.Rotation * SimMath.AxisAngle(Vector3.UnitY, way.Turn));
                     places.Set(at.Row, in place);
                 }
             }
