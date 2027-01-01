@@ -160,6 +160,56 @@ public sealed class PhysicsCoreTests
     }
 
     [Fact]
+    public async Task AMapWithAWrongAreaLeavesNoTilesOfTheOthersBehind()
+    {
+        await using var app = await StartPhysicsAppAsync();
+        var world = app.World;
+        var floor = TileFloor(app, 32);
+        world.Spawn(new Transform(), new TileMapInstance { Map = floor });
+        var wrong = world.Spawn(new Transform(), new TileMapInstance { Map = floor, AreaSize = new(4f, -1f) });
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Contains("has an area of <4, -1>", Assert.ThrowsAny<Exception>(() => app.Step(1.0 / 60)).ToString());
+            Assert.Empty(TileColliders(world));
+        }
+        world.Set(wrong, world.Get<TileMapInstance>(wrong) with { AreaSize = default });
+        app.Step(1.0 / 60);
+        Assert.Equal(4, TileColliders(world).Count);
+    }
+
+    [Fact]
+    public async Task ATileMapWithoutATileSetSaysSoOnce()
+    {
+        await using var app = await StartPhysicsAppAsync();
+        var map = new TileMap(16, 8, ["Ground"]);
+        void Show(TileMap next)
+        {
+            var handle = app.Assets.Create("icicle.tileMap:#floor", next);
+            app.World.Spawn(new Transform(), new TileMapInstance { Map = handle });
+            for (var i = 0; i < 3; i++) app.Step(1.0 / 60);
+        }
+        string[] Said() => [.. app.Log.Read(0, LogLevel.Warn).Records.Select(static record => record.Message)];
+        // Nothing is missing from a map without tiles.
+        Show(map);
+        Assert.Empty(Said());
+        Show(map = map.Paint(0, new(0, 0, 16, 1), 1));
+        Show(map.Paint(0, new(0, 1, 4, 1), 1));
+        Assert.Equal("The Tile Map \"icicle.tileMap:#floor\" has no Tile Set, so none of its tiles are there. Code that makes a map gives it one with tileSetHandle.", Assert.Single(Said()));
+    }
+
+    [Theory]
+    [InlineData("icicle.tiles.colliders", CoreSchedules.First)]
+    [InlineData("icicle.followCamera", CoreSchedules.PostUpdate)]
+    public async Task AGameThatHasNoneOfThemAllocatesNothingForTileMapsAndFollowCameras(string system, string on)
+    {
+        var bytes = new SystemAllocations(system, on);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [bytes.After, TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance, bytes.Before], ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        Assert.Equal(0L, bytes.Of(app));
+    }
+
+    [Fact]
     public async Task TheTilesAroundAPlayerGoBackWithTheSteps()
     {
         var follow = SystemDefinition.Define("test.follow", on: CoreSchedules.Update, run: static (Query<Mut<TileMapInstance>> levels, Query<Velocity2D, Transform> balls) =>

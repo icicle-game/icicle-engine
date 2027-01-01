@@ -195,6 +195,34 @@ public sealed class ClipTests
         Near(expected, Seen(point));
     }
 
+    /// <summary>The numbers were written down when the scale of a figure did not count for the way it goes, so they are those of one that has none.</summary>
+    [Fact]
+    public async Task AFigureWithoutScaleGoesFromItsMarkToTheLastBit()
+    {
+        var curve = AnimationCodec.ToToml(new AnimationClipData([Track([0f], [0f, 1f, 0f])], 0.7f,
+            Root: new AnimationRootTrack(Bone, [0f, 0.3f, 0.7f], [0f, 0f, 0f, 0.1f, 0f, 0.4f, 0.3f, 0f, 1.3f], [0f, 0.2f, 0.61f])));
+        await using var stage = await Stage.StartAsync(
+            "duration = 8.0\n" + Block("at = 0.5\nclip = \"Round.anim\"\nlength = 5.0\nloop = true\nmark = \"door\""),
+            static world =>
+            {
+                Guard(world);
+                world.Spawn(Stage.Named("door", new Transform(new(0.3f, 0.2f, 9.1f), Quaternion.CreateFromYawPitchRoll(0.7f, 0.1f, 0.2f)) with { Scale = new(3f) }));
+                var cart = world.Spawn(Stage.Named("cart", new Transform(new(0.7f, 5.3f, 0.1f), Quaternion.CreateFromYawPitchRoll(1.1f, 0.3f, 0.1f))));
+                world.Set(world.FindBySceneId("guard")!.Value, new ChildOf(cart));
+            }, new Dictionary<string, string>(Files) { ["Round.anim"] = curve });
+        stage.Play();
+        foreach (var (steps, expected) in ((int, string)[])[
+            (4, "c1089ae3 c03bbd76 40a221c7 be00dca7 be362bc5 3db48c64 3f78d39d"),
+            (16, "c0e64bb6 bff5e7eb 40fe462b be185770 3f1f983f bd1d5248 3f4442cc"),
+            (16, "c08f3fa4 c004ce02 40c55724 bd8a1d6d 3f7ce2a3 be0d5f19 3cc4dd73"),
+            (16, "c09e5cad c027fc3c 408f8c81 3b0884ac bf675567 3e1d527c 3eccae5c")])
+        {
+            stage.Steps(steps);
+            var (at, turn) = (At(stage, "guard").Translation, At(stage, "guard").Rotation);
+            Assert.Equal(expected, string.Join(' ', ((float[])[at.X, at.Y, at.Z, turn.X, turn.Y, turn.Z, turn.W]).Select(static number => BitConverter.SingleToUInt32Bits(number).ToString("x8"))));
+        }
+    }
+
     [Fact]
     public async Task ACharacterStaysAtItsMarkWhilePhysicsGoesOn()
     {

@@ -38,7 +38,7 @@ static readonly SystemDefinition Area = SystemDefinition.Define(
 
 要画得远、只在玩家附近挡东西，就放两个实体，用同一张地图：一个只 `Drawn`，一个只 `Solid`，各有各的区域。多人游戏里的区域要包住所有玩家，不要按本机的相机来算。
 
-在代码里做地图时，用 `assets.Create` 存成资产，再把句柄写进 `Map`。
+在代码里做地图时，把 Tile Set 的句柄作为 `tileSetHandle` 交给 `TileMap`：`new TileMap(64, 16, ["地面"], tileSetHandle: tiles)`。再用 `assets.Create` 存成资产，把句柄写进 `Map`。没有 Tile Set 的地图不会出现，日志会说一次是哪张。
 
 ## 跟随相机
 

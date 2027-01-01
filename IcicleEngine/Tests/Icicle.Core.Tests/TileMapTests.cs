@@ -86,6 +86,14 @@ public sealed class TileMapTests
     }
 
     [Fact]
+    public void ASceneCannotGiveAnAreaASizeBelowNothing()
+    {
+        var error = Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(
+            TileMapInstance.Definition.Schema, new JsonObject { ["areaSize"] = new JsonArray(4, -1) }, "map", static (_, _) => Entity.None));
+        Assert.Contains("must be at least 0", error.Message);
+    }
+
+    [Fact]
     public void MissingTilesSurviveRoundTripAndReimportCanChangeCollision()
     {
         var map = Small().Paint(0, new(13, 0, 6, 1), 4).Paint(1, new(15, 1, 1, 1), 8);

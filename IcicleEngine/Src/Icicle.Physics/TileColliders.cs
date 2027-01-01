@@ -15,7 +15,7 @@ internal sealed class TileColliders : TileEntities, IResource<TileColliders>
         @in: [TransformPlugin.GenerateSetId],
         edit: EditPolicy.Run,
         pinned: true,
-        run: static (World world, TileColliders tiles, AssetStore assets) => tiles.Update(world, assets));
+        run: static (World world, TileColliders tiles, Query<TileMapInstance> maps, AssetStore assets, SystemLogger log) => tiles.Update(world, maps, assets, log));
 
     // A body belongs to a root Entity, so they stand in the World and not below the map.
     protected override Transform? PlaceOf(World world, Entity map, in TileMapInstance instance) =>
