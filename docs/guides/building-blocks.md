@@ -6,7 +6,7 @@
 | --- | --- |
 | `TileMapInstance`、`TileMap`、`TileSet` | 给一个实体加上 `icicle.TileMapInstance`，选好 `.tilemap`，瓦片就画出来，标为实心的挡住 2D 物理。见[下面](#瓦片地图)。 |
 | `SpriteFrames.Clip` | 把图集编号、帧时长、事件转为普通的阶梯动画通道。矩形整帧切换，多个播放槽取最大权重，叠加层只在覆盖权重达到一半时替换。图集布局变化时用新 Tile Set 重建 Clip。 |
-| `FollowCamera` | 每个视图各持有一个实例并注册其 System。对根相机调用 `Follow`，设置目标、轨道、碰撞半径和半衰期。传送后调用 `Teleport`，失去目标时保留上次姿态。 |
+| `FollowCamera` | 给根相机加上 `icicle.FollowCamera`，选好目标和距离，相机就平滑跟随，被挡住时靠近。见[下面](#跟随相机)。 |
 | `GameCatalog`、`GameLocale` | `.locale` 支持词条回退、变量检查、字体选择、`one-other` 或 `other` 复数策略和 `en-XA` 伪语言。Changed 通知 UI 失效。项目自行决定需要随包携带的字形。 |
 
 签名和字段见手册的 [Icicle.Core](../reference/api/Icicle.Core.md) 和 [Icicle.Physics](../reference/api/Icicle.Physics.md)。
@@ -39,3 +39,29 @@ static readonly SystemDefinition Area = SystemDefinition.Define(
 要画得远、只在玩家附近挡东西，就放两个实体，用同一张地图：一个只 `Drawn`，一个只 `Solid`，各有各的区域。多人游戏里的区域要包住所有玩家，不要按本机的相机来算。
 
 在代码里做地图时，用 `assets.Create` 存成资产，再把句柄写进 `Map`。
+
+## 跟随相机
+
+跟着谁、多远、看目标身上哪一点，都在场景里设好。游戏只在玩家转动视角时改 `Yaw` 和 `Pitch`：
+
+<!-- given
+[IcicleComponent("doc.Player")] public partial struct Player { public Entity Camera; public float Yaw; public float Pitch; }
+-->
+
+```csharp
+static readonly SystemDefinition Look = SystemDefinition.Define(
+    "mygame.look",
+    on: CoreSchedules.Update,
+    run: static (Query<Player> players, Query<Mut<FollowCamera>> cameras) =>
+    {
+        foreach (var (_, player) in players)
+            if (cameras.TryGet(player.Camera, out var camera))
+                camera.Value = camera.Value with { Yaw = player.Yaw, Pitch = player.Pitch };
+    });
+```
+
+- 相机按 `HalfLife` 滑到新的位置，换一个 `Target` 也是滑过去。第一次有目标时直接就位。
+- 把目标传送到别处后，写 `Jumps = true`，相机在这一步直接到它身后，引擎随后把它关掉。
+- 目标没了，相机停在原地。
+- `FollowCameraState` 说明眼下有没有被挡住、有没有目标，只读。
+- 几个玩家各有相机时，给每个相机都加一个。

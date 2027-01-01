@@ -3,215 +3,135 @@ using Icicle.Core;
 
 namespace Icicle.Physics;
 
-/// <summary>Radians, world units, and the seconds to halve the remaining distance.</summary>
-public readonly record struct CameraOrbit(float Distance, float Yaw = 0, float Pitch = 0, Vector3 Pivot = default,
-    float Radius = .2f, float Clearance = .05f, float HalfLife = .12f, uint Layers = PhysicsConstants.AllLayers);
-
 /// <summary>
-/// Whom a <see cref="FollowCamera"/> follows and how far on its way it is, on the Entity of its Camera. The FollowCamera adds,
-/// writes and removes it, so that a World put back to an earlier Step has the Camera as it was then.
+/// Lets a Camera follow an Entity from a distance and come closer when something is in the way, after physics has moved the Entity.
+/// The Camera glides to where this says, so a Game only sets <see cref="Yaw"/> and <see cref="Pitch"/> as the player turns the view.
+/// It must be a root Entity.
 /// </summary>
-[IcicleComponent("icicle.FollowCameraState")]
-public partial struct FollowCameraState
+[IcicleComponent("icicle.FollowCamera", Requires = [typeof(Transform), typeof(FollowCameraState)])]
+public partial struct FollowCamera
 {
-    /// <summary>Which FollowCamera moves this Camera: a number made from the id of its System.</summary>
-    public uint Mover;
-    /// <summary>The Entity it follows.</summary>
+    /// <summary>The Entity it follows. Without one the Camera stays where it is; for another one it glides over.</summary>
     public Entity Target = Entity.None;
-    /// <summary>How far from the target the game wants it.</summary>
-    [IcicleField(Unit = "m")]
-    public float Distance;
-    /// <summary>How far to the left the game has it turned.</summary>
+    /// <summary>How far it is from the point it looks at.</summary>
+    [IcicleField(Min = 0.01, Unit = "m")]
+    public float Distance = 5f;
+    /// <summary>How far its view is turned to the left; at 0 it looks along -Z.</summary>
     [IcicleField(Unit = "rad")]
     public float Yaw;
-    /// <summary>How far above the target the game wants it, as an angle.</summary>
+    /// <summary>How far above the target it is, as an angle.</summary>
     [IcicleField(Unit = "rad")]
     public float Pitch;
     /// <summary>The point it looks at, from the origin of the target.</summary>
     [IcicleField(Unit = "m")]
     public Vector3 Pivot;
     /// <summary>The room it needs around itself.</summary>
-    [IcicleField(Unit = "m")]
-    public float Radius;
+    [IcicleField(Min = 0.01, Unit = "m")]
+    public float Radius = 0.2f;
     /// <summary>How much further than that it stays away from what is in the way.</summary>
-    [IcicleField(Unit = "m")]
-    public float Clearance;
-    /// <summary>The time in which it halves the way that is left.</summary>
-    [IcicleField(Unit = "s")]
-    public float HalfLife;
+    [IcicleField(Min = 0, Unit = "m")]
+    public float Clearance = 0.05f;
+    /// <summary>The time in which it halves the way that is left; 0 takes it there at once.</summary>
+    [IcicleField(Min = 0, Unit = "s")]
+    public float HalfLife = 0.12f;
     /// <summary>The physics layers that are in its way.</summary>
-    public uint Layers;
-    /// <summary>The point it looks at now, which glides after the target.</summary>
-    [IcicleField(Unit = "m")]
-    public Vector3 CurrentPivot;
-    /// <summary>Which way it is turned now, before it makes room for what is in the way.</summary>
-    public Quaternion CurrentRotation = Quaternion.Identity;
-    /// <summary>How far from that point it is now.</summary>
-    [IcicleField(Unit = "m")]
-    public float CurrentDistance;
-    /// <summary>Whether it jumps to its place in the next Step instead of gliding there.</summary>
-    public bool Jumps = true;
-    /// <summary>Whether something was in its way in the last Step.</summary>
-    public bool Obstructed;
-    /// <summary>Whether there was a target in the last Step.</summary>
-    public bool HasTarget;
-    /// <summary>Where it was put last.</summary>
-    [IcicleField(Unit = "m")]
-    public Vector3 Translation;
-    /// <summary>How it was turned last.</summary>
-    public Quaternion Rotation = Quaternion.Identity;
-
-    internal CameraOrbit Orbit
-    {
-        readonly get => new(Distance, Yaw, Pitch, Pivot, Radius, Clearance, HalfLife, Layers);
-        set => (Distance, Yaw, Pitch, Pivot, Radius, Clearance, HalfLife, Layers) = value;
-    }
+    public uint Layers = PhysicsConstants.AllLayers;
+    /// <summary>Has it jump to its place instead of gliding there, for a target that was put somewhere else. It does so in this Step, and that switches this off.</summary>
+    public bool Jumps;
 }
 
-/// <summary>
-/// A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its
-/// own.
-/// </summary>
-public sealed class FollowCamera
+/// <summary>How far a <see cref="FollowCamera"/> is on its way. The engine writes it, and a Game only reads it.</summary>
+[IcicleComponent("icicle.FollowCameraState", Derived = true)]
+public partial struct FollowCameraState
 {
-    // What the game asked for since the last Step.
-    private (Entity Camera, Entity Target, CameraOrbit Orbit)? _asked;
-    private bool _teleport;
-    private Entity _camera = Entity.None;
-    // A copy of what the World holds, once the System runs in one.
-    private FollowCameraState _state = new();
-    private World? _world;
-    private Query<FollowCameraState> _states;
-    private uint _mover;
-    private readonly Entity[] _exclude = new Entity[2];
+    /// <summary>The point it looks at now.</summary>
+    [IcicleField(Unit = "m")]
+    public Vector3 Pivot;
+    /// <summary>Which way it is turned now, before it makes room for what is in the way.</summary>
+    public Quaternion Rotation = Quaternion.Identity;
+    /// <summary>How far from that point it is now.</summary>
+    [IcicleField(Unit = "m")]
+    public float Distance;
+    /// <summary>Whether something was in its way in the last Step.</summary>
+    public bool Obstructed;
+    /// <summary>Whether there was a target in the last Step. Without one before, it jumps to its place.</summary>
+    public bool HasTarget;
+}
 
-    public bool Obstructed => Find().Obstructed;
-    public bool HasTarget => Find().HasTarget;
-    public Transform Pose => PoseOf(Find());
-
-    private static Transform PoseOf(in FollowCameraState state) => new(state.Translation, state.Rotation, Vector3.One);
-
-    private ref FollowCameraState Find()
-    {
-        if (_world is null) return ref _state;
-        (_camera, _state) = (Entity.None, new());
-        foreach (var (entity, state) in _states)
+internal static class FollowCameras
+{
+    public static SystemDefinition System { get; } = SystemDefinition.Define(
+        "icicle.followCamera",
+        on: CoreSchedules.PostUpdate,
+        @in: [TransformPlugin.TransformSetId],
+        after: [PhysicsStep.InterpolateSystemId],
+        edit: EditPolicy.Skip,
+        pinned: true,
+        run: static (World world, TimeData time, Query<FollowCamera> cameras) =>
         {
-            if (state.Mover == _mover) (_camera, _state) = (entity, state);
-        }
-        return ref _state;
-    }
-
-    /// <summary>
-    /// Sets whom the Camera follows, and from where: call it again in every Step in which the player turns the view. Another
-    /// Camera jumps to its place, the same one glides there.
-    /// </summary>
-    public void Follow(Entity camera, Entity target, CameraOrbit orbit)
-    {
-        if (camera.IsNone || target.IsNone || camera == target) throw new ArgumentException("Expected distinct camera and target entities.");
-        Validate(orbit);
-        _asked = (camera, target, orbit);
-    }
-
-    /// <summary>Jumps to its place in the next Step, for a target that was put somewhere else.</summary>
-    public void Teleport() => _teleport = true;
-
-    private void TakeWhatWasAsked()
-    {
-        if (_asked is var (camera, target, orbit))
-        {
-            if (camera != _camera)
-            {
-                if (_world?.Alive(_camera) == true) _world.Remove<FollowCameraState>(_camera);
-                _camera = camera;
-                _state.Jumps = true;
-            }
-            (_state.Mover, _state.Target, _state.Orbit) = (_mover, target, orbit);
-            _asked = null;
-        }
-        _state.Jumps |= _teleport;
-        _teleport = false;
-    }
-
-    /// <summary>
-    /// The System that moves the Camera after physics has moved the target, for the game to register under <paramref name="id"/>;
-    /// it throws when the Camera has a parent.
-    /// </summary>
-    public SystemDefinition System(string id) => SystemDefinition.Define(
-        id, on: CoreSchedules.PostUpdate, @in: [TransformPlugin.TransformSetId],
-        after: [PhysicsStep.InterpolateSystemId], edit: EditPolicy.Skip, pinned: true,
-        paramsMap: new() { ["world"] = SystemParam.World() },
-        run: ctx =>
-        {
-            var w = ctx.World;
-            if (_world != w) (_world, _states, _mover) = (w, Query<FollowCameraState>.In(w), Fnv1a.Hash32Value(id));
-            Find();
-            TakeWhatWasAsked();
-            if (!w.Alive(_camera)) return;
-            if (!w.TryGet(_state.Target, out GlobalTransform target) || !w.Has<Transform>(_camera))
-            {
-                (_state.HasTarget, _state.Obstructed, _state.Jumps) = (false, false, true);
-                w.Set(_camera, _state);
-                return;
-            }
-            if (w.Get(_camera, CoreComponents.ChildOf) is not null)
-                throw new InvalidOperationException("A follow camera must be a root Entity.");
-            _state.HasTarget = true;
-            var dt = w.GetResource(CoreResources.Time).Dt;
-            if (dt > 0)
-            {
-                if (_state.Jumps) CameraShown.Jumped(w, _camera);
-                w.Set(_camera, Update(target.Translation, _state.Orbit, dt, w.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)));
-                var nodes = w.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]));
-                TransformMath.PlaceSubtree(_camera, nodes, w);
-            }
-            w.Set(_camera, _state);
+            var all = new List<(Entity, FollowCamera)>();
+            foreach (var (camera, follow) in cameras) all.Add((camera, follow));
+            foreach (var (camera, follow) in all) Move(world, camera, follow, time.Dt);
         });
 
-    private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
-
-    private static void Validate(CameraOrbit orbit)
+    private static void Move(World world, Entity camera, FollowCamera follow, float seconds)
     {
-        if (!(orbit.Distance > 0 && float.IsFinite(orbit.Distance) && float.IsFinite(orbit.Pitch) && float.IsFinite(orbit.Yaw)
-            && orbit.HalfLife >= 0 && float.IsFinite(orbit.HalfLife) && orbit.Clearance >= 0 && float.IsFinite(orbit.Clearance)
-            && orbit.Radius > 0 && float.IsFinite(orbit.Radius) && Finite(orbit.Pivot)))
-            throw new ArgumentOutOfRangeException(nameof(orbit));
+        var state = world.Get<FollowCameraState>(camera);
+        if (!world.TryGet(follow.Target, out GlobalTransform target))
+        {
+            if (state.HasTarget) world.Set(camera, state with { HasTarget = false, Obstructed = false });
+            return;
+        }
+        if (WhyNot(world, camera, follow, target.Translation) is { } why) throw new InvalidOperationException($"{FollowCamera.Definition.Id} on {camera} {why}.");
+        if (seconds <= 0f) return;
+
+        var jumps = follow.Jumps || !state.HasTarget;
+        var place = Next(camera, follow, ref state, target.Translation, jumps, seconds, world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries));
+        world.Set(camera, place);
+        world.Set(camera, state);
+        if (follow.Jumps) world.Set(camera, follow with { Jumps = false });
+        if (jumps) CameraShown.Jumped(world, camera);
+        TransformMath.PlaceSubtree(camera, world.Query(new QuerySpec([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)])), world);
     }
 
-    /// <summary>Moves towards the requested pose and then constrains the full path from the actual pivot.</summary>
-    public Transform Update(Vector3 target, CameraOrbit orbit, double delta, PhysicsQueries? queries = null)
+    private static string? WhyNot(World world, Entity camera, in FollowCamera follow, Vector3 target)
     {
-        Validate(orbit);
-        if (!double.IsFinite(delta) || delta < 0) throw new ArgumentOutOfRangeException(nameof(delta));
-        var pivot = target + orbit.Pivot;
-        if (!Finite(pivot)) throw new ArgumentOutOfRangeException(nameof(target));
-        TakeWhatWasAsked();
-        if (delta == 0) return PoseOf(_state);
-        float pitch = Math.Clamp(orbit.Pitch, -1.56f, 1.56f);
-        var rotation = SimMath.YawPitchRoll(orbit.Yaw, -pitch, 0);
-        float alpha = _state.Jumps || orbit.HalfLife == 0 ? 1 : (float)(1 - SimMath.Pow(.5, delta / orbit.HalfLife));
-        _state.CurrentPivot = SimMath.Lerp(_state.CurrentPivot, pivot, alpha);
-        _state.CurrentRotation = Quaternion.Normalize(SimMath.Slerp(_state.CurrentRotation, rotation, alpha));
-        _state.CurrentDistance += (orbit.Distance - _state.CurrentDistance) * alpha;
-        var offset = _state.CurrentPivot - pivot + Vector3.Transform(Vector3.UnitZ, _state.CurrentRotation) * _state.CurrentDistance;
-        float distance = offset.Length();
-        _state.Obstructed = false;
+        if (camera == follow.Target) return "follows itself";
+        if (world.Has<ChildOf>(camera)) return "is below another Entity, and a Camera that follows must be a root Entity";
+        if (!float.IsFinite(target.X + target.Y + target.Z)) return "follows something whose place is not finite";
+        return follow is { Distance: > 0f, Radius: > 0f, Clearance: >= 0f, HalfLife: >= 0f } &&
+            float.IsFinite(follow.Distance + follow.Radius + follow.Clearance + follow.HalfLife + follow.Yaw + follow.Pitch + follow.Pivot.X + follow.Pivot.Y + follow.Pivot.Z)
+                ? null
+                : "has a number that cannot be: Distance and Radius are above 0, Clearance and HalfLife not below, and all are finite";
+    }
+
+    /// <summary>Goes on towards the wanted place, and then makes room along the whole way from the point that it looks at.</summary>
+    private static Transform Next(Entity camera, in FollowCamera follow, ref FollowCameraState state, Vector3 target, bool jumps, float seconds, PhysicsQueries? queries)
+    {
+        var pivot = target + follow.Pivot;
+        var pitch = Math.Clamp(follow.Pitch, -1.56f, 1.56f);
+        var rotation = SimMath.YawPitchRoll(follow.Yaw, -pitch, 0);
+        var alpha = jumps || follow.HalfLife == 0 ? 1 : (float)(1 - SimMath.Pow(.5, (double)seconds / follow.HalfLife));
+        state.HasTarget = true;
+        state.Pivot = SimMath.Lerp(state.Pivot, pivot, alpha);
+        state.Rotation = Quaternion.Normalize(SimMath.Slerp(state.Rotation, rotation, alpha));
+        state.Distance += (follow.Distance - state.Distance) * alpha;
+        var offset = state.Pivot - pivot + Vector3.Transform(Vector3.UnitZ, state.Rotation) * state.Distance;
+        var distance = offset.Length();
+        state.Obstructed = false;
         if (distance > 1e-6f)
         {
             var axis = offset / distance;
-            (_exclude[0], _exclude[1]) = (_camera, _state.Target);
-            var filter = new PhysicsQueryFilter(orbit.Layers, _state.Target.IsNone ? null : _exclude, IncludeSensors: false);
-            if (queries?.ShapeCast(QueryShape.Sphere(orbit.Radius), QueryPose.At(pivot), axis, distance, filter) is { } hit)
+            var filter = new PhysicsQueryFilter(follow.Layers, [camera, follow.Target], IncludeSensors: false);
+            if (queries?.ShapeCast(QueryShape.Sphere(follow.Radius), QueryPose.At(pivot), axis, distance, filter) is { } hit)
             {
-                offset = axis * Math.Clamp(hit.Distance - orbit.Clearance, 0, distance);
-                _state.CurrentDistance = Math.Min(_state.CurrentDistance, offset.Length());
-                _state.CurrentPivot = pivot;
-                _state.Obstructed = true;
+                offset = axis * Math.Clamp(hit.Distance - follow.Clearance, 0, distance);
+                state.Distance = Math.Min(state.Distance, offset.Length());
+                state.Pivot = pivot;
+                state.Obstructed = true;
             }
-            rotation = SimMath.YawPitchRoll(SimMath.Atan2(axis.X, axis.Z),
-                -SimMath.Asin(Math.Clamp(axis.Y, -1, 1)), 0);
+            rotation = SimMath.YawPitchRoll(SimMath.Atan2(axis.X, axis.Z), -SimMath.Asin(Math.Clamp(axis.Y, -1, 1)), 0);
         }
-        (_state.Jumps, _state.Translation, _state.Rotation) = (false, pivot + offset, rotation);
-        return PoseOf(_state);
+        return new Transform(pivot + offset, rotation);
     }
 }

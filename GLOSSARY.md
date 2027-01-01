@@ -885,7 +885,7 @@ _Avoid_: Foliage, Vegetation, Grass layer, Scatter
 _Avoid_: Ocean, Fluid, Liquid
 
 **Follow Camera**
-绕目标旋转的根 Camera，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。相机状态由每个视图的游戏会话独立持有。
+带 `icicle.FollowCamera` 的根 Camera：绕目标旋转，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。跟随到哪里了记在 `icicle.FollowCameraState` 里，随 World 回退。
 
 **Transform**:
 Entity 相对父 Entity 的平移、旋转和缩放，2D 与 3D 共用同一个；世界单位是米。

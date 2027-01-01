@@ -6,101 +6,108 @@ namespace Icicle.Physics.Tests;
 
 public sealed class FollowCameraTests
 {
-    private static ComponentInit At(float x, float y, float z) =>
-        CoreComponents.Transform.Init(new Transform { Translation = new(x, y, z) });
+    private static async Task<App> Start(ExecutorMode executor = ExecutorMode.Single, SystemDefinition? more = null)
+    {
+        var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance, new PluginDefinition("test", register: more is null ? [] : [more])],
+            Host: new MultithreadedHost(coreBudget: 2), ExecutorMode: executor));
+        await app.StartAsync();
+        return app;
+    }
+
+    private static Entity At(World world, float x, float y = 0f, float z = 0f) => world.Spawn(new Transform(new Vector3(x, y, z)));
+    private static Transform Of(World world, Entity entity) => world.Get<Transform>(entity);
 
     [Theory]
     [InlineData(1)]
     [InlineData(30)]
     [InlineData(144)]
-    public void HalfTurnKeepsClearanceAndFollowsTheOrbit(int steps)
+    public async Task HalfATurnKeepsItsDistanceAndTakesTheSameTimeAtEveryRate(int steps)
     {
-        var rig = new FollowCamera();
-        var start = new CameraOrbit(4, HalfLife: .5f);
-        rig.Update(Vector3.Zero, start, .01);
-        for (int i = 0; i < steps; i++)
+        await using var app = await Start();
+        var w = app.World;
+        var camera = w.Spawn(new FollowCamera { Target = At(w, 0f), Distance = 4f, HalfLife = 0.5f });
+        app.Step(0.01);
+        Assert.Equal(new Vector3(0f, 0f, 4f), Of(w, camera).Translation);
+        w.Set(camera, w.Get<FollowCamera>(camera) with { Yaw = MathF.PI });
+        for (var i = 0; i < steps; i++)
         {
-            var pose = rig.Update(Vector3.Zero, start with { Yaw = MathF.PI }, .5 / steps);
-            Assert.Equal(4f, pose.Translation.Length(), .001f);
+            app.Step(0.5 / steps);
+            Assert.Equal(4f, Of(w, camera).Translation.Length(), .001f);
         }
-        Assert.Equal(4f, Math.Abs(rig.Pose.Translation.X), .001f);
-        Assert.Equal(0f, rig.Pose.Translation.Z, .001f);
+        Assert.Equal(4f, MathF.Abs(Of(w, camera).Translation.X), .001f);
+        Assert.Equal(0f, Of(w, camera).Translation.Z, .001f);
     }
 
     [Theory]
     [InlineData(ExecutorMode.Single)]
     [InlineData(ExecutorMode.Parallel)]
-    public async Task CameraRunsAfterPhysicsExcludesTargetAndKeepsClearanceInNarrowPassages(ExecutorMode executor)
+    public async Task ItComesCloserForWhatIsInTheWayButNotForItsTarget(ExecutorMode executor)
     {
-        var rig = new FollowCamera();
-        await using var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
-                new PluginDefinition("game.view", register: [rig.System("game.follow")])],
-            Host: new MultithreadedHost(coreBudget: 2), ExecutorMode: executor));
-        await app.StartAsync();
+        await using var app = await Start(executor);
         var w = app.World;
-        var camera = w.Spawn(At(0, 0, 0));
-        var player = w.Spawn(At(0, 0, 0), PhysicsComponents.RigidBody.Init(("kind", "static")),
-            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", .5f)));
-        Entity Wall(float x, float z, float width, float depth) =>
-            w.Spawn(At(x, 0, z), PhysicsComponents.RigidBody.Init(("kind", "static")),
-                PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", new[] { width, 3f, depth })));
-        var wall = Wall(0, 2f, 3, .25f);
-        Wall(-.55f, 2, .25f, 4);
-        Wall(.55f, 2, .25f, 4);
-        rig.Follow(camera, player, new CameraOrbit(5, Radius: .2f, Clearance: .05f));
-        app.Step(1d / 60);
-        Assert.True(rig.Obstructed);
-        Assert.InRange(rig.Pose.Translation.Z, 1.47f, 1.53f);
-        var matrix = (float[])w.Get(camera, CoreComponents.GlobalTransform)!["matrix"]!;
-        Assert.Equal(rig.Pose.Translation.Z, matrix[11]);
-        var before = rig.Pose;
+        var player = w.Spawn(new Transform(), new RigidBody { Kind = RigidBodyKind.Static }, new Collider { Shape = ColliderShapeKind.Sphere, Radius = 0.5f });
+        Entity Wall(float x, float z, float width, float depth) => w.Spawn(
+            new Transform(new Vector3(x, 0f, z)), new RigidBody { Kind = RigidBodyKind.Static },
+            new Collider { Shape = ColliderShapeKind.Box, HalfExtents = new Vector3(width, 3f, depth) });
+        var wall = Wall(0f, 2f, 3f, .25f);
+        Wall(-.55f, 2f, .25f, 4f);
+        Wall(.55f, 2f, .25f, 4f);
+        var camera = w.Spawn(new FollowCamera { Target = player });
+        float Away() => Of(w, camera).Translation.Z;
+        app.Step(1.0 / 60);
+        Assert.True(w.Get<FollowCameraState>(camera).Obstructed);
+        Assert.InRange(Away(), 1.47f, 1.53f);
+        Assert.Equal(Away(), w.Get<GlobalTransform>(camera).Translation.Z);
+
+        var before = Of(w, camera);
         app.Clock.Paused = true;
         w.Despawn(wall);
         app.Step(3);
-        Assert.Equal(before, rig.Pose);
+        Assert.Equal(before, Of(w, camera));
         app.Clock.Paused = false;
-        app.Step(1d / 30);
-        Assert.False(rig.Obstructed);
-        Assert.InRange(rig.Pose.Translation.Z, 1.51f, 4.99f);
-        rig.Teleport();
-        app.Step(1d / 30);
-        Assert.Equal(5f, rig.Pose.Translation.Z, .001f);
-        var other = w.Spawn(At(.1f, 0, 0));
+        app.Step(1.0 / 30);
+        Assert.False(w.Get<FollowCameraState>(camera).Obstructed);
+        Assert.InRange(Away(), 1.51f, 4.99f);
+
+        w.Set(camera, w.Get<FollowCamera>(camera) with { Jumps = true });
+        app.Step(1.0 / 30);
+        Assert.Equal(5f, Away(), .001f);
+        Assert.False(w.Get<FollowCamera>(camera).Jumps);
+
+        // It glides to another target, and stays where it is when that is gone.
+        var other = At(w, .1f);
         var previous = 0f;
         for (var i = 0; i < 4; i++)
         {
-            rig.Follow(camera, other, new CameraOrbit(5, Layers: 0));
-            app.Step(1d / 60);
-            Assert.InRange(rig.Pose.Translation.X, previous + .001f, .099f);
-            previous = rig.Pose.Translation.X;
+            w.Set(camera, w.Get<FollowCamera>(camera) with { Target = other, Layers = 0 });
+            app.Step(1.0 / 60);
+            Assert.InRange(Of(w, camera).Translation.X, previous + .001f, .099f);
+            previous = Of(w, camera).Translation.X;
         }
+        before = Of(w, camera);
         w.Despawn(other);
-        app.Step(1d / 60);
-        Assert.False(rig.HasTarget);
-        Assert.Equal(5f, rig.Pose.Translation.Z, .001f);
+        app.Step(1.0 / 60);
+        Assert.False(w.Get<FollowCameraState>(camera).HasTarget);
+        Assert.Equal(before, Of(w, camera));
     }
 
     [Fact]
     public async Task TheCameraSaysThatItJumpedOnlyWhenItDid()
     {
-        var rig = new FollowCamera();
-        await using var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
-                new PluginDefinition("game.view", register: [rig.System("game.follow")])]));
-        await app.StartAsync();
+        await using var app = await Start();
         var w = app.World;
-        var (camera, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
+        var (first, second) = (At(w, 0f), At(w, 50f));
+        var camera = w.Spawn(new FollowCamera { Target = first });
         uint Cuts() => w.TryGet(camera, out CameraShown shown) ? shown.Cut : 0;
-        void Steps(int n) { for (var i = 0; i < n; i++) app.Step(1d / 60); }
+        void Steps(int n) { for (var i = 0; i < n; i++) app.Step(1.0 / 60); }
 
-        rig.Follow(camera, first, new CameraOrbit(5));
         Steps(3);
         Assert.Equal(1u, Cuts());
-        rig.Follow(camera, second, new CameraOrbit(5));
+        w.Set(camera, w.Get<FollowCamera>(camera) with { Target = second });
         Steps(3);
         Assert.Equal(1u, Cuts());
-        rig.Teleport();
+        w.Set(camera, w.Get<FollowCamera>(camera) with { Jumps = true });
         Assert.Equal(1u, Cuts());
         Steps(3);
         Assert.Equal(2u, Cuts());
@@ -108,62 +115,39 @@ public sealed class FollowCameraTests
     }
 
     [Fact]
-    public async Task EachMovesItsOwnCameraAndLetsGoOfTheOneBefore()
+    public async Task WhatTheGameAsksOfItGoesBackWithTheSteps()
     {
-        var (left, right) = (new FollowCamera(), new FollowCamera());
-        await using var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
-                new PluginDefinition("game.view", register: [left.System("game.left"), right.System("game.right")])]));
-        await app.StartAsync();
-        var w = app.World;
-        var (one, two, three, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
-        Vector3 Of(Entity camera) => w.Get<Transform>(camera).Translation;
-        left.Follow(one, first, new CameraOrbit(5, HalfLife: 0));
-        right.Follow(two, second, new CameraOrbit(5, HalfLife: 0));
-        app.Step(1d / 60);
-        Assert.Equal((new Vector3(0, 0, 5), new Vector3(50, 0, 5)), (Of(one), Of(two)));
-
-        left.Follow(three, first, new CameraOrbit(7, HalfLife: 0));
-        app.Step(1d / 60);
-        w.Set(one, new Transform(new Vector3(9, 9, 9)));
-        w.Set(first, new Transform(new Vector3(1, 0, 0)));
-        w.Set(second, new Transform(new Vector3(52, 0, 0)));
-        app.Step(1d / 60);
-        Assert.Equal((new Vector3(9, 9, 9), new Vector3(1, 0, 7), new Vector3(52, 0, 5)), (Of(one), Of(three), Of(two)));
-        Assert.False(w.Has<FollowCameraState>(one));
-    }
-
-    [Fact]
-    public async Task AWorldPutBackToAnEarlierStepHasEachCameraAsItWasThen()
-    {
-        var (left, right) = (new FollowCamera(), new FollowCamera());
         Entity one = default, two = default, first = default, second = default;
-        var turns = SystemDefinition.Define("game.turns", on: CoreSchedules.Update, paramsMap: new() { ["world"] = SystemParam.World() }, run: ctx =>
+        var turns = SystemDefinition.Define("test.turns", on: CoreSchedules.Update, run: (World world) =>
         {
-            var frame = ctx.World.GetResource(CoreResources.Time).Frame;
-            // Asked once and never again: from then on only the World knows.
-            if (frame == 2) left.Follow(one, first, new CameraOrbit(5, Yaw: 1));
-            if (frame == 12) left.Follow(two, first, new CameraOrbit(3, Yaw: 2));
-            if (frame == 14) left.Teleport();
-            if (frame == 4) right.Follow(two, second, new CameraOrbit(5, Pitch: 1));
-            if (frame == 12) right.Follow(one, second, new CameraOrbit(9, Pitch: .5f));
+            void Ask(Entity camera, FollowCamera how) => world.Insert(camera, how);
+            switch (world.GetResource(CoreResources.Time).Frame)
+            {
+                case 2: Ask(one, new FollowCamera { Target = first, Yaw = 1f }); break;
+                case 4: Ask(two, new FollowCamera { Target = second, Pitch = 1f }); break;
+                case 12:
+                    Ask(one, new FollowCamera { Target = second, Distance = 9f, Pitch = 0.5f });
+                    Ask(two, new FollowCamera { Target = first, Distance = 3f, Yaw = 2f });
+                    break;
+                case 14: world.Set(two, world.Get<FollowCamera>(two) with { Jumps = true }); break;
+            }
         });
-        await using var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance,
-                new PluginDefinition("game.view", register: [turns, left.System("game.left"), right.System("game.right")])]));
-        await app.StartAsync();
+        await using var app = await Start(more: turns);
         var w = app.World;
-        (one, two, first, second) = (w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(0, 0, 0)), w.Spawn(At(50, 0, 0)));
+        (one, two, first, second) = (At(w, 0f), At(w, 0f), At(w, 0f), At(w, 50f));
         List<StepImage> images = [app.Capture()];
         List<object> shown = [];
-        object Shown() => (w.Get<Transform>(one), w.Get<Transform>(two), left.Pose, right.Pose, left.HasTarget, right.HasTarget, WorldHasher.Compute(w).Hash);
+        object Shown() => (Of(w, one), Of(w, two), WorldHasher.Compute(w).Hash);
         for (var i = 0; i < 20; i++)
         {
-            app.Step(1d / 60);
+            app.Step(1.0 / 60);
             images.Add(app.Capture());
             shown.Add(Shown());
         }
         Assert.Equal(shown.Count, shown.Distinct().Count());
+        // The one that jumped is where it is to be, and the other one is on its way.
+        Assert.Equal(3f, Of(w, two).Translation.Length(), .001f);
+        Assert.InRange(Of(w, one).Translation.X, 1f, 49f);
 
         foreach (var back in new[] { 0, 3, 11, 13, 18 })
         {
@@ -171,32 +155,62 @@ public sealed class FollowCameraTests
             if (back > 0) Assert.Equal(shown[back - 1], Shown());
             for (var i = back; i < 20; i++)
             {
-                app.Step(1d / 60);
+                app.Step(1.0 / 60);
                 Assert.Equal(shown[i], Shown());
             }
         }
+
+        // What was asked in a Step that was given up on the way is not asked in the one that takes its place.
+        app.GoBack(images[8]);
+        w.Set(one, w.Get<FollowCamera>(one) with { Distance = 2f, Jumps = true });
+        app.GoBack(images[8]);
+        app.Step(1.0 / 60);
+        Assert.Equal(shown[8], Shown());
     }
 
     [Theory]
     [InlineData(30)]
     [InlineData(60)]
     [InlineData(144)]
-    public void OrbitAndSwitchUseElapsedTimeWithoutRestartingTransitions(int rate)
+    public async Task ItGoesAsFarInASecondAtEveryRateAndLooksAtItsTarget(int rate)
     {
-        var rig = new FollowCamera();
-        var first = new CameraOrbit(4, HalfLife: .5f);
-        var initial = rig.Update(Vector3.Zero, first, 1d / rate);
-        Assert.Equal(new Vector3(0, 0, 4), initial.Translation);
-        for (int i = 0; i < rate; i++)
-            rig.Update(new Vector3(12, 0, 0), first, 1d / rate);
-        Assert.Equal(9f, rig.Pose.Translation.X, .001f);
-        var turned = first with { Yaw = MathF.PI / 2, Pitch = .35f };
-        rig.Teleport();
-        var rotated = rig.Update(Vector3.Zero, turned, 1d / rate);
-        Assert.True(rotated.Translation.X > 3 && rotated.Translation.Y > 1);
-        var q = new Quaternion(rotated.Rotation.X, rotated.Rotation.Y, rotated.Rotation.Z, rotated.Rotation.W);
-        Assert.True(Vector3.Distance(Vector3.Transform(-Vector3.UnitZ, q), -Vector3.Normalize(rotated.Translation)) < .0001f);
-        Assert.Equal(rotated, rig.Update(new Vector3(50, 0, 0), first, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => rig.Update(Vector3.Zero, first with { Radius = float.NaN }, 1));
+        await using var app = await Start();
+        var w = app.World;
+        var target = At(w, 0f);
+        var camera = w.Spawn(new FollowCamera { Target = target, Distance = 4f, HalfLife = .5f });
+        app.Step(1.0 / rate);
+        Assert.Equal(new Vector3(0f, 0f, 4f), Of(w, camera).Translation);
+        w.Set(target, new Transform(new Vector3(12f, 0f, 0f)));
+        for (var i = 0; i < rate; i++) app.Step(1.0 / rate);
+        Assert.Equal(9f, Of(w, camera).Translation.X, .001f);
+
+        w.Set(target, new Transform());
+        w.Set(camera, w.Get<FollowCamera>(camera) with { Yaw = MathF.PI / 2f, Pitch = .35f, Jumps = true });
+        app.Step(1.0 / rate);
+        var turned = Of(w, camera);
+        Assert.True(turned.Translation is { X: > 3f, Y: > 1f });
+        Assert.True(Vector3.Distance(Vector3.Transform(-Vector3.UnitZ, turned.Rotation), -Vector3.Normalize(turned.Translation)) < .0001f);
+    }
+
+    [Fact]
+    public async Task OneThatCannotFollowIsToldOf()
+    {
+        await using var app = await Start();
+        var w = app.World;
+        var target = At(w, 0f);
+        var camera = w.Spawn(new FollowCamera { Target = target });
+        string Told()
+        {
+            var message = Assert.Throws<InvalidOperationException>(() => app.Step(1.0 / 60)).Message;
+            Assert.Contains($"icicle.FollowCamera on {camera} ", message);
+            return message;
+        }
+        w.Set(camera, new FollowCamera { Target = target, Radius = float.NaN });
+        Assert.Contains("a number that cannot be", Told());
+        w.Set(camera, new FollowCamera { Target = camera });
+        Assert.Contains("follows itself", Told());
+        w.Set(camera, new FollowCamera { Target = target });
+        w.Insert(camera, new ChildOf(At(w, 1f)));
+        Assert.Contains("must be a root Entity", Told());
     }
 }

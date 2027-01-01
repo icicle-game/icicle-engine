@@ -43,6 +43,7 @@ public sealed class WentBackTests
             // They lay the picture over the World, and it is taken off at the end of every Step.
             "icicle.cutscene.camera", "icicle.cutscene.figures", "icicle.cutscene.keys",
             "icicle.cutscene.step",
+            "icicle.followCamera",
             "icicle.net.seal",
             // It says what is new since the last picture, which is the last tick alone.
             "icicle.particles.step",
