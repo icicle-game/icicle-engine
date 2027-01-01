@@ -885,6 +885,7 @@ public sealed record FileImport(ImporterDefinition Importer, JsonObject? Setting
 /// <param name="Ref">What it is asked for by: its kind and its Asset Id, or its path without one.</param>
 /// <param name="State">How far it is.</param>
 /// <param name="Error">Why the last load failed; null when it did not.</param>
+/// <param name="Import">How this machine has imported it; null for an Asset that is its own file. In a game of several players nothing that changes the World goes by it.</param>
 public sealed record AssetInfo(
     uint Handle,
     string Ref,
@@ -1054,6 +1055,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         private Outcome _here = new(AssetState.Loading);
         private Outcome? _forAll;
         private int _generation = 1;
+        private int _generationForAll;
 
         public uint Handle { get; } = handle;
         public string Kind { get; } = kind;
@@ -1078,6 +1080,12 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             get => Volatile.Read(ref _generation);
             set => Volatile.Write(ref _generation, value);
         }
+        /// <summary>Like <see cref="Generation"/>, without what Systems of this machine alone have asked for.</summary>
+        public int GenerationForAll
+        {
+            get => Volatile.Read(ref _generationForAll);
+            set => Volatile.Write(ref _generationForAll, value);
+        }
         public int AppliedGeneration { get; set; }
         /// <summary>Position of this Asset's latest load among all requests to the store.</summary>
         public long Request { get; set; }
@@ -1094,6 +1102,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         }
         /// <summary>What the System on this thread sees: one that every player has sees only what is so for all.</summary>
         public Outcome? Seen => Retakes.IsOfThisMachine == false ? ForAll : Here;
+        /// <inheritdoc cref="Seen"/>
+        public int GenerationSeen => Retakes.IsOfThisMachine == false ? GenerationForAll : Generation;
         /// <summary>Whether the System on this thread may release it or keep it: one of this machine alone only what the others do not have.</summary>
         public bool IsInReach => Retakes.IsOfThisMachine != true || (IsOfThisMachine && ForAll?.State != AssetState.Ready);
         /// <summary>Whether something is to become of it for every player.</summary>
@@ -1108,12 +1118,15 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             Request = request;
             IsOfThisMachine = Retakes.IsOfThisMachine == true;
-            if (!IsOfThisMachine && ForAll?.State != AssetState.Ready) ForAll = (ForAll ?? new(AssetState.Loading)) with { State = AssetState.Loading, Error = null };
+            if (IsOfThisMachine) return;
+            GenerationForAll++;
+            if (ForAll?.State != AssetState.Ready) ForAll = (ForAll ?? new(AssetState.Loading)) with { State = AssetState.Loading, Error = null };
         }
-        public int GenerationBeforeRelease { get; set; }
+        /// <summary>What is so again when a release is taken back.</summary>
+        public (int Generation, int GenerationForAll, bool IsOfThisMachine) BeforeRelease { get; set; }
 
         /// <summary>The generation whose load counts. A release may still be revoked before the next Step restores or discards that load.</summary>
-        public int LoadGeneration => PendingRelease ? GenerationBeforeRelease : Generation;
+        public int LoadGeneration => PendingRelease ? BeforeRelease.Generation : Generation;
 
         public PendingCommit? QueuedCommit { get; set; }
     }
@@ -1250,6 +1263,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public IReadOnlyList<AssetKindDefinition> Kinds => _kindList;
     public IReadOnlyList<ImporterDefinition> Importers => _importers;
     public IReadOnlyList<IAssetSource> Sources => _sources;
+    /// <summary>How much this machine is reading now.</summary>
     public AssetJobs Jobs => _jobs.Read();
 
     public static AssetStore? Of(World world) =>
@@ -1606,9 +1620,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         {
             if (FindSlotLocked(canonical, kind, path) is { } existing)
             {
-                if (existing.PendingRelease) ReacquireChainLocked(existing);
-                if (Retakes.IsOfThisMachine != true) ShareLocked(existing);
-                else if (existing is { PendingRelease: false, Here.State: AssetState.Failed or AssetState.Released }) StartLoadLocked(BeginUpdateLocked(existing));
+                AskAgainLocked(existing);
                 return existing.Handle;
             }
 
@@ -1616,6 +1628,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             StartLoadLocked(slot);
             return slot.Handle;
         }
+    }
+
+    private void AskAgainLocked(AssetSlot slot)
+    {
+        if (slot.PendingRelease) ReacquireChainLocked(slot);
+        if (Retakes.IsOfThisMachine != true) ShareLocked(slot);
+        else if (slot is { PendingRelease: false, Here.State: AssetState.Failed or AssetState.Released }) StartLoadLocked(BeginUpdateLocked(slot));
     }
 
     /// <summary>
@@ -1646,11 +1665,13 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         ShareDepsLocked(slot);
     }
 
-    private void ShareDepsLocked(AssetSlot slot)
+    // Who reads the file asks for what it needs. This machine may have read it long before all asked for it.
+    private void ShareDepsLocked(AssetSlot slot) => Retakes.On(false, () =>
     {
         foreach (var dep in slot.QueuedCommit?.Deps ?? [])
-            if (TryGetSlotLockFree(dep) is { } child) ShareLocked(child);
-    }
+            if (TryGetSlotLockFree(dep) is { } child) AskAgainLocked(child);
+        return true;
+    });
 
     private AssetSlot RegisterSlotLocked(string kind, string path)
     {
@@ -1705,7 +1726,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             RevokeReleaseLocked(slot);
             foreach (var dep in NeedsLocked(slot))
                 if (TryGetSlotLockFree(dep) is { PendingRelease: true } child) pending.Push(child);
-            if (slot.Here.State == AssetState.Failed) StartLoadLocked(BeginUpdateLocked(slot));
+            if ((slot.Seen ?? slot.Here).State == AssetState.Failed) StartLoadLocked(BeginUpdateLocked(slot));
         }
     }
 
@@ -1713,7 +1734,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     {
         if (!slot.PendingRelease) return;
         slot.PendingRelease = false;
-        slot.Generation = slot.GenerationBeforeRelease;
+        (slot.Generation, slot.GenerationForAll, slot.IsOfThisMachine) = slot.BeforeRelease;
         _commitQueue.RemoveAll(c => c.Kind == PendingKind.Release && ReferenceEquals(c.Slot, slot));
         StartLaterLocked(slot);
     }
@@ -1913,19 +1934,26 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
         lock (_gate)
         {
             var slot = FindSlotLocked(canonical, kind, path);
-            if (slot is null || slot.PendingRelease || !slot.IsInReach || slot.Seen is null or { State: AssetState.Released })
+            var isOfThisMachine = Retakes.IsOfThisMachine == true;
+            if (slot is null || !slot.IsInReach || slot.Seen is null or { State: AssetState.Released } || (slot.PendingRelease && slot.IsOfThisMachine == isOfThisMachine))
                 return false;
             Retakes.RefuseGuess();
-            slot.IsOfThisMachine = Retakes.IsOfThisMachine == true;
-            slot.GenerationBeforeRelease = slot.Generation;
+            // This machine may be about to release it for itself.
+            RevokeReleaseLocked(slot);
+            slot.BeforeRelease = (slot.Generation, slot.GenerationForAll, slot.IsOfThisMachine);
+            slot.IsOfThisMachine = isOfThisMachine;
             slot.Generation++;
+            if (!isOfThisMachine) slot.GenerationForAll++;
             slot.PendingRelease = true;
             _commitQueue.Add(new PendingCommit(PendingKind.Release, slot, slot.Generation, ++_requests));
             return true;
         }
     }
 
-    /// <summary>True while any asynchronous load/import/decode is in flight or any completed load/release awaits <see cref="ApplyPending"/>.</summary>
+    /// <summary>
+    /// True while any asynchronous load/import/decode is in flight or any completed load/release awaits <see cref="ApplyPending"/>. It is of
+    /// this machine, as <see cref="Jobs"/> is: in a game of several players nothing that changes the World goes by it.
+    /// </summary>
     public bool HasPendingWork
     {
         get
@@ -1972,7 +2000,10 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             return [.. _commitQueue.Where(c => c.Kind == PendingKind.Load && c.Generation == c.Slot.Generation && !comes(c.Slot.Handle)).Select(static c => c.Slot.Ref)];
     }
 
-    /// <summary>Applies all completed loads and queued releases in request order, emitting <c>icicle.AssetEvent</c>, and logs those that failed.</summary>
+    /// <summary>
+    /// Applies all completed loads and queued releases, emitting <c>icicle.AssetEvent</c>, and logs those that failed: in the order in which
+    /// they were asked for, and what comes for every player of a game of several in the order of their names.
+    /// </summary>
     public int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null) => ApplyPending(eventWriter, log, default);
 
     private int ApplyPending(MessageWriter? eventWriter, SystemLogger? log, StepPlan step)
@@ -2001,7 +2032,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                 // An Asset does not go back: one for all waits for a Step that is certain, and one of this machine for one in which its Systems run.
                 var (forAll, ofThisMachine) = (!step.Take.HasFlag(Take.Guess), !step.Take.HasFlag(Take.Again) || step.Take.HasFlag(Take.Rest));
                 bool IsAdmitted(PendingCommit commit) => commit.IsOfThisMachine ? ofThisMachine : forAll;
-                ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(static c => c.Request)];
+                // What an Asset needs is asked for when it has been read, which comes sooner on a machine that had it before.
+                ready = [.. _commitQueue.Where(IsAdmitted).OrderBy(c => OwnEvents is null || c.IsOfThisMachine ? null : c.Slot.Ref, StringComparer.Ordinal).ThenBy(static c => c.Request)];
                 _commitQueue.RemoveAll(IsAdmitted);
             }
         }
@@ -2021,8 +2053,8 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
                 if (item.Kind == PendingKind.Release) slot.PendingRelease = false;
                 // Every machine has to say the same of what comes for all, also one that had something else there.
                 var before = isForAll ? slot.ForAll ?? slot.Here : slot.Here;
-                slot.Here = item.After(before);
-                if (isForAll) slot.ForAll = slot.Here;
+                slot.Here = item.After(slot.Here);
+                if (isForAll) slot.ForAll = item.Error is null ? slot.Here : item.After(before) with { Data = null };
                 eventName = slot.Here.State switch
                 {
                     AssetState.Released => "released",
@@ -2059,12 +2091,15 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     public object? GetData(uint handle) =>
         TryGetSlotLockFree(handle)?.Seen is { State: AssetState.Ready } seen ? seen.Data : null;
 
-    /// <summary>Returns the current generation of <paramref name="handle"/> in O(1) without locking or allocating.</summary>
+    /// <summary>
+    /// Returns the current generation of <paramref name="handle"/> in O(1) without locking or allocating. A System that every player of a game
+    /// of several has sees how often the game has asked for the Asset, which is the same on every machine.
+    /// </summary>
     public bool TryGetGeneration(AssetHandle handle, out int generation)
     {
-        if (TryGetSlotLockFree(handle.Value) is { } slot)
+        if (TryGetSlotLockFree(handle.Value) is { Seen: not null } slot)
         {
-            generation = slot.Generation;
+            generation = slot.GenerationSeen;
             return true;
         }
         generation = 0;
@@ -2123,8 +2158,12 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     }
 
     /// <summary>What an Asset depends on, also by what it gets next.</summary>
-    private static IReadOnlyList<uint> NeedsLocked(AssetSlot slot) =>
-        slot.QueuedCommit is { } queued && queued.Generation == slot.Generation ? [.. slot.Here.DependsOn.Union(queued.Deps)] : [.. slot.Here.DependsOn];
+    private static IReadOnlyList<uint> NeedsLocked(AssetSlot slot)
+    {
+        var needs = (slot.Seen ?? slot.Here).DependsOn;
+        var isSeen = Retakes.IsOfThisMachine != false || !slot.IsOfThisMachine;
+        return slot.QueuedCommit is { } queued && queued.Generation == slot.Generation && isSeen ? [.. needs.Union(queued.Deps)] : [.. needs];
+    }
 
     /// <summary>
     /// Resolves a non-zero Asset handle to the canonical string hashed by <see cref="WorldHasher"/>
@@ -2340,11 +2379,11 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
             slot.Kind,
             PathOf(slot.Path),
             seen.State,
-            slot.Generation,
+            slot.GenerationSeen,
             seen.Error,
             [.. seen.Warnings],
             seen.Previewed,
-            slot.Generation != slot.AppliedGeneration,
+            Retakes.IsOfThisMachine == false ? slot.IsUnderWayForAll : slot.Generation != slot.AppliedGeneration,
             slot.Import,
             id,
             details);

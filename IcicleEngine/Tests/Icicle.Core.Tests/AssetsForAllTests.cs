@@ -1,0 +1,138 @@
+using System.Text;
+
+namespace Icicle.Core.Tests;
+
+/// <summary>What a machine does with Assets for itself, in a game that others play too.</summary>
+public sealed class AssetsForAllTests
+{
+    private sealed record Thing(string Says);
+
+    /// <summary>A machine with two Systems that do what they are told: its own one, and then the one that every player has.</summary>
+    private sealed class Machine : IAsyncDisposable
+    {
+        private readonly Retakes _retakes;
+        private readonly App _app;
+        private string _own = "", _all = "";
+        private bool _isBroken;
+
+        private Machine()
+        {
+            _app = App.Create(new AppOptions([new PluginDefinition("all", register:
+            [
+                // What takes time to read is known only after the System that asks for it.
+                AssetKindDefinition.DefineAsync<Thing>("all.thing", async (bytes, context) =>
+                {
+                    await Task.Yield();
+                    if (_isBroken) throw new FormatException("It is broken.");
+                    var needs = Encoding.UTF8.GetString(bytes);
+                    if (needs.Length > 0) context.Load(RefOf(needs));
+                    var thing = new Thing(needs);
+                    lock (Read) Read.Add(new(thing));
+                    return thing;
+                }),
+                MemoryAssetSource.FromText("all.files", new Dictionary<string, string> { ["a"] = "b", ["b"] = "", ["c"] = "d", ["d"] = "" }),
+                SystemDefinition.Define("all.own", on: CoreSchedules.Update, before: ["all.play"], local: true,
+                    paramsMap: new() { ["assets"] = SystemParam.ResMut(AssetStore.Resource) },
+                    run: ctx => Do(ctx.Resource<AssetStore>("assets"), _own, static (_, _) => { })),
+                SystemDefinition.Define("all.play", on: CoreSchedules.Update, run: (AssetStore assets, MessageReader<AssetEvent> events) =>
+                {
+                    foreach (var one in events) Seen.Add($"{assets.GetRef(one.Asset)} {one.Event}");
+                    foreach (var info in assets.GetEntries("all.thing")) Look("There is", info.Ref);
+                    Do(assets, _all, Look);
+
+                    void Look(string what, string reference)
+                    {
+                        var info = assets.GetInfo(reference)!;
+                        Seen.Add($"{what} {reference} {info.State} {assets.GetData<Thing>(info.Handle)} {string.Join(' ', assets.DependsOn(info.Handle).Select(assets.GetRef))}");
+                        Counted.Add($"{what} {reference} {info.Generation} {info.Pending} {(assets.TryGetGeneration(info.Handle, out var generation) ? generation : null)}");
+                    }
+                }),
+            ])]));
+            _app.StartAsync().GetAwaiter().GetResult();
+            _retakes = _app.GoOver(8);
+        }
+
+        /// <summary>All that the System sees that every player has.</summary>
+        public List<string> Seen { get; } = [];
+        /// <summary>What it sees of how often an Asset was asked for.</summary>
+        public List<string> Counted { get; } = [];
+        public List<WeakReference> Read { get; } = [];
+
+        /// <param name="steps">For each Step, with a semicolon between them, what its own System does and, after a bar, the one of all.</param>
+        public static async Task<Machine> PlayAsync(string steps, bool doesItsOwn = true)
+        {
+            var machine = new Machine();
+            foreach (var step in $"{steps};|;|".Split(';'))
+            {
+                var parts = step.Split('|', StringSplitOptions.TrimEntries);
+                (machine._own, machine._all) = (doesItsOwn ? parts[0] : "", parts[1]);
+                machine._retakes.Step(new(1.0 / 60));
+                await machine._app.Assets.SettledAsync();
+            }
+            return machine;
+        }
+
+        private static string RefOf(string name) => $"all.thing:{name}";
+
+        private void Do(AssetStore assets, string all, Action<string, string> look)
+        {
+            foreach (var what in all.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                var said = what;
+                switch (what.Split(' '))
+                {
+                    case ["break"]: _isBroken = true; continue;
+                    case ["mend"]: _isBroken = false; continue;
+                    case ["load", var name]: assets.Load(RefOf(name)); break;
+                    case ["reload", var name]: assets.Reload(RefOf(name)); break;
+                    case ["replace", var name, "needing", var needs]: assets.Replace(RefOf(name), new Thing("its own"), [assets.Lookup(RefOf(needs))!.Value]); break;
+                    case ["release", var name]: said = $"{what}: {assets.Release(RefOf(name))}"; break;
+                }
+                look(said, RefOf(what.Split(' ')[1]));
+            }
+        }
+
+        public ValueTask DisposeAsync() => _app.DisposeAsync();
+    }
+
+    /// <summary>The System that every player has sees the same on a machine that also does something for itself and on one that does not.</summary>
+    [Theory]
+    // All release it and ask for it again in the Step in which this machine has put something in its place,
+    [InlineData("load c | load a; replace a needing c | release a, load a")]
+    // or after this machine alone could not read it again,
+    [InlineData("| load a; break, reload a |; mend | release a, load a")]
+    // or while what it needs here could not be read and is released.
+    [InlineData("break, load c |; mend | load a; replace a needing c |; release c | release a, load a")]
+    // This machine had it with what it needs, and releases that right before all ask for it; or all do that.
+    [InlineData("load a |; release b | load a")]
+    [InlineData("| load b; load a |; | release b, load a")]
+    // This machine alone could read it at last, and releases it in the same Step as all.
+    [InlineData("| break, load a; | mend; load a |; release a | release a")]
+    // This machine had read some of what all ask for in one Step.
+    [InlineData("load a |; | load a, load c")]
+    [InlineData("load d |; | load c, load a; | release c, release a")]
+    // It has asked for it more often than the game.
+    [InlineData("load c | load a; replace a needing c |; reload a |; | load c; | reload a")]
+    public async Task WhatAMachineDoesForItselfIsNotSeenByTheGame(string steps)
+    {
+        await using var one = await Machine.PlayAsync(steps);
+        await using var other = await Machine.PlayAsync(steps, doesItsOwn: false);
+        Assert.NotEmpty(other.Seen);
+        Assert.Equal(other.Seen, one.Seen);
+        Assert.Equal(other.Counted, one.Counted);
+    }
+
+    [Fact]
+    public async Task NothingIsKeptOfAnAssetThatCouldNotBeReadAgainOnceItIsReleased()
+    {
+        await using var machine = await Machine.PlayAsync("| load a; | break, reload a; mend, load a |; release a |");
+        for (var i = 0; i < 20 && machine.Read.Count(static thing => thing.IsAlive) > 1; i++)
+        {
+            await Task.Delay(20);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        // What it needed is still there.
+        Assert.Equal((3, 1), (machine.Read.Count, machine.Read.Count(static thing => thing.IsAlive)));
+    }
+}
