@@ -321,7 +321,8 @@ public sealed class DesktopThreadAffinityTests
         addon.OnPollEvents = () =>
         {
             enteredPoll.Set();
-            releasePoll.Wait(TimeSpan.FromSeconds(5));
+            // Until the answers are there, so that none can have waited for the window thread.
+            releasePoll.Wait();
         };
 
         await using var host = await DesktopAppHost.CreateAsync(new DesktopAppHostOptions
@@ -334,24 +335,24 @@ public sealed class DesktopThreadAffinityTests
         });
 
         var stalledFrame = Task.Run(() => host.Frame(1.0));
-        Assert.True(enteredPoll.Wait(TimeSpan.FromSeconds(2)), "Window thread did not enter PollEvents.");
 
         try
         {
+            Assert.True(enteredPoll.Wait(TimeSpan.FromSeconds(30)), "Window thread did not enter PollEvents.");
             var send = host.AppHost.Connect("main");
             var rpcClose = send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"host.window_control\",\"params\":{\"action\":\"close\"}}", CancellationToken.None);
-            var answer = await rpcClose.WaitAsync(TimeSpan.FromMilliseconds(500));
+            var answer = await rpcClose.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.NotNull(answer);
             Assert.Contains("\"done\":true", answer, StringComparison.Ordinal);
             Assert.True(host.Window.CloseRequested);
 
             var directClose = Task.Run(() => host.Window.Control(new WindowControlParams("close")));
-            Assert.True(await directClose.WaitAsync(TimeSpan.FromMilliseconds(500)));
+            Assert.True(await directClose.WaitAsync(TimeSpan.FromSeconds(30)));
         }
         finally
         {
             releasePoll.Set();
-            await stalledFrame.WaitAsync(TimeSpan.FromSeconds(2));
+            await stalledFrame.WaitAsync(TimeSpan.FromSeconds(30));
         }
     }
 
