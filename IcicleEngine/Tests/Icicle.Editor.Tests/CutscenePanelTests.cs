@@ -326,6 +326,23 @@ public sealed class CutscenePanelTests
     }
 
     [Fact]
+    public async Task TheShotsOfTheSceneAreNotDrawnInTheGame()
+    {
+        await using var shown = await ShowAsync();
+        var rig = shown.Rig;
+        bool Outlines(string app, string window) => rig.Sent("render.debug_draw", app).Any(sent => sent["layer"]!.GetValue<string>() == $"editor.volumes:{window}" && sent["shapes"]!.AsArray().Count > 0);
+        await rig.UntilAsync(() => Outlines("main", "main"));
+        var read = new TaskCompletionSource();
+        rig.Hold = ("volume.list", read.Task);
+        await rig.PlayAsync();
+        Assert.False(Outlines("play", ViewportPanel.PlayWindow));
+        rig.Hold = null;
+        read.SetResult();
+        await rig.SettleAsync();
+        Assert.False(Outlines("play", ViewportPanel.PlayWindow));
+    }
+
+    [Fact]
     public async Task WhatIsSelectedToBePutInItsPlaceLeavesTheCutsceneOpen()
     {
         await using var shown = await ShowAsync();

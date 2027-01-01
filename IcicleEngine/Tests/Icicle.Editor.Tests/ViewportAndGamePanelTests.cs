@@ -1193,8 +1193,8 @@ public sealed class ViewportAndGamePanelTests
         (rig.Refused, rig.Hold) = ("volume.list", ("volume.list", gone.Task));
         await rig.UntilAsync(() => rig.Sent("volume.list", "play").Count > 0);
         (rig.Refused, rig.Hold) = (null, null);
-        await rig.PlayAsync();
         rig.Calls.Clear();
+        await rig.PlayAsync();
         gone.SetResult();
         await rig.SettleAsync();
 

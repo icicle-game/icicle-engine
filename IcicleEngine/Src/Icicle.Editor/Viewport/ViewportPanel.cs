@@ -125,29 +125,7 @@ public sealed class ViewportPanel : IEditorPanel
     private const double TopLeftPeekWidth = 44.0;
     private const double TopLeftPeekHeight = 4.0;
     private const double TopLeftPeekTop = 2.0;
-    private const int VolumePollStride = 4;
 
-    private readonly struct VolumesKey(ImmutableArray<VolumeGizmoInfo> volumes, ulong[] selected, double[] decals, JsonArray physics, JsonArray sounds, JsonArray shots) : IEquatable<VolumesKey>
-    {
-        /// <summary>What was read of the selected bodies, joints and Ragdolls; the same array as long as none of it changes.</summary>
-        public JsonArray Physics { get; } = physics;
-        public JsonArray Sounds { get; } = sounds;
-        public JsonArray Shots { get; } = shots;
-        public double[] Decals { get; } = decals;
-        public ImmutableArray<VolumeGizmoInfo> Volumes { get; } = volumes;
-        public ulong[] Selected { get; } = selected;
-
-        public bool Equals(VolumesKey other) =>
-            Volumes == other.Volumes &&
-            Physics == other.Physics &&
-            Sounds == other.Sounds &&
-            Shots == other.Shots &&
-            Decals.AsSpan().SequenceEqual(other.Decals) &&
-            (ReferenceEquals(Selected, other.Selected) || Selected.AsSpan().SequenceEqual(other.Selected));
-
-        public override bool Equals(object? obj) => obj is VolumesKey other && Equals(other);
-        public override int GetHashCode() => HashCode.Combine(Volumes.IsDefault ? 0 : Volumes.Length, Selected.Length);
-    }
     private readonly record struct GizmoKey(
         GizmoTool Tool,
         Vec3D Origin,
@@ -293,15 +271,7 @@ public sealed class ViewportPanel : IEditorPanel
     private bool _readingGizmo;
     private (AppSession? App, long Version)? _lastGizmoStamp;
 
-    private ImmutableArray<VolumeGizmoInfo> _volumes = [];
-    private JsonNode? _volumesRead;
-    private JsonArray _physics = [];
-    private JsonArray _sounds = [];
-    private JsonArray _shots = [];
-    private bool _volumesDisabled;
-    private bool _readingVolumes;
-    private int _volumeFrameCounter;
-    private (AppSession? App, long Version, ulong[] Selected, int Cutscene)? _lastVolumesStamp;
+    private readonly WorldGizmos _gizmos;
 
     /// <summary>During Play, the cells of the Edit App as they were.</summary>
     private (CellState[] Cells, int Count, int Focused, bool Flat)? _edit;
@@ -348,6 +318,12 @@ public sealed class ViewportPanel : IEditorPanel
         _sound = new SceneSound(main, () => IsPlaying ? null : FocusedCamera(), Bump);
         if (options is { Ground: { } ground, Assets: { } assets })
             _brush = new GroundBrush(ground, assets, toast => _registry?.CreateContext(CommandSource.Button, interactive: true).Toast(toast), Bump);
+
+        _gizmos = new WorldGizmos(
+            new(VolumeGizmo.ReadAsync, VolumeGizmo.ShapesJson),
+            new(PhysicsGizmo.ReadAsync, static (rows, _) => PhysicsGizmo.ShapesJson(rows)),
+            new(SoundGizmo.ReadAsync, static (rows, _) => SoundGizmo.ShapesJson(rows)),
+            new((app, _) => ShotGizmo.ReadAsync(app, Looked), static (rows, _) => ShotGizmo.ShapesJson(rows), () => Looked?.Version ?? 0));
 
         main.OnReplaced(() => HandleAppReplaced(main));
         game.OnReplaced(() => HandleAppReplaced(game));
@@ -398,7 +374,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         _cachedSelection = null;
         _lastGizmoStamp = null;
-        _lastVolumesStamp = null;
+        _gizmos.Changed();
     }
 
     /// <summary>Resets transient session state when another Project opens; its Scene gives the cameras.</summary>
@@ -686,7 +662,7 @@ public sealed class ViewportPanel : IEditorPanel
         FollowBrush(dt);
         LeaseHighlightLayers();
         LeaseGizmoLayers(now, dpr);
-        LeaseVolumeLayers();
+        LeaseVolumeLayers(now);
         SyncStats(now, frame.Visible);
     }
 
@@ -2715,44 +2691,16 @@ public sealed class ViewportPanel : IEditorPanel
         Bump();
     }
 
-    private void LeaseVolumeLayers()
+    private void LeaseVolumeLayers(double now)
     {
         var selected = Selected(_options.Selection.Current).Entities;
-        if (_show.Gizmos)
-        {
-            var volumesVersion = App.ChangeVersion;
-            var volumesIdle = volumesVersion.HasValue &&
-                _lastVolumesStamp is { } vs &&
-                ReferenceEquals(vs.App, App) &&
-                ReferenceEquals(vs.Selected, selected) &&
-                vs.Cutscene == (Looked?.Version ?? 0) &&
-                vs.Version == volumesVersion.Value;
-            if (!_volumesDisabled && !_readingVolumes && !volumesIdle &&
-                (volumesVersion.HasValue || (_volumeFrameCounter++ % VolumePollStride) == 0))
-            {
-                _readingVolumes = true;
-                EditorAsync.Track(PollVolumesAsync(App, volumesVersion, selected), "viewport.poll_volumes");
-            }
-        }
-
+        if (_show.Gizmos) _gizmos.Frame(App, selected, now);
         var decals = _show.Gizmos ? SelectedDecals() : [];
-        var shown = _show.Gizmos && (!_volumes.IsDefaultOrEmpty || decals.Length > 0 || _physics.Count > 0 || _sounds.Count > 0 || _shots.Count > 0);
-        var key = shown ? new VolumesKey(_volumes.IsDefault ? [] : _volumes, selected, decals, _physics, _sounds, _shots) : default;
         for (var i = 0; i < _count; i++)
         {
             var layer = App.LeaseLayer(PanelIds.Viewport, IsPlaying ? PlayVolumeLayer : VolumeLayers[i]);
-            if (shown && !ShowsShot(i))
-                layer.Draw(WindowsOfCell(i), in key, static k =>
-                {
-                    var shapes = VolumeGizmo.ShapesJson(k.Volumes, new HashSet<ulong>(k.Selected));
-                    foreach (var shape in VolumeGizmo.DecalShapesJson(k.Decals)) shapes.Add(shape!.DeepClone());
-                    foreach (var shape in PhysicsGizmo.ShapesJson(k.Physics)) shapes.Add(shape!.DeepClone());
-                    foreach (var shape in SoundGizmo.ShapesJson(k.Sounds)) shapes.Add(shape!.DeepClone());
-                    foreach (var shape in ShotGizmo.ShapesJson(k.Shots)) shapes.Add(shape!.DeepClone());
-                    return shapes;
-                });
-            else
-                layer.Clear();
+            if (_show.Gizmos && !ShowsShot(i)) _gizmos.Draw(layer, WindowsOfCell(i), selected, decals);
+            else layer.Clear();
         }
     }
 
@@ -2771,54 +2719,6 @@ public sealed class ViewportPanel : IEditorPanel
             matrices.AddRange(TransformGizmo.WorldOf(target));
         }
         return [.. matrices];
-    }
-
-    private async Task PollVolumesAsync(AppSession targetApp, long? versionBefore, ulong[] selected)
-    {
-        try
-        {
-            var looked = Looked;
-            var cutscene = looked?.Version ?? 0;
-            var res = await targetApp.CallAsync("volume.list");
-            if (!ReferenceEquals(targetApp, App)) return;
-            // Drawing makes the App step, after which the Volumes are read again: only other Volumes may draw again.
-            if (!JsonNode.DeepEquals(res, _volumesRead)) (_volumesRead, _volumes) = (res, VolumeGizmo.ParseList(res));
-            var physics = await ReadSelectedAsync(targetApp, selected, PhysicsGizmo.ReadAsync);
-            var sounds = await ReadSelectedAsync(targetApp, selected, SoundGizmo.ReadAsync);
-            var shots = looked is null ? [] : await ReadSelectedAsync(targetApp, [], (app, _, _) => ShotGizmo.ReadAsync(app, looked));
-            if (!ReferenceEquals(targetApp, App)) return;
-            if (!JsonNode.DeepEquals(physics, _physics)) _physics = physics;
-            if (!JsonNode.DeepEquals(sounds, _sounds)) _sounds = sounds;
-            if (!JsonNode.DeepEquals(shots, _shots)) _shots = shots;
-            if (versionBefore.HasValue)
-                _lastVolumesStamp = (targetApp, versionBefore.Value, selected, cutscene);
-        }
-        catch (Exception ex)
-        {
-            EditorAsync.ReportIfUnexpected("viewport.poll_volumes", ex);
-            if (!ReferenceEquals(targetApp, App)) return;
-            _volumesDisabled = true;
-            (_volumesRead, _volumes) = (null, []);
-        }
-        finally
-        {
-            _readingVolumes = false;
-        }
-    }
-
-    private static async Task<JsonArray> ReadSelectedAsync(AppSession app, ulong[] selected, Func<AppSession, EntityIndex, IEnumerable<ulong>, Task<JsonArray>> read)
-    {
-        if (app.LastIndex is not { } index) return [];
-        try
-        {
-            return await read(app, index, selected);
-        }
-        catch (Exception ex)
-        {
-            // An Entity that is gone by now leaves the Selection with the next index.
-            EditorAsync.ReportIfUnexpected("viewport.poll_selected", ex);
-            return [];
-        }
     }
 
     private void LeaseHighlightLayers()
@@ -3060,9 +2960,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void ForgetShownWorld()
     {
-        (_volumesRead, _volumes, _physics, _sounds) = (null, [], [], []);
-        _volumesDisabled = false;
-        _lastVolumesStamp = null;
+        _gizmos.Forget();
         _hovered = [];
         _entered = null;
         _hotHandle = null;

@@ -16,11 +16,11 @@ internal static class ShotGizmo
     private static readonly double[] Color = [0.86, 0.88, 0.92, 0.5];
     private static readonly double[] ShownColor = [0.86, 0.88, 0.92, 1.0];
 
-    /// <summary>What <see cref="ShapesJson"/> needs of the shots of <paramref name="cutscenes"/>.</summary>
-    public static async Task<JsonArray> ReadAsync(AppSession app, CutsceneSession cutscenes)
+    /// <summary>What <see cref="ShapesJson"/> needs of the shots of the Cutscene that is looked at, if any.</summary>
+    public static async Task<JsonArray> ReadAsync(AppSession app, CutsceneSession? cutscenes)
     {
         var rows = new JsonArray();
-        if (cutscenes.Data is not { } data) return rows;
+        if (cutscenes?.Data is not { } data) return rows;
         var shown = cutscenes.Shot is { } at && at < data.Shots.Count ? data.Shots[at].View : null;
         foreach (var view in data.Shots.Select(static shot => shot.View).OfType<string>().Distinct(StringComparer.Ordinal))
         {

@@ -51,10 +51,14 @@ public static class VolumeGizmo
         public Vec3D Axis(int i) => i switch { 0 => Ux, 1 => Uy, _ => Uz };
     }
 
-    /// <summary>Parses the answer of <c>volume.list</c> into typed <see cref="VolumeGizmoInfo"/> entries.</summary>
-    public static ImmutableArray<VolumeGizmoInfo> ParseList(JsonNode? node)
+    /// <summary>A row for each Volume, whether it is selected or not.</summary>
+    internal static async Task<JsonArray> ReadAsync(AppSession app, ulong[] selected) => (await app.CallAsync("volume.list"))?["volumes"] as JsonArray ?? [];
+
+    /// <summary>The <c>render.debug_draw</c> shapes of what <see cref="ReadAsync"/> read; the selected ones have handles.</summary>
+    internal static JsonArray ShapesJson(JsonArray rows, ulong[] selected) => ShapesJson(ParseList(rows), new HashSet<ulong>(selected));
+
+    private static ImmutableArray<VolumeGizmoInfo> ParseList(JsonArray arr)
     {
-        if (node?["volumes"] is not JsonArray arr) return [];
         var builder = ImmutableArray.CreateBuilder<VolumeGizmoInfo>(arr.Count);
         foreach (var item in arr)
         {
