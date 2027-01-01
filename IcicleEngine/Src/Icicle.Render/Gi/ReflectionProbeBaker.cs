@@ -405,7 +405,7 @@ public static class ReflectionProbeBaker
     public const string ProbeCopyFeatureId = "icicle.probeCopy";
     public const int DefaultFaceSize = 128;
 
-    private static readonly string[] ForwardPlusCaptureFeatures =
+    private static readonly string[] CaptureFeatures =
     [
         "icicle.cull",
         "icicle.shadow",
@@ -416,22 +416,11 @@ public static class ReflectionProbeBaker
         ProbeCopyFeatureId,
     ];
 
-    private static readonly string[] DeferredCaptureFeatures =
-    [
-        "icicle.visCull",
-        "icicle.visShadow",
-        "icicle.visRaster",
-        "icicle.visResolve",
-        "icicle.sky",
-        "icicle.visTransparent",
-        ProbeCopyFeatureId,
-    ];
-
     /// <summary>Creates the internal <c>icicle.probeCopy</c> View Feature that copies HDR <c>SceneColor</c> into a cubemap face target.</summary>
     public static IViewFeature CreateProbeCopyFeature() =>
         new DelegateViewFeature(
             ProbeCopyFeatureId,
-            after: ["icicle.opaque", "icicle.visResolve", "icicle.sky", "icicle.transparent", "icicle.visTransparent"],
+            after: ["icicle.opaque", "icicle.sky", "icicle.transparent"],
             setup: static (graph, ctx) =>
             {
                 var sceneColor = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);
@@ -611,18 +600,11 @@ public static class ReflectionProbeBaker
         private int _probe;
         private int _face;
 
-        /// <summary>Null while no 3D Render Path is registered to draw the faces with.</summary>
-        public static ProbeCapture? Of(RendererState state, IReadOnlyList<ExtractedReflectionProbe> probes, int size)
-        {
-            var features =
-                state.Paths.ContainsKey(ForwardPlusRenderer.PathId) ? ForwardPlusCaptureFeatures :
-                state.Paths.ContainsKey("icicle.deferred") ? DeferredCaptureFeatures :
-                null;
-            return features is null ? null : new ProbeCapture(probes, size, new RenderPath(
-                "icicle.probeCapture",
-                features,
-                new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true }));
-        }
+        /// <summary>Null without Forward+, whose Render Features draw the faces.</summary>
+        public static ProbeCapture? Of(RendererState state, IReadOnlyList<ExtractedReflectionProbe> probes, int size) =>
+            state.Paths.ContainsKey(ForwardPlusRenderer.PathId)
+                ? new(probes, size, new RenderPath("icicle.probeCapture", CaptureFeatures, new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true }))
+                : null;
 
         public GpuTextureDescriptor Target { get; } = new()
         {

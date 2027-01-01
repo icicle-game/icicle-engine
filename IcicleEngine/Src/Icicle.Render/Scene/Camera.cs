@@ -76,6 +76,11 @@ public sealed record CameraView
     /// <summary>What the Camera shows for now in place of what its own Components say; <see cref="Projection"/> has the angle already. Null when it never did.</summary>
     public CameraShown? Shown { get; init; }
     public ResolvedUpscaling? Upscaling { get; init; }
+    /// <summary>What is drawn of the Scene; <see cref="ViewMode.Lit"/> is what a player sees.</summary>
+    public ViewMode Mode { get; init; }
+
+    /// <summary>Where in the world the View is seen from.</summary>
+    public Vector3 Eye => new(Transform[3], Transform[7], Transform[11]);
 
     /// <summary>Whether the rays of the View are parallel, instead of parting from the eye.</summary>
     public bool IsOrthographic => MathF.Abs(Projection[11]) < 1e-5f && MathF.Abs(Projection[15] - 1f) < 1e-5f;
@@ -407,8 +412,8 @@ public static class CameraComponents
             else
             {
                 // During play the Game panel may be hidden while the Viewport still shows what these Cameras do.
-                if (path.Id == "icicle.ui") interfaces.Add(drawn);
-                else if (scene is not { } best || (path.Id == "icicle.2d", order, e.Raw).CompareTo((best.Path.Id == "icicle.2d", best.Order, best.Entity.Raw)) < 0)
+                if (path.Kind == RenderPathKind.Interface) interfaces.Add(drawn);
+                else if (scene is not { } best || (path.Kind, order, e.Raw).CompareTo((best.Path.Kind, best.Order, best.Entity.Raw)) < 0)
                     scene = drawn;
                 if (!targets.Windows.TryGetValue("main", out target)) return;
             }

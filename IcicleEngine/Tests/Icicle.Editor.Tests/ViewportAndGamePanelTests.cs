@@ -186,7 +186,8 @@ public sealed class ViewportAndGamePanelTests
                     ["views"] = new JsonArray(new JsonObject
                     {
                         ["window"] = "main",
-                        ["path"] = "icicle.forwardPlus",
+                        ["kind"] = "3d",
+                        ["showsScene"] = true,
                         ["transform"] = new JsonArray(worldMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                         ["projection"] = new JsonArray(projMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                     }),
@@ -642,31 +643,26 @@ public sealed class ViewportAndGamePanelTests
                         new JsonObject
                         {
                             ["window"] = "main",
-                            ["path"] = "icicle.ui",
+                            ["kind"] = "interface",
+                            ["showsScene"] = false,
                             ["transform"] = new JsonArray(transformUi.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                             ["projection"] = new JsonArray(projUi.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                         },
                         new JsonObject
                         {
                             ["window"] = "main",
-                            ["path"] = "icicle.2d",
+                            ["kind"] = "2d",
+                            ["showsScene"] = only2d,
                             ["transform"] = new JsonArray(transform2d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                             ["projection"] = new JsonArray(proj2d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                         });
                     if (!only2d)
                     {
-                        // Malformed 3D entry must be skipped rather than stopping the scan.
                         views.Add((JsonNode?)new JsonObject
                         {
                             ["window"] = "main",
-                            ["path"] = "icicle.forwardPlus",
-                            ["transform"] = new JsonArray(1.0, 2.0),
-                            ["projection"] = new JsonArray(proj3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
-                        });
-                        views.Add((JsonNode?)new JsonObject
-                        {
-                            ["window"] = "main",
-                            ["path"] = "icicle.forwardPlus",
+                            ["kind"] = "3d",
+                            ["showsScene"] = true,
                             ["transform"] = new JsonArray(transform3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                             ["projection"] = new JsonArray(proj3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                         });
@@ -700,7 +696,7 @@ public sealed class ViewportAndGamePanelTests
         (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
         CorePanelTestHarness.BuildTwoFrames(tree);
 
-        // Prefers valid 3D view over icicle.2d and icicle.ui, normalizes (2,2,2) scale, recovers rotation, and mounts compass.
+        // Takes the view that shows the Scene, normalizes (2,2,2) scale, recovers rotation, and mounts compass.
         panel.Frame(Shown(0.016, 100.0));
         await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
         var initial = panel.State().Viewports[0].Camera!;

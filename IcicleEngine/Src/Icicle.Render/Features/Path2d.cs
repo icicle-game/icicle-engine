@@ -44,7 +44,8 @@ public sealed class Path2dRenderer : IDisposable
             "icicle.highlight",
             "icicle.debug_draw",
         ],
-        new Dictionary<string, object?>(StringComparer.Ordinal) { ["postProcess"] = false });
+        new Dictionary<string, object?>(StringComparer.Ordinal) { ["postProcess"] = false },
+        RenderPathKind.Scene2D);
 
     private const string LibWesl = """
 const flip_x = 1u;

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Gpu;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -27,6 +28,16 @@ public enum ViewMode
     LightmapDensity = 15,
     MotionVectors = 16,
     ReactiveMask = 17,
+}
+
+public static class RenderPathKindExtensions
+{
+    public static string ToWireName(this RenderPathKind kind) => kind switch
+    {
+        RenderPathKind.Scene3D => "3d",
+        RenderPathKind.Scene2D => "2d",
+        _ => "interface",
+    };
 }
 
 public static class ViewModeExtensions

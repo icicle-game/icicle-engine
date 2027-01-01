@@ -120,14 +120,7 @@ fn distance_at(px: vec2i) -> f32 {
     private static ShaderSource Shader(string name, string code) =>
         ShaderSource.RawShader($"{FeatureId}.{name}", CommonWgsl + code + FullscreenPass.VertexShader);
 
-    /// <summary>Whether a View blurs what moves, for which it needs motion vectors.</summary>
-    public static bool IsOn(CameraView view, IFrameInputs? frame, IReadOnlyDictionary<string, object?> options, ViewMode mode) =>
-        frame is { PostProcess: { MotionBlurEnabled: true, MotionBlurShutter: > 0f }, DeltaTime: > 0f } &&
-        !(options.TryGetValue("postProcess", out var pp) && pp is false) &&
-        mode is ViewMode.Lit or ViewMode.LitWireframe &&
-        view.Path.Features.Contains(FeatureId);
-
-    public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<string, ViewMode> modeOf) =>
+    public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
             after: ["icicle.upscale"],
@@ -135,8 +128,8 @@ fn distance_at(px: vec2i) -> f32 {
             publishes: [PublishedResources.MotionBlurredColor],
             setup: (graph, context) =>
             {
+                if (ViewLook.Of(context, frame, session) is not { MotionBlur: true, Post: { } post }) return;
                 var view = CameraView.FromContext(context);
-                if (!IsOn(view, frame, context.Options, modeOf(view.Id))) return;
                 if (graph.TryPublished<GraphTexture>(PublishedResources.MotionVectors) is not { } motion ||
                     graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth) is not { } depth) return;
                 var upscaled = graph.TryPublished<GraphTexture>(PublishedResources.UpscaledColor);
@@ -150,7 +143,7 @@ fn distance_at(px: vec2i) -> f32 {
                     graph.UploadBuffer<float>(
                         "icicle.motionBlur.shutter",
                         [
-                            0.5f * frame.PostProcess!.MotionBlurShutter / frame.DeltaTime, tile,
+                            0.5f * post.MotionBlurShutter / frame.DeltaTime, tile,
                             BitConverter.UInt32BitsToSingle(tile), BitConverter.UInt32BitsToSingle(view.IsOrthographic ? 1u : 0u),
                             view.IsOrthographic ? p14 / p10 : p14, view.IsOrthographic ? -1f / p10 : p10, 0f, 0f,
                         ]),

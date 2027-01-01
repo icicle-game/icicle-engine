@@ -72,9 +72,6 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Supported split cell counts.</summary>
     public static readonly ImmutableArray<int> CellCounts = [1, 2, 4];
 
-    // The Render Paths a camera read ranks below any other, lowest first: they draw no scene camera.
-    private static readonly ImmutableArray<string> FlatRenderPaths = ["icicle.ui", "icicle.2d"];
-
     private static readonly ImmutableArray<string> PlayWindows = [PlayWindow];
     private static readonly ImmutableArray<ImmutableArray<string>> CellWindows = [.. Windows.Select(static w => ImmutableArray.Create(w))];
     private static readonly ImmutableArray<ImmutableArray<string>> FirstWindows = [.. Enumerable.Range(0, Windows.Length + 1).Select(static n => Windows.Take(n).ToImmutableArray())];
@@ -2801,37 +2798,20 @@ public sealed class ViewportPanel : IEditorPanel
             if (!ReferenceEquals(targetApp, App)) return;
             if (res?["views"] is JsonArray views)
             {
-                double[]? bestTransform = null;
-                double[]? bestProjection = null;
-                var bestRank = -1;
-                foreach (var item in views)
-                {
-                    if (item is not JsonObject vo) continue;
-                    if (!JsonNodeHelpers.TryGetString(vo["window"], out var wn) || wn != win) continue;
-                    var transformMat = ReadDoubleList(vo["transform"]);
-                    var projMat = ReadDoubleList(vo["projection"]);
-                    if (transformMat is not { Length: >= 12 } || projMat is not { Length: >= 16 }) continue;
-                    var flat = JsonNodeHelpers.TryGetString(vo["path"], out var path) ? FlatRenderPaths.IndexOf(path) : -1;
-                    var rank = flat >= 0 ? flat : FlatRenderPaths.Length;
-                    if (rank > bestRank)
-                    {
-                        bestRank = rank;
-                        bestTransform = transformMat;
-                        bestProjection = projMat;
-                        if (rank == FlatRenderPaths.Length) break;
-                    }
-                }
+                // A Scene that has no Camera but that of its interface is looked at from there.
+                var shown = views.OfType<JsonObject>().Where(one => one["window"]?.GetValue<string>() == win).ToArray();
+                var view = Array.Find(shown, static one => one["showsScene"]!.GetValue<bool>()) ?? shown.FirstOrDefault();
                 // A hidden Game panel turns main off during Play, so fall back to the camera of the Edit cell in focus.
-                var cam = bestTransform is not null && bestProjection is not null
-                    ? CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed }
+                var cam = view is not null
+                    ? CameraMath.FromTransform(ReadDoubleList(view["transform"])!, ReadDoubleList(view["projection"])!) with { Speed = _defaultSpeed }
                     : _edit is { } edit ? edit.Cells[edit.Focused].Camera : null;
                 if (cam is not null)
                 {
-                    if (bestTransform is not null) _flat = bestRank < FlatRenderPaths.Length;
+                    if (view is not null) _flat = view["kind"]!.GetValue<string>() != "3d";
                     // During Play the camera was read from main, so the viewport Window still needs it sent.
                     if (!IsPlaying) WindowLeaseOf(index).AdoptView(cam);
                     cell.Camera = cam;
-                    cell.Guessed = bestTransform is null;
+                    cell.Guessed = view is null;
                     Bump();
                 }
             }

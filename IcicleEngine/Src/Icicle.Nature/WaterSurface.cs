@@ -1,10 +1,9 @@
 using System.Numerics;
 using Icicle.Core;
+using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.Deferred;
 
 namespace Icicle.Nature;
 
@@ -62,7 +61,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
             }
         }
 
-        var solid = views.Where(static view => view.Path.Id is ForwardPlusRenderer.PathId or DeferredRenderer.PathId).ToDictionary(static view => view.Id);
+        var solid = views.Where(static view => view.Path.Kind == RenderPathKind.Scene3D).ToDictionary(static view => view.Id);
         foreach (var (place, drawn) in _drawn)
         {
             if (solid.ContainsKey(place.View) && shown.ContainsKey(place.Water)) continue;
@@ -76,7 +75,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
     private void Show(CameraView view, Look look)
     {
         var body = look.Of;
-        var eye = new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
+        var eye = view.Eye;
         var isNew = !_drawn.TryGetValue((view.Id, body.Entity), out var drawn);
         drawn ??= _drawn[(view.Id, body.Entity)] = new Drawn { Key = ++_keys, Look = look };
         var again = isNew || drawn.Look != look;

@@ -160,7 +160,7 @@ public sealed class ViewMethodTests
             {
                 ["main"] = device.CreateTexture(new GpuTextureDescriptor { Size = new GpuExtent3D(320, 180), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment }),
             },
-            [new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+            [new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D), new RenderPath("icicle.forwardPlus", [])]);
         app.World.Set(ValueCodec.ResolveEntity(app.World, "eye", "camera"), new Camera());
 
         app.Step(0);
@@ -245,6 +245,8 @@ public sealed class ViewMethodTests
     [InlineData("icicle.2d icicle.ui", "icicle.2d icicle.ui")]
     [InlineData("icicle.ui icicle.2d", "icicle.2d")]
     [InlineData("icicle.2d icicle.forwardPlus", "icicle.forwardPlus")]
+    [InlineData("icicle.deferred", "icicle.deferred")]
+    [InlineData("game.path icicle.ui", "game.path icicle.ui")]
     [InlineData("icicle.ui", "icicle.forwardPlus icicle.ui")]
     [InlineData("", "icicle.forwardPlus")]
     public async Task AWindowWithoutACameraIsDrawnTheWayTheSceneIsWhileTheMainWindowIsHidden(string cameras, string paths)
@@ -296,6 +298,21 @@ public sealed class ViewMethodTests
     }
 
     [Fact]
+    public async Task EachViewTellsWhatItDrawsAndWhetherItShowsTheSceneInItsWindow()
+    {
+        var (app, client) = await StartAsync();
+        await using var _ = app;
+        using var device = new FaultingGpuDevice();
+        WithoutACamera(app, device, (320, 180), (320, 180), "icicle.2d game.path icicle.ui");
+
+        app.Step(0);
+
+        Assert.Equal(
+            ["main 2d false", "main 3d true", "main interface false", "viewport 3d true", "viewport interface false"],
+            (await client.CallAsync("render.view_info"))!["views"]!.AsArray().Select(static view => $"{view!["window"]} {view["kind"]} {view["showsScene"]}"));
+    }
+
+    [Fact]
     public async Task OnlyTheMainWindowShowsTheInterfaceWhileAGameIsEdited()
     {
         var (app, _) = await StartAsync(AppMode.Edit);
@@ -317,7 +334,7 @@ public sealed class ViewMethodTests
         if (main is { } shown) windows["main"] = Picture(shown);
         windows["viewport"] = Picture(viewport);
         var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
-        views.Targets = new ViewTargets(windows, [new RenderPath("icicle.ui", []), new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+        views.Targets = new ViewTargets(windows, [new RenderPath("icicle.ui", [], Kind: RenderPathKind.Interface), new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D), new RenderPath("icicle.forwardPlus", []), new RenderPath("icicle.deferred", []), new RenderPath("game.path", [])]);
         views.SetOverride("viewport", new ResolvedViewOverride(
             new ViewOverrideTransform([0f, 0f, 5f], [0f, 0f, 0f, 1f]), new ViewOverrideProjection("perspective", 0.1f, 100f, 1f, null), Camera: null));
         app.World.Despawn(ValueCodec.ResolveEntity(app.World, "eye", "camera"));

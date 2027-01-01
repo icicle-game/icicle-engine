@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.OpaqueGeometry;
@@ -290,7 +291,7 @@ public sealed class BakedEnvMapTests
         };
         var mats = ViewUniform.ComputeMatrices(view, [0f, 1f, 0f], new(), 512);
 
-        var defBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewMode.Lit, 0f);
+        var defBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewLook.Of(view, null), 0f);
         Assert.Equal(ViewUniform.Bytes, defBytes.Length);
         var defF = MemoryMarshal.Cast<byte, float>(defBytes);
         Assert.Equal(1f, defF[78], 5);
@@ -298,7 +299,7 @@ public sealed class BakedEnvMapTests
 
         var angle = 1.1f;
         var (sinA, cosA) = MathF.SinCos(angle);
-        var rotBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewMode.Lit, 0f, envRotCos: cosA, envRotSin: sinA);
+        var rotBytes = ViewUniform.Pack(view, mats, Lighting.Default, ViewLook.Of(view, null), 0f, envRotCos: cosA, envRotSin: sinA);
         var rotF = MemoryMarshal.Cast<byte, float>(rotBytes);
         Assert.Equal(cosA, rotF[78], 5);
         Assert.Equal(sinA, rotF[79], 5);

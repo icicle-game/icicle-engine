@@ -172,7 +172,7 @@ public static class Game
                     case FocusInputEvent { Focused: false }:
                         pointer.Value = pointer.Value with { State = PointerState.None };
                         break;
-                    case PointerInputEvent at when views.Views.FirstOrDefault(v => v.Window == at.Window) is { } view:
+                    case PointerInputEvent at when views.SceneViewOf(at.Window) is { } view:
                         var (left, top, width, height) = view.Viewport;
                         var (lens, camera) = (view.Projection, view.Transform);
                         pointer.Value = new Pointer

@@ -66,13 +66,22 @@ public sealed record DrawBucketState(
     IReadOnlyList<ShaderDiagnostic> Diagnostics,
     int Capacity);
 
-public readonly record struct ShadingBinding(
-    IReadOnlyList<GraphAccess> Reads,
-    Action<IGpuRenderPassEncoder, IPassResources> Bind);
+/// <summary>What a pass reads to shade surfaces, whether it draws them or computes them.</summary>
+/// <param name="Groups">The bind groups from <c>@group(1)</c> on.</param>
+public readonly record struct ShadingBinding(IReadOnlyList<GraphAccess> Reads, Func<IPassResources, IGpuBindGroup[]> Groups)
+{
+    public void Bind(IGpuRenderPassEncoder pass, IPassResources resources)
+    {
+        var groups = Groups(resources);
+        for (var i = 0; i < groups.Length; i++) pass.SetBindGroup((uint)i + 1u, groups[i]);
+    }
 
-public readonly record struct ComputeShadingBinding(
-    IReadOnlyList<GraphAccess> Reads,
-    Action<IGpuComputePassEncoder, IPassResources> Bind);
+    public void Bind(IGpuComputePassEncoder pass, IPassResources resources)
+    {
+        var groups = Groups(resources);
+        for (var i = 0; i < groups.Length; i++) pass.SetBindGroup((uint)i + 1u, groups[i]);
+    }
+}
 
 /// <summary>
 /// Shared opaque geometry pipeline orchestrating <c>icicle.prepass</c>, <c>icicle.shadow</c>,
@@ -448,8 +457,6 @@ public sealed class OpaqueGeometry : IDisposable
             setup: SetupTransparent);
     }
 
-    public ViewMode GetViewMode(string viewId) => _views.ModeOf(viewId);
-
     public ShaderSource Link(
         string root,
         IReadOnlyDictionary<string, bool>? conditions = null,
@@ -811,10 +818,8 @@ public sealed class OpaqueGeometry : IDisposable
         float envRotSin = 0f;
         if (_frame.Sky is { Mode: SkyMode.Hdri, ResolvedEnvMap: not null } sky)
             (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
-        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-        var post = postDisabled ? null : _frame.PostProcess;
+        var look = ViewLook.Of(context, _frame, _session);
         var suppressProbes = context.Options.TryGetValue("suppressReflectionProbes", out var sp) && sp is true;
-        var fogVolumeRange = VolumetricFog.RangeOf(_session, view, _frame, post, GetViewMode(view.Id));
         var placed = suppressProbes ? null : PlacePages(graph, view);
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
@@ -822,7 +827,7 @@ public sealed class OpaqueGeometry : IDisposable
                 view,
                 matrices,
                 lighting,
-                GetViewMode(view.Id),
+                look,
                 _frame.Time,
                 skipShadow: !_frame.CastShadows,
                 envTextureHandle: envHandle,
@@ -830,8 +835,6 @@ public sealed class OpaqueGeometry : IDisposable
                 envIntensity: envIntensity,
                 envRotCos: envRotCos,
                 envRotSin: envRotSin,
-                postProcess: post,
-                fogVolumeRange: fogVolumeRange,
                 pages: placed?.Pages,
                 air: _frame.Air));
 
@@ -872,7 +875,7 @@ public sealed class OpaqueGeometry : IDisposable
             GeometryBuffer = geomBuf,
         };
         var state = _culler.SetupPass1(graph, cullFrame);
-        _culled.AddOrUpdate(context, new CulledView(cullFrame, state, matrices, placed?.Pages, placed?.Map, fogVolumeRange > 0f));
+        _culled.AddOrUpdate(context, new CulledView(cullFrame, state, matrices, placed?.Pages, placed?.Map, look.FogRange > 0f));
 
         GraphBuffer? reflProbesBuf = null;
         if (!suppressProbes && _frame.ReflectionProbeStore is { } probeStore)
@@ -940,7 +943,7 @@ public sealed class OpaqueGeometry : IDisposable
 
         if (!IsShaded(pass.Id))
         {
-            return new ShadingBinding(reads, (enc, r) => enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table))));
+            return new ShadingBinding(reads, r => [_pages.GetBindGroup(r.Buffer(table))]);
         }
 
         var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
@@ -956,43 +959,12 @@ public sealed class OpaqueGeometry : IDisposable
         if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
         reads.AddRange(giBind.Reads);
 
-        return new ShadingBinding(reads, (enc, r) =>
-        {
-            enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
-            enc.SetBindGroup(3, giBind.BindGroup(r));
-        });
-    }
-
-    public ComputeShadingBinding ShadingComputeOf(IGraphBuilder graph, ViewContext context)
-    {
-        var table = graph.Published<GraphBuffer>(PublishedResources.TexturePages);
-        var map = graph.Published<GraphTexture>(PublishedResources.ShadowMap);
-        var lights = graph.TryPublished<GraphBuffer>(PublishedResources.Lights);
-        var localShadows = graph.TryPublished<GraphBuffer>(PublishedResources.LocalShadows);
-        var decals = graph.TryPublished<GraphBuffer>(PublishedResources.Decals);
-        var giBind = DdgiBinding.GraphBinding(graph, _session.Device, _gi, $"{_path.Name}.ddgi");
-        var reads = new List<GraphAccess> { GraphAccess.Read(table, GraphBufferUsage.Storage) };
-        reads.AddRange(ImageTargets.ImageReads(
-            graph,
-            context.Id,
-            SampledImages(context, OpaquePass),
-            _views.Views,
-            _views.Targets.Images,
-            _textures.HandleOf));
-        var pages = SunShadow.PagesOf(graph, _session);
-        reads.Add(GraphAccess.Read(map, GraphTextureUsage.Sampled));
-        reads.Add(GraphAccess.Read(pages, GraphTextureUsage.Sampled));
-        if (lights is { } lb) reads.Add(GraphAccess.Read(lb, GraphBufferUsage.Storage));
-        if (localShadows is { } lsb) reads.Add(GraphAccess.Read(lsb, GraphBufferUsage.Uniform));
-        if (decals is { } db) reads.Add(GraphAccess.Read(db, GraphBufferUsage.Uniform));
-        reads.AddRange(giBind.Reads);
-        return new ComputeShadingBinding(reads, (enc, r) =>
-        {
-            enc.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(table)));
-            enc.SetBindGroup(2, _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals));
-            enc.SetBindGroup(3, giBind.BindGroup(r));
-        });
+        return new ShadingBinding(reads, r =>
+        [
+            _pages.GetBindGroup(r.Buffer(table)),
+            _sunShadow.CreateBindGroup(r, map, pages, lights, localShadows, decals),
+            giBind.BindGroup(r),
+        ]);
     }
 
     /// <summary>
@@ -1001,11 +973,7 @@ public sealed class OpaqueGeometry : IDisposable
     /// </summary>
     public GraphTexture? SurfaceOf(IGraphBuilder graph, ViewContext context)
     {
-        var view = CameraView.FromContext(context);
-        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-        var post = postDisabled ? null : _frame.PostProcess;
-        var mode = GetViewMode(view.Id);
-        if (!ScreenReflections.IsOn(view, post, mode) && !ScreenLight.IsOn(view, post, mode)) return null;
+        if (ViewLook.Of(context, _frame, _session) is { Reflections: false, IndirectLight: false }) return null;
         if (_path.OpaqueEntries is not null && !_drawsSurfaces)
         {
             var ready = true;
@@ -1016,7 +984,7 @@ public sealed class OpaqueGeometry : IDisposable
             if (!ready) return null;
             _drawsSurfaces = true;
         }
-        var (width, height) = ViewSizeOf(view);
+        var (width, height) = ViewSizeOf(CameraView.FromContext(context));
         var surface = graph.CreateTexture(PublishedResources.SceneSurface, new GraphTextureDescriptor { Format = SurfaceFormat, Size = [width, height] });
         graph.Publish(PublishedResources.SceneSurface, surface);
         return surface;
@@ -1395,7 +1363,7 @@ public sealed class OpaqueGeometry : IDisposable
 
     private void SetupOutline(IGraphBuilder graph, ViewContext context)
     {
-        if (GetViewMode(context.Id) == ViewMode.Wireframe) return;
+        if (CameraView.FromContext(context).Mode == ViewMode.Wireframe) return;
         Draw(
             graph,
             context,
@@ -1413,10 +1381,7 @@ public sealed class OpaqueGeometry : IDisposable
         Capacities();
         if (_transparentSlots.Count == 0) return;
 
-        var viewMode = GetViewMode(context.Id);
-        if (viewMode is not (ViewMode.Lit or ViewMode.Unlit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.ReactiveMask))
-            return;
-
+        if (!ViewLook.Of(context, _frame, _session).SeeThrough) return;
         if (graph.TryPublished<GraphTexture>(PublishedResources.SceneColor) is not { } sceneColor ||
             graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth) is not { } sceneDepth)
             return;

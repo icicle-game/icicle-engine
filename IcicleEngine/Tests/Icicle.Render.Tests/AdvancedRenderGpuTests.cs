@@ -1397,7 +1397,7 @@ public sealed class AdvancedRenderGpuTests
                 if (renderer is null) return;
                 await renderer.OnSession(r =>
                 {
-                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], captureFeatureId);
+                    Renderer.EnableFeatureOnPaths(r, RenderPathKind.Scene3D, captureFeatureId);
                     capture.Motion = r.Session.CreateTexture(new GpuTextureDescriptor
                     {
                         Label = "test.capture.mv",
@@ -1603,7 +1603,7 @@ public sealed class AdvancedRenderGpuTests
                 if (renderer is null) return;
                 await renderer.OnSession(r =>
                 {
-                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId], captureFeatureId);
+                    Renderer.EnableFeatureOnPaths(r, RenderPathKind.Scene3D, captureFeatureId);
                     capture.Motion = r.Session.CreateTexture(new GpuTextureDescriptor
                     {
                         Label = "test.capture.behind.mv",

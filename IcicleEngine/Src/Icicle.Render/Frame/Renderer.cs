@@ -249,14 +249,14 @@ public sealed class Renderer : IResource<Renderer>
         return state.Renderer;
     }
 
-    public static void EnableFeatureOnPaths(Renderer renderer, IEnumerable<string> pathIds, string featureId)
+    /// <summary>Lets every Render Path of that kind run the Render Feature too, also those of the game.</summary>
+    public static void EnableFeatureOnPaths(Renderer renderer, RenderPathKind kind, string featureId)
     {
-        var state = StateOf(renderer);
-        foreach (var id in pathIds)
+        var paths = StateOf(renderer).Paths;
+        foreach (var (id, path) in paths.ToArray())
         {
-            if (!state.Paths.TryGetValue(id, out var existing)) continue;
-            if (existing.Features.Contains(featureId, StringComparer.Ordinal)) continue;
-            state.Paths[id] = existing with { Features = [.. existing.Features, featureId] };
+            if (path.Kind == kind && !path.Features.Contains(featureId, StringComparer.Ordinal))
+                paths[id] = path with { Features = [.. path.Features, featureId] };
         }
     }
 

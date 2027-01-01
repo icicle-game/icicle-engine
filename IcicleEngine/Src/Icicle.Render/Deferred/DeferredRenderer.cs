@@ -14,7 +14,7 @@ namespace Icicle.Render.Deferred;
 /// (<c>((visIdx &lt;&lt; 7) | triIdx) + 1</c>), 8x8 tile shading-bin classification, and per-bin
 /// deferred compute shading resolve within WebGPU default binding limits.
 /// </summary>
-public sealed class DeferredRenderer : IClusterStatsReader, IDisposable
+public sealed class DeferredRenderer : IDisposable
 {
     public const string PathId = "icicle.deferred";
     private const int OffsetAlignment = 256;
@@ -607,7 +607,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
                 pass.DispatchWorkgroups((uint)((room + 63) / 64));
             });
 
-        var shading = _opaqueGeometry.ShadingComputeOf(graph, context);
+        var shading = _opaqueGeometry.ShadingOf(graph, context, OpaqueGeometry.OpaqueGeometry.OpaquePass);
         var resolveReads = new List<GraphAccess>
         {
             GraphAccess.Read(viewUniforms, GraphBufferUsage.Uniform),

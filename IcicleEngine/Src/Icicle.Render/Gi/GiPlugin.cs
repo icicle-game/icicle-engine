@@ -70,15 +70,8 @@ public static class GiPlugin
             pair.Ddgi.Reconfigure(preset, radii);
 
             var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
-            var t = views?.Views.Count > 0 ? views.Views[0].Transform : null;
-            var camPos = t is { Length: >= 12 } ? (t[3], t[7], t[11]) : (0f, 0f, 0f);
-            var camFwd = (0f, 0f, 0f);
-            if (t is { Length: >= 12 })
-            {
-                float fx = -t[2], fy = -t[6], fz = -t[10];
-                var fl = MathF.Sqrt(fx * fx + fy * fy + fz * fz);
-                if (fl > 1e-5f) camFwd = (fx / fl, fy / fl, fz / fl);
-            }
+            var (eye, forward) = views?.SceneView is { } view ? (view.Eye, view.Forward) : default;
+            var (camPos, camFwd) = ((eye.X, eye.Y, eye.Z), (forward.X, forward.Y, forward.Z));
             pair.GlobalSdf.Update(camPos, camFwd);
             pair.Ddgi.Update(new DdgiFrameParams
             {

@@ -212,7 +212,7 @@ struct AoApplyOut {
 }
 """ + FullscreenPass.VertexShader);
 
-    public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<string, ViewMode>? modeOf = null) =>
+    public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
             after: ["icicle.opaque", "icicle.wireframe", "icicle.outline", "icicle.visResolve", "icicle.visOutline"],
@@ -220,18 +220,8 @@ struct AoApplyOut {
             publishes: [PublishedResources.SceneAo],
             setup: (graph, context) =>
             {
-                var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-                var post = postDisabled ? null : frame.PostProcess;
-                if (post?.AoEnabled != true) return;
-
+                if (ViewLook.Of(context, frame, session) is not { AmbientOcclusion: true, Post: { } post }) return;
                 var view = CameraView.FromContext(context);
-                if (modeOf is not null)
-                {
-                    var mode = modeOf(view.Id);
-                    if (mode is not (ViewMode.Lit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.GiProbes))
-                        return;
-                }
-
                 var color = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);
                 var depth = graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth);
                 var normal = graph.TryPublished<GraphTexture>(PublishedResources.SceneNormal);

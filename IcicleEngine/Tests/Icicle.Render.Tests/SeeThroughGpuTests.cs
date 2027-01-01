@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Particles;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
@@ -174,5 +175,43 @@ public sealed class SeeThroughGpuTests
         var image = await stage.ShootAsync(Plain);
         foreach (var x in (float[])[0f, 0.3f, 0.6f, 0.75f])
             Assert.InRange(ScreenSpaceStage.Pixel(image, stage.At(new(x, 1f, 0f))).X, 245f, 255f);
+    }
+
+    /// <summary>The View Mode shows the edges of what is solid, and nothing lies over them in full color.</summary>
+    [Theory]
+    [InlineData("icicle.forwardPlus")]
+    [InlineData("icicle.deferred")]
+    public async Task InWireframeNeitherGlassNorParticlesAreDrawn(string path)
+    {
+        await using var stage = await ScreenSpaceStage.SunlitAsync(path, new(0.3f, 1f, 0.2f), plugins: [ParticlePlugin.Plugin]);
+        stage.Box("wall", new(0f, 1f, -4f), new(4f, 2f, 0.1f), BuiltInShadingModels.Pbr, new(0.8f));
+        await stage.ShowAsync(ViewMode.Wireframe);
+        var edges = (await stage.ShootAsync()).Pixels;
+
+        Pane(stage, new(-1f, 1f, 0f), 1f);
+        var smoke = stage.App.Assets.Create("icicle.vfx:smoke", VfxAsset.ParseToml("""
+            format = "icicle.vfx@1"
+            [[emitters]]
+            name = "puff"
+            capacity = 8
+            duration = 5.0
+            [emitters.spawn]
+            rate = 0.0
+            [[emitters.spawn.bursts]]
+            time = 0.0
+            count = 1
+            [emitters.shape]
+            kind = "point"
+            [emitters.init]
+            lifetime = [5.0, 5.0]
+            speed = [0.0, 0.0]
+            size = [1.0, 1.0]
+            """));
+        stage.App.World.Spawn(new Transform(new(1f, 1f, 0f)), new ParticleSystem { Effect = smoke, Seed = 1 });
+        Assert.Equal(edges, (await stage.ShootAsync()).Pixels);
+
+        await stage.ShowAsync(ViewMode.Lit);
+        await stage.ShootAsync();
+        Assert.True(await stage.HasPassAsync("particles") && await stage.HasPassAsync(path == DeferredRenderer.PathId ? "visTransparent" : "transparent"));
     }
 }

@@ -778,6 +778,8 @@ public sealed class RenderGpuTests
         Assert.True(paths["paths"]!.AsArray().Count >= 2);
         var fpPath = (await CallRpcAsync(app, "render.get_path", new JsonObject { ["id"] = "icicle.forwardPlus" }))!.AsObject();
         Assert.Equal("icicle.forwardPlus", fpPath["id"]!.GetValue<string>());
+        Assert.Equal(["3d", "3d", "2d"], new[] { "icicle.forwardPlus", "icicle.deferred", "icicle.2d" }.Select(id => paths["paths"]!.AsArray().Single(path => path!["id"]!.GetValue<string>() == id)!["kind"]!.GetValue<string>()));
+        Assert.Equal("2d", (await CallRpcAsync(app, "render.set_path", new JsonObject { ["id"] = "icicle.2d", ["features"] = new JsonArray() }))!["kind"]!.GetValue<string>());
         var models = (await CallRpcAsync(app, "render.shading_models"))!.AsObject();
         Assert.StartsWith("icicle.pbr@", models["default"]!.GetValue<string>());
         Assert.NotNull(await CallRpcAsync(app, "render.lighting_info"));

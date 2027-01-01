@@ -403,7 +403,7 @@ public sealed class TranslucentGpuTests
                 if (renderer is null) return;
                 await renderer.OnSession(r =>
                 {
-                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], captureFeatureId);
+                    Renderer.EnableFeatureOnPaths(r, RenderPathKind.Scene3D, captureFeatureId);
                     capture.Reactive = r.Session.CreateTexture(new GpuTextureDescriptor
                     {
                         Label = "test.capture.translucent.rm",

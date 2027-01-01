@@ -139,6 +139,7 @@ public static partial class RenderPlugin
         var obj = new JsonObject
         {
             ["id"] = path.Id,
+            ["kind"] = path.Kind.ToWireName(),
             ["features"] = RenderJson.Strings(path.Features),
         };
         if (path.Options is { Count: > 0 })
@@ -802,7 +803,7 @@ public static partial class RenderPlugin
         {
             var state = Renderer.StateOf(ctx.App);
             var id = args.String("id");
-            if (!state.Paths.ContainsKey(id))
+            if (!state.Paths.TryGetValue(id, out var path))
                 throw IcicleError.UnknownName("Render Path", id, state.Paths.Keys, "id");
             var features = args.Strings("features");
             for (var i = 0; i < features.Length; i++)
@@ -810,8 +811,7 @@ public static partial class RenderPlugin
                 if (!state.Features.Contains(features[i], StringComparer.Ordinal))
                     throw IcicleError.UnknownName("Render Feature", features[i], state.Features, $"features[{i}]");
             }
-            var options = ParseOptions(args.Json("options"));
-            var next = new RenderPath(id, features, options);
+            var next = path with { Features = features, Options = ParseOptions(args.Json("options")) };
             state.Paths[id] = next;
             return SerializePath(next);
         });
@@ -917,7 +917,6 @@ public static partial class RenderPlugin
                 static ctx => MotionVectorsFeature.Create(
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit,
                     () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource))),
             RenderFeatureEntry.Define(
                 UpscaleFeature.FeatureId,
@@ -943,10 +942,7 @@ public static partial class RenderPlugin
             RenderFeatureEntry.Define("icicle.image", static ctx => ImageTargets.CreateCopyFeature(() => ctx.World.GetObjectResource<Renderer>(Renderer.Resource)!.Pages)),
             RenderFeatureEntry.Define(
                 AoFeature.FeatureId,
-                static ctx => AoFeature.Create(
-                    ctx.Session,
-                    SceneLightingResources.FromWorld(ctx.World),
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                static ctx => AoFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(
                 ScreenReflections.FeatureId,
                 static ctx => ScreenReflections.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
@@ -955,10 +951,7 @@ public static partial class RenderPlugin
                 static ctx => ScreenLight.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(
                 VolumetricFog.FeatureId,
-                static ctx => VolumetricFog.Create(
-                    ctx.Session,
-                    SceneLightingResources.FromWorld(ctx.World),
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                static ctx => VolumetricFog.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(
                 SkyFeature.FeatureId,
                 static ctx => SkyFeature.Create(
@@ -967,16 +960,10 @@ public static partial class RenderPlugin
                     () => ctx.World.GetObjectResource<Renderer>(Renderer.Resource))),
             RenderFeatureEntry.Define(
                 DepthOfField.FeatureId,
-                static ctx => DepthOfField.Create(
-                    ctx.Session,
-                    SceneLightingResources.FromWorld(ctx.World),
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                static ctx => DepthOfField.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(
                 MotionBlur.FeatureId,
-                static ctx => MotionBlur.Create(
-                    ctx.Session,
-                    SceneLightingResources.FromWorld(ctx.World),
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                static ctx => MotionBlur.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,
             ScreenOverlay.SetScreenLayoutMethod,

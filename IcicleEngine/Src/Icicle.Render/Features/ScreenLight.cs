@@ -223,12 +223,6 @@ fn same_surface(p: vec3f, n: vec3f, there_px: vec2i, there: vec4f, size: vec2u) 
 }
 """ + FullscreenPass.VertexShader);
 
-    /// <summary>Whether a View shows screen-space indirect light, for which its opaque pass records the surfaces it shades.</summary>
-    public static bool IsOn(CameraView view, PostProcessSettings? post, ViewMode mode) =>
-        post is { SsilEnabled: true, SsilIntensity: > 0f } &&
-        mode is ViewMode.Lit or ViewMode.LitWireframe &&
-        view.Path.Features.Contains(FeatureId);
-
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
@@ -236,10 +230,10 @@ fn same_surface(p: vec3f, n: vec3f, there_px: vec2i, there: vec4f, size: vec2u) 
             before: ["icicle.volumetricFog", "icicle.sky", "icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
             setup: (graph, context) =>
             {
+                if (ViewLook.Of(context, frame, session) is not { IndirectLight: true, Post: { } post }) return;
+                // Missing while the pipelines that record it still compile.
+                if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface) return;
                 var view = CameraView.FromContext(context);
-                if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface || frame.PostProcess is not { } post) return;
-                // Another effect may have asked for the surfaces. They are only there in the View Modes that show either.
-                if (!IsOn(view, post, ViewMode.Lit)) return;
                 var color = graph.Published<GraphTexture>(PublishedResources.SceneColor);
                 var (width, height) = OpaqueGeometry.OpaqueGeometry.ViewSizeOf(view);
                 var (halfWidth, halfHeight) = ((width + 1u) / 2u, (height + 1u) / 2u);

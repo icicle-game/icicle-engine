@@ -242,7 +242,7 @@ fn median(v_in: array<vec4f, 9>) -> vec4f {
     private static string Sorting((int Low, int High)[] pairs) =>
         string.Concat(pairs.Select(static p => $"  t = min(v[{p.Low}], v[{p.High}]); v[{p.High}] = max(v[{p.Low}], v[{p.High}]); v[{p.Low}] = t;\n"));
 
-    public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<string, ViewMode> modeOf) =>
+    public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
             after:
@@ -253,10 +253,8 @@ fn median(v_in: array<vec4f, 9>) -> vec4f {
             before: ["icicle.upscale", "icicle.tonemap"],
             setup: (graph, context) =>
             {
+                if (ViewLook.Of(context, frame, session) is not { DepthOfField: true, Post: { } post }) return;
                 var view = CameraView.FromContext(context);
-                if (context.Options.TryGetValue("postProcess", out var pp) && pp is false) return;
-                if (frame.PostProcess is not { DofEnabled: true, DofBlurScale: > 0f } post || view.IsOrthographic) return;
-                if (modeOf(view.Id) is not (ViewMode.Lit or ViewMode.LitWireframe)) return;
                 if (graph.TryPublished<GraphTexture>(PublishedResources.SceneColor) is not { } color ||
                     graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth) is not { } depth) return;
 

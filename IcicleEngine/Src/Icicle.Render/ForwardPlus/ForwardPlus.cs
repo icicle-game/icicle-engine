@@ -237,8 +237,7 @@ struct Shaded {
             before: ["icicle.outline"],
             setup: (graph, context) =>
             {
-                var mode = _opaqueGeometry.GetViewMode(context.Id);
-                if (mode is not (ViewMode.Wireframe or ViewMode.LitWireframe)) return;
+                if (CameraView.FromContext(context).Mode is not (ViewMode.Wireframe or ViewMode.LitWireframe)) return;
                 // The lines lie where the surface is, so those of a material that moves vertices move with it.
                 CachedPipeline<IGpuRenderPipeline> PipelineOf(DrawBucketSpec spec) => _session.Pipelines.Render(
                     spec.Moves ? $"icicle.wireframe/{spec.ModelId}+{string.Join("+", spec.Switches)}/{_session.Tier}" : $"icicle.wireframe/{_session.Tier}",

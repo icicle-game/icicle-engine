@@ -53,8 +53,7 @@ public static class PlantsPlugin
                 var at = TransformMath.CurrentGlobalMatrix(world, entity);
                 air.Pushers.Add(new(at[3], at[7], at[11], pusher.Radius));
             }
-            if (air.Pushers.Count <= MovingAir.MostPushers || world.Resource<RenderViews>().Views.FirstOrDefault() is not { } view) return;
-            var eye = new Vector3(view.Transform[3], view.Transform[7], view.Transform[11]);
+            if (air.Pushers.Count <= MovingAir.MostPushers || world.Resource<RenderViews>().SceneView is not { Eye: var eye }) return;
             air.Pushers.Sort((a, b) => Vector3.DistanceSquared(a.AsVector3(), eye).CompareTo(Vector3.DistanceSquared(b.AsVector3(), eye)));
         });
 

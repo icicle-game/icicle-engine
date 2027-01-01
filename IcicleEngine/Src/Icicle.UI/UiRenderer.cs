@@ -49,7 +49,7 @@ public sealed class UiRenderer : IDisposable
     public const string FeatureId = UiRenderFeature.FeatureId;
 
     /// <summary>Unified GPU UI Render Path used for both native-resolution 2D HUD and 3D world-space UI.</summary>
-    public static RenderPath UiRenderPath { get; } = new(PathId, [FeatureId]);
+    public static RenderPath UiRenderPath { get; } = new(PathId, [FeatureId], Kind: RenderPathKind.Interface);
 
     // Colors arrive sRGB-encoded with straight alpha and blend premultiplied in that encoded space, so
     // the target is always an 8-bit unorm (non-sRGB) view.

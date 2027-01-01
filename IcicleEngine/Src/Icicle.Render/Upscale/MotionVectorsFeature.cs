@@ -248,7 +248,6 @@ struct MotionOut {
     public static IViewFeature Create(
         GpuSession session,
         IFrameInputs? frame,
-        Func<string, ViewMode> modeOf,
         Func<Deformer?>? deformerOf = null)
     {
         var deformedDraws = new List<DeformedClusterDraw>();
@@ -267,13 +266,12 @@ struct MotionOut {
             setup: (graph, context) =>
             {
                 var view = CameraView.FromContext(context);
-                var mode = modeOf(view.Id);
                 var forceMv = context.Options.TryGetValue("motionVectors", out var opt) && opt is true;
                 var needsMotion =
                     (view.Upscaling?.Temporal ?? false) ||
                     (view.Upscaling is not null && view.Upscaling.Backend != Core.UpscaleKind.WgslFsr1) ||
-                    mode is ViewMode.MotionVectors or ViewMode.ReactiveMask ||
-                    MotionBlur.IsOn(view, frame, context.Options, mode) ||
+                    view.Mode is ViewMode.MotionVectors or ViewMode.ReactiveMask ||
+                    ViewLook.Of(context, frame, session).MotionBlur ||
                     forceMv;
                 if (!needsMotion) return;
 

@@ -227,7 +227,7 @@ public static class Game
                     }
                 }
                 else if (input.Events[i] is PointerInputEvent { Phase: PointerPhase.Down, Button: 0 } click &&
-                    views.Value?.Views.FirstOrDefault(shown => shown.Window == click.Window) is { } view)
+                    views.Value?.SceneViewOf(click.Window) is { } view)
                 {
                     var (x, y, width, height) = view.Viewport;
                     var t = view.Transform;

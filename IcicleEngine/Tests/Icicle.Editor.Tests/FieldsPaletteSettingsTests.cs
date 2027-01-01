@@ -593,7 +593,7 @@ public sealed class FieldsPaletteSettingsTests
         var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
         views.Targets = new ViewTargets(
             new Dictionary<string, IGpuTexture>(StringComparer.Ordinal) { ["main"] = new WindowTexture() },
-            [new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
+            [new RenderPath("icicle.2d", [], Kind: RenderPathKind.Scene2D), new RenderPath("icicle.forwardPlus", [])]);
         var camera = app.World.Spawn([.. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus" })]);
         app.Step(1.0 / 60.0);
 

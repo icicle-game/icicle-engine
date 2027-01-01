@@ -4,8 +4,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render;
-using Icicle.Render.ForwardPlus;
-using Icicle.Render.Deferred;
 
 namespace Icicle.Particles;
 
@@ -210,20 +208,6 @@ public static class ParticlePlugin
         return handle is { } h ? residency.TextureHandleOf(h) : 0u;
     }
 
-    private static CameraView? SelectPrimary3dView(IReadOnlyList<CameraView> views)
-    {
-        static bool Is3d(CameraView v) =>
-            v.Path.Id is ForwardPlusRenderer.PathId or DeferredRenderer.PathId;
-        CameraView? fallback = null;
-        foreach (var v in views)
-        {
-            if (!Is3d(v)) continue;
-            if (v.Window == "main") return v;
-            fallback ??= v;
-        }
-        return fallback;
-    }
-
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.particles.extract",
         on: CoreSchedules.Extract,
@@ -256,9 +240,9 @@ public static class ParticlePlugin
             var stepState = world.GetObjectResource<ParticleStepBuffer>(ParticleEcsPlugin.ParticleStepState);
             var elapsed = world.GetResource(CoreResources.Time).Elapsed;
 
-            var renderViews = world.GetObjectResource<RenderViews>(RenderViews.Resource);
-            var primary3d = renderViews is not null ? SelectPrimary3dView(renderViews.Views) : null;
-            sim.SetDepthHistoryCamera(primary3d is not null ? ParticleRenderer.DepthCameraFromView(primary3d) : null);
+            sim.SetDepthHistoryCamera(world.GetObjectResource<RenderViews>(RenderViews.Resource)?.SceneView is { Path.Kind: RenderPathKind.Scene3D } view
+                ? ParticleRenderer.DepthCameraFromView(view)
+                : null);
 
             foreach (var msg in ctx.MessagesReader("removed").Read())
             {
@@ -746,15 +730,14 @@ public static class ParticlePlugin
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is null) return;
 
-            Renderer.EnableFeatureOnPaths(renderer, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], "icicle.particles.render");
-            Renderer.EnableFeatureOnPaths(renderer, ["icicle.2d"], "icicle.particles.render2d");
+            Renderer.EnableFeatureOnPaths(renderer, RenderPathKind.Scene3D, "icicle.particles.render");
+            Renderer.EnableFeatureOnPaths(renderer, RenderPathKind.Scene2D, "icicle.particles.render2d");
 
             // The VFX preview outlives the GPU Session, so each session's runtime carries the last one's on.
             VfxPreviewState? preview = null;
             await renderer.OnSession(r =>
             {
                 var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
-                var views = world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
                 var sim = new ParticleSimulator(new ParticleSimulatorOptions { Session = r.Session, Budget = budget });
                 var pr = new ParticleRenderer(new ParticleRendererOptions
                 {
@@ -763,7 +746,6 @@ public static class ParticlePlugin
                     Pages = r.Pages,
                     Textures = r.Textures,
                     Geometry = residency?.Geometry,
-                    Views = views,
                     Frame = SceneLightingResources.FromWorld(world),
                 });
                 preview = r.Own(RuntimeResource, new ParticleRuntime(sim, pr, preview)).Preview;

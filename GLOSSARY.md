@@ -679,12 +679,16 @@ _Avoid_: Blackboard entry, Global texture, Shared slot
 _Avoid_: Renderer feature, Render plugin, Render module
 
 **Render Path**:
-一个 View 按顺序运行的一组 Render Feature；Forward+ 和 Deferred 是两条不同的 Render Path。
+一个 View 运行的一组 Render Feature；Forward+ 和 Deferred 是两条不同的 Render Path。它自己说明画的是 3D 的 Scene、2D 的 Scene 还是界面，游戏自己的也一样。
 _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering mode
 
 **View**:
 从一个相机向一个目标的一次渲染，运行一条 Render Path。
 _Avoid_: Viewport, Render target, Camera（相机是 ECS 实体，View 是它的那次渲染）
+
+**Scene View**:
+玩家看 Scene 的那个 View，同一时刻最多一个：3D 的先于 2D 的，再是 Window `main` 里的，然后是别的 Window，最后才是 Image Target；界面不算。围着玩家算的东西都以它为准，例如实时全局光照、Volume 的混合和让开的草。View Override 顶替相机时它就是被顶替的那个。
+_Avoid_: Main view, Primary view, Active camera
 
 **Window**:
 App 呈现画面的一个目标，按 Window Id 区分，`main` 是 App 启动时就有的那个；可以由 Host 交给页面上的 canvas、原生窗口或 Window Texture，也可以只是渲染侧自己的纹理。

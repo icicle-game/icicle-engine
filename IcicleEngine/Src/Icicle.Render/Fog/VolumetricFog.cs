@@ -232,20 +232,10 @@ fn local_fog(world: vec3f) -> LocalFog {
         return new PassBinding(GraphAccess.Read(froxels, GraphTextureUsage.Sampled)) { View = AsArray };
     }
 
-    /// <summary>
-    /// How many meters the froxels of a View reach; 0 when it has none, also while their shader still compiles:
-    /// the height fog alone then fills in.
-    /// </summary>
-    public static float RangeOf(GpuSession session, CameraView view, IFrameInputs frame, PostProcessSettings? post, ViewMode mode) =>
-        post is { VolumetricFog: true } &&
-        (post.FogMode == FogMode.Height || frame.FogVolumes.Length > 0) &&
-        mode is ViewMode.Lit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.GiProbes &&
-        view.Path.Features.Contains(FeatureId) &&
-        session.Shared(ResourcesKey).Pipeline.Pipeline is not null
-            ? post.VolumetricFogDistance
-            : 0f;
+    /// <summary>Whether its shader is compiled; the first who asks sets that going.</summary>
+    internal static bool IsReady(GpuSession session) => session.Shared(ResourcesKey).Pipeline.Pipeline is not null;
 
-    public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<string, ViewMode> modeOf) =>
+    public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
             after: ["icicle.shadow", "icicle.visShadow", "icicle.opaque", "icicle.visResolve"],
@@ -253,10 +243,8 @@ fn local_fog(world: vec3f) -> LocalFog {
             publishes: [PublishedResources.FogVolume],
             setup: (graph, context) =>
             {
-                var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
+                if (ViewLook.Of(context, frame, session).FogRange == 0f) return;
                 var view = CameraView.FromContext(context);
-                if (RangeOf(session, view, frame, postDisabled ? null : frame.PostProcess, modeOf(view.Id)) == 0f) return;
-
                 var (width, height) = OpaqueGeometry.OpaqueGeometry.ViewSizeOf(view);
                 if (width == 0u || height == 0u) return;
                 var tile = Math.Max(TilePixels, (Math.Max(width, height) + MostTiles - 1u) / MostTiles);
