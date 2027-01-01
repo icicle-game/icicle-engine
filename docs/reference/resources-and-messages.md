@@ -117,8 +117,6 @@ The random numbers of the game: the same seed gives the same ones.
 
 #### icicle.ScreenMessages
 
-#### icicle.ScreenSpaceLines
-
 #### icicle.SortingLayers
 
 #### icicle.SpritePool
@@ -156,6 +154,8 @@ Whether World Streaming runs, and how much it does at a time.
 | `editModeStream` | true or false |  | Whether distance counts in Edit Mode as well. Off, only a SubScene with Pin is loaded there. |
 
 #### icicle.WorldStreamingRuntime
+
+#### icicle.tiles.sprites
 
 ### With `[plugins."icicle.animation"]`
 
@@ -209,8 +209,6 @@ What the Cutscenes show now, for the Systems of the game that stand back for the
 
 #### icicle.ParticleRuntime
 
-#### icicle.ParticleStepState
-
 ### With `[plugins."icicle.physics.jolt"]`
 
 #### icicle.Gravity
@@ -220,8 +218,6 @@ The acceleration that pulls dynamic bodies and characters everywhere.
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `value` | 3 × number, in m/s² | `[0, -9.81, 0]` | Acceleration along the axes of the world. Characters feel only the Y of it. |
-
-#### icicle.PhysicsBackend
 
 #### icicle.PhysicsQueries
 
@@ -235,9 +231,9 @@ How exactly the physics is worked out.
 
 #### icicle.PhysicsWorld
 
-#### icicle.jolt.World
-
 #### icicle.physics.SyncState
+
+#### icicle.tiles.colliders
 
 ### With `[plugins."icicle.plants"]`
 
@@ -289,7 +285,7 @@ What one System tells others.
 
 #### icicle.AssetEvent
 
-Sent when an Asset has loaded, reloaded, failed or been released.
+Sent when an Asset has loaded, reloaded, failed or been released. In a game of several players, a System that all of them have hears only of what has happened for all.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -427,6 +423,18 @@ Jumps to the end of a Cutscene: every event that has not come yet is sent, and k
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `cutscene` | Entity |  | The Entity with the Cutscene; without one, all that are on are skipped. |
+
+### With `[plugins."icicle.particles"]`
+
+#### icicle.EmitParticles
+
+Send it to have a ParticleSystem emit particles at once, on top of those that its effect emits: the sparks of a hit, a splash.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `system` | Entity |  | The Entity with the ParticleSystem. |
+| `emitter` | text |  | The name of an Emitter in the effect; empty for every one. |
+| `count` | whole number, at least 0 |  | How many particles each Emitter adds. |
 
 ### With `[plugins."icicle.physics.jolt"]`
 

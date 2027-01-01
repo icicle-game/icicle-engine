@@ -55,10 +55,12 @@ Draws the World as its Entity sees it, looking along -Z with +Y up. Brings `icic
 
 ### icicle.CameraShown
 
-What a Camera shows for now in place of what its own Components say. A Cutscene and a FollowCamera write it, and none of it is kept in a Scene. Derived.
+What a Camera shows for now in place of what its own Components say. A Cutscene and a FollowCamera write it, and none of it is kept in a Scene. Who draws or hears goes by it; who plays goes by where the Camera is. Derived.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
+| `place` | 3 × number, in m |  | Where the Camera looks from in place of where it is, when it has a Turn. |
+| `turn` | 4 × number |  | Which way it looks from its Place; all 0 leaves it where it is. |
 | `fovY` | number, in rad |  | Angle that a perspective Camera sees from bottom to top in place of its own; 0 leaves its own. |
 | `cut` | whole number, at least 0 |  | Another number than in the frame before says that the Camera jumped: nothing smears over the way, and the exposure fits at once. |
 | `cover` | 4 × number, a color |  | A color over the picture, with how much of it as alpha: 1 shows nothing but the color. What later Cameras draw, such as the UI, is over it. |
@@ -402,7 +404,7 @@ A rectangle that shows a texture or a part of it. Only Cameras on the Render Pat
 
 ### icicle.StreamingSource
 
-A place around which each SubScene loads, such as the player. Without any, the first Camera that draws to the window takes its place. Brings `icicle.Transform`.
+A place around which each SubScene loads, such as the player. Without any, the Camera that shows the Scene in the window takes its place. Brings `icicle.Transform`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -434,6 +436,22 @@ How far the SubScene of this Entity is loaded. World Streaming writes it, and a 
 | `spawnedEntities` | whole number, at least 0 |  | Entities of the Scene that exist so far; while unloading, those still to be despawned. |
 | `totalEntities` | whole number, at least 0 |  | Entities that the Scene has in all; 0 until it has been read. |
 | `distance` | number, in m |  | Distance from the surface of the Volume to the nearest source, divided by its RadiusScale and negative inside. The largest number there is when no source counts. |
+
+### icicle.TileMapInstance
+
+Puts a TileMap into the World: the lower left corner of its first tile is at the Entity, and a tile is as big as the scale of the Entity says, 1 m by 1 m without one. Painting the map changes what is there. Brings `icicle.Transform`.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `map` | `icicle.tileMap` Asset |  | The Tile Map that is here. While another one loads, the old tiles stay. |
+| `drawn` | true or false | `true` | Whether its tiles are drawn: one Sprite for each, in front of those of the layers below. A tile that the Tile Set does not have is magenta. |
+| `solid` | true or false | `true` | Whether 2D physics stops at the tiles that are solid in the Tile Set. |
+| `areaCenter` | 2 × number |  | The middle of the part of the map that is there, in tiles from its lower left corner. A game lets it follow the player on a large map. |
+| `areaSize` | 2 × number, at least 0 |  | How many tiles wide and high that part is at least: blocks of 16 by 16 tiles come and go as a whole. 0 is all there are in that direction. |
+
+### icicle.TileMapPiece
+
+An Entity that the engine made for some tiles of a TileMapInstance: a Sprite or a Collider. Derived.
 
 ### icicle.Transform
 
@@ -674,7 +692,7 @@ Plays a Cutscene when it is sent PlayCutscene, or at once when its State is Play
 | `asset` | `icicle.cutscene` Asset |  | The Cutscene to play. |
 | `state` | `stopped`, `playing`, `paused` |  | Whether it is on. The engine sets Stopped at the end. |
 | `time` | number, at least 0, in s |  | The second it is at, which the engine moves on. Write it to jump: events on the way are still sent, as skipped ones. |
-| `camera` | Entity |  | The Camera that shows the shots; without one, the Camera of the window that draws first. A Camera shows one Cutscene at a time. |
+| `camera` | Entity |  | The Camera that shows the shots, for whoever sees its picture; without one, the main Camera of every player. A Camera shows one Cutscene at a time. |
 | `cast` | 8 × Entity |  | Who plays the parts that the Cutscene lists under cast, in that order. A part without an Entity is played by the one with that name as its Scene Id. |
 | `told` | number, in s | `-1` | The second up to which its events were sent, or -1 before it starts. The engine writes it, and a Scene keeps it. |
 
@@ -793,7 +811,7 @@ Plays a VFX Effect where its Entity is. Brings `icicle.Transform`, `icicle.Inher
 | `playbackSpeed` | number, 0 to 10 | `1` | How fast time passes for the effect: 2 is twice as fast, 0 stands still. |
 | `seed` | whole number, at least 0 |  | Picks a random variation; the same one always looks the same. 0 takes one from the Entity. |
 | `emissionScale` | number, 0 to 100 | `1` | Multiplies the steady rate at which Emitters emit; bursts stay as they are. |
-| `time` | number, in s |  | How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change ResetNonce. |
+| `time` | number, in s |  | How long the effect has played, which the engine counts up each Step. What is emitted follows from it. To start over, set it to 0 and change ResetNonce. |
 | `stepCount` | whole number, at least 0 |  | Steps the effect has played, counted by the engine. It varies the particles that other particles give off. |
 | `resetNonce` | whole number, at least 0 |  | Any change to this number removes all living particles. It leaves Time as it is. |
 
@@ -917,7 +935,7 @@ Shape and surface of a RigidBody2D, without which it does nothing. Its size foll
 
 ### icicle.ExternalForce
 
-Pushes a dynamic body in every physics step for as long as the values stay.
+Pushes a dynamic body, or a part of a limp figure, in every physics step for as long as the values stay.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -935,7 +953,7 @@ Pushes a dynamic 2D body in every physics step for as long as the values stay.
 
 ### icicle.ExternalImpulse
 
-Pushes a dynamic body once: the next physics step applies the values and sets them to 0.
+Pushes a dynamic body, or a part of a limp figure, once: the next physics step applies the values and sets them to 0.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -951,30 +969,34 @@ Pushes a dynamic 2D body once: the next physics step applies the values and sets
 | `linear` | 2 × number |  | Newton seconds along the X and Y of the world, at the center of mass; the velocity changes by this divided by the mass. |
 | `angular` | number |  | Newton meter seconds that change how fast the body turns, counterclockwise when positive. |
 
-### icicle.FollowCameraState
+### icicle.FollowCamera
 
-Whom a FollowCamera follows and how far on its way it is, on the Entity of its Camera. The FollowCamera adds, writes and removes it, so that a World put back to an earlier Step has the Camera as it was then.
+Lets a Camera follow an Entity from a distance and come closer when something is in the way, after physics has moved the Entity. The Camera glides to where this says, so a Game only sets Yaw and Pitch as the player turns the view. It must be a root Entity. Brings `icicle.Transform`, `icicle.FollowCameraState`.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `mover` | whole number, at least 0 |  | Which FollowCamera moves this Camera: a number made from the id of its System. |
-| `target` | Entity |  | The Entity it follows. |
-| `distance` | number, in m |  | How far from the target the game wants it. |
-| `yaw` | number, in rad |  | How far to the left the game has it turned. |
-| `pitch` | number, in rad |  | How far above the target the game wants it, as an angle. |
+| `target` | Entity |  | The Entity it follows. Without one the Camera stays where it is; for another one it glides over. |
+| `distance` | number, at least 0.01, in m | `5` | How far it is from the point it looks at. |
+| `yaw` | number, in rad |  | How far its view is turned to the left; at 0 it looks along -Z. |
+| `pitch` | number, in rad |  | How far above the target it is, as an angle. |
 | `pivot` | 3 × number, in m |  | The point it looks at, from the origin of the target. |
-| `radius` | number, in m |  | The room it needs around itself. |
-| `clearance` | number, in m |  | How much further than that it stays away from what is in the way. |
-| `halfLife` | number, in s |  | The time in which it halves the way that is left. |
-| `layers` | whole number, at least 0 |  | The physics layers that are in its way. |
-| `currentPivot` | 3 × number, in m |  | The point it looks at now, which glides after the target. |
-| `currentRotation` | 4 × number | `[0, 0, 0, 1]` | Which way it is turned now, before it makes room for what is in the way. |
-| `currentDistance` | number, in m |  | How far from that point it is now. |
-| `jumps` | true or false | `true` | Whether it jumps to its place in the next Step instead of gliding there. |
+| `radius` | number, at least 0.01, in m | `0.2` | The room it needs around itself. |
+| `clearance` | number, at least 0, in m | `0.05` | How much further than that it stays away from what is in the way. |
+| `halfLife` | number, at least 0, in s | `0.12` | The time in which it halves the way that is left; 0 takes it there at once. |
+| `layers` | whole number, at least 0 | `4294967295` | The physics layers that are in its way. |
+| `jumps` | true or false |  | Has it jump to its place instead of gliding there, for a target that was put somewhere else. It does so in this Step, and that switches this off. |
+
+### icicle.FollowCameraState
+
+How far a FollowCamera is on its way. The engine writes it, and a Game only reads it. Derived.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `pivot` | 3 × number, in m |  | The point it looks at now. |
+| `rotation` | 4 × number | `[0, 0, 0, 1]` | Which way it is turned now, before it makes room for what is in the way. |
+| `distance` | number, in m |  | How far from that point it is now. |
 | `obstructed` | true or false |  | Whether something was in its way in the last Step. |
-| `hasTarget` | true or false |  | Whether there was a target in the last Step. |
-| `translation` | 3 × number, in m |  | Where it was put last. |
-| `rotation` | 4 × number | `[0, 0, 0, 1]` | How it was turned last. |
+| `hasTarget` | true or false |  | Whether there was a target in the last Step. Without one before, it jumps to its place. |
 
 ### icicle.HeightField
 
@@ -1022,7 +1044,7 @@ Spatial region modifying gravity, drag, buoyancy, and acceleration without rebui
 | `acceleration` | 3 × number, in m/s² |  | Wind or current along the axes of the world. It speeds up a light and a heavy body alike. |
 | `buoyancy` | number, at least 0 |  | Lift in multiples of the gravity of the World, when Flags has the bit 2: 1 lets a body float in place, more makes it rise, whatever its density. |
 | `flags` | sum of flags: 1 `overrideGravity`, 2 `fluid`, 4 `affectCharacters` | `4` | OverrideGravity replaces gravity by Gravity, Fluid turns on Buoyancy, and AffectCharacters acts on characters as well. |
-| `filterMask` | whole number, at least 0 | `4294967295` | Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, not by their shape. |
+| `filterMask` | whole number, at least 0 | `4294967295` | Acts only on bodies and characters whose Layers share a bit with this. They count as inside by their position, a part of a limp figure by the middle of its capsule, not by their shape. |
 
 ### icicle.RigidBody
 

@@ -8,7 +8,7 @@ The types of `Icicle.UI` that a Game uses. Written by a test from the comments i
 - [FlexDirection](#flexdirection): How the children of a node follow each other.
 - [Gap](#gap): Spacing between rows and columns in a flex container.
 - [IUiBuildContext](#iuibuildcontext): Build context supplying `IUiBuildContext.Memo` build boundaries and persistent `IUiBuildContext.State`.
-- [IconName](#iconname): All 135 bundled UI icons in the exact glyph order of the icon font.
+- [IconName](#iconname): The bundled UI icons in the exact glyph order of the icon font.
 - [JustifyContent](#justifycontent): Where the children of a node go along the direction in which they follow each other, when there is room left.
 - [OverflowMode](#overflowmode): `OverflowMode.Scroll` clips like `OverflowMode.Clip` and scrolls along `LayoutStyle.ScrollAxis`.
 - [PositionMode](#positionmode): Whether a node stands in line with its siblings.
@@ -129,7 +129,7 @@ Used in: Benchmark, LanternTrail, TidalStation.
 
 `enum IconName`
 
-All 135 bundled UI icons in the exact glyph order of the icon font.
+The bundled UI icons in the exact glyph order of the icon font.
 
 Used in: TidalStation.
 

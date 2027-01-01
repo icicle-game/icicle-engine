@@ -2,7 +2,6 @@
 
 The types of `Icicle.Physics` that a Game uses. Written by a test from the comments in the sources, do not edit.
 
-- [CameraOrbit](#cameraorbit): Radians, world units, and the seconds to halve the remaining distance.
 - [CharacterGroundState](#charactergroundstate): Ground contact classification reported by `CharacterController` and `CharacterController2D`.
 - [CharacterMove](#charactermove): What the Game wants a `CharacterController` to do in the next physics step.
 - [CharacterMove2D](#charactermove2d): What the Game wants a `CharacterController2D` to do in the next physics step.
@@ -13,7 +12,7 @@ The types of `Icicle.Physics` that a Game uses. Written by a test from the comme
 - [ColliderFlags](#colliderflags): Bit flags stored on `icicle.Collider.flags` and `icicle.Collider2D.flags`.
 - [ColliderShapeKind](#collidershapekind): The shapes of 3D Colliders, all convex but the last.
 - [CollisionStarted](#collisionstarted): Sent when two Colliders begin to touch, one of which is a sensor or has the events flag.
-- [FollowCamera](#followcamera): A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its own.
+- [FollowCamera](#followcamera): Lets a Camera follow an Entity from a distance and come closer when something is in the way, after physics has moved the Entity.
 - [NavAgent](#navagent): Walks a root Entity over the baked NavMesh, through its `CharacterMove` when it has one and by writing its Transform when not.
 - [NavAgentState](#navagentstate): How a `NavAgent` gets on.
 - [NavAgentStatus](#navagentstatus): Steering status reported by `NavComponents.NavAgentState`.
@@ -35,26 +34,7 @@ The types of `Icicle.Physics` that a Game uses. Written by a test from the comme
 - [RigidBody](#rigidbody): Makes an Entity with a `Collider` take part in 3D physics.
 - [RigidBodyFlags](#rigidbodyflags): Bit flags stored on `icicle.RigidBody.flags` and `icicle.RigidBody2D.flags`.
 - [RigidBodyKind](#rigidbodykind): Motion category of a rigid body.
-- [TileColliders](#tilecolliders): Makes the solid tiles of a `TileMap` solid for 2D physics, in the part of the map where the game plays.
 - [Velocity](#velocity): How fast a body moves and turns.
-
-## CameraOrbit
-
-`record struct CameraOrbit : IEquatable<CameraOrbit>`
-
-Radians, world units, and the seconds to halve the remaining distance.
-
-Used in: FeatureGallery, ThirdPerson.
-
-- `CameraOrbit(float Distance, float Yaw = 0, float Pitch = 0, Vector3 Pivot = default(Vector3), float Radius = 0.2, float Clearance = 0.05, float HalfLife = 0.12, uint Layers = 4294967295)`: Radians, world units, and the seconds to halve the remaining distance.
-- `float Distance`
-- `float Yaw`
-- `float Pitch`
-- `Vector3 Pivot`
-- `float Radius`
-- `float Clearance`
-- `float HalfLife`
-- `uint Layers`
 
 ## CharacterGroundState
 
@@ -191,19 +171,22 @@ Used in: PhysicsPile.
 
 ## FollowCamera
 
-`class FollowCamera`
+`struct FollowCamera`
 
-A Camera that follows an Entity from a distance and comes closer when something is in the way; each Camera needs one of its own.
+Lets a Camera follow an Entity from a distance and come closer when something is in the way, after physics has moved the Entity. The Camera glides to where this says, so a Game only sets `FollowCamera.Yaw` and `FollowCamera.Pitch` as the player turns the view. It must be a root Entity.
 
 Used in: FeatureGallery, ThirdPerson.
 
-- `bool Obstructed`
-- `bool HasTarget`
-- `Transform Pose`
-- `void Follow(Entity camera, Entity target, CameraOrbit orbit)`: Sets whom the Camera follows, and from where: call it again in every Step in which the player turns the view. Another Camera jumps to its place, the same one glides there.
-- `void Teleport()`: Jumps to its place in the next Step, for a target that was put somewhere else.
-- `SystemDefinition System(string id)`: The System that moves the Camera after physics has moved the target, for the game to register under `id`; it throws when the Camera has a parent.
-- `Transform Update(Vector3 target, CameraOrbit orbit, double delta, PhysicsQueries? queries = null)`: Moves towards the requested pose and then constrains the full path from the actual pivot.
+- `Entity Target`: The Entity it follows. Without one the Camera stays where it is; for another one it glides over.
+- `float Distance`: How far it is from the point it looks at.
+- `float Yaw`: How far its view is turned to the left; at 0 it looks along -Z.
+- `float Pitch`: How far above the target it is, as an angle.
+- `Vector3 Pivot`: The point it looks at, from the origin of the target.
+- `float Radius`: The room it needs around itself.
+- `float Clearance`: How much further than that it stays away from what is in the way.
+- `float HalfLife`: The time in which it halves the way that is left; 0 takes it there at once.
+- `uint Layers`: The physics layers that are in its way.
+- `bool Jumps`: Has it jump to its place instead of gliding there, for a target that was put somewhere else. It does so in this Step, and that switches this off.
 
 ## NavAgent
 
@@ -371,7 +354,6 @@ Used in: FeatureGallery.
 - `IReadOnlyList<Entity>? Exclude`
 - `bool IncludeSensors`
 - `static PhysicsQueryFilter All`
-- `bool IsExcluded(Entity entity)`
 
 ## QueryHit
 
@@ -523,17 +505,6 @@ Used in: Benchmark, PhysicsPile.
 - `Static`: Never moved by physics; writing the Transform puts it elsewhere at once.
 - `Dynamic`: Moved by gravity, forces and collisions; writing the Transform puts it elsewhere at once.
 - `Kinematic`: Moves to where the Game writes the Transform and pushes dynamic bodies on the way, but nothing pushes it.
-
-## TileColliders
-
-`class TileColliders : TileEntities`
-
-Makes the solid tiles of a `TileMap` solid for 2D physics, in the part of the map where the game plays.
-
-Used in: Platformer.
-
-- `TileColliders(World world, float cellSize = 1, Vector2 origin = default(Vector2))`: Makes the solid tiles of a `TileMap` solid for 2D physics, in the part of the map where the game plays.
-- `int Sync(TileMap map, TileSet tiles, TileArea simulationArea)`: Puts Colliders under the solid tiles in `simulationArea` and removes those outside it, and returns how many blocks of 16 by 16 cells it built: 0 when nothing had to change.
 
 ## Velocity
 

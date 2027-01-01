@@ -117,15 +117,14 @@ Publishes a desktop or web bundle, or exports an Android or iOS project.
 ```text
 Usage: icicle patch [projectDir] [flags]
 Generates an incremental merged .icpak patch against a base release.
-  --base <path>                 Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (optional when using --asset/--assembly/--delete)
-  --out <path>                  Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path
+  --base <path>                 Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (may be left out with --asset/--assembly/--delete; then nothing checks that the release can take the patch)
+  --out <path>                  Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path; <projectDir>/patches by default
   --asset <path|dir/> ...       Asset file path or directory prefix to include selectively (repeatable; rejects .cs source files)
   --assembly <Name.dll> ...     Compiled customer assembly (*.dll) to include selectively at assembly granularity (repeatable)
   --delete <path|Name.dll> ...  Explicit deleted tombstone (asset path or *.dll assembly name; repeatable)
   --timestamp <int64>           Positive 64-bit build timestamp (Int64; strictly greater than base highest when --base is set; current UTC Unix ms by default)
   --name <name>                 Bundle name override (defaults to base gameEntry assembly stem or Project folder name)
-  --assets-only                 Diff and package Assets only without rebuilding customer assemblies
-  --include-fonts               Always link built-in embedded fonts when building customer assemblies
+  --assets-only                 Diff and package Assets only without rebuilding customer assemblies; a release published with --profile aot or for the web takes nothing else
 ```
 
 ## preview

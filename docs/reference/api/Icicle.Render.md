@@ -29,8 +29,7 @@ The types of `Icicle.Render` that a Game uses. Written by a test from the commen
 - [Sorting](#sorting): Which Sprites cover which: first by layer, then by order, then by the position along the layer's Sort Axis.
 - [SpotLight](#spotlight): Light that shines from the Entity in a cone along its -Z.
 - [Sprite](#sprite): A rectangle that shows a texture or a part of it.
-- [TileSprites](#tilesprites): Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
-- [ToonPlugin](#toonplugin): Registers the Shading Model `icicle.toon` and the optional `icicle.screen_space_lines` contour feature.
+- [ToonPlugin](#toonplugin): Registers the Shading Model `icicle.toon`.
 - [UpscalingSettings](#upscalingsettings): How the 3D picture is drawn smaller and scaled up to the window.
 - [ViewMode](#viewmode): All 18 debug/render visualization modes in exact shader constant order (`0..17`).
 - [ViewTargets](#viewtargets): The pictures that Cameras draw into.
@@ -142,7 +141,7 @@ Used in: Benchmark, PhysicsPile, Swarm.
 - `<tuple>? LaidOutFor`: The size in pixels that an interface is laid out for, and then made to fit `CameraView.Viewport`; null when it is laid out for that.
 - `float[]? ClearColor`
 - `float[] Projection`: The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.
-- `float[] Transform`: The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.
+- `float[] Transform`: The world matrix of where the Camera looks from as three rows of four numbers, with its position in 3, 7 and 11.
 - `IReadOnlyList<string>? Ties`
 - `<tuple>? RenderSize`
 - `<tuple>? JitterPx`
@@ -150,13 +149,14 @@ Used in: Benchmark, PhysicsPile, Swarm.
 - `float[]? PrevTransform`
 - `float[]? PrevProjection`
 - `bool ResetHistory`
-- `CameraShown? Shown`: What the Camera shows for now in place of what its own Components say; `CameraView.Projection` has the angle already. Null when it never did.
+- `CameraShown? Shown`: What the Camera shows for now in place of what its own Components say; `CameraView.Transform` has the place and `CameraView.Projection` the angle already. Null when it never did.
 - `ResolvedUpscaling? Upscaling`
+- `ViewMode Mode`: What is drawn of the Scene; `ViewMode.Lit` is what a player sees.
+- `Vector3 Eye`: Where in the world the View is seen from.
 - `bool IsOrthographic`: Whether the rays of the View are parallel, instead of parting from the eye.
 - `Vector3 Forward`: The direction in the world the View looks along.
 - `RenderView ToRenderView(GpuColor? clear = null)`: Builds a `RenderView` linked to this `CameraView` for `RenderGraph.Render`.
 - `static CameraView FromContext(ViewContext ctx)`
-- `static bool TryFromContext(ViewContext ctx, out CameraView? cv)`: The Camera whose View is drawn now; false when no Camera is behind it, as with a preview.
 - `static void Attach(RenderView from, RenderView to)`: Links a cloned `RenderView` (e.g. with `Clear` set) to the same `CameraView`.
 
 ## GiPreset
@@ -426,7 +426,8 @@ Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 - `ViewTargets Targets`: The pictures that the Cameras draw into, such as that of the window `main`.
 - `bool Enabled`
 - `IReadOnlyList<CameraView> Views`: What each Camera shows, in the order in which they are drawn; a System that runs before Extract sees those of the last frame.
-- `IReadOnlyDictionary<string, ViewMode> Modes`
+- `CameraView? SceneView`: The View that the player sees the Scene in, for what there is only once, such as the light around the player. One in 3D comes before one in 2D, then one of the window `main` before one of another window, and that before one of an image. Null when none shows the Scene.
+- `CameraView? SceneViewOf(string window)`: The View that shows the Scene in `window`, also while a View Override stands in for its Camera: one in 3D before one in 2D, and then the one that is drawn first. Null when none does.
 - `IReadOnlyDictionary<string, GridSettings> Grids`
 - `IReadOnlyDictionary<string, WindowSummary> Windows`
 - `string KnownWindow(string id)`
@@ -439,7 +440,6 @@ Used in: Benchmark, PhysicsPile, Swarm, TidalStation.
 - `UpscalingSettings? UpscalingSetting(string window)`: What `RenderViews.SetUpscaling` set for `window`, or else what the Project says; null at full size.
 - `ViewMode WindowMode(string window)`: What `RenderViews.SetMode` set for `window`.
 - `void RemoveWindow(string window)`
-- `ViewMode ModeOf(string viewId)`
 - `bool IsOverridden(string viewId)`
 - `bool TakesOverlays(CameraView view)`: Whether what is laid over a Window, such as its grid and gizmos, goes into this View: into all of the Window's, but where a View Override takes one over, only into that one.
 - `bool Redraws(World world)`
@@ -503,7 +503,7 @@ Used in: TidalStation.
 
 - `string Id`: The name that materials give as `shadingModel`, such as `star.metal`.
 - `int Version`
-- `ShadingModelShader Shader`: The library and the module in it that has `Surface` and the functions `surface`, `direct`, `indirect` and `resolve`.
+- `ShadingModelShader Shader`: The library and the module in it that has `Surface` and the functions `surface`, `direct`, `indirect` and `resolve`. `resolve` returns the color and the alpha apart: what draws blended surfaces multiplies the one by the other, for every model.
 - `IReadOnlyList<KeyValuePair<string, MaterialField>> Schema`: What a material of the model can set, in the order the Inspector shows it. The shader reads it in snake case.
 - `IReadOnlyList<string>? Switches`
 - `IReadOnlyList<ShadingModelPart>? Parts`
@@ -594,22 +594,11 @@ Used in: Benchmark, Platformer, Swarm.
 - `SpriteFlags Flags`: `SpriteFlags.FlipX` mirrors left and right, `SpriteFlags.FlipY` top and bottom.
 - `AssetHandle Material`: Material that draws the rectangle. Empty shows the texture unlit.
 
-## TileSprites
-
-`class TileSprites : TileEntities`
-
-Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
-
-Used in: Platformer.
-
-- `TileSprites(World world, float cellSize = 1, Vector2 origin = default(Vector2))`: Draws a `TileMap` with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in magenta.
-- `int Sync(TileMap map, TileSet tiles, TileArea view)`: Draws the tiles in `view` and removes those outside it, and returns how many blocks of 16 by 16 cells it built: 0 when nothing had to change.
-
 ## ToonPlugin
 
 `static class ToonPlugin`
 
-Registers the Shading Model `icicle.toon` and the optional `icicle.screen_space_lines` contour feature.
+Registers the Shading Model `icicle.toon`.
 
 Used in: Benchmark, FeatureGallery.
 

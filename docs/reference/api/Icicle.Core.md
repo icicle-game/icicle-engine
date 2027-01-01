@@ -109,9 +109,6 @@ The types of `Icicle.Core` that a Game uses. Written by a test from the comments
 - [SubScenePhase](#subscenephase): Where a Sub-Scene is in World Streaming; `SubSceneLifecycle.WireName` gives its `icicle.SubSceneState` string.
 - [SubSceneState](#subscenestate): How far the `SubScene` of this Entity is loaded.
 - [SystemDefinition](#systemdefinition): An executable ECS System with declared parameter access and optional Schedule placement.
-- [TileArea](#tilearea): A rectangle of cells of a `TileMap`, such as those near the camera.
-- [TileMap](#tilemap): Finite orthogonal map with sparse, immutable layers.
-- [TileSet](#tileset): The tiles that a `TileMap` is painted with: for each the part of one texture that it shows, and whether it is solid.
 - [TimeData](#timedata): The value of `icicle.Time`: the delta of the running schedule and the elapsed time, in seconds, and how many Play Steps have ended.
 - [TouchInputEvent](#touchinputevent): A finger touched the screen, moved on it or left it; phones and browsers send it, the desktop does not.
 - [TouchPhase](#touchphase): What a finger on the screen did.
@@ -186,7 +183,7 @@ Used in: CliffGate, LanternTrail, TidalStation.
 
 Runtime handle for an Asset within one App (0 represents no asset).
 
-Used in: Benchmark, Crowd, FirstPerson, LakeLights, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, FirstPerson, LakeLights, Orrery, PhysicsPile, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `AssetHandle(uint Value)`: Runtime handle for an Asset within one App (0 represents no asset).
 - `uint Value`: The number of the Asset while the game runs, another one in the next run; 0 for none.
@@ -212,7 +209,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail.
 - `IReadOnlyList<string> Warnings`
 - `bool Previewed`
 - `bool Pending`
-- `AssetImport? Import`
+- `AssetImport? Import`: How this machine has imported it; null for an Asset that is its own file. In a game of several players nothing that changes the World goes by it.
 - `string? Id`
 - `JsonNode? Details`
 
@@ -235,7 +232,7 @@ Used in: Benchmark, FeatureGallery, TidalStation.
 
 Central asynchronous Asset Store attached to every `App`. Loads decode asynchronously in the background and commit atomically in request order at the start of the next Step via `icicle.applyAssetLoads`.
 
-Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platformer, TidalStation.
+Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, TidalStation.
 
 - `static string ApplySystemId = "icicle.applyAssetLoads"`: The System of `CoreSchedules.First` that makes loaded Assets ready: a System that runs after it can use them in the same Step.
 - `static int ChangesKept = 2000`
@@ -251,7 +248,7 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 - `IReadOnlyList<AssetKindDefinition> Kinds`
 - `IReadOnlyList<ImporterDefinition> Importers`
 - `IReadOnlyList<IAssetSource> Sources`
-- `AssetJobs Jobs`
+- `AssetJobs Jobs`: How much this machine is reading now.
 - `static AssetStore? Of(World world)`
 - `Task StartIdsAsync(CancellationToken cancellationToken = default(CancellationToken))`: Loads the last-seen cache (if present) and scans mounted Asset Sources into `AssetStore.Index`.
 - `void RefreshIds()`: Re-scans all mounted Asset Sources (respecting longest-prefix masking) into `AssetStore.Index`.
@@ -262,30 +259,28 @@ Used in: Benchmark, CliffGate, FeatureGallery, LanternTrail, PhysicsPile, Platfo
 - `<tuple>? FindSource(string fullPath)`: Where the Asset at this path is read from, and its path there; null when nothing holds such paths.
 - `string CanonicalRef(string reference)`: Resolves `<kind>:<id|path>[#sub]` to its canonical form (preferring Asset Id when indexed).
 - `string ResolveFilePath(string target)`: Resolves a reference's file target (Asset Id or Asset Path) to a mounted Asset Path.
-- `uint Load(string reference)`: Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step).
+- `uint Load(string reference)`: Requests an Asset to be loaded (idempotent; revokes pending release if re-requested before next Step). What the game of several players releases is gone for all: a System that only this machine has asks for it again after that.
 - `InlineAsset DecodeInline(string kindId, JsonObject json)`: Decodes a synchronous content-addressed inline asset without queueing a load.
 - `uint LoadInline(string kindId, JsonObject json)`: Creates or deduplicates a content-addressed inline Asset (`<kind>:#inline/<16hex>`).
 - `uint Create(string reference, object data, IEnumerable<uint>? dependencies = null)`: Creates an anonymous or direct in-memory Asset that takes effect at the start of the next Step.
-- `uint Replace(string reference, object data, IEnumerable<uint>? dependencies = null)`: Replaces an Asset's in-memory data on the next Step (emitting `reloaded` if already loaded).
+- `uint Replace(string reference, object data, IEnumerable<uint>? dependencies = null)`: Replaces an Asset's in-memory data on the next Step (emitting `reloaded` if already loaded). In a game of several players, what a System that only this machine has puts there is seen on this machine alone, and not by the Systems that the others have too.
 - `uint Reload(string reference)`: Reloads a file-backed Asset from its source, clearing any active memory preview.
 - `Task<uint> PreviewJsonAsync(string reference, JsonNode? json)`: Gives an authored Asset the data `json` decodes to in place of its file's, until its next `AssetStore.Reload`; the file stays as it is. JSON that does not decode is refused and changes nothing.
 - `uint PreviewPatch(string reference, JsonObject patch)`: Like `AssetStore.PreviewJsonAsync` with only what changed since the data that the Asset has, or gets at the next Step.
-- `bool Release(string reference)`: Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse).
-- `bool HasPendingWork`: True while any asynchronous load/import/decode is in flight or any completed load/release awaits `AssetStore.ApplyPending`.
+- `bool Release(string reference)`: Queues a deferred release taking effect at the start of the next Step (retaining handle for reuse). False when there is nothing to release: in a game of several players, a System that only this machine has releases nothing that the others have too. What an Asset needs that comes in that Step stays.
+- `bool HasPendingWork`: True while any asynchronous load/import/decode is in flight or any completed load/release awaits `AssetStore.ApplyPending`. It is of this machine, as `AssetStore.Jobs` is: in a game of several players nothing that changes the World goes by it.
 - `Task SettledAsync(CancellationToken cancellationToken = default(CancellationToken))`: Waits until every in-flight load/import/decode (including transitive dependencies) has completed.
-- `int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null)`: Applies all completed loads and queued releases in request order, emitting `icicle.AssetEvent`, and logs those that failed.
-- `uint? Lookup(string reference)`
+- `int ApplyPending(MessageWriter? eventWriter = null, SystemLogger? log = null)`: Applies all completed loads and queued releases, emitting `icicle.AssetEvent`, and logs those that failed: in the order in which they were asked for, and what comes for every player of a game of several in the order of their names.
+- `uint? Lookup(string reference)`: The Asset of this path or Asset Id; null when nobody asked for it, or only a System that the other players do not have.
 - `T? GetData<T>(uint handle)`: The loaded Asset, or null while it loads, after it failed, and when it is of another type.
 - `object? GetData(uint handle)`: The loaded Asset whatever its type, or null while it loads and after it failed.
-- `bool TryGetGeneration(AssetHandle handle, out int generation)`: Returns the current generation of `handle` in O(1) without locking or allocating.
+- `bool TryGetGeneration(AssetHandle handle, out int generation)`: Returns the current generation of `handle` in O(1) without locking or allocating. A System that every player of a game of several has sees how often the game has asked for the Asset, which is the same on every machine.
 - `AssetState? GetState(AssetHandle handle)`: Returns the current `AssetState` of `handle`, or `null` if unknown.
 - `string? GetRef(uint handle)`: What the Asset is called in Scenes: its kind and its Asset Id, or its path without one; null for a handle that was never given out.
-- `byte[]? GetEncodedBytes(uint handle)`: Thread-safe access to encoded asset payload written for kinds supplying `AssetKindDefinition.Encode`.
-- `AssetInfo? GetInfo(uint handle)`: How far the Asset is and what went wrong; null for 0 and for a handle that was never given out.
-- `AssetInfo? GetInfo(string reference)`: How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it.
+- `AssetInfo? GetInfo(uint handle)`: How far the Asset is and what went wrong; null for 0, for a handle that was never given out, and while only a System that the other players do not have has asked for it.
+- `AssetInfo? GetInfo(string reference)`: How far the Asset of this path or Asset Id is and what went wrong; null when nobody asked for it, or only a System that the other players do not have.
 - `IReadOnlyList<AssetInfo> GetEntries(string? kindFilter = null)`
 - `IReadOnlyList<uint> DependsOn(uint handle)`: The Assets that this one loads itself, such as the meshes of a Scene; empty while that is not known.
-- `string ResolveCanonicalForHash(uint handle)`: Resolves a non-zero Asset handle to the canonical string hashed by `WorldHasher` (inline compact JSON for anonymous inlineable assets, otherwise canonical ref string).
 - `Task<byte[]> ReadFileAsync(string path, CancellationToken cancellationToken = default(CancellationToken))`
 - `Task<IReadOnlyList<AssetInfo>> WriteFileAsync(string path, byte[] bytes, bool create = false, CancellationToken cancellationToken = default(CancellationToken))`: Writes a source file whole and reloads the requested Assets it feeds, which it returns. The file keeps its Asset Id whatever `bytes` say. With `create` it fails with a Conflict, leaving the file, when the path is taken; the new file gets an Asset Id of its own.
 - `Task<IReadOnlyList<string>> ListFilesAsync(CancellationToken cancellationToken = default(CancellationToken))`
@@ -350,7 +345,6 @@ Used in: Swarm.
 - `bool IsValid`: False when the Component has no values, as with a tag, or when the Chunk does not have it.
 - `Span<uint> Words`
 - `Span<float> Floats`: All values as numbers, `ColumnView.StrideWords` of them per row, also for rows that hold no Entity; writing here changes the World at once.
-- `Span<int> Ints`
 - `T Get<T>(int row)`
 - `void Set<T>(int row, in T value)`
 - `T Get<T>(in ColumnField<T> field, int row)`: Reads one field of `row`.
@@ -584,15 +578,8 @@ Used in: DawnCloister, TidalStation.
 - `static FieldSchema Vec2f`
 - `static FieldSchema Vec3f`
 - `static FieldSchema Vec4f`
-- `static FieldSchema Vec2i`
-- `static FieldSchema Vec3i`
-- `static FieldSchema Vec4i`
-- `static FieldSchema Vec2u`
-- `static FieldSchema Vec3u`
-- `static FieldSchema Vec4u`
 - `static FieldSchema Mat2x2f`
 - `static FieldSchema Mat2x3f`
-- `static FieldSchema Mat2x4f`
 - `static FieldSchema Mat3x2f`
 - `static FieldSchema Mat3x3f`
 - `static FieldSchema Mat3x4f`
@@ -812,16 +799,17 @@ Used in: Benchmark, Crowd, Orrery, PhysicsPile, Swarm.
 
 `abstract class HostStorage : IResource<HostStorage>`
 
-Host-provided key-value persistence for save data and player settings.
+Host-provided key-value persistence for save data and player settings. However a Game saves, here, with a `SaveStore` or through a `PlayerStorage`, all is done in the order it was asked for, loading too, so a load gives what was saved before it. The game does not close before all is out, and what cannot be saved is an error in the log. In a game for several players it is done once the Step is certain in which it was asked for, and never when that Step turns out otherwise; only a System that goes by this machine alone saves at once. So a System never blocks on it.
 
-Used in: LakeLights, StarCatch, TidalStation.
+Used in: LakeLights, LanternTrail, StarCatch, TidalStation.
 
+- `HostStorage()`
 - `string Backend`
-- `void Write(string key, string value)`: Writes without waiting, which is how a System saves. Values go out in the order they were written, the game does not close before they are out, and one that cannot be written is an error in the log.
-- `Task WrittenAsync()`: Ends when everything written so far is out.
-- `ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default(CancellationToken))`: Replace only the expected contents. Custom stores with concurrent writers should override the single-writer fallback.
+- `void Write(string key, string value)`: Saves without waiting, which is how a System saves.
+- `Task WrittenAsync()`: Ends when everything asked for so far is done.
 - `ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default(CancellationToken))`: The value kept under `key`, or null. A Game reads what it needs in the `start` of its Plugin.
-- `ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default(CancellationToken))`
+- `ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default(CancellationToken))`: Saves, and ends when it is out.
+- `ValueTask<bool> TryReplaceAsync(string key, string? expected, string value, string? backupKey = null, CancellationToken cancellationToken = default(CancellationToken))`: Saves if `expected` is what is kept, and then keeps that under `backupKey`. False when it is not.
 - `ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default(CancellationToken))`
 - `ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default(CancellationToken))`
 
@@ -892,7 +880,7 @@ Used in: Benchmark, Crowd, Orrery, PhysicsPile, Swarm.
 - `HostStorage? Storage`
 - `string? Build`: Names the code and the content of the game: the same for the desktop and the browser, and another after any change; null when the Host does not know.
 - `IHostConnection Connect(Uri address)`: Begins to connect to a server at a `ws` or `wss` address. It does not wait, and what goes wrong is said by the connection.
-- `Task StartAgainAsync(StartData start)`: Builds this App afresh, with the start Scene and `start`, and puts it in the place of this one, which is then disposed. This one goes on until the other is ready, and for good when that fails; only in a browser, which has room for one, it ends first.
+- `Task StartAgainAsync(StartData start)`: Builds this App afresh, with the start Scene and `start`, and puts it in the place of this one, which is then disposed. This one goes on until the other is ready, and for good when that fails; only in a browser and on a phone, which have room for one, it ends first.
 
 ## IHostInput
 
@@ -924,6 +912,7 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, First
 - `IReadOnlyList<IPlugin> Optional`: What a Game offers beside the engine's Optional Plugins: each is in the App when the Project Manifest has a table for it. Read from the Game's Plugin only.
 - `string? Provides`
 - `string? Summary`: One line on what it does, for whoever chooses among the `IPlugin.Optional` Plugins of a Game.
+- `string? Icon`: Its icon in the Project Settings: the name of one in the font of the engine, such as `audio`.
 - `void Build(IAppBuilder app, JsonObject config)`
 - `void Finish(IAppBuilder app, JsonObject config)`
 - `ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default(CancellationToken))`
@@ -960,6 +949,8 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights
 - `IcicleComponentAttribute(string id)`: Makes a `partial struct` a Component. Its fields are the fields of the schema, and a plain initial value is the default: `public float Speed = 4.5f;`. The struct gains a `Definition` to register, and is itself what Systems, `World` and `Commands` take.
 - `string Id`
 - `int Version`
+- `string? Icon`: Its icon in tools: the name of one in the font of the engine, such as `camera` or `rigid-body`.
+- `int IconRank`: How much it says about what an Entity is: the Component with the highest rank gives the Entity its icon, and one with 0 never does. Those of the engine go from 5, of a Scene Instance, to 90, of a `Camera`.
 - `bool Derived`
 - `bool SceneInstance`
 - `bool Track`: Whether `Added` and `Removed` tell who gained and lost it.
@@ -971,7 +962,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights
 
 What the Inspector and the schema know of a field beside its type and initial value.
 
-Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, StarCatch, Swarm, ThirdPerson, TidalStation.
 
 - `string? Name`: The name in files and the protocol; the field's own in camelCase otherwise.
 - `string? Label`: The name the Inspector shows.
@@ -999,6 +990,7 @@ Used in: Benchmark, PhysicsPile.
 
 - `IcicleMessageAttribute(string id)`: Makes a `partial struct` a Message, with the same fields a Component may have.
 - `string Id`
+- `bool Local`: Whether it is only heard or seen, so that in a game for several players one of them alone may be told.
 
 ## IcicleResourceAttribute
 
@@ -1012,6 +1004,7 @@ Used in: Benchmark, CliffGate, LakeLights, LanternTrail, PhysicsPile, StarCatch,
 - `string Id`
 - `int Version`
 - `bool State`: Whether it is part of the state of the game, so that saves and the World Hash hold it.
+- `bool Local`: Whether it is another one at each player of a game for several. Left out, one that is state is the same for all, and any other is not.
 
 ## InputActionTransition
 
@@ -1041,7 +1034,6 @@ Used in: CliffGate, DawnCloister, FeatureGallery, FirstPerson, LakeLights, Lante
 - `void BindAxis2d(string name, Axis2dBinding binding)`: Gives two actions one name, under which `InputStateStore.Axis2d` reads them as a direction.
 - `IReadOnlyList<InputBinding> BindingsOf(string action)`
 - `Axis2dBinding? Axis2dOf(string name)`
-- `IReadOnlyList<string> ActionNames()`
 - `ActionMapConfig Export()`
 - `void Load(ActionMapConfig config)`: Replaces every action and direction by those of `config`; a control that is held down counts again after it is let go and pressed.
 
@@ -1075,7 +1067,7 @@ Used in: Benchmark, Crowd, FirstPerson, LanternTrail, Orrery, PhysicsPile, Swarm
 - `bool IsTaken(int index)`
 - `void MarkTyped(int index)`: Says that the key at this index was typed as text, so that no recording holds it. The UI does so for its text fields; a game that reads a name from the events itself has to.
 - `bool IsTyped(int index)`
-- `IReadOnlyList<HostInputEvent> Step(IHostInput? sourceOverride = null)`
+- `IReadOnlyList<HostInputEvent> Step(IReadOnlyList<HostInputEvent>? again = null)`: Fills `InputFrameStore.Events` with what has come since the last Step.
 
 ## InputPlugin
 
@@ -1172,8 +1164,6 @@ Used in: CliffGate, LanternTrail, TidalStation.
 - `void Apply(IAppBuilder app)`
 - `static InspectionMethodDefinition DefineSync(string id, string summary, InspectionEffect effect, JsonObject paramsSchema, JsonObject resultSchema, Func<JsonFields, InspectionContext, JsonNode?> handler, IReadOnlyList<string>? writeParams = null)`: A method of the game that the Editor, `icicle rpc` and an MCP client call by name between two Steps, to read the game or to change it.
 - `static InspectionMethodDefinition DefineAsync(string id, string summary, InspectionEffect effect, JsonObject paramsSchema, JsonObject resultSchema, Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler, IReadOnlyList<string>? writeParams = null)`
-- `InspectionMethodDefinition WithHandler(Func<JsonFields, InspectionContext, JsonNode?> handler)`
-- `InspectionMethodDefinition WithAsyncHandler(Func<JsonFields, InspectionContext, ValueTask<JsonNode?>> handler)`
 
 ## JsonSchemaValidator
 
@@ -1322,7 +1312,7 @@ Used in: Benchmark, FeatureGallery, NightWatch, PhysicsPile.
 
 Sends Messages of type `T`.
 
-Used in: FirstPerson, LakeLights, NightWatch, PhysicsPile, StarCatch, ThirdPerson.
+Used in: Benchmark, FirstPerson, LakeLights, NightWatch, PhysicsPile, StarCatch, ThirdPerson.
 
 - `void Write(in T message)`: Sends the Message: Systems that run later read it in this Step, the others in the next. One with a value out of its bounds, or without an Asset it needs, throws.
 
@@ -1361,7 +1351,7 @@ Used in: LakeLights, NightWatch.
 
 `class PlayerStorage`
 
-What the game keeps for one player: the progress apart from the preferences, and each profile apart from the others.
+What the game keeps for one player: the progress apart from the preferences, and each profile apart from the others. Both are parts of the storage they are made from, so what is saved there takes its turn with all else.
 
 Used in: LanternTrail, TidalStation.
 
@@ -1392,13 +1382,14 @@ Concrete `IPlugin` combining declarative `Register` items and lifecycle delegate
 
 Used in: Benchmark, CliffGate, Crowd, DawnCloister, Empty, FeatureGallery, FirstPerson, LakeLights, LanternTrail, NightWatch, Orrery, PhysicsPile, Platformer, StarCatch, Swarm, Template2D, Template3D, ThirdPerson, TidalStation.
 
-- `PluginDefinition(string name, JsonObject? defaults = null, IReadOnlyList<PluginRef>? requires = null, Func<IReadOnlyList<PluginRef>>? requiresFactory = null, string? provides = null, IReadOnlyList<IRegistrable?>? register = null, Func<JsonObject, IEnumerable<IRegistrable?>>? registerFactory = null, Action<IAppBuilder, JsonObject>? build = null, Action<IAppBuilder, JsonObject>? finish = null, Func<PluginContext, JsonObject, CancellationToken, ValueTask>? start = null, Action<PluginContext, JsonObject>? startSync = null, Func<PluginContext, JsonObject, ValueTask>? dispose = null, Action<PluginContext, JsonObject>? disposeSync = null, JsonObject? config = null, IReadOnlyList<IPlugin>? optional = null, string? summary = null)`
+- `PluginDefinition(string name, JsonObject? defaults = null, IReadOnlyList<PluginRef>? requires = null, Func<IReadOnlyList<PluginRef>>? requiresFactory = null, string? provides = null, IReadOnlyList<IRegistrable?>? register = null, Func<JsonObject, IEnumerable<IRegistrable?>>? registerFactory = null, Action<IAppBuilder, JsonObject>? build = null, Action<IAppBuilder, JsonObject>? finish = null, Func<PluginContext, JsonObject, CancellationToken, ValueTask>? start = null, Action<PluginContext, JsonObject>? startSync = null, Func<PluginContext, JsonObject, ValueTask>? dispose = null, Action<PluginContext, JsonObject>? disposeSync = null, JsonObject? config = null, IReadOnlyList<IPlugin>? optional = null, string? summary = null, string? icon = null)`
 - `string Name`
 - `JsonObject? Defaults`
 - `JsonObject? ConfigSchema`
 - `IReadOnlyList<PluginRef> Requires`
 - `IReadOnlyList<IPlugin> Optional`
 - `string? Summary`
+- `string? Icon`
 - `string? Provides`
 - `void Build(IAppBuilder app, JsonObject config)`
 - `void Finish(IAppBuilder app, JsonObject config)`
@@ -1537,7 +1528,7 @@ Used in: Benchmark, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights
 
 The Entities that have the Components of every term. A System takes it as a parameter; other code asks for one `Query.In` a World. A term is a Component by its own type to read it, or `Mut`, `Opt`, `With`, `Without` or `Changed` of one.
 
-Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Platformer, Swarm, ThirdPerson, TidalStation.
+Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson, LakeLights, NightWatch, Orrery, PhysicsPile, Swarm, ThirdPerson, TidalStation.
 
 - `Query Rows`: The same rows a Chunk at a time, for code that reads columns itself.
 - `static Query<T1> In(World world)`: A Query of its own over `world`. Keep it when it is asked again: finding the Archetypes is what it costs.
@@ -1586,8 +1577,8 @@ Used in: Benchmark, CliffGate, Crowd, LakeLights, LanternTrail, Orrery, PhysicsP
 - `IValueSerializer? Serializer`
 - `void Apply(IAppBuilder app)`
 - `static ResourceDefinition Define(string id, ComponentSchema schema, int version = 1, bool state = true)`
-- `static ResourceDefinition<T> Define<T>(string id, ComponentSchema schema, int version = 1, bool state = true, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null)`: A Resource read as a `T`. Without `readRow` and `writeRow` its fields have to lie as the schema's do.
-- `static ResourceDefinition<T> DefineObject<T>(string id, int version = 1, bool state = true, IValueSerializer? serializer = null, bool threadSafe = false)`: A Resource that holds an object of the game, and nothing until someone inserts it.
+- `static ResourceDefinition<T> Define<T>(string id, ComponentSchema schema, int version = 1, bool state = true, ReadRow<T>? readRow = null, WriteRow<T>? writeRow = null, bool? local = null)`: A Resource read as a `T`. Without `readRow` and `writeRow` its fields have to lie as the schema's do.
+- `static ResourceDefinition<T> DefineObject<T>(string id, int version = 1, bool state = true, IValueSerializer? serializer = null, bool threadSafe = false, bool? local = null)`: A Resource that holds an object of the game, and nothing until someone inserts it.
 
 ## ResourceDefinition\<T>
 
@@ -1674,7 +1665,7 @@ Used in: LanternTrail, TidalStation.
 - `ValueTask<SaveSlot<T>> ResetAsync(string slot, T data, CancellationToken cancellationToken = default(CancellationToken))`: Explicitly replace a slot, even if unreadable or created by a newer client.
 - `ValueTask<SaveSlot<T>?> LoadAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`: What is in the slot, or null when nothing is; throws a `SaveSlotException` when it cannot be read, comes from a newer release, or is older and there is no migration.
 - `ValueTask<SaveSlot<T>?> RestorePreviousAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`: Restore the last readable version, if present. An upgrade still requires a compatible reader.
-- `ValueTask RemoveAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`
+- `ValueTask RemoveAsync(string slot, CancellationToken cancellationToken = default(CancellationToken))`: Removes the slot and what was kept of it for `SaveStore.RestorePreviousAsync`.
 - `ValueTask<IReadOnlyList<string>> ListSlotsAsync(CancellationToken cancellationToken = default(CancellationToken))`
 
 ## SceneCodec
@@ -1701,7 +1692,7 @@ Used in: Benchmark, FeatureGallery.
 - `JsonObject SceneJsonSchema(IRegistry registry)`: Produces the JSON Schema 2020-12 for `icicle.scene@1` under `registry`.
 - `string SceneText(SceneDocument scene, IRegistry registry)`: Formats a Scene as canonical TOML 1.0 text guided by the Registry's Scene schema.
 - `string SceneText(JsonObject scene, IRegistry registry)`
-- `WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver = null)`: Produces canonical-order entity/resource details matching `WorldHasher.Compute`.
+- `WorldDetail GetWorldDetail(World world)`: Produces canonical-order entity/resource details matching `WorldHasher.Compute`.
 - `IReadOnlyList<WorldDifference> DiffWorlds(WorldDetail before, WorldDetail after)`: Computes field-level structural differences between two `WorldDetail` snapshots.
 
 ## SceneInstance
@@ -1892,62 +1883,8 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `SystemPlacementOptions? Placement`
 - `SystemDefinition MayLack(params IReadOnlyList<IIdentified> definitions)`: This System, for an App in which no Plugin may register `definitions` either: there its Queries of such a Component match nothing. Without this, an App with a System that names what nobody registers is not built.
 - `void Apply(IAppBuilder app)`
-- `static SystemDefinition Define(string id, Action<SystemContext> run, Dictionary<string, SystemParam>? paramsMap = null, Action<SystemContext, IReadOnlyList<QuerySlice>>? runSlices = null, bool pinned = false, EditPolicy? edit = null, string? on = null, IReadOnlyList<string>? in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null)`
+- `static SystemDefinition Define(string id, Action<SystemContext> run, Dictionary<string, SystemParam>? paramsMap = null, Action<SystemContext, IReadOnlyList<QuerySlice>>? runSlices = null, bool pinned = false, EditPolicy? edit = null, string? on = null, IReadOnlyList<string>? in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null, bool? local = null)`
 - `static SystemDefinition Define<T1>(string id, Action<T1> run, string? on = null, IReadOnlyList<string>? in = null, IReadOnlyList<string>? before = null, IReadOnlyList<string>? after = null, EditPolicy? edit = null, bool pinned = false, bool parallel = false, int? slicePartitions = null)` and 9 more: A System whose body names what it reads and writes by the types of its parameters: a Resource by its own type, or `ResMut`, `ResOpt`, a `Query`, `Commands`, `MessageReader`, `MessageWriter`, `Added`, `Removed`, `Hierarchy`, `SystemLogger`, `ScreenPrinter`, or the whole `World`, which keeps every other System from running beside it.
-
-## TileArea
-
-`record struct TileArea : IEquatable<TileArea>`
-
-A rectangle of cells of a `TileMap`, such as those near the camera.
-
-Used in: Platformer.
-
-- `TileArea(int X, int Y, int Width, int Height)`: A rectangle of cells of a `TileMap`, such as those near the camera.
-- `int X`: Its leftmost column.
-- `int Y`: Its lowest row: rows count upwards.
-- `int Width`: How many columns it has.
-- `int Height`: How many rows it has.
-
-## TileMap
-
-`class TileMap`
-
-Finite orthogonal map with sparse, immutable layers. Zero is empty.
-
-Used in: Platformer.
-
-- `static AssetKindDefinition Kind`
-- `uint TileSetHandle`: The Asset handle of the Tile Set that the map is painted with; 0 when it names none, or when code made the map.
-- `int Width`: How many columns the map has.
-- `int Height`: How many rows the map has.
-- `IReadOnlyList<string> Layers`
-- `string? TileSetRef`
-- `IReadOnlyDictionary<TileChunkKey, TileChunk> Chunks`
-- `TileMap(int width, int height, IEnumerable<string> layers, string? tileSetRef = null)`
-- `int this[int layer, int x, int y]`
-- `IEnumerable<int> Missing(TileSet tiles)`
-- `IEnumerable<TileChunk> Visible(TileArea view)`
-- `TileMap Paint(int layer, TileArea area, int id)`
-- `TileMap Fill(int layer, int x, int y, int id, int maxCells = 1048576)`
-- `JsonObject ToJson()`
-- `static TileMap Parse(JsonObject doc)`
-
-## TileSet
-
-`class TileSet`
-
-The tiles that a `TileMap` is painted with: for each the part of one texture that it shows, and whether it is solid.
-
-Used in: Platformer.
-
-- `static AssetKindDefinition Kind`
-- `uint TextureHandle`: The Asset handle of the texture, which comes with a Tile Set that was loaded; code that makes one gives it.
-- `string Texture`
-- `IReadOnlyDictionary<int, Tile> Tiles`
-- `TileSet(string texture, IEnumerable<Tile> tiles, uint textureHandle = 0)`
-- `JsonObject ToJson()`
-- `static TileSet Parse(JsonObject doc)`
 
 ## TimeData
 
@@ -2143,8 +2080,6 @@ Used in: Benchmark, CliffGate, Crowd, DawnCloister, FeatureGallery, FirstPerson,
 - `WorldImage? Shown`: The image that `World.Show` put in the place of the present content, or null.
 - `int Replacements`: How often other content took the place of all there was, without a Lifecycle Message or a newer change tick. Who keeps anything per Entity outside the World starts over when this moves.
 - `WorldImage Capture(WorldImage? previous = null)`: An image of the content as it is now. What is equal in `previous`, compared byte by byte, is shared with it.
-- `void Show(WorldImage image)`: Puts `image` in the place of the content until `World.Return`. No Lifecycle Message is written, and the change ticks are those of the image. What is written meanwhile is lost.
-- `void Return()`: Puts the content back that `World.Show` first replaced, bit for bit. Does nothing when nothing is shown.
 
 ## WorldStreamingPlugin
 

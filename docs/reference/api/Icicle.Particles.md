@@ -2,13 +2,24 @@
 
 The types of `Icicle.Particles` that a Game uses. Written by a test from the comments in the sources, do not edit.
 
+- [EmitParticles](#emitparticles): Send it to have a `ParticleSystem` emit particles at once, on top of those that its effect emits: the sparks of a hit, a splash.
 - [ForceFieldKind](#forcefieldkind): What a `ParticleForceField` does to particles.
 - [ForceFieldShape](#forcefieldshape): Where a `ParticleForceField` works.
 - [ParticleForceField](#particleforcefield): Pushes the particles of all Particle Systems that are inside its shape.
 - [ParticleSimulator](#particlesimulator): GPU compute particle simulation arena and `icicle.particles.simulate` frame feature.
-- [ParticleStepBuffer](#particlestepbuffer): What the Particle Systems do in this Step, and the bursts that the game asks for.
 - [ParticleSystem](#particlesystem): Plays a VFX Effect where its Entity is.
-- [PendingParticleBurst](#pendingparticleburst): One runtime burst queued via protocol or gameplay code.
+
+## EmitParticles
+
+`struct EmitParticles`
+
+Send it to have a `ParticleSystem` emit particles at once, on top of those that its effect emits: the sparks of a hit, a splash.
+
+Used in: Benchmark.
+
+- `Entity System`: The Entity with the `ParticleSystem`.
+- `FixedString64 Emitter`: The name of an Emitter in the effect; empty for every one.
+- `int Count`: How many particles each Emitter adds.
 
 ## ForceFieldKind
 
@@ -73,38 +84,16 @@ Used in: Benchmark.
 - `int ActiveEmitterCount`
 - `int TotalAllocatedCapacity`
 - `ulong GpuBytes`
-- `IGpuBuffer ParticlesBuffer`
-- `IGpuBuffer ListsBuffer`
-- `IGpuBuffer CountersBuffer`
-- `IGpuBuffer IndirectBuffer`
-- `IGpuBuffer ConfigsBuffer`
 - `DepthHistoryTarget? DepthHistoryTarget`
 - `ParticleSimulator(ParticleSimulatorOptions options)`
 - `ParticleEmitterHandle Allocate(int requested)`: Throws `ArgumentOutOfRangeException` if the device or budget cannot accommodate `requested` particles.
 - `void Free(ParticleEmitterHandle handle)`
-- `void SetEmitter(ParticleEmitterHandle handle, ParticleEmitterFrameParams p)`
+- `int SetEmitter(ParticleEmitterHandle handle, ParticleEmitterFrameParams p)`: Says at which second its effect is now. What the next picture emits, and how far it moves what lives, follows from the second that was simulated last, whoever was shown nothing of what came in between.
 - `void SetDepthHistoryCamera(DepthHistoryCamera? camera)`
 - `void SetForceFields(IReadOnlyList<ParticleForceFieldInput> fields)`
 - `Task<ParticleCounterSnapshot> ReadCountersAsync(ParticleEmitterHandle handle)`
-- `Task<ReadbackParticle[]> ReadParticlesAsync(ParticleEmitterHandle handle)`
 - `Task ReadyAsync()`
 - `void Dispose()`
-
-## ParticleStepBuffer
-
-`class ParticleStepBuffer : IResource<ParticleStepBuffer>`
-
-What the Particle Systems do in this Step, and the bursts that the game asks for.
-
-Used in: Benchmark.
-
-- `int Count`
-- `IReadOnlyList<ParticleStepCommand> Commands`
-- `IReadOnlyList<PendingParticleBurst> PendingBursts`
-- `void Reset()`
-- `void Push(Entity entity, float prevTime, float nextTime, float dt, uint stepCount, uint resetNonce)`
-- `void QueueBurst(PendingParticleBurst burst)`: Lets a `ParticleSystem` emit particles at once, on top of those that its effect emits.
-- `PendingParticleBurst[] DrainBursts()`
 
 ## ParticleSystem
 
@@ -120,19 +109,6 @@ Used in: Benchmark.
 - `float PlaybackSpeed`: How fast time passes for the effect: 2 is twice as fast, 0 stands still.
 - `uint Seed`: Picks a random variation; the same one always looks the same. 0 takes one from the Entity.
 - `float EmissionScale`: Multiplies the steady rate at which Emitters emit; bursts stay as they are.
-- `float Time`: How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change `ParticleSystem.ResetNonce`.
+- `float Time`: How long the effect has played, which the engine counts up each Step. What is emitted follows from it. To start over, set it to 0 and change `ParticleSystem.ResetNonce`.
 - `uint StepCount`: Steps the effect has played, counted by the engine. It varies the particles that other particles give off.
 - `uint ResetNonce`: Any change to this number removes all living particles. It leaves `ParticleSystem.Time` as it is.
-
-## PendingParticleBurst
-
-`record struct PendingParticleBurst : IEquatable<PendingParticleBurst>`
-
-One runtime burst queued via protocol or gameplay code.
-
-Used in: Benchmark.
-
-- `PendingParticleBurst(Entity Entity, object? Emitter, int Count)`: One runtime burst queued via protocol or gameplay code.
-- `Entity Entity`: The Entity with the `ParticleSystem`.
-- `object? Emitter`: The number of an Emitter in the effect, or its name; null for every one.
-- `int Count`: How many particles each Emitter adds.

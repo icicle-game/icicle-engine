@@ -204,7 +204,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### cutscene.state
 
-*read* Reads the Cutscene of an Entity, null when it has none: state, whether it is previewed, time and duration in seconds, the index of the shot it shows (null for the Camera of the game before the first), the indices of the clips, sounds and texts that are on, and problem, which tells why it cannot be played (null when it can). With the cursor of an earlier read as since, only when it changed (subscribable via since).
+*read* Reads the Cutscene of an Entity, null when it has none: state, whether it is previewed, time and duration in seconds, the index of the shot it shows (null for the Camera of the game before the first), the indices of the clips, sounds and texts that are on, problem, which tells why it cannot be played (null when it can), and blocks, which names each block of the file that this is about by its list and its index there. With the cursor of an earlier read as since, only when it changed (subscribable via since).
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -310,12 +310,12 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### particles.burst
 
-*write* Queues a deterministic burst of particles on a ParticleSystem entity for the next step.
+*write* Queues a deterministic burst of particles on a ParticleSystem entity for the next step: of the Emitter with that name, or of every one.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
 | `entity` (needed) | Entity |  |  |
-| `emitter` | text or whole number |  |  |
+| `emitter` | text |  |  |
 | `count` (needed) | whole number |  |  |
 
 ### particles.preview
@@ -452,7 +452,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.cluster_stats
 
-*read* Reads GPU Virtual Geometry cluster culling and LOD distribution counters for a View (defaults to the first active 3D View).
+*read* Reads GPU Virtual Geometry cluster culling and LOD distribution counters for a 3D View (by default the one that shows the Scene).
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -507,7 +507,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.pick
 
-*read* Returns the Entity drawn at pixel (x, y) of a Window (`main` by default) and world-space point if depth is present; null if none.
+*read* Returns the Entity drawn at pixel (x, y) of a Window (`main` by default) and world-space point if depth is present; null if none. Grass answers with the ground it grows on and the point where it does.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -630,7 +630,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.set_upscaling
 
-*control* Turns upscaling on or off for a Window's lowest-order 3D View, or for the Camera that camera names, which only the main Window has.
+*control* Turns upscaling on or off for the 3D View that shows the Scene in a Window, or for the Camera that camera names, which only the main Window has.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -654,7 +654,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.set_view_override
 
-*control* Sets or, with null, clears a Window's View Override: one View's pose and projection, the Window's lowest-order View's unless camera names a Camera, which only the main Window has. A Window without Cameras gets a View of its own for it.
+*control* Sets or, with null, clears a Window's View Override: one View's pose and projection, that of the View that shows the Scene in the Window unless camera names a Camera, which only the main Window has. A Window without Cameras gets a View of its own for it.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -691,7 +691,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### render.view_info
 
-*read* Returns the current Windows, each with the Ground Grid and the upscaling asked of it, and Views, each with its View Mode and the upscaler it runs.
+*read* Returns the current Windows, each with the Ground Grid and the upscaling asked of it, and Views, each with its View Mode, the upscaler it runs, what its Render Path draws (3d, 2d or interface) and whether it is the one that shows the Scene in its Window.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
@@ -710,7 +710,7 @@ What an App answers over the Inspection Protocol: `icicle rpc <method>`, a scrip
 
 ### scene.streaming_status
 
-*read* Reports World Streaming configuration, active Streaming Sources (or primary Camera fallback), per-SubScene state, and state counts.
+*read* Reports World Streaming configuration, active Streaming Sources (or primary Camera fallback) with the places that Cameras show for now, per-SubScene state, and state counts.
 
 | Parameter | Value | Default | Meaning |
 | --- | --- | --- | --- |
