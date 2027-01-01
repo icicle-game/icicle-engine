@@ -45,7 +45,7 @@ public partial struct SubSceneState
     public float Distance;
 }
 
-/// <summary>A place around which each <see cref="SubScene"/> loads, such as the player. Without any, the first Camera that draws to the window takes its place.</summary>
+/// <summary>A place around which each <see cref="SubScene"/> loads, such as the player. Without any, the Camera that shows the Scene in the window takes its place.</summary>
 [IcicleComponent("icicle.StreamingSource", Icon = "pin", IconRank = 30, Requires = [typeof(Transform)])]
 public partial struct StreamingSource
 {

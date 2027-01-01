@@ -68,9 +68,9 @@ public sealed class ParticleTimeGpuTests
         public App App => app;
         public Entity System { get; private set; }
 
-        public static async Task<Stage> StartAsync(IGpu gpu)
+        public static async Task<Stage> StartAsync(IGpu gpu, AppMode mode = AppMode.Play)
         {
-            var app = App.Create(new AppOptions([InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new Host(gpu)));
+            var app = App.Create(new AppOptions([InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin], Host: new Host(gpu), Mode: mode));
             await app.StartAsync();
             app.World.Spawn(new Transform(new(0f, 0f, 3f)), new Projection(), new Camera());
             app.Step(1.0 / 60);
@@ -97,15 +97,18 @@ public sealed class ParticleTimeGpuTests
     public async Task TwoStepsAndOnePictureEmitAsMuchAsTwoPictures()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        async Task<List<(uint, uint, uint)>> PlayAsync(int stepsForAPicture)
+        async Task<List<(uint, uint, uint)>> PlayAsync(int stepsForAPicture, int again = 0)
         {
             await using var stage = await Stage.StartAsync(gpu);
             var alive = new List<(uint, uint, uint)>();
             stage.Spawn();
+            var test = again == 0 ? null : new SyncTest(stage.App, again);
             for (var step = 1; step <= 36; step++)
             {
                 if (step == 19) stage.App.World.Send(new EmitParticles { System = stage.System, Emitter = "burst", Count = 5 });
+                test?.BeforeStep();
                 stage.App.Step(new StepPlan(1.0 / 60, step % stepsForAPicture == 0));
+                Assert.Null(test?.AfterStep());
                 if (step % 12 == 0) alive.Add(await stage.AliveAsync());
             }
             return alive;
@@ -115,6 +118,31 @@ public sealed class ParticleTimeGpuTests
         Assert.Equal([(12u, 7u, 9u), (24u, 12u, 0u), (36u, 12u, 0u)], drawn);
         Assert.Equal(drawn, await PlayAsync(2));
         Assert.Equal(drawn, await PlayAsync(3));
+        // Nor does it count twice when the last four Steps are made again after each, to compare them.
+        Assert.Equal(drawn, await PlayAsync(1, again: 4));
+    }
+
+    [Fact]
+    public async Task APreviewThatWasStoppedGoesOnFromWhereItWas()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var stage = await Stage.StartAsync(gpu, AppMode.Edit);
+        stage.Spawn();
+        async Task PlayAsync(JsonObject how, int steps)
+        {
+            await stage.App.Inspection.CreateDirectTransport().CallNodeAsync("particles.preview", how);
+            for (var step = 0; step < steps; step++) stage.App.Step(0.0);
+        }
+
+        await PlayAsync(new() { ["entity"] = stage.System.Raw, ["playing"] = true }, 12);
+        Assert.Equal((12u, 7u, 9u), await stage.AliveAsync());
+        await PlayAsync(new() { ["playing"] = false }, 6);
+        Assert.Equal((12u, 7u, 9u), await stage.AliveAsync());
+        // The nine are gone after 15 Steps that it has played.
+        await PlayAsync(new() { ["playing"] = true }, 1);
+        Assert.Equal((13u, 7u, 9u), await stage.AliveAsync());
+        await PlayAsync(new() { ["playing"] = true }, 11);
+        Assert.Equal((24u, 7u, 0u), await stage.AliveAsync());
     }
 
     [Fact]

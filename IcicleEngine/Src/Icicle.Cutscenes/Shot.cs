@@ -44,6 +44,8 @@ internal sealed class ShotCameras
 
     private Dictionary<Entity, Last> _last = [];
     private Dictionary<Entity, Last> _now = [];
+    private readonly HashSet<Entity> _cameras = [];
+    private readonly HashSet<uint> _players = [];
 
     /// <summary>What each Camera showed in the last Step: a game that goes back would not know without it which of them to give back.</summary>
     public object Capture() => new Dictionary<Entity, Last>(_last);
@@ -51,38 +53,44 @@ internal sealed class ShotCameras
     public void GoBack(object image) => _last = new((Dictionary<Entity, Last>)image);
 
     /// <summary>The Cameras of a Cutscene that has yet to start are told that they may be covered, for that takes a moment to prepare.</summary>
-    public static void Prepare(World world, in Cutscene cutscene, CutsceneData data)
+    public void Prepare(World world, in Cutscene cutscene, CutsceneData data)
     {
         if (data is { Fade: null, Bars: null }) return;
-        foreach (var camera in CamerasOf(world, cutscene))
+        FindCameras(world, cutscene);
+        foreach (var camera in _cameras)
         {
             if (!world.Has<CameraShown>(camera)) world.Set(camera, new CameraShown());
         }
     }
 
-    /// <summary>The one that it names, or else the main Camera of every player: also of those at other machines, whose World is the same as this one.</summary>
-    private static HashSet<Entity> CamerasOf(World world, in Cutscene cutscene)
+    /// <summary>Finds the one that it names, or else the main Camera of every player: also of those at other machines, whose World is the same as this one.</summary>
+    private void FindCameras(World world, in Cutscene cutscene)
     {
-        if (!cutscene.Camera.IsNone) return world.Has<Camera>(cutscene.Camera) ? [cutscene.Camera] : [];
-        var players = new HashSet<uint>();
+        _cameras.Clear();
+        if (!cutscene.Camera.IsNone)
+        {
+            if (world.Has<Camera>(cutscene.Camera)) _cameras.Add(cutscene.Camera);
+            return;
+        }
+        _players.Clear();
         foreach (var (_, camera) in Query<Camera>.In(world))
         {
-            if (camera is { Target: CameraTarget.Window, Player: not 0 }) players.Add(camera.Player);
+            if (camera is { Target: CameraTarget.Window, Player: not 0 }) _players.Add(camera.Player);
         }
-        if (players.Count == 0) players.Add(0);
-        var cameras = new HashSet<Entity>();
-        foreach (var player in players)
+        foreach (var player in _players)
         {
-            if (WindowCamera.TryFind(world, player, out var main)) cameras.Add(main);
+            if (WindowCamera.TryFind(world, player, out var main)) _cameras.Add(main);
         }
-        return cameras;
+        // Whoever has no Camera of their own looks through the one for all. Beside those of the players, one in a part of the window is a map or a mirror.
+        if (WindowCamera.TryFind(world, 0, out var shared) && (_cameras.Count == 0 || world.Get<Camera>(shared).Viewport == new Vector4(0f, 0f, 1f, 1f))) _cameras.Add(shared);
     }
 
     /// <summary>Shows the picture of <paramref name="cutscene"/> at its second, on those of its Cameras that show no other one already. <paramref name="find"/> gives the Entity of a name of its file.</summary>
     public void Show(World world, Entity entity, in Cutscene cutscene, CutscenePlan plan, Func<int, Entity> find)
     {
         if (plan.Data is { Shots.Count: 0, Fade: null, Bars: null }) return;
-        foreach (var camera in CamerasOf(world, cutscene))
+        FindCameras(world, cutscene);
+        foreach (var camera in _cameras)
         {
             if (!_now.ContainsKey(camera) && world.TryGet(camera, out GlobalTransform own)) Show(world, camera, own, entity, cutscene.Time, plan, find);
         }
