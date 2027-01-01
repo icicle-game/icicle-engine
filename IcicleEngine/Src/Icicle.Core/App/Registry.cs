@@ -148,7 +148,11 @@ public sealed record RegistryEntry<T>(
     bool Enabled,
     string? OverriddenBy,
     IReadOnlyList<string> Before,
-    IReadOnlyList<string> After);
+    IReadOnlyList<string> After)
+{
+    /// <summary>What <see cref="OverriddenBy"/> put <see cref="Value"/> in the place of; null where nothing was replaced.</summary>
+    public T? Replaced { get; init; }
+}
 
 /// <summary>Type-erased resolved entry for report generation.</summary>
 public sealed record UntypedRegistryEntry(
@@ -159,7 +163,10 @@ public sealed record UntypedRegistryEntry(
     bool Enabled,
     string? OverriddenBy,
     IReadOnlyList<string> Before,
-    IReadOnlyList<string> After);
+    IReadOnlyList<string> After)
+{
+    internal IIdentified? Replaced { get; init; }
+}
 
 /// <summary>The frozen Registry of one App.</summary>
 public interface IRegistry
@@ -371,6 +378,7 @@ public sealed class RegistryBuilder
         public string Id { get; } = id;
         public string Plugin { get; } = plugin;
         public IIdentified Value { get; set; } = value;
+        public IIdentified? Replaced { get; set; }
         public bool Enabled { get; set; } = true;
         public string? OverriddenBy { get; set; }
         public List<string> Before { get; } = [];
@@ -609,7 +617,7 @@ public sealed class RegistryBuilder
                         $"Plugin \"{winner.Plugin}\" cannot replace {winner.Kind.Id} \"{entry.Id}\": {broken}.");
                     continue;
                 }
-                entry.Value = winner.Value;
+                (entry.Replaced, entry.Value) = (entry.Value, winner.Value);
             }
             else
             {
@@ -672,7 +680,7 @@ public sealed class RegistryBuilder
                     m.Enabled,
                     m.OverriddenBy,
                     [.. m.Before],
-                    [.. m.After]);
+                    [.. m.After]) { Replaced = m.Replaced };
                 list.Add(u);
                 map[m.Id] = u;
             }
@@ -717,7 +725,7 @@ public sealed class RegistryBuilder
             byId.TryGetValue(kind, out var map) && map.TryGetValue(id, out var e) ? Cast<T>(e) : null;
 
         private static RegistryEntry<T> Cast<T>(UntypedRegistryEntry e) where T : class, IIdentified =>
-            new(e.Id, e.Plugin, (T)e.Value, e.Enabled, e.OverriddenBy, e.Before, e.After);
+            new(e.Id, e.Plugin, (T)e.Value, e.Enabled, e.OverriddenBy, e.Before, e.After) { Replaced = (T?)e.Replaced };
     }
 }
 

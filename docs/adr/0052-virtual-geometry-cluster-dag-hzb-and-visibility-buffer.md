@@ -2,7 +2,7 @@
 
 > **Note:** 这条 Render Path 叫 Deferred（`icicle.deferred`），见 [ADR-0103](0103-the-project-says-how-it-is-drawn.md)；Visibility Buffer 只指它用的那张缓冲。
 
-> **Note:** 实现已改为 C#（[ADR-0076](0076-dotnet11-dual-target-migration.md)）；`InstanceRecord` 现为 32 words（[ADR-0075](0075-volumes-lightmap-gi-and-tsr.md)）。
+> **Note:** 实现已改为 C#（[ADR-0076](0076-dotnet11-dual-target-migration.md)）；已没有 `InstanceRecord` 这个类型：一个 Instance 的记录现为 32 words，只由 `InstancePool.Place` 写入（[ADR-0075](0075-volumes-lightmap-gi-and-tsr.md)）。
 
 虚拟几何体由离线/导入期多级 Cluster DAG 烘焙、跨 Render Path 共享的 GPU 切面与两阶段 HZB 剔除，以及 `icicle.deferred` Render Path 三段构成，全部运行在 WebGPU Core（T0/T1/T2 与 Dawn lavapipe）且不新增内部包或第三方依赖。
 

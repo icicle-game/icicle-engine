@@ -1,6 +1,6 @@
 # Flax 式实时全局光照：Mesh SDF、Global SDF 级联、同位 Surface Voxel Cache 与 DDGI 探针级联
 
-> **Note:** `InstanceRecord` 现为 32 words，见 [ADR-0075](0075-volumes-lightmap-gi-and-tsr.md)。
+> **Note:** 已没有 `InstanceRecord` 这个类型：一个 Instance 的记录现为 32 words，只由 `InstancePool.Place` 写入，见 [ADR-0075](0075-volumes-lightmap-gi-and-tsr.md)。
 
 实时全局光照参考 Flax Engine 的软件光追闭环，由离线确定性 Mesh SDF 烘焙、相机对齐滚动的 Global SDF 3D 级联、同位 Surface Voxel Cache 与环形滚动 DDGI 探针级联四段组成，无需硬件光追扩展，全链路运行在 WebGPU Core（T0/T1/T2 与 Dawn lavapipe）默认 limits 内。
 

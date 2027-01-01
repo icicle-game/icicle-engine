@@ -302,8 +302,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         _consoleRevisionSeen = consoleRevision;
         _lastRenderedStep = world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Value ?? -1;
         _lastRenderedRevision = world.Revision;
-        foreach (var id in _rendered.Keys)
-            if (!_views.Exists(view => view.Id == id)) _rendered.Remove(id);
         foreach (var v in _views)
         {
             var prev = _rendered.GetValueOrDefault(v.Id);
@@ -326,6 +324,11 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                 _overriddenIds.Contains(v.Id),
                 v.Shown?.Cut ?? 0,
                 prev is null ? null : prev with { Before = null });
+        }
+        if (_rendered.Count > _views.Count)
+        {
+            foreach (var id in _rendered.Keys)
+                if (!_views.Exists(view => view.Id == id)) _rendered.Remove(id);
         }
         _drawsAgain = true;
         if (!changed && _convergeFrames > 0) changed = ComponentsWrittenSince(world, _tickAfterFrame);

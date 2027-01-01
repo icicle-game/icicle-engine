@@ -39,4 +39,33 @@ public sealed class ScenePointGpuTests
         Assert.Equal(builtIn, await OrderOfAsync("game.path", game));
         Assert.Contains(" visResolve ssr game.mist visOutline ", await OrderOfAsync(DeferredRenderer.PathId, game), StringComparison.Ordinal);
     }
+
+    private static PluginDefinition Replacing(string id, ScenePoint? point = null, Anchors? anchors = null, RenderPathKind? runsIn = null) => new("game", register:
+    [
+        RegistryOverrides.Replace(RenderFeatureEntry.RegistryKind, id, new RenderFeatureEntry(new DelegateViewFeature(id, static (_, _) => { }, point: point), anchors, runsIn)),
+    ]);
+
+    [Fact]
+    public void WhatReplacesAFeatureOfEveryPathSaysThatItRunsInThem()
+    {
+        static App Build(PluginDefinition game) => App.Create(new AppOptions(Plugins: [RenderPlugins.Default, game]));
+        var error = Assert.Throws<AppBuildError>(() => Build(Replacing("icicle.sky", ScenePoint.BeforeTransparent)));
+        Assert.Equal(
+            "Plugin \"game\" cannot replace icicle.renderFeature \"icicle.sky\": it does not say runsIn, and the one it replaces runs in every Render Path of RenderPathKind.Scene3D.",
+            error.Message);
+        Build(Replacing("icicle.sky", ScenePoint.BeforeTransparent, runsIn: RenderPathKind.Scene3D));
+    }
+
+    [Fact]
+    public async Task WhatReplacesAFeatureSaysWhereItStands()
+    {
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => OrderOfAsync(ForwardPlusRenderer.PathId, Replacing("icicle.tonemap")));
+        Assert.Equal(
+            "Plugin \"game\" cannot replace icicle.renderFeature \"icicle.tonemap\": it says neither a Point nor anchors, and the one it replaces stands at ScenePoint.Tonemap.",
+            error.Message);
+        var builtIn = await OrderOfAsync(ForwardPlusRenderer.PathId);
+        Assert.Equal(builtIn, await OrderOfAsync(ForwardPlusRenderer.PathId, Replacing("icicle.tonemap", ScenePoint.Tonemap)));
+        var between = new Anchors(Before: ["icicle.view_mode", "icicle.grid", "icicle.highlight", "icicle.debug_draw"], After: ["icicle.motionBlur"]);
+        Assert.Equal(builtIn, await OrderOfAsync(ForwardPlusRenderer.PathId, Replacing("icicle.tonemap", anchors: between)));
+    }
 }
