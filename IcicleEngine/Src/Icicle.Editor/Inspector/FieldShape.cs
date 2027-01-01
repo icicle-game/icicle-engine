@@ -59,8 +59,10 @@ public abstract record FieldShape
         return numbers;
     }
 
-    /// <summary>A number that is as near to one of four decimals as a 32-bit float can tell is that one.</summary>
-    private protected static double Settled(double number) => Math.Round(number, 4) is var round && Math.Abs(number - round) < 1e-5 ? round + 0.0 : number;
+    /// <summary>A number that is as near to a round one as a 32-bit float can tell is that one.</summary>
+    /// <param name="error">How far off the number may be.</param>
+    private protected static double Settled(double number, double error = 1e-5) =>
+        Math.Round(number, (int)-Math.Log10(5.0 * error)) is var round && Math.Abs(number - round) < error ? round + 0.0 : number;
 
     private protected static JsonArray ParseNumbers(string text, int count)
     {
@@ -147,11 +149,14 @@ public sealed record RotationFieldShape : FieldShape
             if (Typed.Remove(KeyOf(q), out var typed))
             {
                 Typed.Add(KeyOf(q), typed);
-                return JsonNodeHelpers.ArrayOf(shortest ? typed : typed.Select(Settled));
+                return JsonNodeHelpers.ArrayOf(shortest ? typed : typed.Select(static angle => Settled(angle)));
             }
         }
         var euler = EulerOf(q);
-        return JsonNodeHelpers.ArrayOf(shortest ? Shortest(euler, angles => IsSame(QuaternionOf(angles), q)) : euler.Select(Settled));
+        if (shortest) return JsonNodeHelpers.ArrayOf(Shortest(euler, angles => IsSame(QuaternionOf(angles), q)));
+        // The steeper the second angle is, the more of the other two is lost in the error of a float.
+        var error = 1e-5 / Math.Max(Math.Cos(euler[1] / RadToDeg), 1e-3);
+        return JsonNodeHelpers.ArrayOf([Settled(euler[0], error), Settled(euler[1]), Settled(euler[2], error)]);
     }
 
     public override JsonNode? Kept(JsonNode? shown)
@@ -180,7 +185,8 @@ public sealed record RotationFieldShape : FieldShape
         // Half the sum and half the difference of the first and the last angle: near a pole each angle by itself is lost in the error of a float, but these are not.
         var (sum, difference) = (Math.Atan2(x + z, w - y), Math.Atan2(x - z, w + y));
         var (ofSum, ofDifference) = (double.Hypot(x + z, w - y), double.Hypot(x - z, w + y));
-        // At a pole there is only one of the two.
+        // At a pole there is only one of the two, and neither in what is no rotation at all.
+        if (ofSum < 1e-6 && ofDifference < 1e-6) return [0.0, 0.0, 0.0];
         if (ofSum < 1e-6) sum = difference;
         if (ofDifference < 1e-6) difference = sum;
         return [Turn(sum + difference), 2.0 * Math.Atan2(ofDifference, ofSum) * RadToDeg - 90.0, Turn(sum - difference)];

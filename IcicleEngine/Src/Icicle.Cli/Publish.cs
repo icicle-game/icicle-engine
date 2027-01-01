@@ -671,7 +671,13 @@ public static partial class Publish
             var prepared = await PreparedProjectBuild.PrepareAsync(
                 stage.ProjectDir, stage.Opened, repoRoot, includeImporters: !stage.ShouldBake,
                 includeFonts: options.IncludeFonts, cancellationToken: cancellationToken, devConsole: options.DevConsole).ConfigureAwait(false);
-            CopyLicenses(repoRoot, prepared.Features, mobile ? Releases.Mobile : web ? Releases.Web : Releases.Desktop, stage.StagingDir);
+            CopyLicenses(repoRoot, prepared.Features, options.Target switch
+            {
+                PublishTarget.Android => Releases.Android,
+                PublishTarget.Ios => Releases.Ios,
+                PublishTarget.Web => Releases.Web,
+                _ => Releases.Desktop,
+            }, stage.StagingDir);
             var tempDir = CreateTempStagingDir();
             try
             {

@@ -26,6 +26,8 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     // Whether what comes from now on is lost, and whether what waits for the next Step is.
     private volatile bool _ignores;
     private bool _isLost;
+    // What was held on the gamepads while all was lost. Like the events that wait it is what comes, not what was.
+    private readonly Dictionary<int, GamepadSnapshot> _held = [];
 
     /// <summary>
     /// Whether the window has focus, and what changed about that in this Step; a window that never sent a
@@ -99,11 +101,25 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         foreach (var (window, focus) in other._focus) _focus[window] = focus;
     }
 
-    /// <summary>Has all that the player does go lost until <see cref="Listen"/>, and what waits already as well. Only which window has the focus still counts.</summary>
+    /// <summary>Has all that the player does go lost until <see cref="Listen"/>, and what waits already as well. Only which window has the focus and which gamepads are there still counts.</summary>
     internal void Ignore() => _ignores = _isLost = true;
 
-    /// <summary>Ends <see cref="Ignore"/> with the next Step: what came before it is lost too.</summary>
+    /// <summary>Ends <see cref="Ignore"/> with the next Step: what came before it is lost too, and what is held on a gamepad counts once it was let go.</summary>
     internal void Listen() => _ignores = false;
+
+    private HostInputEvent Heard(HostInputEvent ev)
+    {
+        if (ev is not GamepadInputEvent pad || (!_isLost && !_held.ContainsKey(pad.GamepadId))) return ev;
+        if (!pad.Connected)
+        {
+            _held.Remove(pad.GamepadId);
+            return ev;
+        }
+        var (buttons, axes) = (pad.Buttons, GamepadTracker.NormalizeAxes(pad.Axes));
+        if (_isLost) _held[pad.GamepadId] = new GamepadSnapshot(pad.GamepadId, buttons, (float[])axes.Clone());
+        InputStateStore.LeaveOutHeld(_held, pad.GamepadId, ref buttons, axes);
+        return pad with { Buttons = buttons, Axes = axes };
+    }
 
     /// <summary>How often <see cref="Events"/> were filled.</summary>
     internal uint Fills { get; private set; }
@@ -126,8 +142,7 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         {
             var came = HostInput?.Drain() ?? [];
             // A gamepad says only once that it is there.
-            batch.AddRange(_isLost ? came.Where(static ev => ev is FocusInputEvent or GamepadInputEvent)
-                .Select(static ev => ev is GamepadInputEvent pad ? pad with { Buttons = 0, Axes = new float[pad.Axes.Length] } : ev) : came);
+            batch.AddRange((_isLost ? came.Where(static ev => ev is FocusInputEvent or GamepadInputEvent) : came).Select(Heard));
             _isLost = _ignores;
             batch.AddRange(_queued);
             _queued.Clear();
@@ -490,6 +505,23 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
     public void Step(IHostInput? input, InputActionsStore actions) =>
         StepBatch(input?.Drain() ?? [], null, actions);
 
+    /// <summary>Takes from the state of a gamepad what has been held since its mask was made, and from the mask what was let go.</summary>
+    internal static void LeaveOutHeld(Dictionary<int, GamepadSnapshot> masks, int id, ref GamepadButton buttons, float[] axes)
+    {
+        if (!masks.TryGetValue(id, out var mask)) return;
+        var held = buttons & mask.Buttons;
+        buttons &= ~held;
+        var neutral = true;
+        for (var i = 0; i < axes.Length; i++)
+        {
+            if (Math.Abs(mask.Axes[i]) <= DefaultDeadzone) continue;
+            if (Math.Abs(axes[i]) <= DefaultDeadzone) mask.Axes[i] = 0;
+            else { axes[i] = 0; neutral = false; }
+        }
+        if (neutral && held == GamepadButton.None) masks.Remove(id);
+        else if (held != mask.Buttons) masks[id] = mask with { Buttons = held };
+    }
+
     private void MaskHeldGamepads()
     {
         foreach (var (id, pad) in _gamepads)
@@ -609,20 +641,7 @@ public sealed class InputStateStore : IResource<InputStateStore>, IGoesBack
                     var buttons = ge.Buttons;
                     var axes = GamepadTracker.NormalizeAxes(ge.Axes);
                     if (consumed) _maskedPads[ge.GamepadId] = new GamepadSnapshot(ge.GamepadId, buttons, (float[])axes.Clone());
-                    if (_maskedPads.TryGetValue(ge.GamepadId, out var mask))
-                    {
-                        var held = buttons & mask.Buttons;
-                        buttons &= ~held;
-                        var neutral = true;
-                        for (var i = 0; i < axes.Length; i++)
-                        {
-                            if (Math.Abs(mask.Axes[i]) <= DefaultDeadzone) continue;
-                            if (Math.Abs(axes[i]) <= DefaultDeadzone) mask.Axes[i] = 0;
-                            else { axes[i] = 0; neutral = false; }
-                        }
-                        if (neutral && held == GamepadButton.None) _maskedPads.Remove(ge.GamepadId);
-                        else if (held != mask.Buttons) _maskedPads[ge.GamepadId] = mask with { Buttons = held };
-                    }
+                    LeaveOutHeld(_maskedPads, ge.GamepadId, ref buttons, axes);
                     if (consumed) Array.Clear(axes);
                     else if (buttons != GamepadButton.None || Array.Exists(axes, static a => Math.Abs(a) > DefaultDeadzone))
                         LastDevice = InputDevice.Gamepad;

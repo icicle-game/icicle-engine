@@ -24,7 +24,9 @@ internal enum Releases
 {
     Desktop = 1,
     Web = 2,
-    Mobile = 4,
+    Android = 4,
+    Ios = 8,
+    Mobile = Android | Ios,
     Native = Desktop | Mobile,
     All = Native | Web,
 }
@@ -61,6 +63,8 @@ public static class CliEnginePlugins
     private static readonly Part[] InEvery =
     [
         new(Releases.All, Licenses: ["Src/Icicle.Host.Native/Licenses/dotnet-LICENSE.txt", "Src/Icicle.Host.Native/Licenses/dotnet-ThirdPartyNotices.txt"]),
+        new(Releases.Android, Licenses: ["Src/Icicle.Host.Native/Licenses/dotnet-android-ThirdPartyNotices.txt"]),
+        new(Releases.All, Licenses: ["Src/Icicle.Render/Licenses/FidelityFX-FSR-MIT.txt"]),
         new(Releases.Native, "wgpu_native", ["Native/WebGpu/LICENSE.wgpu-native-APACHE", "Native/WebGpu/LICENSE.wgpu-native-MIT"], Override: "ICICLE_WGPU_NATIVE_LIB"),
         new(Releases.Desktop, "icicle_desktop", ["Native/Desktop/Licenses/GLFW-Zlib.txt", .. SoundLicenses], Override: "ICICLE_DESKTOP_ADDON"),
         new(Releases.Native, "icicle_text", ShapingLicenses, Override: "ICICLE_TEXT_LIB"),
@@ -80,7 +84,8 @@ public static class CliEnginePlugins
     [
         new(typeof(RenderPlugins), RenderPlugins.Default),
         new(typeof(LightmapBakePlugin), LightmapBakePlugin.Plugin),
-        new(typeof(ImportersPlugin), ImportersPlugin.Instance),
+        new(typeof(ImportersPlugin), ImportersPlugin.Instance,
+            [new(Releases.All, Licenses: ["Src/Icicle.Importers/Licenses/MikkTSpace-Zlib.txt", "Src/Icicle.Importers/Licenses/meshoptimizer-MIT.txt"])]),
         new(typeof(InputPlugin), InputPlugin.Instance),
         new(typeof(DevConsolePlugin), DevConsolePlugin.Instance),
     ];
