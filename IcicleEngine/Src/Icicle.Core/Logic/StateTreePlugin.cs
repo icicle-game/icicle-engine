@@ -138,16 +138,20 @@ internal sealed class StateTreeRunner : IGoesBack
 
     private readonly Dictionary<Entity, List<string>> _events = [];
     private readonly List<(Entity Entity, StateTreePlan Plan)> _moving = [];
-    private readonly Queue<StateTreeTrace> _traces = new(MaxTraces);
+    private Queue<StateTreeTrace> _traces = new(MaxTraces);
     private readonly List<ComponentDefinition> _leaving = [];
     /// <summary>By the index of an Entity: the plan that gave it what its active states give, which is another one after the file or the tree was changed.</summary>
     private (Entity Entity, StateTreePlan Plan)[] _plans = [];
-    /// <summary>What an image has of <see cref="_plans"/>, null once they have changed.</summary>
-    private (Entity Entity, StateTreePlan Plan)[]? _image;
+    /// <summary>What an image has of <see cref="_plans"/> and of <see cref="_traces"/>, each null once they have changed.</summary>
+    private ((Entity Entity, StateTreePlan Plan)[]? Plans, StateTreeTrace[]? Traces) _image;
 
-    object IGoesBack.Capture() => _image ??= [.. _plans];
+    object IGoesBack.Capture() => _image = (_image.Plans ?? [.. _plans], _image.Traces ?? [.. _traces]);
 
-    void IGoesBack.GoBack(object image) => _plans = [.. _image = ((Entity, StateTreePlan)[])image];
+    void IGoesBack.GoBack(object image)
+    {
+        _image = (((Entity, StateTreePlan)[], StateTreeTrace[]))image;
+        (_plans, _traces) = ([.. _image.Plans!], new(_image.Traces!));
+    }
 
     private static Span<float> SecondsOf(ColumnView column, int row) => column.Floats.Slice(row * column.StrideWords + SecondsAt, StateTree.MaxDepth);
 
@@ -202,7 +206,7 @@ internal sealed class StateTreeRunner : IGoesBack
     {
         if (entity.Index >= _plans.Length) Array.Resize(ref _plans, Math.Max((int)entity.Index + 1, _plans.Length * 2));
         _plans[entity.Index] = (entity, plan);
-        _image = null;
+        _image.Plans = null;
         return plan;
     }
 
@@ -266,6 +270,7 @@ internal sealed class StateTreeRunner : IGoesBack
 
         void Trace(string? from, int to, string why)
         {
+            _image.Traces = null;
             if (_traces.Count == MaxTraces) _traces.Dequeue();
             _traces.Enqueue(new StateTreeTrace(entity, step, from, Name(to), why));
         }

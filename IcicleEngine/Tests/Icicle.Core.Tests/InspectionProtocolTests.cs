@@ -132,7 +132,7 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
-    public void JsonSchemaValidatorCoversCoreKeywordsAndCheckReplaceLocksMethodContract()
+    public void JsonSchemaValidatorCoversCoreKeywordsAndReplacingLocksMethodContract()
     {
         var schema = JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -159,14 +159,14 @@ public sealed class InspectionProtocolTests
         Assert.NotNull(JsonSchemaValidator.Validate(new JsonObject { ["name"] = "hero", ["count"] = 3, ["tags"] = new JsonArray() }, schema));
         Assert.NotNull(JsonSchemaValidator.Validate(new JsonObject { ["name"] = "hero", ["count"] = 3, ["extra"] = true }, schema));
 
-        // InspectionMethodDefinition.CheckReplace permits handler swap with same contract, rejects effect/schema change.
+        // Another handler may take the place of one with the same contract, another effect or schema may not.
         var m1 = InspectionMethodDefinition.DefineSync("game.ping", "Ping.", InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(), static (_, _) => new JsonObject { ["v"] = 1 });
         var m2 = InspectionMethodDefinition.DefineSync("game.ping", "Ping v2.", InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(), static (_, _) => new JsonObject { ["v"] = 2 });
         var mBadEffect = InspectionMethodDefinition.DefineSync("game.ping", "Ping.", InspectionEffect.Write, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(), static (_, _) => new JsonObject());
 
-        var check = InspectionMethodDefinition.Kind.CheckReplace!;
-        Assert.Null(check(m1, m2));
-        Assert.NotNull(check(m1, mBadEffect));
+        IRegistryKind kind = InspectionMethodDefinition.Kind;
+        Assert.Null(kind.CheckReplaceUntyped(m1, m2));
+        Assert.NotNull(kind.CheckReplaceUntyped(m1, mBadEffect));
     }
 
     [Fact]
@@ -382,8 +382,8 @@ public sealed class InspectionProtocolTests
         Assert.Equal("read", saveMeta["x-icicle-effect"]!.GetValue<string>());
         Assert.Contains("path", saveMeta["x-icicle-write-params"]!.AsArray().Select(static x => x!.GetValue<string>()));
 
-        // ReadOnlyClient permits read + scene.save without path, rejects scene.save with path & write/control
-        var ro = new ReadOnlyClient(app);
+        // Who may only read may read and save a Scene without a path, but not write a file or the World, nor control the App.
+        var ro = new ProtocolClient(server.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
         var saved = (JsonObject)(await ro.SaveSceneAsync())!;
         Assert.NotNull(saved["scene"]);
         var roErr1 = await Assert.ThrowsAsync<IcicleError>(() => ro.SaveSceneAsync("out.scene"));

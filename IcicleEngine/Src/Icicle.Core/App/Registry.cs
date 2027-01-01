@@ -102,8 +102,6 @@ public sealed class RegistryKind<T> : IRegistryKind where T : class, IIdentified
 
     public string? Check(T value) => _check?.Invoke(value);
 
-    public string? CheckReplace(T oldValue, T nextValue) => _checkReplace?.Invoke(oldValue, nextValue);
-
     string? IRegistryKind.CheckUntyped(IIdentified value) => _check?.Invoke((T)value);
 
     string? IRegistryKind.CheckReplaceUntyped(IIdentified oldValue, IIdentified nextValue) =>
@@ -193,8 +191,6 @@ public sealed record BuildIssue(
 {
     /// <summary>The Optional Plugins with whose tables in the Project Manifest the problem would be gone; empty when that is not what is wrong.</summary>
     public IReadOnlyList<string> TurnOn { get; init; } = [];
-
-    public IReadOnlyList<string> AllPlugins => Plugins ?? (Plugin is null ? [] : [Plugin]);
 }
 
 /// <summary>Aggregates all <see cref="BuildIssue"/> instances discovered during App construction.</summary>

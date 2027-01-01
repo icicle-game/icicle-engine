@@ -299,8 +299,6 @@ public sealed class InputActionsStore : IResource<InputActionsStore>
     public Axis2dBinding? Axis2dOf(string name) =>
         _axes2d.TryGetValue(name, out var axis) ? axis : null;
 
-    public IReadOnlyList<string> ActionNames() => [.. _actions.Keys];
-
     internal Dictionary<string, List<InputBinding>>.KeyCollection Names => _actions.Keys;
 
     internal IReadOnlyCollection<string> Axis2dNames => _axes2d.Keys;

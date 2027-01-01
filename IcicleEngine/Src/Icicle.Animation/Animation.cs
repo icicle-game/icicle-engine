@@ -1049,7 +1049,6 @@ public static partial class AnimationCodec
         extensions: [AssetSuffixes.Anim],
         look: new AssetLook("Animation Clip", "animation", "animation"),
         author: static (json, _) => Encoding.UTF8.GetBytes(ToToml(FromJson(json as JsonObject ?? new JsonObject()))),
-        encode: EncodeBinary,
         describe: static clip =>
         {
             var chArr = new JsonArray();

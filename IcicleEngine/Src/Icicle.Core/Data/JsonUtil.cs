@@ -53,9 +53,6 @@ public static class JsonUtil
 
     public static JsonNode? Clone(JsonNode? node) => node?.DeepClone();
 
-    public static JsonObject CloneObject(JsonObject? obj) =>
-        obj is null ? new JsonObject() : (JsonObject)obj.DeepClone();
-
     public static JsonObject ShallowMerge(JsonObject? defaults, JsonObject? overrides)
     {
         var result = new JsonObject();

@@ -178,88 +178,11 @@ public sealed record PluginGroupMember(IPlugin Plugin, JsonObject? Config = null
     public static implicit operator PluginGroupMember((IPlugin Plugin, JsonObject Config) pair) => new(pair.Plugin, pair.Config);
 }
 
-/// <summary>Immutable ordered set of Plugins; missing targets record <c>plugin/unknown-member</c> lazily.</summary>
-public sealed class PluginGroup
+/// <summary>An ordered set of Plugins that is added as one.</summary>
+public sealed class PluginGroup(string name, IReadOnlyList<PluginGroupMember> members)
 {
-    public string Name { get; }
-    public IReadOnlyList<PluginGroupMember> Members { get; }
-    public IReadOnlyList<string> Removed { get; }
-    public IReadOnlyList<BuildIssue> Issues { get; }
-
-    public PluginGroup(string name, IReadOnlyList<PluginGroupMember> members)
-        : this(name, [.. members], [], [])
-    {
-    }
-
-    private PluginGroup(
-        string name,
-        IReadOnlyList<PluginGroupMember> members,
-        IReadOnlyList<string> removed,
-        IReadOnlyList<BuildIssue> issues)
-    {
-        Name = name;
-        Members = members;
-        Removed = removed;
-        Issues = issues;
-    }
-
-    public PluginGroup Without(string target) =>
-        At(target, i =>
-        {
-            var next = Members.ToList();
-            next.RemoveAt(i);
-            return new PluginGroup(Name, next, [.. Removed, target], Issues);
-        });
-
-    public PluginGroup Configure(string target, JsonObject config) =>
-        At(target, i =>
-        {
-            var next = Members.ToList();
-            next[i] = next[i] with { Config = config };
-            return new PluginGroup(Name, next, Removed, Issues);
-        });
-
-    public PluginGroup Replace(string target, IPlugin plugin) =>
-        At(target, i =>
-        {
-            var next = Members.ToList();
-            next[i] = next[i] with { Plugin = plugin };
-            return new PluginGroup(Name, next, Removed, Issues);
-        });
-
-    public PluginGroup Add(IPlugin plugin, string? before = null, string? after = null)
-    {
-        var anchor = before ?? after;
-        if (anchor is null)
-        {
-            return new PluginGroup(Name, [.. Members, new PluginGroupMember(plugin)], Removed, Issues);
-        }
-        return At(anchor, i =>
-        {
-            var next = Members.ToList();
-            next.Insert(before is not null ? i : i + 1, new PluginGroupMember(plugin));
-            return new PluginGroup(Name, next, Removed, Issues);
-        });
-    }
-
-    private PluginGroup At(string target, Func<int, PluginGroup> transform)
-    {
-        for (var i = 0; i < Members.Count; i++)
-        {
-            if (string.Equals(Members[i].Plugin.Name, target, StringComparison.Ordinal))
-                return transform(i);
-        }
-        var hint = $"Its members are {string.Join(", ", Members.Select(m => $"\"{m.Plugin.Name}\""))}.";
-        var issue = new BuildIssue(
-            "plugin/unknown-member",
-            $"Plugin Group \"{Name}\" has no member \"{target}\".",
-            null,
-            target,
-            "plugin",
-            [],
-            hint);
-        return new PluginGroup(Name, Members, Removed, [.. Issues, issue]);
-    }
+    public string Name { get; } = name;
+    public IReadOnlyList<PluginGroupMember> Members { get; } = [.. members];
 }
 
 public sealed record ResolvedPlugin(
@@ -357,8 +280,6 @@ public static class PluginResolver
             }
             else if (r.Group is not null)
             {
-                issues.AddRange(r.Group.Issues);
-                foreach (var rem in r.Group.Removed) removed.Add(rem);
                 foreach (var m in r.Group.Members) VisitPlugin(m.Plugin, m.Config, referrer, true);
             }
             else if (r.Plugin is not null)

@@ -28,9 +28,9 @@ internal sealed class Retakes
     [ThreadStatic]
     private static Retakes? _guessing;
 
-    /// <summary>Whether the System on this thread is one that only this machine has.</summary>
+    /// <summary>Whether the System on this thread is one that only this machine has; null for what is no System of a game that goes over its Steps.</summary>
     [field: ThreadStatic]
-    public static bool IsOfThisMachine { get; private set; }
+    public static bool? IsOfThisMachine { get; private set; }
 
     private readonly App _app;
     private readonly ScheduleRuns _runs;
@@ -244,31 +244,41 @@ internal sealed class Retakes
     {
         IsOfThisMachine = true;
         try { system.RunBody(context, slices); }
-        finally { IsOfThisMachine = false; }
+        finally { IsOfThisMachine = null; }
+    }
+
+    /// <summary>Does for a System what it has asked for, on any thread.</summary>
+    public static T On<T>(bool isOfThisMachine, Func<T> act)
+    {
+        var before = IsOfThisMachine;
+        IsOfThisMachine = isOfThisMachine;
+        try { return act(); }
+        finally { IsOfThisMachine = before; }
     }
 
     /// <summary>Runs a System that all machines have.</summary>
     public void Try(SystemDefinition system, SystemContext context, IReadOnlyList<QuerySlice>? slices)
     {
-        if (!IsGuess)
+        if (IsGuess)
         {
-            system.RunBody(context, slices);
-            return;
+            if (_hasFailed) return;
+            _guessing = this;
         }
-        if (_hasFailed) return;
-        _guessing = this;
+        IsOfThisMachine = false;
         try { system.RunBody(context, slices); }
         // When it is no guess any more, it fails again and is reported.
-        catch (Exception) { _hasFailed = true; }
-        finally { _guessing = null; }
+        catch (Exception) when (IsGuess) { _hasFailed = true; }
+        finally { (_guessing, IsOfThisMachine) = (null, null); }
     }
 
     /// <summary>Does what Systems have asked for with <see cref="Commands"/>.</summary>
     public void Try(Commands commands)
     {
-        if (_hasFailed) return;
+        if (IsGuess && _hasFailed) return;
+        IsOfThisMachine = false;
         try { commands.Replay(_app.World); }
-        catch (Exception) { _hasFailed = true; }
+        catch (Exception) when (IsGuess) { _hasFailed = true; }
+        finally { IsOfThisMachine = null; }
     }
 
     /// <summary>Whether this is new; if it was said before the game went back, it is not.</summary>

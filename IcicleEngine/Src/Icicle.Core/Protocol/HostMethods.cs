@@ -450,21 +450,6 @@ public static class HostMethods
         public long ChangeVersion => versioned.ChangeVersion;
     }
 
-    /// <summary>Creates a direct in-process host router merging <c>host.*</c> and <c>rpc.discover</c> over <paramref name="app"/>.</summary>
-    public static IInProcessRpcTransport ServeHostDirect(
-        IReadOnlyList<HostMethodDefinition> methods,
-        IInProcessRpcTransport? app = null,
-        bool readOnly = false,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(methods);
-        var byId = methods.ToDictionary(static m => m.Id, StringComparer.Ordinal);
-        var client = app is null ? null : new ProtocolClient(app);
-        return app is IVersionedRpcTransport versioned
-            ? new VersionedHostRouter(methods, byId, null, client, versioned, readOnly, cancellationToken)
-            : new DirectHostRouter(methods, byId, null, client, readOnly, cancellationToken);
-    }
-
     /// <summary>
     /// Routes <c>host.*</c> calls and merges <c>rpc.discover</c> (annotating Host methods with
     /// <c>x-icicle-plugin: "icicle.host"</c>). Pure App messages (including batches) pass through intact.

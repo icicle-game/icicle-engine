@@ -113,15 +113,6 @@ public sealed class RowCursor
         var arr = Chunk.GetObjects(component);
         return arr is null ? default : (T?)arr[Row];
     }
-
-    public void SetObject<T>(ComponentDefinition component, T? value)
-    {
-        if (!_writable.Contains(component))
-            throw new InvalidOperationException($"Component \"{component.Id}\" is not writable in this Query.");
-        var arr = Chunk.GetObjects(component)
-            ?? throw new InvalidOperationException($"Chunk does not contain Object component \"{component.Id}\".");
-        arr[Row] = value;
-    }
 }
 
 /// <summary>

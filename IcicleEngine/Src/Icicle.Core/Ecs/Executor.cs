@@ -955,7 +955,7 @@ public sealed class ScheduleRuns
                         var buf = r.PendingCommands[i];
                         try
                         {
-                            if (Retakes is { IsGuess: true } guess) guess.Try(buf);
+                            if (Retakes is { } retakes) retakes.Try(buf);
                             else buf.Replay(World);
                         }
                         finally { ExecutorPools.ReturnCommands(buf); }

@@ -91,6 +91,8 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
             if (options.Ahead > 0 && input is not null && !seat.IsInTurns) _foresight = new(context, seat, input, local, options.Ahead);
             if (_foresight is not null) _affordable = options.Ahead;
         }
+        // It goes back over nothing, but what only this machine has is told apart here too, and the same way for one who plays alone or again.
+        if (_foresight is null) context.App.GoOver(0);
         Reach(3);
     }
 

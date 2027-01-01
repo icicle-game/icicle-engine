@@ -96,7 +96,7 @@ _Avoid_: Prefix, Scope（npm scope 是另一回事）, Package
 _Avoid_: Patch, Hook, Monkey-patch, Shadowing
 
 **Plugin Group**:
-一组有序、可以整体加入 App 的 Plugin；使用方可以去掉、替换或重新配置其中的成员。Plugin Group 本身不是 Plugin。
+一组有序、整体加入 App 的 Plugin，本身不是 Plugin。
 _Avoid_: Bundle, Preset, DefaultPlugins（那是一个具体的组）
 
 **Backend**:

@@ -609,7 +609,7 @@ public sealed unsafe class MessageReader
     /// <summary>Where to read when there are late ones: all of them, and then the window.</summary>
     private ReadOnlySpan<nint> WithLate(out int count)
     {
-        var stride = Math.Max(1, _message.Schema.StrideWords);
+        var stride = Stride;
         count = _late!.Count / stride + (int)(_to - _from);
         if (_all.Length < count * stride) _all = GC.AllocateUninitializedArray<uint>(Math.Max(64, 2 * count * stride), pinned: true);
         _late.CopyTo(_all);
@@ -620,13 +620,16 @@ public sealed unsafe class MessageReader
 
     private void Iterate() => (WasIterated, _cursor) = (true, _to);
 
+    /// <summary>A Message without fields has a word too.</summary>
+    private int Stride => Math.Max(1, _message.Schema.StrideWords);
+
     public IEnumerable<Dictionary<string, object?>> Read()
     {
         Iterate();
         var window = _store.Read(_message, _from, _to);
         if (_late is not { Count: > 0 } late) return window;
-        var words = late.ToArray();
-        return Enumerable.Range(0, words.Length / _message.Schema.StrideWords).Select(i => _message.Schema.ReadRecord(words, i * _message.Schema.StrideWords)).Concat(window);
+        var (words, stride) = (late.ToArray(), Stride);
+        return Enumerable.Range(0, words.Length / stride).Select(i => _message.Schema.ReadRecord(words, i * stride)).Concat(window);
     }
 
     public TypedMessageEnumerable<T> Read<T>() where T : unmanaged
@@ -650,7 +653,7 @@ public sealed unsafe class MessageReader
 
     public long DrainCount()
     {
-        var count = _store.Count(_message, _from, _to) + (_late?.Count ?? 0) / Math.Max(1, _message.Schema.StrideWords);
+        var count = _store.Count(_message, _from, _to) + (_late?.Count ?? 0) / Stride;
         Iterate();
         return count;
     }

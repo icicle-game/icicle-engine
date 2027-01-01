@@ -601,6 +601,29 @@ public sealed class StateTreeTests
         Assert.Equal("Life > Patrol > Walk | Alive Walk", loaded.Now);
     }
 
+    private static string[] RecentOf(JsonNode state) =>
+        [.. state["recent"]!.AsArray().Select(static r => $"{r!["from"]?.GetValue<string>() ?? "start"} -> {r["to"]!.GetValue<string>()}: {r["why"]!.GetValue<string>()}")];
+
+    [Fact]
+    public async Task TheLastTransitionsGoBackWithTheSteps()
+    {
+        await using var rig = await StartAsync();
+        var client = new ProtocolClient(rig.App.Inspection.CreateHandler());
+        async Task<string[]> RecentAsync() => RecentOf((await client.CallAsync("ai.state_tree", new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(rig.Guard) }))!);
+        rig.Step();
+        var before = rig.App.Capture();
+        rig.Send("sawPlayer");
+        rig.Step();
+        Assert.Equal(["start -> Walk: it started", "Walk -> Chase: on sawPlayer"], await RecentAsync());
+
+        rig.App.GoBack(before);
+        Assert.Equal(["start -> Walk: it started"], await RecentAsync());
+        rig.Step();
+        rig.Send("sawPlayer");
+        rig.Step();
+        Assert.Equal(["start -> Walk: it started", "Walk -> Chase: on sawPlayer"], await RecentAsync());
+    }
+
     [Fact]
     public async Task TheProtocolTellsWhatIsActiveAndWhyAndSendsEvents()
     {
@@ -618,7 +641,7 @@ public sealed class StateTreeTests
         Assert.Equal("""[{"name":"Life","seconds":0.35},{"name":"Patrol","seconds":0.35},{"name":"Wait","seconds":0.25}]""", JsonUtil.ToCompactJson(state["active"]));
         Assert.Equal(
             ["start -> Walk: it started", "Walk -> Wait: mygame.Walk.done atLeast 1"],
-            state["recent"]!.AsArray().Select(static r => $"{r!["from"]?.GetValue<string>() ?? "start"} -> {r["to"]!.GetValue<string>()}: {r["why"]!.GetValue<string>()}").ToArray());
+            RecentOf(state));
 
         await client.CallAsync("ai.send_event", new JsonObject { ["entity"] = entity.DeepClone(), ["event"] = "sawPlayer" });
         rig.Step();

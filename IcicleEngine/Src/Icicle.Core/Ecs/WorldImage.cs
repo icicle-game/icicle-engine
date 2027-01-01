@@ -233,7 +233,7 @@ public sealed unsafe partial class World
     /// Puts <paramref name="image"/> in the place of the content until <see cref="Return"/>. No Lifecycle Message is written, and
     /// the change ticks are those of the image. What is written meanwhile is lost.
     /// </summary>
-    public void Show(WorldImage image)
+    internal void Show(WorldImage image)
     {
         ArgumentNullException.ThrowIfNull(image);
         if (!ReferenceEquals(image.World, this)) throw new ArgumentException("The image is one of another World.", nameof(image));
@@ -244,7 +244,7 @@ public sealed unsafe partial class World
     }
 
     /// <summary>Puts the content back that <see cref="Show"/> first replaced, bit for bit. Does nothing when nothing is shown.</summary>
-    public void Return()
+    internal void Return()
     {
         if (_present is not { } present) return;
         Put(present.Held);

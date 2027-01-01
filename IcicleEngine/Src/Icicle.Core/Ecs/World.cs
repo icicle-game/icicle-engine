@@ -56,7 +56,6 @@ public readonly unsafe struct ColumnView
     /// the World at once.
     /// </summary>
     public Span<float> Floats => new(_ptr, _capacity * StrideWords);
-    public Span<int> Ints => new(_ptr, _capacity * StrideWords);
     internal float* FloatPointer => (float*)_ptr;
     internal uint* WordPointer => (uint*)_ptr;
 

@@ -118,7 +118,7 @@ public sealed class RetakesTests
         public ValueTask DisposeAsync() => App.DisposeAsync();
     }
 
-    private static async Task<Game> StartAsync(ExecutorMode executor = ExecutorMode.Single, params SystemDefinition[] more)
+    private static async Task<Game> StartAsync(ExecutorMode executor = ExecutorMode.Single, params IRegistrable[] more)
     {
         var app = App.Create(new AppOptions(
             [new PluginDefinition("take", register: [Ball.Definition, TakeInput.Definition, Thrown.Definition, Screen.Definition, Looks.Definition, Play, Rise, Look, .. more], requires: [StoragePlugin.Instance])],
@@ -151,6 +151,30 @@ public sealed class RetakesTests
         Assert.Equal(["thrown by 1", "thrown by 2"], game.Log);
         Assert.Equal(["last by 1", "thrown by 2", "thrown by 1"], game.Shown);
         game.AssertTheScreenIsRight();
+    }
+
+    /// <summary>It has no fields, and is read by its name.</summary>
+    [Fact]
+    public async Task ABareMessageThatComesLateIsHeardToo()
+    {
+        var bell = MessageDefinition.Define("take.Bell", ComponentSchema.Empty);
+        var heard = 0;
+        await using var game = await StartAsync(more:
+        [
+            bell,
+            SystemDefinition.Define("take.ring", static ctx => { if ((ctx.Resource<TakeInput>("input").Keys & 128) != 0) ctx.MessagesWriter("bells").Write(); },
+                new() { ["input"] = SystemParam.Res(TakeInput.Definition), ["bells"] = SystemParam.WriteMessages(bell) }, on: CoreSchedules.Update),
+            SystemDefinition.Define("take.listen", ctx => heard += ctx.MessagesReader("bells").Read().Count(),
+                new() { ["screen"] = SystemParam.Res(Screen.Definition), ["bells"] = SystemParam.ReadMessages(bell) }, on: CoreSchedules.PostUpdate),
+        ]);
+        var before = game.Retakes.Capture(null);
+        game.Step(0, Take.Guess);
+        game.Step(0, Take.Guess);
+        game.Retakes.GoBack(before);
+        game.Step(128, Take.Again);
+        game.Step(0, Take.Again);
+        game.Step(128);
+        Assert.Equal(2, heard);
     }
 
     [Fact]
