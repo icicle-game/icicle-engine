@@ -1330,6 +1330,7 @@ public static class UiPlugin
     /// </summary>
     public static PluginDefinition Plugin { get; } = new(
         PluginId,
+        icon: "layout",
         requires: [RenderPlugin.Plugin, HostInputPlugin.Instance],
         register:
         [

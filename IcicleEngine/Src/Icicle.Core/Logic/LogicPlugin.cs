@@ -1,7 +1,7 @@
 namespace Icicle.Core;
 
 /// <summary>Evaluates a Logic Graph for this Entity in every Step: the Game says whether something is inside, and reads the score and whether the gate is open.</summary>
-[IcicleComponent("icicle.Logic")]
+[IcicleComponent("icicle.Logic", Icon = "link")]
 public partial struct LogicRules
 {
     /// <summary>The Logic Graph to evaluate; without one nothing changes.</summary>
@@ -52,5 +52,5 @@ public static class LogicPlugin
     /// Evaluates Logic Graphs in every Update; a Project turns it on with <c>[plugins."icicle.logic"]</c> in
     /// <c>project.icicle</c>.
     /// </summary>
-    public static PluginDefinition Instance { get; } = new("icicle.logic", register: [LogicGraph.Kind, State, Evaluate]);
+    public static PluginDefinition Instance { get; } = new("icicle.logic", icon: "link", register: [LogicGraph.Kind, State, Evaluate]);
 }

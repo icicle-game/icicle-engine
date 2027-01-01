@@ -7,7 +7,7 @@ using Icicle.Render;
 namespace Icicle.Nature;
 
 /// <summary>Fills the box of its Volume with water that has waves on top. Rigid Bodies float in it and characters swim. The box lies level: it may only be turned around Y. Where two overlap, the higher surface counts. A PostProcess or a FogVolume on the same Entity is what it looks like from under the waves.</summary>
-[IcicleComponent("icicle.Water", Track = true, Requires = [typeof(Volume), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.Water", Icon = "force-field", IconRank = 40, Track = true, Requires = [typeof(Volume), typeof(InheritedVisibility)])]
 public partial struct Water
 {
     /// <summary>From the deepest trough to the highest crest of all waves together; 0 is a still pond.</summary>

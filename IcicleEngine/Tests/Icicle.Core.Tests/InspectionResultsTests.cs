@@ -120,7 +120,7 @@ public sealed class InspectionResultsTests
     }
 
     [Fact]
-    public async Task RegistrySchemaNamesThePluginOfEachComponentAndResource()
+    public async Task RegistrySchemaNamesThePluginOfEachComponentAndResourceAndTheIconsThereAre()
     {
         var (app, client, _) = await StartAsync();
         await using var __ = app;
@@ -128,6 +128,9 @@ public sealed class InspectionResultsTests
         string Plugin(string of, string id) => schemas[of]![id]!["x-icicle"]!["plugin"]!.GetValue<string>();
         Assert.Equal(TransformPlugin.Instance.Name, Plugin("components", "icicle.Transform"));
         Assert.Equal("icicle.app", Plugin("components", "icicle.SceneId"));
+        JsonNode? Icon(string id) => schemas["components"]![id]!["x-icicle"]!["icon"];
+        Assert.Equal("transform", Icon("icicle.Transform")!.GetValue<string>());
+        Assert.Null(Icon("icicle.SceneId"));
         // By this the Editor keeps the App's own Resources out of the Inspector.
         Assert.Equal(["icicle.app", "icicle.app", "icicle.app"], new[] { "icicle.Time", "icicle.FixedTime", "icicle.Rng" }.Select(id => Plugin("resources", id)));
         Assert.Equal(StoragePlugin.Instance.Name, Plugin("resources", "icicle.Storage"));

@@ -115,6 +115,7 @@ public sealed partial class InspectorPanel : IEditorPanel
     private EditorCommandRegistry? _registry;
     private JsonObject? _cachedSchemaSource;
     private Dictionary<string, JsonObject>? _componentSchemas;
+    private ComponentIcons _icons = new();
     private Dictionary<string, JsonObject>? _resourceSchemas;
     private LockTarget? _locked;
     private LockTarget? _mainLock;
@@ -354,6 +355,7 @@ public sealed partial class InspectorPanel : IEditorPanel
             {
                 _cachedSchemaSource = schemaObj;
                 _componentSchemas = nextComps;
+                _icons = app.Icons;
                 _resourceSchemas = nextRes;
             }
             if (since == _writes && ReferenceEquals(app, _options.World())) _shownIds = ids;
@@ -433,7 +435,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                     ctx,
                     id,
                     title,
-                    Icons.ComponentIcon(id),
+                    _icons.Of(id),
                     () =>
                     {
                         if (id == CutsceneSession.Component) return [.. BuildCutsceneFields(ctx, schema, owner, isReadOnly)];
@@ -580,7 +582,7 @@ public sealed partial class InspectorPanel : IEditorPanel
                             Id: id,
                             Value: new JsonObject { ["component"] = id },
                             Label: m => InspectorSchema.ComponentTitle(id, m, out _),
-                            Icon: Icons.ComponentIcon(id),
+                            Icon: _icons.Of(id),
                             Keys: _ => id));
                     }
                 }
@@ -1854,7 +1856,7 @@ public sealed partial class InspectorPanel : IEditorPanel
 
         var kids = new List<UiNode>(3)
         {
-            EditorControls.IconNode("icon", Icons.EntityIcon(firstComps), t.Size.Icon,
+            EditorControls.IconNode("icon", _icons.OfEntity(firstComps), t.Size.Icon,
                 new UiStyle { FlexShrink = 0.0, Color = t.Color.Text.Secondary }),
             single is not null
                 ? new UiNode

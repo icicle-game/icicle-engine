@@ -7,7 +7,9 @@ using Icicle.Editor.Hierarchy;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
+using Icicle.Render;
 using Icicle.UI;
+using Icicle.UI.Icons;
 using Xunit;
 
 namespace Icicle.Editor.Tests;
@@ -107,22 +109,35 @@ public sealed class HierarchyPanelTests
         Assert.False(HierarchyRows.Matches("t:mesh", "child-a", ["icicle.Camera"]));
 
         // Collapsed root hides children
-        var closed = HierarchyRows.Build(index, _ => false, string.Empty);
+        var closed = HierarchyRows.Build(index, _ => false, string.Empty, new());
         Assert.Equal(["root", "prefab"], closed.Select(r => r.Key).ToArray());
         Assert.Equal(HierarchyFold.Closed, closed[0].Fold);
         Assert.True(closed[1].Instance);
 
         // Open prefab exposes derived child flagged Derived=true
-        var opened = HierarchyRows.Build(index, id => id == "prefab", string.Empty);
+        var opened = HierarchyRows.Build(index, id => id == "prefab", string.Empty, new());
         Assert.Equal(["root", "prefab", "derived-mesh"], opened.Select(r => r.Key).ToArray());
         Assert.True(opened[2].Derived);
         Assert.False(opened[1].Derived);
 
         // Filter keeps ancestor chain as Context=true even when folded
-        var filtered = HierarchyRows.Build(index, _ => false, "t:PointLight");
+        var filtered = HierarchyRows.Build(index, _ => false, "t:PointLight", new());
         Assert.Equal(["root", "child-b"], filtered.Select(r => r.Key).ToArray());
         Assert.True(filtered[0].Context);
         Assert.False(filtered[1].Context);
+    }
+
+    [Fact]
+    public async Task AnEntityHasTheIconThatAComponentOfTheGameBrings()
+    {
+        var goal = ComponentDefinition.DefineTag("game.Goal", icon: "pin", iconRank: 100);
+        var (rig, panel) = await ShowAsync(world =>
+        {
+            world.Spawn(CoreComponents.SceneId.Init("end"), CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), goal.Init());
+            world.Spawn(CoreComponents.SceneId.Init("eye"), CoreComponents.Transform.Init(), CameraComponents.Camera.Init());
+        }, new PluginDefinition("game", register: [goal]));
+        await using var _ = rig;
+        Assert.Equal([IconName.Pin, IconName.Camera], panel.CurrentRows().Select(static row => row.Icon));
     }
 
     [Fact]

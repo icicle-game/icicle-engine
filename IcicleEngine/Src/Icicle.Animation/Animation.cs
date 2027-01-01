@@ -50,7 +50,7 @@ public struct PerLayerSlot<T> where T : unmanaged
 }
 
 /// <summary>Plays up to four Animation Clips at once, each at a weight.</summary>
-[IcicleComponent("icicle.AnimationPlayer")]
+[IcicleComponent("icicle.AnimationPlayer", Icon = "animation")]
 public partial struct AnimationPlayer
 {
     /// <summary>The Animation Clip of each slot. An empty slot plays nothing.</summary>
@@ -71,7 +71,7 @@ public partial struct AnimationPlayer
 }
 
 /// <summary>Drives the <see cref="AnimationPlayer"/> of its Entity by an Animation Graph.</summary>
-[IcicleComponent("icicle.AnimationController", Requires = [typeof(AnimationPlayer)])]
+[IcicleComponent("icicle.AnimationController", Icon = "animation", Requires = [typeof(AnimationPlayer)])]
 public partial struct AnimationController
 {
     /// <summary>The Animation Graph to run. Without one, the Animation Player plays on as it is.</summary>
@@ -319,7 +319,7 @@ public sealed record AnimationClip(
 }
 
 /// <summary>Plays up to three layers of Animation Clips over the <see cref="AnimationPlayer"/> of its Entity, with four slots each. The engine adds it when the Animation Graph has layers, and an enabled <see cref="AnimationController"/> then writes all of it.</summary>
-[IcicleComponent("icicle.AnimationLayers", Requires = [typeof(AnimationPlayer)])]
+[IcicleComponent("icicle.AnimationLayers", Icon = "animation", Requires = [typeof(AnimationPlayer)])]
 public partial struct AnimationLayers
 {
     /// <summary>Index of the current state of each layer in the graph, written by the engine; -1 before the first Step and for a layer the graph does not have.</summary>
@@ -3439,6 +3439,7 @@ public static class AnimationPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.animation",
+        icon: "animation",
         requires: [TransformPlugin.Instance, RigPlugin.Instance],
         register:
         [

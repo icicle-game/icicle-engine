@@ -146,7 +146,7 @@ public sealed class EntityCommands
                 Args: MakeArgs(spec.Stem),
                 Key: spec.Stem,
                 Label: m => m.Get("hierarchy", spec.MessageKey),
-                Icon: Icons.ComponentIcon(spec.Component)));
+                Icon: _options.World().Icons.Of(spec.Component)));
         }
         return entries;
     }
@@ -224,7 +224,7 @@ public sealed class EntityCommands
                         Id: k.Stem,
                         Value: new JsonObject { ["kind"] = k.Stem },
                         Label: m => m.Get("hierarchy", k.MessageKey),
-                        Icon: Icons.ComponentIcon(k.Component)))
+                        Icon: _options.World().Icons.Of(k.Component)))
                     .ToList();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
                     Placeholder: static m => m.Get(I18nKeys.CommandsSearchEntityKinds),

@@ -43,7 +43,7 @@ public sealed class ProjectSettingsModal
     /// <summary>What the Host tells of one Plugin.</summary>
     /// <param name="OptionsFrom">The Plugin whose code sets its options, empty for the Game's own; null when the Project does.</param>
     private sealed record PluginRow(
-        string Id, PluginGroup Group, string? Summary, JsonObject? Schema, ImmutableArray<SchemaField> Fields, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
+        string Id, PluginGroup Group, string? Summary, IconName Icon, JsonObject? Schema, ImmutableArray<SchemaField> Fields, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
 
     private readonly ProjectSettingsOptions _options;
     private readonly EditorFields _fields;
@@ -181,6 +181,7 @@ public sealed class ProjectSettingsModal
                 row!["id"]!.GetValue<string>(),
                 row["group"]!.GetValue<string>() switch { "always" => PluginGroup.Always, "engine" => PluginGroup.Engine, _ => PluginGroup.Game },
                 row["summary"]?.GetValue<string>(),
+                row["icon"]?.GetValue<string>() is { } name && IconCatalog.TryParse(name, out var icon) ? icon : IconName.Component,
                 row["schema"] as JsonObject,
                 row["schema"] is JsonObject schema ? InspectorSchema.FieldsOf(schema) : [],
                 JsonNodeHelpers.Strings(row["needs"]),
@@ -255,7 +256,7 @@ public sealed class ProjectSettingsModal
         SettingsFrame.Page PageOf(PluginRow row)
         {
             var name = NameOf(msg, row.Id, out var localized);
-            return new(row.Id, name, Icons.PluginIcon(row.Id), HintOf(msg, row),
+            return new(row.Id, name, row.Icon, HintOf(msg, row),
                 msg.Get(row.Group == PluginGroup.Always ? I18nKeys.ProjectSettingsGroupGame : I18nKeys.ProjectSettingsGroupPlugins), Verbatim: !localized);
         }
 
@@ -353,7 +354,7 @@ public sealed class ProjectSettingsModal
 
         var track = EditorControls.Switch(t, new ToggleSpec("track", name, on, static _ => { }, Disabled: locked is not null));
         var line = EditorControls.CardRow(t,
-            new CardRowSpec("switch", name, HintOf(msg, row), Icons.PluginIcon(row.Id), on ? t.Color.Text.Primary : t.Color.Text.Tertiary,
+            new CardRowSpec("switch", name, HintOf(msg, row), row.Icon, on ? t.Color.Text.Primary : t.Color.Text.Tertiary,
                 Strong: true, TitleVerbatim: !localized, HintVerbatim: !localized),
             track with { Role = null, Name = null, States = null, Variants = null, OnClick = null });
         var children = new List<UiNode>

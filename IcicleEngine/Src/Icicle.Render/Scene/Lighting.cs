@@ -18,7 +18,7 @@ namespace Icicle.Render;
 public sealed record SceneIllumination(Lighting Lighting, bool FromScene, SkySettings? Sky, IReadOnlyList<SceneLight> Lights);
 
 /// <summary>Light from far away that shines along the Entity's -Z everywhere. The one of the lowest Entity is the sun, and only the sun draws shadows.</summary>
-[IcicleComponent("icicle.DirectionalLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.DirectionalLight", Icon = "light-directional", IconRank = 70, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct DirectionalLight
 {
     /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
@@ -51,7 +51,7 @@ public partial struct DirectionalLight
 }
 
 /// <summary>Light that shines from the Entity in all directions.</summary>
-[IcicleComponent("icicle.PointLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.PointLight", Icon = "light-point", IconRank = 70, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct PointLight
 {
     /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
@@ -80,7 +80,7 @@ public partial struct PointLight
 }
 
 /// <summary>Light that shines from the Entity in a cone along its -Z.</summary>
-[IcicleComponent("icicle.SpotLight", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.SpotLight", Icon = "light-spot", IconRank = 70, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct SpotLight
 {
     /// <summary>Color of the light, multiplied by <see cref="Intensity"/>.</summary>
@@ -117,7 +117,7 @@ public partial struct SpotLight
 }
 
 /// <summary>The sky behind a 3D Scene, with the ambient light and the reflections it gives. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.</summary>
-[IcicleComponent("icicle.SkyEnvironment", Requires = [typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.SkyEnvironment", Icon = "light-directional", IconRank = 70, Requires = [typeof(InheritedVisibility)])]
 public partial struct SkyEnvironment
 {
     /// <summary>What the sky looks like. Each mode uses only some of the fields.</summary>
@@ -177,7 +177,7 @@ public partial struct SkyEnvironment
 }
 
 /// <summary>Fog, screen effects, exposure and colors of the picture, for Cameras on a 3D Render Path. The lowest Entity with one counts everywhere; one with a Volume blends over it while the Camera is in reach of that Volume.</summary>
-[IcicleComponent("icicle.PostProcess", Requires = [typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.PostProcess", Icon = "vfx", IconRank = 60, Requires = [typeof(InheritedVisibility)])]
 public partial struct PostProcess
 {
     /// <summary>How light of any brightness is brought into the range a display shows.</summary>
@@ -384,7 +384,7 @@ public partial struct PostProcess
 }
 
 /// <summary>A box in which shiny surfaces reflect what is around its Entity instead of the sky. At most 16 count at once.</summary>
-[IcicleComponent("icicle.ReflectionProbe", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.ReflectionProbe", Icon = "light-point", IconRank = 70, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct ReflectionProbe
 {
     /// <summary>The Environment Map to reflect. Empty takes the one baked for this Entity, which its Baked Reflection names; without either the probe does nothing.</summary>
@@ -415,7 +415,7 @@ public partial struct ReflectionProbe
 }
 
 /// <summary>Where the surroundings baked for a Reflection Probe are. Baking the Reflection Probes writes it.</summary>
-[IcicleComponent("icicle.BakedReflection", Requires = [typeof(ReflectionProbe)])]
+[IcicleComponent("icicle.BakedReflection", Icon = "light-point", Requires = [typeof(ReflectionProbe)])]
 public partial struct BakedReflection
 {
     /// <summary>The file that holds them.</summary>
@@ -426,7 +426,7 @@ public partial struct BakedReflection
 }
 
 /// <summary>Adds fog inside its Volume or clears it there. It only shows with volumetric fog in the post-processing, and at most 64 do at once.</summary>
-[IcicleComponent("icicle.FogVolume", Requires = [typeof(Volume), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.FogVolume", Icon = "vfx", IconRank = 40, Requires = [typeof(Volume), typeof(InheritedVisibility)])]
 public partial struct FogVolume
 {
     /// <summary>Thickness per meter that the Volume adds; below 0 it takes fog away. Volumes that overlap add up.</summary>

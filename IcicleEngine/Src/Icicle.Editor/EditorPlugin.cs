@@ -1919,14 +1919,14 @@ public static class EditorPlugin
                         owner._pump.TrackOnPump(owner._registry.RunAsync("assets.quick-open", item.Value, CommandSource.Palette, interactive: true), "cmd:assets.quick-open")))];
                 }
 
-                var index = owner.CurrentWorld().LastIndex;
-                if (index is null) return [];
+                var world = owner.CurrentWorld();
+                if (world.LastIndex is not { } index) return [];
                 var entities = new QuickPickItem<Action>[index.Selectable.Length];
                 for (var i = 0; i < index.Selectable.Length; i++)
                 {
                     var sceneId = index.Selectable[i];
                     var entity = index.EntityOf(sceneId);
-                    var icon = entity.HasValue ? Icons.EntityIcon(index.ComponentsOf(entity.Value)) : IconName.Entity;
+                    var icon = entity.HasValue ? world.Icons.OfEntity(index.ComponentsOf(entity.Value)) : IconName.Entity;
                     entities[i] = new QuickPickItem<Action>(
                         Id: sceneId,
                         Value: () => owner._pump.RunBackground(() => owner.SelectAndFrameEntityAsync(sceneId), "palette.frame_entity"),

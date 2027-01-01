@@ -42,7 +42,7 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
             using Icicle.Core;
             public static class Game
             {
-                static readonly PluginDefinition Weather = new("acme.weather", summary: "Rain and wind.",
+                static readonly PluginDefinition Weather = new("acme.weather", summary: "Rain and wind.", icon: "vfx",
                     config: new() { ["type"] = "object", ["properties"] = new System.Text.Json.Nodes.JsonObject { ["rain"] = new System.Text.Json.Nodes.JsonObject { ["type"] = "integer", ["default"] = 1 } } });
                 public static IPlugin CreatePlugin() => new PluginDefinition("game", requires: [Icicle.Physics.Nav.NavPlugin.Instance], optional: [Weather]);
             }
@@ -100,7 +100,7 @@ public sealed class ProjectPluginsHostTests : IAsyncLifetime
         Assert.Equal("[]", Json((await PluginAsync("icicle.stateTree"))["usedBy"]));
 
         var weather = await PluginAsync("acme.weather");
-        Assert.Equal("""{"id":"acme.weather","group":"game","on":false,"options":{},"schema":{"type":"object","properties":{"rain":{"type":"integer","default":1}}},"summary":"Rain and wind.","needs":[],"neededBy":[],"registers":[],"usedBy":[]}""", Json(weather));
+        Assert.Equal("""{"id":"acme.weather","group":"game","on":false,"options":{},"schema":{"type":"object","properties":{"rain":{"type":"integer","default":1}}},"summary":"Rain and wind.","icon":"vfx","needs":[],"neededBy":[],"registers":[],"usedBy":[]}""", Json(weather));
     }
 
     [Fact]

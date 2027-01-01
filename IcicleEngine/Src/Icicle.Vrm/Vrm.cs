@@ -97,7 +97,7 @@ public struct VrmExpressionWeights
 }
 
 /// <summary>How strongly a VRM character shows each of its Expressions.</summary>
-[IcicleComponent("icicle.vrm.Expressions")]
+[IcicleComponent("icicle.vrm.Expressions", Icon = "avatar")]
 public partial struct VrmExpressions
 {
     /// <summary>Weight of each Expression, in this order: happy, angry, sad, relaxed, surprised, aa, ih, ou, ee, oh, blink, blinkLeft, blinkRight, lookUp, lookDown, lookLeft, lookRight, neutral, then those the VRM adds. One it declares binary is on above 0.5 and off below.</summary>
@@ -106,7 +106,7 @@ public partial struct VrmExpressions
 }
 
 /// <summary>Makes the Entity the root of a VRM character: Expressions, Look At and Spring Bones act on the Entities below it.</summary>
-[IcicleComponent("icicle.vrm.Model", Requires = [typeof(VrmExpressions)])]
+[IcicleComponent("icicle.vrm.Model", Icon = "avatar", IconRank = 15, Requires = [typeof(VrmExpressions)])]
 public partial struct VrmModel
 {
     /// <summary>The VRM Asset with the Expressions, humanoid Joints, Look At limits and Spring Bones of the character. Without it none of these run.</summary>
@@ -123,7 +123,7 @@ public partial struct VrmExpressionPreview
 }
 
 /// <summary>Turns the eyes of the VRM character on this Entity toward a target, within the limits of the VRM. A VRM that looks by Expression gets its lookUp, lookDown, lookLeft and lookRight weights written instead.</summary>
-[IcicleComponent("icicle.vrm.LookAt", Requires = [typeof(VrmModel)])]
+[IcicleComponent("icicle.vrm.LookAt", Icon = "look-at", Requires = [typeof(VrmModel)])]
 public partial struct VrmLookAt
 {
     /// <summary>What the eyes follow.</summary>
@@ -136,7 +136,7 @@ public partial struct VrmLookAt
 }
 
 /// <summary>Lets one Joint of a <see cref="VrmSpringChain"/> swing, as for hair or a skirt. The engine adds it from the VRM; the position of Next is the end that swings.</summary>
-[IcicleComponent("icicle.vrm.SpringJoint")]
+[IcicleComponent("icicle.vrm.SpringJoint", Icon = "joint")]
 public partial struct VrmSpringJoint
 {
     /// <summary>The next Joint of the chain, a descendant of this one. The chain ends at a Joint without this Component.</summary>
@@ -163,7 +163,7 @@ public partial struct VrmSpringJoint
 }
 
 /// <summary>Simulates a Spring Bone: a row of Joints that swings, starting at Root. The engine adds it from the VRM.</summary>
-[IcicleComponent("icicle.vrm.SpringChain")]
+[IcicleComponent("icicle.vrm.SpringChain", Icon = "link")]
 public partial struct VrmSpringChain
 {
     /// <summary>The first Joint of the chain, with a <see cref="VrmSpringJoint"/>.</summary>
@@ -196,7 +196,7 @@ public partial struct VrmSpringColliderWorld
 }
 
 /// <summary>A shape that Spring Bones cannot enter, such as a head or a leg; it moves with its Entity. The engine adds it from the VRM.</summary>
-[IcicleComponent("icicle.vrm.SpringCollider", Requires = [typeof(VrmSpringColliderWorld)])]
+[IcicleComponent("icicle.vrm.SpringCollider", Icon = "collider", Requires = [typeof(VrmSpringColliderWorld)])]
 public partial struct VrmSpringCollider
 {
     /// <summary>The root Entity of the VRM character; only chains with the same Model collide with it.</summary>

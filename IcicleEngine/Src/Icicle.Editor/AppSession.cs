@@ -40,6 +40,7 @@ public sealed class AppSession
     private readonly HashSet<string> _passTimingHolders = new(StringComparer.Ordinal);
     private bool _passTimingOn;
     private EntityIndexReader _entities;
+    private (JsonNode? Of, ComponentIcons Icons) _icons = (null, new());
 
     public string Id => _options.Id;
     public WorldCache Cache { get; }
@@ -130,6 +131,17 @@ public sealed class AppSession
         _facts[method] = read;
         EditorAsync.Track(EvictFactOnFailureAsync(method, read), $"app.once.evict:{method}");
         return read;
+    }
+
+    /// <summary>The icons of its Components. They are read when somebody first asks, and while an App starts again the ones from before stay.</summary>
+    public ComponentIcons Icons
+    {
+        get
+        {
+            if (OnceAsync("registry.schema") is { IsCompletedSuccessfully: true } read && read.Result is { } schema && !ReferenceEquals(schema, _icons.Of))
+                _icons = (schema, new(schema["components"] as JsonObject));
+            return _icons.Icons;
+        }
     }
 
     /// <summary>

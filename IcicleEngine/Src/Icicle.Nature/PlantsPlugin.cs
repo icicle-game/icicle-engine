@@ -60,6 +60,7 @@ public static class PlantsPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.plants",
+        icon: "mesh",
         requires: [TerrainPlugin.Instance, ForwardPlusPlugin.Plugin],
         register:
         [

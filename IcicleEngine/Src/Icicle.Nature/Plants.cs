@@ -5,7 +5,7 @@ using Icicle.Render;
 namespace Icicle.Nature;
 
 /// <summary>Lets grass, flowers, bushes and trees grow on the <see cref="Terrain"/> of the same Entity, where the brush of the Viewport paints them.</summary>
-[IcicleComponent("icicle.Plants", Track = true, Requires = [typeof(Terrain)])]
+[IcicleComponent("icicle.Plants", Icon = "mesh", IconRank = 35, Track = true, Requires = [typeof(Terrain)])]
 public partial struct Plants
 {
     /// <summary>The kinds of plants and where they grow.</summary>
@@ -31,7 +31,7 @@ public partial record struct PlantTrunk
 }
 
 /// <summary>The wind in the whole World, which moves plants and whatever has a Material with Wind Sway. It pushes no bodies. Of several the first counts; without one the air stands still.</summary>
-[IcicleComponent("icicle.Wind", Track = true)]
+[IcicleComponent("icicle.Wind", Icon = "force-field", IconRank = 40, Track = true)]
 public partial struct Wind
 {
     /// <summary>Where it blows, as an Entity that is turned that far around Y looks: 0 is along -Z.</summary>
@@ -48,7 +48,7 @@ public partial struct Wind
 }
 
 /// <summary>Pushes the plants around its Entity aside, such as grass around the feet of who walks through it. Of all in a World the 16 nearest to the camera do.</summary>
-[IcicleComponent("icicle.PlantPusher", Track = true)]
+[IcicleComponent("icicle.PlantPusher", Icon = "force-field", Track = true)]
 public partial struct PlantPusher
 {
     /// <summary>How far around the Entity.</summary>

@@ -8,7 +8,7 @@ using Icicle.Render;
 namespace Icicle.Nature;
 
 /// <summary>Ground with hills and valleys, painted with the brush of the Viewport. Its Entity may be moved, but not turned or scaled. A static RigidBody and a Collider of the shape heightField beside it make it solid.</summary>
-[IcicleComponent("icicle.Terrain", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.Terrain", Icon = "grid", IconRank = 40, Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct Terrain
 {
     /// <summary>The heights of the ground, around the Entity in the middle. While another file loads, the old ground stays.</summary>

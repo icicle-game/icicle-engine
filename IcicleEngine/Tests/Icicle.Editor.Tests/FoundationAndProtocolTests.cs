@@ -40,14 +40,23 @@ public sealed class FoundationAndProtocolTests
     }
 
     [Fact]
-    public void EntityAndComponentIconsFollowPriorityOrder()
+    public void AnEntityHasTheIconOfTheComponentThatSaysMostAboutIt()
     {
-        Assert.Equal(IconName.Camera, Icons.EntityIcon(["icicle.MeshRenderer", "icicle.Camera"]));
-        Assert.Equal(IconName.Mesh, Icons.EntityIcon(["icicle.Transform", "icicle.MeshRenderer"]));
-        Assert.Equal(IconName.Entity, Icons.EntityIcon(["icicle.Transform"]));
-        Assert.Equal(IconName.Transform, Icons.ComponentIcon("icicle.Transform"));
-        Assert.Equal(IconName.LightPoint, Icons.ComponentIcon("icicle.PointLight"));
-        Assert.Equal(IconName.Component, Icons.ComponentIcon("game.Health"));
+        var icons = new ComponentIcons(JsonNode.Parse("""
+            {
+              "game.Lamp": { "x-icicle": { "icon": "light-spot", "iconRank": 70 } },
+              "game.Bulb": { "x-icicle": { "icon": "light-point", "iconRank": 70 } },
+              "game.Shape": { "x-icicle": { "icon": "mesh", "iconRank": 10 } },
+              "game.Place": { "x-icicle": { "icon": "transform", "iconRank": 0 } },
+              "game.Misspelt": { "x-icicle": { "icon": "no-such-icon", "iconRank": 90 } },
+              "game.Health": { "x-icicle": {} }
+            }
+            """) as JsonObject);
+        Assert.Equal(IconName.LightSpot, icons.OfEntity(["game.Misspelt", "game.Shape", "game.Lamp", "game.Place"]));
+        Assert.Equal(IconName.LightPoint, icons.OfEntity(["game.Lamp", "game.Bulb"]));
+        Assert.Equal(IconName.Entity, icons.OfEntity(["game.Place", "game.Health"]));
+        Assert.Equal(IconName.Transform, icons.Of("game.Place"));
+        Assert.Equal([IconName.Component, IconName.Component, IconName.Component], new[] { "game.Misspelt", "game.Health", "game.Unknown" }.Select(icons.Of));
     }
 
     [Fact]

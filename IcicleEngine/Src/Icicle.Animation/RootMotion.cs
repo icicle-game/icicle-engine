@@ -13,7 +13,7 @@ public enum RootMotionDrive
 }
 
 /// <summary>Moves and turns something by the travel of the Animation Clips that the <see cref="AnimationPlayer"/> plays. Without it such clips walk on the spot, and clips that have no travel never move anything.</summary>
-[IcicleComponent("icicle.RootMotion", Requires = [typeof(AnimationPlayer), typeof(RootMotionStep), typeof(Transform)])]
+[IcicleComponent("icicle.RootMotion", Icon = "translate", Requires = [typeof(AnimationPlayer), typeof(RootMotionStep), typeof(Transform)])]
 public partial struct RootMotion
 {
     /// <summary>What moves: the Entity itself, or the character it is the figure of.</summary>

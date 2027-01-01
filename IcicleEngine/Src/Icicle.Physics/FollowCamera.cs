@@ -11,7 +11,7 @@ public readonly record struct CameraOrbit(float Distance, float Yaw = 0, float P
 /// Whom a <see cref="FollowCamera"/> follows and how far on its way it is, on the Entity of its Camera. The FollowCamera adds,
 /// writes and removes it, so that a World put back to an earlier Step has the Camera as it was then.
 /// </summary>
-[IcicleComponent("icicle.FollowCameraState")]
+[IcicleComponent("icicle.FollowCameraState", Icon = "camera")]
 public partial struct FollowCameraState
 {
     /// <summary>Which FollowCamera moves this Camera: a number made from the id of its System.</summary>

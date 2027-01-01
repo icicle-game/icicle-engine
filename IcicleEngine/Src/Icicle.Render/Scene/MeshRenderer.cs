@@ -76,7 +76,7 @@ public sealed class MeshExtractTarget(
 }
 
 /// <summary>Draws a mesh where its Entity is.</summary>
-[IcicleComponent("icicle.MeshRenderer", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.MeshRenderer", Icon = "mesh", IconRank = 10, Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct MeshRenderer
 {
     /// <summary>The mesh to draw; empty draws nothing.</summary>
@@ -103,7 +103,7 @@ public struct MaterialOverrideSlots
 }
 
 /// <summary>Swaps Materials on the mesh of this Entity only, up to 8 pairs.</summary>
-[IcicleComponent("icicle.MaterialOverrides", Track = true)]
+[IcicleComponent("icicle.MaterialOverrides", Icon = "material", Track = true)]
 public partial struct MaterialOverrides
 {
     /// <summary>The Materials to replace, as the mesh shows them without this Component.</summary>
@@ -116,7 +116,7 @@ public partial struct MaterialOverrides
 }
 
 /// <summary>Gives the mesh of this Entity vertices of its own on the GPU, which are posed each frame. Skinned meshes and meshes with morph weights have them without it.</summary>
-[IcicleComponent("icicle.Deformed", Track = true)]
+[IcicleComponent("icicle.Deformed", Icon = "mesh", Track = true)]
 public partial struct Deformed;
 
 /// <summary><c>icicle.MeshRenderer</c>, <c>icicle.MaterialOverrides</c>, <c>icicle.Deformed</c>, and <c>icicle.MeshExtract</c>.</summary>

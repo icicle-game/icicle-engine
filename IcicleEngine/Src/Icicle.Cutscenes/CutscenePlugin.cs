@@ -109,6 +109,7 @@ public static class CutscenePlugin
     /// <summary>Plays Cutscenes; a Project turns it on with <c>[plugins."icicle.cutscene"]</c> in <c>project.icicle</c>.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.cutscene",
+        icon: "keyframe",
         requires: [TransformPlugin.Instance, CameraPlugin.Plugin, AnimationPlugin.Instance],
         register:
         [

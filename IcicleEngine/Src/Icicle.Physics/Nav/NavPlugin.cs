@@ -76,7 +76,7 @@ public partial struct NavAgentState
 }
 
 /// <summary>Walks a root Entity over the baked NavMesh, through its <see cref="CharacterMove"/> when it has one and by writing its Transform when not.</summary>
-[IcicleComponent("icicle.NavAgent", Requires = [typeof(NavAgentState), typeof(Transform)])]
+[IcicleComponent("icicle.NavAgent", Icon = "agent", Requires = [typeof(NavAgentState), typeof(Transform)])]
 public partial struct NavAgent
 {
     /// <summary>Where to walk, in the world. For a place off the NavMesh the agent walks to the nearest point of the mesh and has arrived there.</summary>
@@ -622,6 +622,7 @@ public static class NavPlugin
     /// </summary>
     public static PluginDefinition Instance { get; } = new(
         Name,
+        icon: "agent",
         requires: [TransformPlugin.Instance, VolumePlugin.Instance],
         register:
         [

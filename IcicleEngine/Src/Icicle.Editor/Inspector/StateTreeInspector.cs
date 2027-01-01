@@ -458,7 +458,7 @@ public sealed partial class InspectorPanel
             if (IsTrue(meta?["object"]) || id == StateTreeComponent || (given && (IsTrue(meta?["derived"]) || HiddenComponents.Contains(id))) || except(id)) continue;
             void Item(SchemaField? field) => items.Add(new QuickPickItem<JsonObject>(
                 field is null ? id : $"{id}.{field.Key}", new JsonObject { ["component"] = id, ["field"] = field?.Key },
-                m => SubjectText(m, new(id, field)), Icons.ComponentIcon(id), Keys: fields ? null : _ => id, Tooltip: _ => field is null ? id : $"{id}.{field.Key}"));
+                m => SubjectText(m, new(id, field)), _icons.Of(id), Keys: fields ? null : _ => id, Tooltip: _ => field is null ? id : $"{id}.{field.Key}"));
             if (!fields || !given) Item(null);
             if (!fields) continue;
             foreach (var field in InspectorSchema.FieldsOf(schema))

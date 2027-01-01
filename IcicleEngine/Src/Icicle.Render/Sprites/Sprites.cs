@@ -31,7 +31,7 @@ public enum SpriteFlags : uint
 }
 
 /// <summary>A rectangle that shows a texture or a part of it. Only Cameras on the Render Path <c>icicle.2d</c> draw it.</summary>
-[IcicleComponent("icicle.Sprite", Track = true, Requires = [typeof(Transform), typeof(Sorting), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.Sprite", Icon = "sprite", IconRank = 10, Track = true, Requires = [typeof(Transform), typeof(Sorting), typeof(InheritedVisibility)])]
 public partial struct Sprite
 {
     /// <summary>Whether <see cref="Texture"/> or <see cref="Image"/> is shown.</summary>
@@ -407,7 +407,7 @@ public partial struct SortKey
 }
 
 /// <summary>Which Sprites cover which: first by layer, then by order, then by the position along the layer's Sort Axis.</summary>
-[IcicleComponent("icicle.Sorting", Requires = [typeof(SortKey)])]
+[IcicleComponent("icicle.Sorting", Icon = "sort", Requires = [typeof(SortKey)])]
 public partial struct Sorting
 {
     /// <summary>Index of the Sorting Layer in <c>icicle.SortingLayers</c>, at most 255; a higher one covers a lower one. An index without a layer sorts along +Z.</summary>

@@ -20,7 +20,7 @@ public abstract class Hierarchy : ISystemParam<Hierarchy>
 }
 
 /// <summary>Makes an Entity a child of <see cref="Parent"/>: it moves with it, and despawns with it. Spawn or insert it to attach, remove it to detach.</summary>
-[IcicleComponent("icicle.ChildOf", Track = true)]
+[IcicleComponent("icicle.ChildOf", Icon = "hierarchy", Track = true)]
 public partial struct ChildOf
 {
     /// <summary>The Entity it belongs to.</summary>
@@ -30,7 +30,7 @@ public partial struct ChildOf
 }
 
 /// <summary>Where an Entity is, how it is turned and how large it is, relative to its parent.</summary>
-[IcicleComponent("icicle.Transform", Requires = [typeof(GlobalTransform)])]
+[IcicleComponent("icicle.Transform", Icon = "transform", Requires = [typeof(GlobalTransform)])]
 public partial record struct Transform
 {
     /// <summary>Position relative to the parent, or in the world without one.</summary>

@@ -31,7 +31,7 @@ public enum ForceFieldShape
 }
 
 /// <summary>Pushes the particles of all Particle Systems that are inside its shape. At most 64 count at once.</summary>
-[IcicleComponent("icicle.ParticleForceField", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.ParticleForceField", Icon = "force-field", Requires = [typeof(Transform)])]
 public partial struct ParticleForceField
 {
     /// <summary>Which way particles are pushed.</summary>
@@ -136,7 +136,7 @@ public enum ParticleLoop
 }
 
 /// <summary>Plays a VFX Effect where its Entity is.</summary>
-[IcicleComponent("icicle.ParticleSystem", Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.ParticleSystem", Icon = "vfx", IconRank = 20, Track = true, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct ParticleSystem
 {
     /// <summary>The VFX Effect to play; empty shows no particles.</summary>

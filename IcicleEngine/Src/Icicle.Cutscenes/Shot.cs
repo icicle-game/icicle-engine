@@ -10,7 +10,7 @@ namespace Icicle.Cutscenes;
 /// A place that a Cutscene shows the World from, looking along -Z. It draws nothing by itself. As a child of what it films it moves
 /// along, and keys on its <see cref="Transform"/> make it travel.
 /// </summary>
-[IcicleComponent("icicle.Shot", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.Shot", Icon = "look-at", IconRank = 80, Requires = [typeof(Transform)])]
 public partial struct Shot
 {
     /// <summary>Angle seen from bottom to top; 0 takes that of the Camera of the game.</summary>

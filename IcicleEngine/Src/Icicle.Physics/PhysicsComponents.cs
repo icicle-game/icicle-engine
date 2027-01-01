@@ -30,7 +30,7 @@ public partial struct PhysicsHandle
 }
 
 /// <summary>How fast a body moves and turns. Physics writes it after every physics step; what a Game writes changes the speed of a dynamic body, but not of a static or kinematic one.</summary>
-[IcicleComponent("icicle.Velocity")]
+[IcicleComponent("icicle.Velocity", Icon = "translate")]
 public partial struct Velocity
 {
     /// <summary>Speed along the axes of the world.</summary>
@@ -42,7 +42,7 @@ public partial struct Velocity
 }
 
 /// <summary>Makes an Entity with a <see cref="Collider"/> take part in 3D physics. Only a root Entity gets a body: a child is left out with a warning.</summary>
-[IcicleComponent("icicle.RigidBody", Requires = [typeof(Velocity), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
+[IcicleComponent("icicle.RigidBody", Icon = "rigid-body", Requires = [typeof(Velocity), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
 public partial struct RigidBody
 {
     /// <summary>What moves the body: <see cref="RigidBodyKind.Static"/> nothing, <see cref="RigidBodyKind.Dynamic"/> physics, <see cref="RigidBodyKind.Kinematic"/> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
@@ -67,7 +67,7 @@ public partial struct RigidBody
 }
 
 /// <summary>Shape and surface of a <see cref="RigidBody"/>, without which it does nothing. Its size follows the scale of the Transform.</summary>
-[IcicleComponent("icicle.Collider", Track = true)]
+[IcicleComponent("icicle.Collider", Icon = "collider", Track = true)]
 public partial struct Collider
 {
     /// <summary>The shape around the Entity, with capsules and cylinders along Y. <see cref="ColliderShapeKind.ConvexHull"/> wraps the points of an <c>icicle.ConvexHull</c> Component, <see cref="ColliderShapeKind.HeightField"/> is the ground of a Terrain.</summary>
@@ -106,7 +106,7 @@ public partial struct Collider
 }
 
 /// <summary>Pushes a dynamic body in every physics step for as long as the values stay.</summary>
-[IcicleComponent("icicle.ExternalForce")]
+[IcicleComponent("icicle.ExternalForce", Icon = "force-field")]
 public partial struct ExternalForce
 {
     /// <summary>Newtons along the axes of the world, at the center of mass.</summary>
@@ -116,7 +116,7 @@ public partial struct ExternalForce
 }
 
 /// <summary>Pushes a dynamic body once: the next physics step applies the values and sets them to 0.</summary>
-[IcicleComponent("icicle.ExternalImpulse")]
+[IcicleComponent("icicle.ExternalImpulse", Icon = "force-field")]
 public partial struct ExternalImpulse
 {
     /// <summary>Newton seconds along the axes of the world, at the center of mass; the velocity changes by this divided by the mass.</summary>
@@ -126,7 +126,7 @@ public partial struct ExternalImpulse
 }
 
 /// <summary>How fast a 2D body moves and turns. Physics writes it after every physics step; what a Game writes changes the speed of a dynamic body, but not of a static or kinematic one.</summary>
-[IcicleComponent("icicle.Velocity2D")]
+[IcicleComponent("icicle.Velocity2D", Icon = "translate")]
 public partial struct Velocity2D
 {
     /// <summary>Speed along the X and Y of the world.</summary>
@@ -138,7 +138,7 @@ public partial struct Velocity2D
 }
 
 /// <summary>Makes an Entity with a <see cref="Collider2D"/> take part in 2D physics, in the XY plane and apart from all 3D bodies. Only a root Entity gets a body: a child is left out with a warning.</summary>
-[IcicleComponent("icicle.RigidBody2D", Requires = [typeof(Velocity2D), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
+[IcicleComponent("icicle.RigidBody2D", Icon = "rigid-body", Requires = [typeof(Velocity2D), typeof(PhysicsHandle), typeof(StepPoses)], Track = true)]
 public partial struct RigidBody2D
 {
     /// <summary>What moves the body: <see cref="RigidBodyKind.Static"/> nothing, <see cref="RigidBodyKind.Dynamic"/> physics, <see cref="RigidBodyKind.Kinematic"/> the Game by writing its Transform, which pushes dynamic bodies aside.</summary>
@@ -170,7 +170,7 @@ public struct PolygonVertices
 }
 
 /// <summary>Shape and surface of a <see cref="RigidBody2D"/>, without which it does nothing. Its size follows the X and Y of the scale of the Transform.</summary>
-[IcicleComponent("icicle.Collider2D", Track = true)]
+[IcicleComponent("icicle.Collider2D", Icon = "collider", Track = true)]
 public partial struct Collider2D
 {
     /// <summary>The shape around the Entity, with a capsule along Y. <see cref="ColliderShape2DKind.Polygon"/> takes its corners from <see cref="Vertices"/>.</summary>
@@ -215,7 +215,7 @@ public partial struct Collider2D
 }
 
 /// <summary>Pushes a dynamic 2D body in every physics step for as long as the values stay.</summary>
-[IcicleComponent("icicle.ExternalForce2D")]
+[IcicleComponent("icicle.ExternalForce2D", Icon = "force-field")]
 public partial struct ExternalForce2D
 {
     /// <summary>Newtons along the X and Y of the world, at the center of mass.</summary>
@@ -225,7 +225,7 @@ public partial struct ExternalForce2D
 }
 
 /// <summary>Pushes a dynamic 2D body once: the next physics step applies the values and sets them to 0.</summary>
-[IcicleComponent("icicle.ExternalImpulse2D")]
+[IcicleComponent("icicle.ExternalImpulse2D", Icon = "force-field")]
 public partial struct ExternalImpulse2D
 {
     /// <summary>Newton seconds along the X and Y of the world, at the center of mass; the velocity changes by this divided by the mass.</summary>
@@ -235,7 +235,7 @@ public partial struct ExternalImpulse2D
 }
 
 /// <summary>What the Game wants a <see cref="CharacterController"/> to do in the next physics step.</summary>
-[IcicleComponent("icicle.CharacterMove")]
+[IcicleComponent("icicle.CharacterMove", Icon = "translate")]
 public partial struct CharacterMove
 {
     /// <summary>Wanted velocity, which stays until the Game changes it. X and Z add to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
@@ -262,7 +262,7 @@ public partial struct CharacterState
 }
 
 /// <summary>A capsule that walks, climbs steps and pushes bodies as <see cref="CharacterMove"/> says, without a <see cref="RigidBody"/>. Only a root Entity gets a character: a child is left out with a warning.</summary>
-[IcicleComponent("icicle.CharacterController", Requires = [typeof(CharacterMove), typeof(CharacterState), typeof(StepPoses)], Track = true)]
+[IcicleComponent("icicle.CharacterController", Icon = "avatar", Requires = [typeof(CharacterMove), typeof(CharacterState), typeof(StepPoses)], Track = true)]
 public partial struct CharacterController
 {
     /// <summary>Radius of the capsule. The scale of the Transform does not change it.</summary>
@@ -302,7 +302,7 @@ public partial struct CharacterController
 }
 
 /// <summary>What the Game wants a <see cref="CharacterController2D"/> to do in the next physics step.</summary>
-[IcicleComponent("icicle.CharacterMove2D")]
+[IcicleComponent("icicle.CharacterMove2D", Icon = "translate")]
 public partial struct CharacterMove2D
 {
     /// <summary>Wanted velocity, which stays until the Game changes it. X adds to the velocity of the ground it stands on; Y counts only together with the jump flag.</summary>
@@ -329,7 +329,7 @@ public partial struct CharacterState2D
 }
 
 /// <summary>A capsule that walks, climbs steps and pushes 2D bodies as <see cref="CharacterMove2D"/> says, without a <see cref="RigidBody2D"/>. Only a root Entity gets a character: a child is left out with a warning.</summary>
-[IcicleComponent("icicle.CharacterController2D", Requires = [typeof(CharacterMove2D), typeof(CharacterState2D), typeof(StepPoses)], Track = true)]
+[IcicleComponent("icicle.CharacterController2D", Icon = "avatar", Requires = [typeof(CharacterMove2D), typeof(CharacterState2D), typeof(StepPoses)], Track = true)]
 public partial struct CharacterController2D
 {
     /// <summary>Radius of the capsule. The scale of the Transform does not change it.</summary>
@@ -369,7 +369,7 @@ public partial struct CharacterController2D
 }
 
 /// <summary>Ties two bodies together, or one body to a place in the world. Bodies that are joined do not collide with each other unless <see cref="Flags"/> lets them.</summary>
-[IcicleComponent("icicle.PhysicsJoint", Track = true)]
+[IcicleComponent("icicle.PhysicsJoint", Icon = "joint", Track = true)]
 public partial struct PhysicsJoint
 {
     /// <summary>What the bodies may still do: <see cref="PhysicsJointKind.Fixed"/> nothing, <see cref="PhysicsJointKind.Point"/> turn freely, <see cref="PhysicsJointKind.Distance"/> all but change the distance of the anchors, <see cref="PhysicsJointKind.Hinge"/> turn around the axis, <see cref="PhysicsJointKind.Slider"/> move along the axis.</summary>
@@ -410,7 +410,7 @@ public partial struct PhysicsJoint
 }
 
 /// <summary>Spatial region modifying gravity, drag, buoyancy, and acceleration without rebuilding bodies.</summary>
-[IcicleComponent("icicle.PhysicsVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.PhysicsVolume", Icon = "force-field", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct PhysicsVolume
 {
     /// <summary>What replaces gravity and the GravityScale of a dynamic body inside, when <see cref="Flags"/> has the bit 1. Characters do not feel it.</summary>
@@ -442,11 +442,11 @@ public partial struct PhysicsVolume
 }
 
 /// <summary>Invisible static barrier whose <c>RigidBody</c> and <c>Collider</c> track its <c>Volume</c>.</summary>
-[IcicleComponent("icicle.BlockingVolume", Requires = [typeof(Volume), typeof(RigidBody), typeof(Collider)])]
+[IcicleComponent("icicle.BlockingVolume", Icon = "collider", IconRank = 40, Requires = [typeof(Volume), typeof(RigidBody), typeof(Collider)])]
 public partial struct BlockingVolume;
 
 /// <summary>Restricts NavMesh triangle collection to static geometry inside enabled bounds volumes.</summary>
-[IcicleComponent("icicle.NavBoundsVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.NavBoundsVolume", Icon = "grid", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct NavBoundsVolume;
 
 public enum NavModifierMode
@@ -458,7 +458,7 @@ public enum NavModifierMode
 }
 
 /// <summary>Excludes (or re-includes at higher priority) static triangles during NavMesh baking.</summary>
-[IcicleComponent("icicle.NavModifierVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.NavModifierVolume", Icon = "grid", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct NavModifierVolume
 {
     /// <summary><see cref="NavModifierMode.Exclude"/> takes ground out of the NavMesh, <see cref="NavModifierMode.Include"/> puts back what a Volume of lower priority took out. Each triangle counts as a whole, by its center, so a small Volume can miss a large floor.</summary>

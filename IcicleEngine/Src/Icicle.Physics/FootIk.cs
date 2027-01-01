@@ -5,7 +5,7 @@ using Icicle.Core;
 namespace Icicle.Physics;
 
 /// <summary>Plants a foot on the ground below it: finds the ground with a ray and aims the leg's <see cref="TwoBoneIk"/> there.</summary>
-[IcicleComponent("icicle.FootIk", Requires = [typeof(TwoBoneIk)])]
+[IcicleComponent("icicle.FootIk", Icon = "skeleton", Requires = [typeof(TwoBoneIk)])]
 public partial struct FootIk
 {
     /// <summary>How far above the animated foot the ray starts, so that it also finds ground higher than the foot.</summary>
@@ -139,6 +139,7 @@ public static class FootIkPlugin
     /// <summary>Plants the feet of an App that has both Physics and Animation.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.footIk",
+        icon: "skeleton",
         requires: [PhysicsPlugin.Instance, AnimationPlugin.Instance],
         register: [PhysicsComponents.FootIk, System]);
 }

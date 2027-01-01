@@ -179,7 +179,7 @@ public static class HostMethods
         }
         if (h.Plugins is not null)
         {
-            list.Add(new("host.plugins", "Lists the Optional Plugins of the open Project, in the groups engine and game: whether each is on, its options and their schema or the Plugin whose code sets them, what it needs, what needs it, what it registers and which files use that. The group always has the Plugins of every App that take options.",
+            list.Add(new("host.plugins", "Lists the Optional Plugins of the open Project, in the groups engine and game: whether each is on, its icon, its options and their schema or the Plugin whose code sets them, what it needs, what needs it, what it registers and which files use that. The group always has the Plugins of every App that take options.",
                 InspectionEffect.Read, empty, open, h.Plugins));
         }
         if (h.SetPlugins is not null)

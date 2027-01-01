@@ -108,7 +108,7 @@ public enum AudioBusMask : uint
 }
 
 /// <summary>Plays one audio clip, either the same everywhere or from the position of its Entity.</summary>
-[IcicleComponent("icicle.AudioSource", Track = true)]
+[IcicleComponent("icicle.AudioSource", Icon = "audio", IconRank = 50, Track = true)]
 public partial struct AudioSource
 {
     /// <summary>The audio clip to play. Without one nothing plays.</summary>
@@ -153,7 +153,7 @@ public partial struct AudioSource
 }
 
 /// <summary>The ears of the game: Spatial sources are heard from its position, facing its -Z axis. One listener is used at a time; without any, the ears are at the Camera of the window.</summary>
-[IcicleComponent("icicle.AudioListener", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.AudioListener", Icon = "audio", IconRank = 50, Requires = [typeof(Transform)])]
 public partial struct AudioListener
 {
     /// <summary>Loudness factor of everything heard, Spatial or not, while this listener is the one in use.</summary>
@@ -169,7 +169,7 @@ public partial struct AudioListener
 }
 
 /// <summary>Gives the <see cref="Volume"/> of its Entity a sound of its own while the ears are in it: an echo, walls that keep other sounds out, and other gains of the buses. Where Volumes overlap, the one with the higher Priority goes over the others.</summary>
-[IcicleComponent("icicle.AudioVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.AudioVolume", Icon = "audio", IconRank = 50, Requires = [typeof(Volume)])]
 public partial struct AudioVolume
 {
     /// <summary>Factor on the Master gain of <see cref="AudioMixer"/>, and so on every bus: 0 silences, 1 changes nothing.</summary>

@@ -4,7 +4,9 @@ using Icicle.Core.Protocol;
 using Icicle.Editor;
 using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
+using Icicle.Render;
 using Icicle.Tests;
+using Icicle.UI.Icons;
 
 namespace Icicle.Cli.Tests;
 
@@ -74,6 +76,21 @@ public sealed class EnginePluginsTests : IDisposable
         var kinds = App.Assemble([.. CliEnginePlugins.Default.AlwaysOn, .. CliEnginePlugins.Default.Optional.Select(static p => PluginRef.From(p))]).Registry
             .GetEntries(AssetKindDefinition.Kind).Select(static kind => kind.Id);
         Assert.Empty(kinds.Except(MessageCatalog.EnUs.KeyOrder("assetTypes")));
+    }
+
+    [Fact]
+    public void EveryComponentAndPluginThatAnAuthorChoosesHasAnIconThatTheFontKnowsAndAName()
+    {
+        var engine = CliEnginePlugins.Default;
+        var components = App.Assemble([.. engine.AlwaysOn, .. engine.Optional.Select(static p => PluginRef.From(p))]).Registry
+            .GetEntries(ComponentDefinition.Kind).Select(static entry => entry.Value).Where(static c => c is { IsDerived: false, IsObject: false }).ToArray();
+        Assert.NotEmpty(components);
+        Assert.Empty(components.Where(static c => !IconCatalog.TryParse(c.Icon ?? "", out _)).Select(static c => $"{c.Id}: {c.Icon}"));
+        Assert.Empty(components.Select(static c => c.Id).Except(MessageCatalog.EnUs.KeyOrder("components")));
+
+        IPlugin[] plugins = [App.CoreAppPlugin, RenderPlugin.Plugin, .. engine.Optional];
+        Assert.Empty(plugins.Where(static p => !IconCatalog.TryParse(p.Icon ?? "", out _)).Select(static p => $"{p.Name}: {p.Icon}"));
+        Assert.Empty(plugins.Select(static p => p.Name).Except(MessageCatalog.EnUs.KeyOrder("plugins")));
     }
 
     [Fact]

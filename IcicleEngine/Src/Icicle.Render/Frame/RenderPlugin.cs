@@ -892,6 +892,7 @@ public static partial class RenderPlugin
     /// <summary>Opens the windows and draws what the Cameras see; every game has it without asking.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.render",
+        icon: "camera",
         requires: [RenderViewsPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
