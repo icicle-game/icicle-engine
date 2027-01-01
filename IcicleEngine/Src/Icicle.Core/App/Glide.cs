@@ -30,6 +30,10 @@ internal sealed class Glide(World world)
     // By the index of the Entity.
     private Shown[] _shown = [];
     private readonly Dictionary<Entity, Off> _off = [];
+    // The same for where Cameras look from that show a shot.
+    private readonly Dictionary<Entity, CameraShown> _eyes = [];
+    private readonly Dictionary<Entity, Off> _eyesOff = [];
+    private readonly List<(Entity Camera, CameraShown Shown)> _ownEyes = [];
     // How much of the differences is still laid over.
     private float _left;
     // The next picture is told of what was laid elsewhere in the last one, also when it belongs where it is then.
@@ -54,12 +58,18 @@ internal sealed class Glide(World world)
                 _shown[entity.Index] = new(entity, parent, _off.Count > 0 && _off.TryGetValue(entity, out var off) ? Moved(words, off) : words);
             }
         }
+        _eyes.Clear();
+        foreach (var (camera, eye) in Query<CameraShown>.In(world))
+        {
+            if (eye.IsElsewhere) _eyes.Add(camera, _eyesOff.TryGetValue(camera, out var off) ? Moved(eye, off) : eye);
+        }
     }
 
     /// <summary>Finds what is elsewhere now, in the same Step.</summary>
     public void Compare()
     {
         _off.Clear();
+        _eyesOff.Clear();
         _left = 1;
         for (var walk = _nodes.Walk(); walk.MoveNext();)
         {
@@ -71,22 +81,41 @@ internal sealed class Glide(World world)
                 if (entity.Index >= _shown.Length || _shown[entity.Index] is var before && (before.Entity != entity || before.Parent != parent)) continue;
                 var words = parent.IsNone ? globals[row] : locals[row];
                 if (before.Words == words) continue;
-                var (from, to) = (PoseOf(before.Words, parent.IsNone), PoseOf(words, parent.IsNone));
-                var off = new Off(from.Translation - to.Translation, Quaternion.Normalize(from.Rotation * Quaternion.Conjugate(to.Rotation)), parent);
-                var far = off.At.Length();
-                if (far < Far && (far > Least || new Vector3(off.Turn.X, off.Turn.Y, off.Turn.Z).Length() > Least)) _off.Add(entity, off);
+                Add(_off, entity, parent, PoseOf(before.Words, parent.IsNone), PoseOf(words, parent.IsNone));
             }
         }
+        foreach (var (camera, eye) in Query<CameraShown>.In(world))
+        {
+            // What was cut to is there at once.
+            if (eye.IsElsewhere && _eyes.TryGetValue(camera, out var before) && before.Cut == eye.Cut) Add(_eyesOff, camera, Entity.None, new(before.Place, before.Turn), new(eye.Place, eye.Turn));
+        }
+    }
+
+    private static void Add(Dictionary<Entity, Off> to, Entity entity, Entity parent, in Transform before, in Transform now)
+    {
+        var off = new Off(before.Translation - now.Translation, Quaternion.Normalize(before.Rotation * Quaternion.Conjugate(now.Rotation)), parent);
+        var far = off.At.Length();
+        if (far < Far && (far > Least || new Vector3(off.Turn.X, off.Turn.Y, off.Turn.Z).Length() > Least)) to.Add(entity, off);
     }
 
     /// <summary>Lays what is left of the difference over the World.</summary>
     public void Lay(float dt)
     {
-        if (_off.Count == 0 && _laid.Count == 0) return;
+        if (_off.Count == 0 && _eyesOff.Count == 0 && _laid.Count == 0) return;
         foreach (var entity in _laid) if (Find(entity, out var chunk, out _)) Mark(chunk);
         _laid.Clear();
         _left *= SimMath.Pow(0.5f, dt / HalfLife);
-        if (_left < 0.01f) _off.Clear();
+        if (_left < 0.01f)
+        {
+            _off.Clear();
+            _eyesOff.Clear();
+        }
+        foreach (var (camera, off) in _eyesOff)
+        {
+            if (!world.TryGet(camera, out CameraShown eye) || !eye.IsElsewhere) continue;
+            _ownEyes.Add((camera, eye));
+            Put(camera, Moved(eye, off));
+        }
         foreach (var (entity, off) in _off)
         {
             if (off.Parent.IsNone || !Find(entity, out var chunk, out var row)) continue;
@@ -120,9 +149,17 @@ internal sealed class Glide(World world)
             var (entity, isLocal, words) = _own[i];
             if (Find(entity, out var chunk, out var row)) Column(chunk, isLocal)[row] = words;
         }
+        foreach (var (camera, eye) in _ownEyes) Put(camera, eye);
         for (var i = _ticks.Count - 1; i >= 0; i--) _ticks[i].Chunk.Ticks[_ticks[i].Chunk.Archetype.GlobalTransformSlot] = _ticks[i].Tick;
         _own.Clear();
+        _ownEyes.Clear();
         _ticks.Clear();
+    }
+
+    // It is no change that anything else is to hear of.
+    private void Put(Entity camera, in CameraShown eye)
+    {
+        if (world.Has<CameraShown>(camera)) CameraShown.WriteRow(world.GetRawWords(camera, CameraShown.Definition), 0, in eye);
     }
 
     private void Place(Entity entity, in Words parent) =>
@@ -173,9 +210,13 @@ internal sealed class Glide(World world)
         ? TransformMath.TransformUnder(MemoryMarshal.Cast<Words, float>(new ReadOnlySpan<Words>(in words))) is { HasValue: true, Value: var pose } ? pose : new Transform(new Vector3(words.A.W, words.B.W, words.C.W))
         : Transform.ReadRow(MemoryMarshal.Cast<Words, uint>(new ReadOnlySpan<Words>(in words)), 0);
 
+    private Quaternion TurnLeft(in Off off) => SimMath.Slerp(Quaternion.Identity, off.Turn, _left);
+
+    private CameraShown Moved(in CameraShown eye, in Off off) => eye with { Place = eye.Place + off.At * _left, Turn = TurnLeft(off) * eye.Turn };
+
     private Words Moved(in Words words, in Off off)
     {
-        var turn = SimMath.Slerp(Quaternion.Identity, off.Turn, _left);
+        var turn = TurnLeft(off);
         if (!off.Parent.IsNone)
         {
             var local = PoseOf(words, isGlobal: false);

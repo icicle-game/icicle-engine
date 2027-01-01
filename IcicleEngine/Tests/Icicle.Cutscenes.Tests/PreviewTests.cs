@@ -59,8 +59,9 @@ public sealed class PreviewTests
         public static Look At(World world)
         {
             Entity Find(string id) => world.FindBySceneId(id)!.Value;
+            var eye = CameraShown.EyeOf(world, Find("eye"));
             return new(
-                world.Get<GlobalTransform>(Find("eye")).Translation, world.Get<Transform>(Find("guard")).Translation, world.Get<GlobalTransform>(Find("guard")).Translation,
+                new(eye[3], eye[7], eye[11]), world.Get<Transform>(Find("guard")).Translation, world.Get<GlobalTransform>(Find("guard")).Translation,
                 world.Get<Transform>(Find("bone")).Translation, world.Get<Lamp>(Find("lamp")).Power);
         }
     }
@@ -146,7 +147,7 @@ public sealed class PreviewTests
             {
                 set.Stage.App.Step(0);
                 Same(look, set.Drawn);
-                Same(Authored, Look.At(set.World) with { GuardSeen = Authored.GuardSeen });
+                Same(Authored, Look.At(set.World) with { Eye = set.World.Get<GlobalTransform>(set.Stage.Find("eye")).Translation, GuardSeen = Authored.GuardSeen });
                 Assert.Equal(hash, WorldHasher.Compute(set.World).Hash);
                 Assert.Equal(scene, SceneCodec.SaveScene(set.World).Scene.ToJson().ToJsonString());
             }

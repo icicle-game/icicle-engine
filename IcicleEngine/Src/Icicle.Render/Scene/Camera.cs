@@ -64,7 +64,7 @@ public sealed record CameraView
     public float[]? ClearColor { get; init; }
     /// <summary>The projection matrix as 16 numbers, column after column, from the space of the Camera to the picture.</summary>
     public required float[] Projection { get; init; }
-    /// <summary>The world matrix of the Camera as three rows of four numbers, with its position in 3, 7 and 11.</summary>
+    /// <summary>The world matrix of where the Camera looks from as three rows of four numbers, with its position in 3, 7 and 11.</summary>
     public required float[] Transform { get; init; }
     public IReadOnlyList<string>? Ties { get; init; }
     public (uint Width, uint Height)? RenderSize { get; init; }
@@ -73,7 +73,7 @@ public sealed record CameraView
     public float[]? PrevTransform { get; init; }
     public float[]? PrevProjection { get; init; }
     public bool ResetHistory { get; init; }
-    /// <summary>What the Camera shows for now in place of what its own Components say; <see cref="Projection"/> has the angle already. Null when it never did.</summary>
+    /// <summary>What the Camera shows for now in place of what its own Components say; <see cref="Transform"/> has the place and <see cref="Projection"/> the angle already. Null when it never did.</summary>
     public CameraShown? Shown { get; init; }
     public ResolvedUpscaling? Upscaling { get; init; }
     /// <summary>What is drawn of the Scene; <see cref="ViewMode.Lit"/> is what a player sees.</summary>
@@ -437,7 +437,7 @@ public static class CameraComponents
                     Viewport = (x, y, w, h),
                     ClearColor = clearColor,
                     Projection = ProjectionMatrix(proj, w, h),
-                    Transform = TransformMath.CurrentGlobalMatrix(world, e, row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")).ToArray(),
+                    Transform = CameraShown.EyeOf(world, e).ToArray(),
                     Shown = shown,
                 }));
         });

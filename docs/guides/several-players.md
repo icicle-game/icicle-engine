@@ -128,6 +128,8 @@ private static readonly SystemDefinition CameraSystem = SystemDefinition.Define(
     });
 ```
 
+[过场动画](cutscenes.md)放给所有人看：不写 `camera`，它就盖在每名玩家自己的相机上。
+
 只给这台机器看的东西，例如“你是红色”，从 `LocalPlayer` 得知这里坐的是几号。
 
 ## 让每台机器都一样

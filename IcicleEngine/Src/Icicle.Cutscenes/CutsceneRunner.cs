@@ -41,8 +41,7 @@ internal sealed class CutsceneRunner : IGoesBack
     private readonly ShotCameras _cameras = new();
     private readonly ClipFigures _figures = new();
     private readonly CutsceneSounds _sounds = new();
-    private readonly ShownValues _scene = new();
-    private readonly ShownValues _picture = new();
+    private readonly ShownValues _values = new();
     private readonly HashSet<Entity> _skipped = [];
 
     /// <summary>The file with which an Entity plays. There is none yet for one that has not started, and after a save was loaded.</summary>
@@ -240,7 +239,7 @@ internal sealed class CutsceneRunner : IGoesBack
     private void Gather(World world, bool editing)
     {
         _shown.Clear();
-        (_scene.Lends, _picture.Lends) = (editing, editing);
+        _values.Lends = editing;
         if (editing)
         {
             // A Scene that is being made is not played, whatever a State in it says.
@@ -269,14 +268,13 @@ internal sealed class CutsceneRunner : IGoesBack
     public void PoseFigures(World world, float dt, bool editing)
     {
         Gather(world, editing);
-        _figures.Pose(world, _shown, _scene);
+        _figures.Pose(world, _shown, _values);
         if (!editing) _sounds.Play(world, _shown, dt);
     }
 
     public void WriteKeys(World world)
     {
-        if (!_picture.Lends) _cameras.GiveBack(world);
-        ClipFigures.Place(world, _shown, _scene);
+        ClipFigures.Place(world, _shown, _values);
         foreach (var shown in _shown)
         {
             foreach (var (who, component, channel) in shown.Plan.Keys)
@@ -285,28 +283,23 @@ internal sealed class CutsceneRunner : IGoesBack
                 var own = world.GetRawWords(entity, component);
                 var words = own.ToArray();
                 AnimationCodec.SampleInto(words, component, channel, shown.Now.Time);
-                if (!own.SequenceEqual(words)) _scene.SetWords(world, entity, component, words);
+                if (!own.SequenceEqual(words)) _values.SetWords(world, entity, component, words);
             }
         }
-        _scene.End(world);
+        _values.End(world);
     }
 
     public void ShowCameras(World world)
     {
         foreach (var shown in _shown)
         {
-            if (shown.Now.State != CutsceneState.Stopped) _cameras.Show(world, shown.Entity, shown.Now, shown.Plan, name => shown.Find(world, name), _picture);
+            if (shown.Now.State != CutsceneState.Stopped) _cameras.Show(world, shown.Entity, shown.Now, shown.Plan, name => shown.Find(world, name));
         }
         _cameras.End(world);
-        _picture.End(world);
     }
 
     /// <summary>When the picture is drawn, or a System failed on the way to it.</summary>
-    public void TakeBack(World world)
-    {
-        _picture.TakeBack(world);
-        _scene.TakeBack(world);
-    }
+    public void TakeBack(World world) => _values.TakeBack(world);
 
     /// <summary>Has <paramref name="entity"/> looked at from the next Step on as it is at <paramref name="time"/>.</summary>
     public CutsceneData Look(World world, Entity entity, float time)

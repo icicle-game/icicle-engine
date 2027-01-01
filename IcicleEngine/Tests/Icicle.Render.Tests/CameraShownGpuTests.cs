@@ -52,6 +52,26 @@ public sealed class CameraShownGpuTests
     }
 
     [Fact]
+    public async Task ThePictureIsSeenFromThePlaceThatIsShown_AndTheCameraStaysWhereItIs()
+    {
+        await using var stage = await TwoPlacesAsync();
+        var still = await stage.ShootAsync(Shutter);
+        stage.LookFrom(new(0f, 50f, 0f), Vector3.Zero);
+        var own = (await stage.ShootAsync(Shutter)).Pixels;
+        var camera = View(stage).Camera;
+        var place = stage.App.World.Get<GlobalTransform>(camera);
+
+        stage.App.World.Set(camera, new CameraShown { Place = new(100f, 0f, 0f), Turn = Quaternion.Identity, Cut = 1 });
+        stage.App.Step(1.0 / 60.0);
+        Assert.Equal(still.Pixels, (await stage.ScreenshotAsync()).Pixels);
+        Assert.Equal(place, stage.App.World.Get<GlobalTransform>(camera));
+
+        stage.App.World.Set(camera, new CameraShown { Cut = 2 });
+        stage.App.Step(1.0 / 60.0);
+        Assert.Equal(own, (await stage.ScreenshotAsync()).Pixels);
+    }
+
+    [Fact]
     public async Task AnotherAngleTakesThePlaceOfTheLensUntilItIsZeroAgain()
     {
         await using var stage = await TwoPlacesAsync();

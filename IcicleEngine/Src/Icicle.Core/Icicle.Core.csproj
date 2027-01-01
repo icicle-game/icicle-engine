@@ -10,6 +10,7 @@
     <InternalsVisibleTo Include="Icicle.Animation" />
     <InternalsVisibleTo Include="Icicle.Vrm" />
     <InternalsVisibleTo Include="Icicle.Cutscenes" />
+    <InternalsVisibleTo Include="Icicle.Cutscenes.Tests" />
     <InternalsVisibleTo Include="Icicle.Net" />
     <InternalsVisibleTo Include="Icicle.Audio" />
     <InternalsVisibleTo Include="Icicle.Host.Native" />

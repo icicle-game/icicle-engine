@@ -10,6 +10,15 @@ public partial struct Walker
     public float Turn;
 }
 
+/// <summary>A Camera that shows an Entity from above, as a shot does.</summary>
+[IcicleComponent("glide.Films")]
+public partial struct Films
+{
+    public Entity Whom;
+    /// <summary>Where it cuts to another shot of it; 0 for nowhere.</summary>
+    public float CutsAt;
+}
+
 /// <summary>A game that goes back, and finds what another player moves elsewhere than the last picture showed it.</summary>
 public sealed partial class GlideTests
 {
@@ -35,6 +44,16 @@ public sealed partial class GlideTests
             foreach (var _ in changed) seen.Value = new Seen { Moves = seen.Value.Moves + 1 };
         });
 
+    private static readonly SystemDefinition Film = SystemDefinition.Define("glide.film", on: CoreSchedules.PostUpdate, @in: [TransformPlugin.ViewSetId],
+        run: static (Query<Films, Mut<CameraShown>> cameras, Query<GlobalTransform> places) =>
+        {
+            foreach (var (films, shown) in cameras)
+            {
+                if (!places.TryGet(films.Whom, out var at)) continue;
+                shown.Value = new CameraShown { Place = at.Translation + Vector3.UnitY, Turn = Quaternion.Identity, Cut = films.CutsAt > 0f && at.Translation.X > films.CutsAt ? 1u : 0u };
+            }
+        });
+
     private sealed class Game : IAsyncDisposable
     {
         public required App App { get; init; }
@@ -44,6 +63,9 @@ public sealed partial class GlideTests
         /// <summary>Where the watched Entity was in the last picture.</summary>
         public GlobalTransform Drawn { get; private set; }
 
+        /// <summary>Where the last picture was seen from, when a Camera films.</summary>
+        public Vector3 DrawnFrom { get; private set; }
+
         /// <summary>How often the picture was told that something is elsewhere.</summary>
         public int Told { get; private set; }
 
@@ -52,14 +74,15 @@ public sealed partial class GlideTests
         public static async Task<Game> StartAsync(Func<World, (Entity Moves, Entity Watched)> spawn)
         {
             Game? game = null;
-            var draw = SystemDefinition.Define("glide.draw", on: CoreSchedules.Extract, run: (Query<GlobalTransform, Changed<GlobalTransform>> changed) =>
+            var draw = SystemDefinition.Define("glide.draw", on: CoreSchedules.Extract, run: (Query<GlobalTransform, Changed<GlobalTransform>> changed, Query<CameraShown> cameras) =>
             {
+                foreach (var (_, shown) in cameras) game!.DrawnFrom = shown.Place;
                 // As what draws does, it looks only at what has changed.
                 if (!changed.TryGet(game!.Watched, out var at, out _)) return;
                 game.Drawn = at;
                 game.Told++;
             });
-            var app = App.Create(new AppOptions([new PluginDefinition("glide", register: [Walker.Definition, Seen.Definition, Walk, Watch, draw], requires: [TransformPlugin.Instance])]));
+            var app = App.Create(new AppOptions([new PluginDefinition("glide", register: [Walker.Definition, Films.Definition, Seen.Definition, Walk, Watch, Film, draw], requires: [TransformPlugin.Instance])]));
             await app.StartAsync();
             var (moves, watched) = spawn(app.World);
             game = new() { App = app, Retakes = app.GoOver(8), Watched = watched, Moves = moves };
@@ -206,6 +229,28 @@ public sealed partial class GlideTests
         }
         Assert.Equal(game.There, game.Drawn);
         Assert.Equal(MathF.Cos(3), game.Drawn.Translation.X, 4);
+    }
+
+    [Theory]
+    [InlineData(0f)]
+    [InlineData(2.25f)]
+    public async Task ACameraGlidesAlongWithWhomItShows_ButNotOverACut(float cutsAt)
+    {
+        await using var game = await Game.StartAsync(world =>
+        {
+            var one = world.Spawn(new Walker(), new Transform(new Vector3(2, 0, 0)));
+            world.Spawn(new Transform(), new CameraShown(), new Films { Whom = one, CutsAt = cutsAt });
+            return (one, one);
+        });
+        var walks = new Walker { Speed = new(0.1f, 0, 0) };
+        Correct(game, walks);
+        for (var i = 0; i < 30; i++)
+        {
+            game.Step(walks);
+            if (i < 3) Assert.NotEqual(game.There, game.Drawn);
+            Assert.Equal(0f, Vector3.Distance((cutsAt == 0f ? game.Drawn : game.There).Translation + Vector3.UnitY, game.DrawnFrom), 4);
+            foreach (var (_, shown) in Query<CameraShown>.In(game.App.World)) Assert.Equal(game.There.Translation + Vector3.UnitY, shown.Place);
+        }
     }
 
     [Fact]

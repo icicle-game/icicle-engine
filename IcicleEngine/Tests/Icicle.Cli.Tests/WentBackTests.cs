@@ -41,7 +41,7 @@ public sealed class WentBackTests
             "icicle.audio.step",
             "icicle.audio.syncClock: this machine",
             "icicle.console.input: this machine",
-            // They lay the picture over the World, and it is taken off at the end of every Step.
+            // What they show follows from the World and is the same at every machine.
             "icicle.cutscene.camera", "icicle.cutscene.figures", "icicle.cutscene.keys",
             "icicle.cutscene.step",
             "icicle.input.drain: this machine",

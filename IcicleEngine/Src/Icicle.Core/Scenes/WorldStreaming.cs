@@ -401,8 +401,21 @@ public static class WorldStreamingPlugin
     private static void GatherSources(World world, List<WorldStreamingRuntime.SourceSnapshot> dst)
     {
         dst.Clear();
+        var isNamed = false;
         foreach (var arch in world.Archetypes)
         {
+            // What a shot shows is there too, beside what is around the player.
+            if (arch.TryGetSlot(CameraShown.Definition, out var shownSlot))
+            {
+                foreach (var chunk in arch.Chunks)
+                {
+                    var shown = chunk.GetColumn(shownSlot);
+                    for (var row = 0; row < chunk.Length; row++)
+                    {
+                        if (shown.Get<CameraShown>(row) is { IsElsewhere: true, Place: var place }) dst.Add(new WorldStreamingRuntime.SourceSnapshot(chunk.Entities[row], place, 1f, 0xFFFF_FFFFu, false));
+                    }
+                }
+            }
             if (!arch.TryGetSlot(WorldStreamingComponents.StreamingSource, out var ssSlot)) continue;
             var gtSlot = arch.GlobalTransformSlot;
             foreach (var chunk in arch.Chunks)
@@ -417,16 +430,14 @@ public static class WorldStreamingPlugin
                     var mat = TransformMath.CurrentGlobalMatrix(world, e, gtSlot >= 0 ? gtFloats.Slice(row * 12, 12) : default);
                     var radiusScale = MathF.Max(0.01f, ssCol.Get(SourceRadiusScale, row));
                     dst.Add(new WorldStreamingRuntime.SourceSnapshot(e, new Vector3(mat[3], mat[7], mat[11]), radiusScale, ssCol.Get(SourceChannelMask, row), false));
+                    isNamed = true;
                 }
             }
         }
+        if (!isNamed && WindowCamera.TryFind(world, null, out var camera) && TransformMath.PlacedMatrix(world, camera) is var at)
+            dst.Add(new WorldStreamingRuntime.SourceSnapshot(camera, new Vector3(at[3], at[7], at[11]), 1f, 0xFFFF_FFFFu, true));
         if (dst.Count > 1)
             dst.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
-
-        if (dst.Count > 0) return;
-
-        if (WindowCamera.TryFind(world, null, out var camera, out var at))
-            dst.Add(new WorldStreamingRuntime.SourceSnapshot(camera, new Vector3(at[3], at[7], at[11]), 1f, 0xFFFF_FFFFu, true));
     }
 
     private static double EvaluateMinDistance(
@@ -631,7 +642,7 @@ public static class WorldStreamingPlugin
             }
             if (!anySubScenes) return;
 
-            // 3. Collect sources (or primary Camera fallback), evaluate every SubScene with hysteresis, and sort deterministically.
+            // 3. Collect sources (or primary Camera fallback, and the places of shots), evaluate every SubScene with hysteresis, and sort deterministically.
             var sources = runtime.SourcesScratch;
             GatherSources(world, sources);
 
@@ -990,7 +1001,7 @@ public static class WorldStreamingPlugin
 
     public static InspectionMethodDefinition StreamingStatusMethod { get; } = InspectionMethodDefinition.DefineSync(
         "scene.streaming_status",
-        "Reports World Streaming configuration, active Streaming Sources (or primary Camera fallback), per-SubScene state, and state counts.",
+        "Reports World Streaming configuration, active Streaming Sources (or primary Camera fallback) with the places that Cameras show for now, per-SubScene state, and state counts.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>

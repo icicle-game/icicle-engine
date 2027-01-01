@@ -1013,7 +1013,7 @@ public static class LightingComponents
     private static Vector3 SamplePosition(World world)
     {
         if (world.FindObjectResource<RenderViews>(RenderViews.Resource)?.SceneView is { } view) return view.Eye;
-        return WindowCamera.TryFind(world, world.FindObjectResource<LocalPlayer>(LocalPlayer.Definition), out _, out var at) ? new Vector3(at[3], at[7], at[11]) : Vector3.Zero;
+        return WindowCamera.TryFind(world, world.FindObjectResource<LocalPlayer>(LocalPlayer.Definition)?.Number, out var camera) && CameraShown.EyeOf(world, camera) is var at ? new Vector3(at[3], at[7], at[11]) : Vector3.Zero;
     }
 }
 

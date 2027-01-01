@@ -31,7 +31,7 @@ public partial struct Cutscene
     /// <summary>The second it is at, which the engine moves on. Write it to jump: events on the way are still sent, as skipped ones.</summary>
     [IcicleField(Min = 0, Unit = "s")]
     public float Time;
-    /// <summary>The Camera that shows the shots; without one, the Camera of the window that draws first. A Camera shows one Cutscene at a time.</summary>
+    /// <summary>The Camera that shows the shots, for whoever sees its picture; without one, the main Camera of every player. A Camera shows one Cutscene at a time.</summary>
     public Entity Camera;
     /// <summary>Who plays the parts that the Cutscene lists under <c>cast</c>, in that order. A part without an Entity is played by the one with that name as its Scene Id.</summary>
     public InlineArray8<Entity> Cast;
