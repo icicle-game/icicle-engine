@@ -318,15 +318,19 @@ public sealed class FrameStatsCollector : IDisposable
         try
         {
             await mapTask.ConfigureAwait(false);
-            try
+            // Dispose frees the buffer under the same lock, and the times are read straight from its memory.
+            lock (_slotLock)
             {
-                var bytes = slot.Readback.GetMappedRange(0, byteCount);
-                stamps = MemoryMarshal.Cast<byte, ulong>(bytes).Slice(0, (int)used).ToArray();
-            }
-            finally
-            {
-                slot.Readback.Unmap();
-                lock (_slotLock) slot.Busy = false;
+                try
+                {
+                    var bytes = slot.Readback.GetMappedRange(0, byteCount);
+                    stamps = MemoryMarshal.Cast<byte, ulong>(bytes).Slice(0, (int)used).ToArray();
+                }
+                finally
+                {
+                    slot.Readback.Unmap();
+                    slot.Busy = false;
+                }
             }
         }
         catch

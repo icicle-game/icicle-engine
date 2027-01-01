@@ -232,8 +232,14 @@ internal sealed class FakeGpuBuffer(FakeGpuDevice device, GpuBufferDescriptor de
         return Task.CompletedTask;
     }
 
-    public Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null) =>
-        Data.AsSpan((int)offset, (int)(size ?? (Size - offset)));
+    /// <summary>Called while somebody is about to read the mapped memory.</summary>
+    public Action? OnRead { get; set; }
+
+    public Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null)
+    {
+        OnRead?.Invoke();
+        return Data.AsSpan((int)offset, (int)(size ?? (Size - offset)));
+    }
 
     public Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null) =>
         Data.AsMemory((int)offset, (int)(size ?? (Size - offset)));

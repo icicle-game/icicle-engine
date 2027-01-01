@@ -739,6 +739,44 @@ public sealed class RenderGraphAndFrameStatsTests
     }
 
     [Fact]
+    public async Task DisposingFrameStatsWaitsUntilTheTimesAreReadFromTheMemoryOfTheGpu()
+    {
+        var device = new FakeGpuDevice(["timestamp-query"]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new(8, 8), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.RenderAttachment,
+        });
+        var draw = new ViewFeatureStub("draw", static (g, v) => g.RasterPass("main", new RasterPassDeclaration { Color = [v.Target] }, static (pass, _) => pass.Draw(3)));
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [draw] });
+        var stats = new FrameStatsCollector(session, static () => 0.0, new GpuProfiles());
+        void Render() => graph.Render([new RenderView("view", new RenderPath("path", ["draw"]), target)], new RenderFrameOptions { Stats = stats, Advances = true });
+        Render();
+
+        Task? disposing = null;
+        var wasFreedWhileRead = false;
+        foreach (var readback in device.AllBuffers.Where(static buffer => buffer.Label.StartsWith("frame timing readback", StringComparison.Ordinal)))
+        {
+            readback.OnRead = () =>
+            {
+                disposing = Task.Run(stats.Dispose);
+                wasFreedWhileRead = disposing.Wait(200);
+            };
+        }
+        Render();
+
+        Assert.NotNull(disposing);
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(wasFreedWhileRead);
+    }
+
+    private sealed class GpuProfiles : IFrameProfileSink
+    {
+        public bool PassTiming => false;
+        public void Keep(GpuFrameProfile profile) { }
+    }
+
+    [Fact]
     public void NonAdvancingRedrawEvictsStalePooledTransients()
     {
         var device = new FakeGpuDevice([]);
