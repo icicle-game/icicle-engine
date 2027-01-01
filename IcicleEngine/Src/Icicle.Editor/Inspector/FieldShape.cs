@@ -18,8 +18,8 @@ public abstract record FieldShape
     /// <summary>What to keep where nobody has given a value yet; null when nothing can stand for that.</summary>
     public virtual JsonNode? Zero => null;
 
-    /// <summary>What is shown and edited of a value that is kept.</summary>
-    public virtual JsonNode? Shown(JsonNode? kept) => kept?.DeepClone();
+    /// <summary>What is shown and edited of a value that is kept. One that this shape cannot read is shown as it is, so that its author finds it.</summary>
+    public JsonNode? Shown(JsonNode? kept) => ShownOf(kept) ?? kept?.DeepClone();
 
     /// <summary>What to keep of a value that is shown.</summary>
     public virtual JsonNode? Kept(JsonNode? shown) => shown?.DeepClone();
@@ -30,13 +30,27 @@ public abstract record FieldShape
     /// <summary>The value to show that a line of text says. Throws a <see cref="FormatException"/> with what the field takes when it says none.</summary>
     public abstract JsonNode? Parse(string text);
 
+    /// <summary>What is shown of a value where that is not what is kept; null for one that this shape cannot read.</summary>
+    private protected virtual JsonNode? ShownOf(JsonNode? kept) => null;
+
     private static string One(JsonNode? value) =>
         value is null ? string.Empty
         : JsonNodeHelpers.TryGetString(value, out var word) ? word
         : JsonNodeHelpers.TryGetBool(value, out var on) ? on ? "true" : "false"
         : JsonNodeHelpers.TryGetInt64(value, out var whole) ? whole.ToString(CultureInfo.InvariantCulture)
-        : JsonNodeHelpers.TryGetDouble(value, out var number) ? number.ToString("G7", CultureInfo.InvariantCulture)
         : JsonUtil.ToCompactJson(value);
+
+    /// <summary>The numbers with as few decimals as still give what is kept, or with all when it takes them.</summary>
+    private protected static double[] Shortest(double[] numbers, Func<double[], bool> areKept)
+    {
+        for (var digits = 0; digits < 10; digits++)
+        {
+            // Without a minus before a zero.
+            double[] rounded = [.. numbers.Select(number => Math.Round(number, digits) + 0.0)];
+            if (areKept(rounded)) return rounded;
+        }
+        return numbers;
+    }
 
     private protected static JsonArray ParseNumbers(string text, int count)
     {
@@ -67,8 +81,8 @@ public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : F
 
     public override JsonNode? Zero => JsonValue.Create(0);
 
-    public override JsonNode? Shown(JsonNode? kept) =>
-        Radians && JsonNodeHelpers.TryGetDouble(kept, out var radians) ? JsonValue.Create(DegreesOf(radians)) : base.Shown(kept);
+    private protected override JsonNode? ShownOf(JsonNode? kept) =>
+        Radians && JsonNodeHelpers.TryGetDouble(kept, out var radians) ? JsonValue.Create(DegreesOf(radians)) : null;
 
     public override JsonNode? Kept(JsonNode? shown) =>
         Radians && JsonNodeHelpers.TryGetDouble(shown, out var degrees) ? JsonValue.Create(RadiansOf(degrees))
@@ -77,17 +91,8 @@ public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : F
     public override JsonNode? Parse(string text) =>
         double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && double.IsFinite(number) ? JsonValue.Create(number) : throw new FormatException("it takes a number");
 
-    /// <summary>The shortest number of degrees that is the same 32-bit float in radians again.</summary>
-    private static double DegreesOf(double radians)
-    {
-        var exact = radians * (180.0 / Math.PI);
-        for (var digits = 0; digits < 10; digits++)
-        {
-            var degrees = Math.Round(exact, digits);
-            if ((float)ExactlyRadiansOf(degrees) == (float)radians) return degrees;
-        }
-        return exact;
-    }
+    private static double DegreesOf(double radians) =>
+        Shortest([radians * (180.0 / Math.PI)], degrees => (float)ExactlyRadiansOf(degrees[0]) == (float)radians)[0];
 
     /// <summary>The box of a field rounds: what is at a bound is that bound, and not a little more.</summary>
     private double RadiansOf(double degrees)
@@ -103,12 +108,15 @@ public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : F
 public sealed record VectorFieldShape(int Size, NumberFieldShape Each) : FieldShape
 {
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf(new double[Size]);
-    public override JsonNode? Shown(JsonNode? kept) => kept is JsonArray numbers ? new JsonArray([.. numbers.Select(Each.Shown)]) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept) => kept is JsonArray numbers ? new JsonArray([.. numbers.Select(Each.Shown)]) : null;
     public override JsonNode? Kept(JsonNode? shown) => shown is JsonArray numbers ? new JsonArray([.. numbers.Select(Each.Kept)]) : null;
     public override JsonNode? Parse(string text) => ParseNumbers(text, Size);
 }
 
-/// <summary>A unit quaternion <c>[x, y, z, w]</c>, shown as XYZ Euler angles in degrees.</summary>
+/// <summary>
+/// A unit quaternion <c>[x, y, z, w]</c>, shown as XYZ Euler angles in degrees. One that no angles make exactly comes back from them as its
+/// nearest neighbor, which can differ in the last bit.
+/// </summary>
 public sealed record RotationFieldShape : FieldShape
 {
     private const double RadToDeg = 180.0 / Math.PI;
@@ -120,9 +128,9 @@ public sealed record RotationFieldShape : FieldShape
 
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf([0.0, 0.0, 0.0, 1.0]);
 
-    public override JsonNode? Shown(JsonNode? kept)
+    private protected override JsonNode? ShownOf(JsonNode? kept)
     {
-        var q = JsonNodeHelpers.Doubles(kept, 4) ?? [0.0, 0.0, 0.0, 1.0];
+        if ((kept is null ? [0.0, 0.0, 0.0, 1.0] : JsonNodeHelpers.Doubles(kept, 4)) is not { } q) return null;
         lock (Gate)
         {
             // What is still looked at is not forgotten before the others.
@@ -132,7 +140,7 @@ public sealed record RotationFieldShape : FieldShape
                 return JsonNodeHelpers.ArrayOf(typed);
             }
         }
-        return JsonNodeHelpers.ArrayOf(EulerOf(q));
+        return JsonNodeHelpers.ArrayOf(Shortest(EulerOf(q), angles => IsSame(QuaternionOf(angles), q)));
     }
 
     public override JsonNode? Kept(JsonNode? shown)
@@ -151,6 +159,9 @@ public sealed record RotationFieldShape : FieldShape
     public override JsonNode? Parse(string text) => ParseNumbers(text, 3);
 
     private static (float, float, float, float) KeyOf(double[] q) => ((float)q[0], (float)q[1], (float)q[2], (float)q[3]);
+
+    // All of it with the other sign is the same rotation.
+    private static bool IsSame(double[] a, double[] b) => KeyOf(a) == KeyOf(b) || KeyOf([.. a.Select(static part => -part)]) == KeyOf(b);
 
     private static double[] EulerOf(double[] q)
     {
@@ -186,10 +197,10 @@ public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape
 {
     public override JsonNode? Zero => JsonNodeHelpers.ArrayOf(new double[Alpha ? 4 : 3]);
 
-    public override JsonNode? Shown(JsonNode? kept)
+    private protected override JsonNode? ShownOf(JsonNode? kept)
     {
-        var c = JsonNodeHelpers.Doubles(kept, Alpha ? 4 : 3) ?? [0.0, 0.0, 0.0, 1.0];
-        return JsonNodeHelpers.ArrayOf([.. c.Take(3).Select(v => Linear ? ToSrgb(v) : v), Alpha ? c[3] : 1.0]);
+        if ((kept is null ? [0.0, 0.0, 0.0, 1.0] : JsonNodeHelpers.Doubles(kept, Alpha ? 4 : 3)) is not { } c) return null;
+        return JsonNodeHelpers.ArrayOf([.. c.Take(3).Select(v => Linear ? Shortest([ToSrgb(v)], light => (float)ToLinear(light[0]) == (float)v)[0] : v), Alpha ? c[3] : 1.0]);
     }
 
     public override JsonNode? Kept(JsonNode? shown)
@@ -230,7 +241,7 @@ public sealed record FlagsFieldShape(ImmutableArray<(string Name, long Bit)> Fla
 public sealed record BoolFieldShape(bool Number = false) : FieldShape
 {
     public override JsonNode? Zero => Kept(JsonValue.Create(false));
-    public override JsonNode? Shown(JsonNode? kept) => !Number ? base.Shown(kept) : JsonNodeHelpers.TryGetDouble(kept, out var flag) ? JsonValue.Create(flag != 0.0) : null;
+    private protected override JsonNode? ShownOf(JsonNode? kept) => Number && JsonNodeHelpers.TryGetDouble(kept, out var flag) ? JsonValue.Create(flag != 0.0) : null;
     public override JsonNode? Kept(JsonNode? shown) => !Number ? base.Kept(shown) : JsonNodeHelpers.TryGetBool(shown, out var on) ? JsonValue.Create(on ? 1 : 0) : null;
     public override JsonNode? Parse(string text) => text.Trim() switch
     {
@@ -258,8 +269,9 @@ public sealed record AssetFieldShape(string AssetKind, bool Required = false) : 
 /// <param name="Known">Who is there; without it an Entity goes by its number.</param>
 public sealed record EntityFieldShape(Func<EntityIndex?>? Known = null) : FieldShape
 {
-    public override string Text(JsonNode? shown) => !ValueCodec.TryDecodeEntityId(shown, out var entity) || entity.IsNone ? string.Empty
-        : Known?.Invoke()?.IdOf(entity.Raw) ?? SelectionIds.ForEntity(entity.Raw, null);
+    public override string Text(JsonNode? shown) =>
+        !ValueCodec.TryDecodeEntityId(shown, out var entity) ? JsonNodeHelpers.TryGetString(shown, out var word) ? word : string.Empty
+        : entity.IsNone ? string.Empty : Known?.Invoke()?.IdOf(entity.Raw) ?? SelectionIds.ForEntity(entity.Raw, null);
 
     public override JsonNode? Parse(string text)
     {
@@ -283,7 +295,7 @@ internal sealed record NameFieldShape(string? Component, Func<MessageCatalog, st
 internal sealed record NamesFieldShape : FieldShape
 {
     public override JsonNode? Zero => new JsonArray();
-    public override JsonNode? Shown(JsonNode? kept) => JsonValue.Create(string.Join(", ", JsonNodeHelpers.Strings(kept)));
+    private protected override JsonNode? ShownOf(JsonNode? kept) => kept is null or JsonArray ? JsonValue.Create(string.Join(", ", JsonNodeHelpers.Strings(kept))) : null;
     public override JsonNode? Kept(JsonNode? shown) =>
         JsonNodeHelpers.TryGetString(shown, out var names) ? JsonUtil.StringArray(names.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)) : null;
     public override JsonNode? Parse(string text) => JsonValue.Create(text);
