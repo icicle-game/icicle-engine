@@ -51,8 +51,8 @@ jobs:
       - name: Build solution (Release, AOT/Trim analyzers)
         run: dotnet build IcicleEngine/IcicleEngine.slnx -c Release --no-restore -v minimal
 
-      - name: Build browser-wasm WebRunner (Release, Mono)
-        run: dotnet build IcicleEngine/Src/Icicle.WebRunner -c Release -v minimal
+      - name: Publish a web game (browser-wasm, Mono AOT)
+        run: ./IcicleEngine/Scripts/SmokeWeb.sh IcicleEngine/Src/Icicle.Cli/bin/Release/net11.0/icicle
 
       - name: Run full test suite (unit + llvmpipe Vulkan GPU + boundary check)
         env:

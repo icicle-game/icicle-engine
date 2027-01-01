@@ -47,7 +47,7 @@ Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动
 ### 环境要求
 
 - **.NET 11 SDK**（`11.0.100`，固定在 `IcicleEngine/global.json`）
-- WebAssembly 工作负载（用于 `--target web` / `Icicle.WebRunner`）：`dotnet workload install wasm-tools wasm-experimental`
+- WebAssembly 工作负载（用于 `--target web`）：`dotnet workload install wasm-tools wasm-experimental`
 - 在 Linux / macOS / Windows 上构建原生库需准备：CMake、C++20 编译器、git、Rust 工具链（`cargo`）及 Vulkan 驱动（无头软件渲染 `llvmpipe` 需要 `mesa-vulkan-drivers`）。
 
 ### 构建原生库并验证解决方案
@@ -199,7 +199,6 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Host.Desktop` | GLFW 窗口、`miniaudio` 音频、Vulkan 超分探测与适配、输入焦点路由（`Shift+F1`）、系统字体回退 |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` 宿主（支持 `publish --wasm-threads` Dedicated Worker + `OffscreenCanvas`）与零依赖 `icicle-browser.js`（WebGPU/Audio/Input/Storage/Text/Jolt WASM 桥接） |
 | `Icicle.Cli` | 单一 `WinExe` 桌面可执行程序 `icicle`（无参数启动直接打开编辑器；子命令：`run`、`serve`、`rpc`、`schema`、`diff`、`bake`、`ids`、`new`、`desktop`、`editor`、`editor-shot`、`theme`、`bench`、`publish`、`patch`、`preview`、`relay`，以及零依赖的 Model Context Protocol stdio 服务 `mcp`） |
-| `Icicle.WebRunner` | 独立的 `Microsoft.NET.Sdk.WebAssembly` 浏览器冒烟与运行应用（默认 Mono 运行时） |
 
 ---
 

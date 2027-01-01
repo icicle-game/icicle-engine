@@ -21,9 +21,6 @@ public static partial class BrowserInterop
         return DefaultBrowserBridge.Instance;
     }
 
-    /// <summary>Returns the live <see cref="IBrowserBridge"/> after <see cref="ImportAsync"/> has completed.</summary>
-    public static IBrowserBridge CreateBridge() => DefaultBrowserBridge.Instance;
-
     // Environment / Clock / Frame
     [JSImport("reportFailure", ModuleName)]
     public static partial void ReportFailure(string code);

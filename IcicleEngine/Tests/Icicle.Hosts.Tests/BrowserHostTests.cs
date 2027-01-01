@@ -911,23 +911,18 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task AppMountedPausedStepsAfterResumeAndLeavesTheCanvasWhenDisposed()
+    public async Task AMountedAppStepsOnItsCanvasAndLeavesItWhenDisposed()
     {
         var bridge = new FakeBrowserBridge();
         var mounted = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(
             host => App.Create(new AppOptions([TransformPlugin.Instance], Host: host)),
-            CanvasSelector: "#icicle-canvas",
-            Paused: true));
-        Assert.True(mounted.Paused);
-        Assert.Equal(0, bridge.PendingFrameCount);
+            CanvasSelector: "#icicle-canvas"));
+        Assert.False(mounted.Paused);
+        Assert.Equal(1, bridge.PendingFrameCount);
         Assert.Contains("main", bridge.AttachedInputs);
 
         mounted.Host.PresentationTargets["main"].Present();
         Assert.Equal([bridge.CanvasMetrics.ContextHandle], bridge.PresentedContexts);
-
-        mounted.Resume();
-        Assert.False(mounted.Paused);
-        Assert.Equal(1, bridge.PendingFrameCount);
 
         await mounted.DisposeAsync();
         bridge.PumpOneFrame(16);

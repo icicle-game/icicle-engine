@@ -13,7 +13,7 @@
     <IcicleNativeBuildDir>$(RepoRoot)Native/Build</IcicleNativeBuildDir>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(IsTestProject)' != 'true' AND '$(UsingMicrosoftNETSdkWebAssembly)' != 'true'">
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true'">
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>

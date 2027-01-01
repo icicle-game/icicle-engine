@@ -35,11 +35,6 @@ public sealed class PackageGraphTests
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text", "Icicle.Text.Fonts",
             "Icicle.UI", "Icicle.Editor", "Icicle.Host.Native", "Icicle.Host.Desktop",
         ],
-        ["Icicle.WebRunner"] =
-        [
-            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Animation", "Icicle.Nature", "Icicle.Net", "Icicle.Particles", "Icicle.Vrm", "Icicle.Audio", "Icicle.Cutscenes", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
-        ],
     };
 
     private static readonly Regex EditorModuleFileRegex = new(
@@ -459,7 +454,6 @@ public sealed class PackageGraphTests
         var executables = new List<(string Project, string OutputType)>();
         foreach (var project in AllowedEdges.Keys.OrderBy(static k => k, StringComparer.Ordinal))
         {
-            if (project == "Icicle.WebRunner") continue;
             var doc = XDocument.Load(Path.Combine(srcDir, project, $"{project}.csproj"));
             var outputType = doc.Descendants("OutputType").Select(static e => e.Value.Trim()).FirstOrDefault();
             if (!string.IsNullOrEmpty(outputType) && !string.Equals(outputType, "Library", StringComparison.OrdinalIgnoreCase))
@@ -470,12 +464,11 @@ public sealed class PackageGraphTests
     }
 
     [Fact]
-    public void SolutionContainsAllLibraryAndExeProjectsExceptWasmRunner()
+    public void SolutionContainsAllProjects()
     {
         var slnx = File.ReadAllText(Path.Combine(FindRepoRoot(), "IcicleEngine.slnx"));
         foreach (var project in AllowedEdges.Keys)
         {
-            if (project == "Icicle.WebRunner") continue;
             Assert.Contains($"Src/{project}/{project}.csproj", slnx, StringComparison.Ordinal);
         }
     }
