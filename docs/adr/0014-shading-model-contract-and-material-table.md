@@ -4,7 +4,7 @@
 >
 > **Note:** Draw Bucket 的键里不再有纹理页集号：纹理按页驻留，见 [ADR-0083](0083-texture-page-cache-and-streaming.md)。
 
-一个 Shading Model 由三样东西组成：带命名空间的注册名加版本号（如 `icicle.pbr` v1）；一份用 TS 声明的 Material Schema；一个 Shader Library 里的模块，导出签名固定的几个函数。必需的函数有四个：`surface(params, input) -> Surface` 采样纹理，得到这个模型自己的 Surface 结构；`direct(surface, light, v) -> vec3f` 算单个光源的贡献；`indirect(surface, v) -> vec3f` 算环境光和 GI；`resolve(surface, lit, v) -> vec4f` 给出最终颜色和 alpha，自发光、rim、MatCap 等不按光源累加的项在这里加。另有可选的函数：`coverage(params, input) -> f32` 给 alpha 测试用，`deform(params, vertex) -> vec3f` 是顶点位置偏移，输出要标 `@invariant`；透光的模型还能用 `transmission`、`mirror` 和 `through` 说明背后的画面怎样透过来、照出什么。光源循环归 Material Pass 的入口着色器所有，Shading Model 只提供被它调用的函数。这样，前向片元着色器和以后 visibility buffer 的 compute 解算可以调用同一组函数（ADR-0006）。
+一个 Shading Model 由三样东西组成：带命名空间的注册名加版本号（如 `icicle.pbr` v1）；一份用 TS 声明的 Material Schema；一个 Shader Library 里的模块，导出签名固定的几个函数。必需的函数有四个：`surface(params, input) -> Surface` 采样纹理，得到这个模型自己的 Surface 结构；`direct(surface, light, v) -> vec3f` 算单个光源的贡献；`indirect(surface, v) -> vec3f` 算环境光和 GI；`resolve(surface, lit, v) -> vec4f` 给出最终颜色和 alpha，自发光、rim、MatCap 等不按光源累加的项在这里加。颜色不乘 alpha：画半透明物体的入口只有一个，由它统一相乘，引擎自带的和游戏的模型都一样，所以转用 `icicle::pbr` 的模型不必另外处理。`icicle::pbr` 的反光不随透明变淡，它自己先把有效 alpha 除掉。另有可选的函数：`coverage(params, input) -> f32` 给 alpha 测试用，`deform(params, vertex) -> vec3f` 是顶点位置偏移，输出要标 `@invariant`；透光的模型还能用 `transmission`、`mirror` 和 `through` 说明背后的画面怎样透过来、照出什么。光源循环归 Material Pass 的入口着色器所有，Shading Model 只提供被它调用的函数。这样，前向片元着色器和以后 visibility buffer 的 compute 解算可以调用同一组函数（ADR-0006）。
 
 输入契约由引擎的 `icicle::shading` 模块定义：
 

@@ -518,7 +518,8 @@ fn indirect(s: Surface, v: vec3f) -> vec3f {
     alpha_eff += (1.0 - alpha_eff) * coat * spec_mask;
     emissive *= 1.0 - coat;
   }
-  return vec4f(lit + emissive, alpha_eff);
+  // What is mirrored shows at full strength however clear the surface is, so the alpha it will be multiplied by comes out of the sum.
+  return vec4f((lit + emissive) / max(alpha_eff, 1e-4), alpha_eff);
 }
 
 @if(icicle_pbr_transmission) fn transmission(s: Surface, v: vec3f, scale: f32) -> Transmission {

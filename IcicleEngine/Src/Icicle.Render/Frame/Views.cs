@@ -304,6 +304,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         _consoleRevisionSeen = consoleRevision;
         _lastRenderedStep = world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Value ?? -1;
         _lastRenderedRevision = world.Revision;
+        foreach (var id in _rendered.Keys)
+            if (!_views.Exists(view => view.Id == id)) _rendered.Remove(id);
         foreach (var v in _views)
         {
             var prev = _rendered.GetValueOrDefault(v.Id);
@@ -422,14 +424,14 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
             if (_drawsAgain) prev = prev?.Before;
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
             var effRender = resolved?.RenderSize ?? display;
-            var jumped = prev is not null && prev.Cut != (v.Shown?.Cut ?? 0);
-            var reset = prev is null ||
-                        jumped ||
-                        prev.DisplaySize != display ||
-                        prev.RenderSize != effRender ||
-                        prev.Backend != resolved?.Upscaling.Backend ||
-                        prev.Camera != v.Camera ||
-                        prev.Overridden != _overriddenIds.Contains(v.Id);
+            // Null too where another eye looks through the View than in the last frame: its pose says nothing about how this one moved.
+            var before = prev is not null && prev.Cut == (v.Shown?.Cut ?? 0) && prev.Camera == v.Camera && prev.Overridden == _overriddenIds.Contains(v.Id)
+                ? prev
+                : null;
+            var reset = before is null ||
+                        before.DisplaySize != display ||
+                        before.RenderSize != effRender ||
+                        before.Backend != resolved?.Upscaling.Backend;
 
             (float X, float Y)? jitterPx = null;
             float[]? jitteredProj = null;
@@ -453,8 +455,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                 Upscaling = resolved?.Upscaling,
                 JitterPx = jitterPx,
                 JitteredProjection = jitteredProj,
-                PrevTransform = jumped ? v.Transform : prev?.Transform ?? v.Transform,
-                PrevProjection = jumped ? v.Projection : prev?.Projection ?? v.Projection,
+                PrevTransform = before?.Transform ?? v.Transform,
+                PrevProjection = before?.Projection ?? v.Projection,
                 ResetHistory = reset,
             };
         }

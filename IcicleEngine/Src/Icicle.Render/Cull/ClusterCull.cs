@@ -795,8 +795,6 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     {
         public readonly GrowableBuffer Buffer = buffer;
         public int[] Capacity = [0, 0, 0]; // chunks, occluded, feedback
-        public uint LastFeedbackBase;
-        public uint LastFeedbackCount;
         public void Dispose()
         {
             Buffer.Dispose();
@@ -955,8 +953,6 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var chunkBaseWord = (uint)WorkHeaderWords;
         var occludedBaseWord = chunkBaseWord + (uint)maxChunks * 4u;
         var feedbackBaseWord = occludedBaseWord + (uint)maxOccluded * 2u;
-        work.LastFeedbackBase = feedbackBaseWord;
-        work.LastFeedbackCount = (uint)feedbackPages;
 
         var rawBytes = new byte[CullUniformWords * 4];
         var f32 = MemoryMarshal.Cast<byte, float>(rawBytes);
@@ -1172,17 +1168,6 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var lod = new uint[8];
         for (var i = 0; i < 8; i++) lod[i] = u32[6 + i];
         return new ClusterStats(u32[0], u32[1], u32[2], u32[3], u32[4], u32[5], lod);
-    }
-
-    public async Task<uint[]> ReadPageFeedbackAsync(string viewId)
-    {
-        if (!_workBuffers.TryGetValue(viewId, out var entry) || entry.LastFeedbackCount == 0 || !entry.Buffer.IsAllocated)
-            return [];
-        var bytes = await _session.ReadBufferAsync(
-            entry.Buffer.Buffer,
-            (ulong)entry.LastFeedbackBase * 4UL,
-            (ulong)entry.LastFeedbackCount * 4UL).ConfigureAwait(false);
-        return MemoryMarshal.Cast<byte, uint>(bytes).ToArray();
     }
 
     internal static int ComputeWorkChunkBudget(int instanceCount, int primaryCapacity, int extraCullClusters)

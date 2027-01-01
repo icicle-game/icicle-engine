@@ -14,7 +14,6 @@ using Icicle.Render.Upscale;
 namespace Icicle.Render;
 
 /// <summary>Default headless main window dimensions configured on <see cref="RenderPlugin"/>.</summary>
-public sealed record RenderConfig(int Width = 1280, int Height = 720);
 
 /// <summary>
 /// Core render plugin managing <see cref="GpuSession"/> lifecycle, automatic device-loss rebuild
@@ -914,6 +913,7 @@ public static partial class RenderPlugin
                 UpscaleFeature.FeatureId,
                 static ctx => UpscaleFeature.Create(
                     ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
                     (ctx.Host as IRenderHost)?.Upscaler),
                 runsIn: RenderPathKind.Scene3D),
             BoundsMethod.Definition,

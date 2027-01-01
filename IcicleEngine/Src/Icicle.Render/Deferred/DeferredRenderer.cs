@@ -663,7 +663,6 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
     }
 
     public Task<ClusterStats> ReadClusterStatsAsync(string viewId) => _opaqueGeometry.ReadClusterStatsAsync(viewId);
-    public Task<uint[]> ReadPageFeedbackAsync(string viewId) => _opaqueGeometry.ReadPageFeedbackAsync(viewId);
 
     public async Task ReadyAsync()
     {

@@ -52,6 +52,38 @@ public sealed class CameraShownGpuTests
     }
 
     [Fact]
+    public async Task AViewThatAnotherEyeLooksThroughHasNotMoved()
+    {
+        await using var stage = await TwoPlacesAsync();
+        await stage.ShootAsync(Shutter);
+        var views = RenderViewsPlugin.ViewsOf(stage.App);
+        var world = stage.App.World;
+        var camera = View(stage).Camera;
+        void StartsOverAt(float x)
+        {
+            stage.App.Step(1.0 / 60.0);
+            Assert.True(View(stage).ResetHistory);
+            Assert.Equal(x, View(stage).PrevTransform![3]);
+            stage.App.Step(1.0 / 60.0);
+            Assert.False(View(stage).ResetHistory);
+        }
+
+        views.SetOverride("main", new ResolvedViewOverride(
+            new ViewOverrideTransform([100f, 0f, 0f], [0f, 0f, 0f, 1f]), new ViewOverrideProjection("perspective", 0.1f, 500f)));
+        StartsOverAt(100f);
+        views.SetOverride("main", null);
+        StartsOverAt(0f);
+
+        // A Camera that is taken away and comes back somewhere else.
+        var lens = world.Get<Camera>(camera);
+        world.Remove<Camera>(camera);
+        stage.App.Step(1.0 / 60.0);
+        stage.LookFrom(new(100f, 0f, 0f), new(100f, 0f, -1f));
+        world.Insert(camera, lens);
+        StartsOverAt(100f);
+    }
+
+    [Fact]
     public async Task AnotherAngleTakesThePlaceOfTheLensUntilItIsZeroAgain()
     {
         await using var stage = await TwoPlacesAsync();

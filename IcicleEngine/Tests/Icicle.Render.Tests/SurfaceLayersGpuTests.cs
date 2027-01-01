@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
@@ -210,5 +211,48 @@ public sealed class SurfaceLayersGpuTests
         var image = await stage.ShootAsync(Plain);
         foreach (var x in (float[])[-0.7f, 0f, 0.7f])
             Assert.InRange(ScreenSpaceStage.Pixel(image, stage.At(new(x, x == 0f ? 0f : 0.5f, 0f))).X, 40f, 250f);
+    }
+
+    /// <summary>The model of a game that says what the surface is and leaves the rest to <c>icicle::pbr</c>.</summary>
+    private static readonly ShadingModelDefinition Borrowed = ShadingModelDefinition.Define(new ShadingModelOptions
+    {
+        Id = "test.borrowed",
+        Shader = new(new("test_borrowed", new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./borrowed.wesl"] = """
+import test_borrowed_params::Params;
+import icicle::pbr::plain_surface;
+import icicle::shading::{SurfaceInput, LightSample};
+alias Surface = icicle::pbr::Surface;
+
+fn surface(p: Params, i: SurfaceInput) -> Surface {
+  var s = plain_surface(p.base_color_factor.rgb, normalize(i.normal), 0.0, 0.5);
+  s.alpha = p.base_color_factor.a;
+  return s;
+}
+fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f { return icicle::pbr::direct(s, l, v); }
+fn indirect(s: Surface, v: vec3f) -> vec3f { return icicle::pbr::indirect(s, v); }
+fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return icicle::pbr::resolve(s, lit, v); }
+""",
+        }), "test_borrowed::borrowed"),
+        Schema = [new("baseColorFactor", MaterialSchema.Param(FieldSchema.Vec4f, new ParamOptions { Default = MaterialSchema.Vec(1, 1, 1, 1) }))],
+    });
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
+    public async Task AModelThatTakesItsLightFromPbrBlendsAsPbrDoes(string path)
+    {
+        async Task<Vector3> PaneAsync(ShadingModelDefinition model, float alpha)
+        {
+            await using var stage = await ScreenSpaceStage.SunlitAsync(
+                path, Vector3.UnitY, [new PluginDefinition("test.borrowed", register: [Borrowed])], ("intensity", 2f), ("castShadows", 0u));
+            stage.LightEvenly(new(0.1f, 0.2f, 0.3f));
+            stage.Place(BakedMesh.FromMeshData(Primitives.CreatePlane(6f, 6f)), Vector3.Zero, Quaternion.Identity, model, White, 0f, 0.5f,
+                state: new() { AlphaMode = AlphaMode.Blend }, more: ("baseColorFactor", new JsonArray(0.6f, 0.3f, 0.1f, alpha)));
+            return await SeenAsync(stage, 0.7f);
+        }
+        foreach (var alpha in (float[])[0f, 0.3f, 1f])
+            Near(await PaneAsync(BuiltInShadingModels.Pbr, alpha), await PaneAsync(Borrowed, alpha), 0.006f, $"alpha {alpha}");
     }
 }

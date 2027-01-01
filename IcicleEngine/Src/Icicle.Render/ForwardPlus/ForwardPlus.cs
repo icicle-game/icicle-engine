@@ -280,9 +280,7 @@ struct Shaded {
         ];
     }
 
-    public DrawBucketState[] GetDrawBuckets() => _opaqueGeometry.GetDrawBuckets();
     public Task<ClusterStats> ReadClusterStatsAsync(string viewId) => _opaqueGeometry.ReadClusterStatsAsync(viewId);
-    public Task<uint[]> ReadPageFeedbackAsync(string viewId) => _opaqueGeometry.ReadPageFeedbackAsync(viewId);
     public Task ReadyAsync() => _opaqueGeometry.ReadyAsync();
 
     public void Dispose() => _opaqueGeometry.Dispose();

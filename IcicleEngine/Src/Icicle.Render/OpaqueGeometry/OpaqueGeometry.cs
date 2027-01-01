@@ -30,7 +30,6 @@ public sealed record OpaqueGeometryOptions
     public int ShadowMapSize { get; init; } = 2048;
     /// <summary>How the sun casts shadows where the scene has no Directional Light.</summary>
     public SunShadowSettings SunShadow { get; init; } = new();
-    public VirtualGeometryOptions? VirtualGeometry { get; init; }
     public IPageFeedbackSink? FeedbackSink { get; init; }
 }
 
@@ -59,12 +58,6 @@ public sealed record OpaquePath
     /// <summary>Whether the sun's shadow can have <see cref="SunPages"/>: the depth of the scene is known before anything looks shadows up.</summary>
     public bool ShadowPages { get; init; }
 }
-
-public sealed record DrawBucketState(
-    string DrawBucket,
-    PipelineStatus Status,
-    IReadOnlyList<ShaderDiagnostic> Diagnostics,
-    int Capacity);
 
 /// <summary>What a pass reads to shade surfaces, whether it draws them or computes them.</summary>
 /// <param name="Groups">The bind groups from <c>@group(1)</c> on.</param>
@@ -365,13 +358,12 @@ public sealed class OpaqueGeometry : IDisposable
                 ShadowPass: 1,
                 SecondaryPassMask: path.OpaqueEntries is not null ? (1u << 2) : 0u,
                 OutlinePass: 3),
-            options.VirtualGeometry,
-            options.FeedbackSink,
-            () => Materials.MovesVertices);
+            feedbackSink: options.FeedbackSink,
+            moves: () => Materials.MovesVertices);
 
         if (path.ShadowPages && VirtualShadow.Fits(_session, _shadowMapSize))
         {
-            _virtual = new VirtualShadow(_session, _geometry, _instances, options.VirtualGeometry ?? new(), _shadowMapSize);
+            _virtual = new VirtualShadow(_session, _geometry, _instances, new(), _shadowMapSize);
             _pageDrawLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
             {
                 Label = $"{path.Name}.shadowPageDraw",
@@ -1495,31 +1487,16 @@ public sealed class OpaqueGeometry : IDisposable
         }
     }
 
-    public DrawBucketState[] GetDrawBuckets()
-    {
-        var room = Capacities();
-        var list = new List<DrawBucketState>(Materials.DrawBucketSpecs.Count);
-        for (var b = 0; b < Materials.DrawBucketSpecs.Count; b++)
-        {
-            var spec = Materials.DrawBucketSpecs[b];
-            var pipe = PipelineOf(spec);
-            if (pipe is null) continue;
-            list.Add(new DrawBucketState(spec.Key, pipe.Status, pipe.Diagnostics, b < room.Length ? room[b] : 0));
-        }
-        return [.. list];
-    }
-
     public async Task<ClusterStats> ReadClusterStatsAsync(string viewId)
     {
         var stats = await _culler.ReadStatsAsync(viewId).ConfigureAwait(false);
         return _virtual is null ? stats : stats with { ShadowPages = await _virtual.ReadStatsAsync(viewId).ConfigureAwait(false) };
     }
 
-    public Task<uint[]> ReadPageFeedbackAsync(string viewId) => _culler.ReadPageFeedbackAsync(viewId);
-
     public async Task ReadyAsync()
     {
-        GetDrawBuckets();
+        // Those too that no frame has drawn yet.
+        foreach (var spec in Materials.DrawBucketSpecs) PipelineOf(spec);
         await _culler.ReadyAsync().ConfigureAwait(false);
     }
 

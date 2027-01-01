@@ -195,13 +195,6 @@ internal static class RenderJson
         return arr;
     }
 
-    public static JsonArray Doubles(IEnumerable<double> items)
-    {
-        var arr = new JsonArray();
-        foreach (var d in items) arr.Add((JsonNode?)JsonValue.Create(d));
-        return arr;
-    }
-
     /// <summary>A field of a document that draws without it when it is missing or no string.</summary>
     public static string? OptString(JsonObject obj, string key) => JsonSchemaValidator.TryGetString(obj[key], out var text) ? text : null;
 

@@ -32,15 +32,6 @@ public static class SamplerKindExtensions
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
-    public static string ToWgslName(this SamplerKind kind) => kind switch
-    {
-        SamplerKind.LinearRepeat => "linear_repeat",
-        SamplerKind.LinearClamp => "linear_clamp",
-        SamplerKind.NearestRepeat => "nearest_repeat",
-        SamplerKind.NearestClamp => "nearest_clamp",
-        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-    };
-
     public static SamplerKind Parse(string value) => value switch
     {
         "linear-repeat" => SamplerKind.LinearRepeat,

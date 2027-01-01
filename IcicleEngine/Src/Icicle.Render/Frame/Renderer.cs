@@ -27,11 +27,7 @@ public sealed class RenderWindow
     public IGpuTexture? OwnTexture { get; set; }
     public IGpuTexture? LastTarget { get; set; }
 
-    public IGpuTexture? TryEnsureTexture(GpuSession session) => EnsureTextureCore(session, allowSkip: true);
-
-    public IGpuTexture EnsureTexture(GpuSession session) => EnsureTextureCore(session, allowSkip: false)!;
-
-    private IGpuTexture? EnsureTextureCore(GpuSession session, bool allowSkip)
+    public IGpuTexture? TryEnsureTexture(GpuSession session)
     {
         if (PendingResize is { } r)
         {
@@ -41,7 +37,7 @@ public sealed class RenderWindow
         }
         if (Presented is not null)
         {
-            var tex = allowSkip ? Presented.TryGetCurrentTexture() : Presented.GetCurrentTexture();
+            var tex = Presented.TryGetCurrentTexture();
             if (tex is null)
             {
                 LastTarget = null;
@@ -92,7 +88,6 @@ public sealed class WindowManager
     private readonly OrderedDictionary<string, RenderWindow> _windows = new(StringComparer.Ordinal);
 
     public int Count => _windows.Count;
-    public IEnumerable<string> Ids => _windows.Keys;
     public IEnumerable<RenderWindow> All => _windows.Values;
 
     public bool TryGet(string id, out RenderWindow window) =>

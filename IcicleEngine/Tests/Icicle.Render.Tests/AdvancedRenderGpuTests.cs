@@ -225,7 +225,12 @@ public sealed class AdvancedRenderGpuTests
             UpscaleMath.QueryDefaultResolution(query, Kind);
         public INativeUpscalerContext CreateContext(IGpuDevice device, NativeUpscalerConfig config) =>
             failCreate ? throw new InvalidOperationException("driver refused the context") : this;
-        public bool Evaluate(NativeUpscalerDispatchInputs inputs) => false;
+        public double FrameMs { get; private set; }
+        public bool Evaluate(NativeUpscalerDispatchInputs inputs)
+        {
+            FrameMs = inputs.DeltaTimeMs;
+            return false;
+        }
         public void Dispose() { }
     }
 
@@ -235,7 +240,8 @@ public sealed class AdvancedRenderGpuTests
     public async Task NativeUpscalerFailureFailsTheFrameInsteadOfFallingBack(bool failCreate, string reason)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
-        var host = new TestGpuHost(gpu) { Upscaler = new FailingNativeUpscaler(failCreate) };
+        var upscaler = new FailingNativeUpscaler(failCreate);
+        var host = new TestGpuHost(gpu) { Upscaler = upscaler };
         var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host));
         await app.StartAsync();
         try
@@ -252,10 +258,11 @@ public sealed class AdvancedRenderGpuTests
                 ["renderScale"] = 0.5,
             });
 
-            var error = Assert.Throws<IcicleError>(() => app.Step(1.0 / 60.0));
+            var error = Assert.Throws<IcicleError>(() => app.Step(0.04));
             Assert.Equal(IcicleErrorCodes.BadState, error.Code);
             Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
             Assert.Contains(reason, error.Message);
+            if (!failCreate) Assert.Equal(40.0, upscaler.FrameMs, 1e-3);
         }
         finally
         {
