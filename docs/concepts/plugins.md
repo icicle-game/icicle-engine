@@ -61,6 +61,8 @@ public static IPlugin CreatePlugin() => new PluginDefinition(
 [plugins."acme.weather"]
 ```
 
+`PluginDefinition` 的 `summary` 和 `icon` 是它在**插件**页上的说明和图标。
+
 ## 先后
 
 引擎的插件先启动、先登记，游戏最后。所以游戏的 `start` 里，引擎的资源都已经在了；同一阶段里没有写明先后的系统，引擎的先运行，游戏的后运行，由游戏说了算。

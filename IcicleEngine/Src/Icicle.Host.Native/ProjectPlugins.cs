@@ -36,6 +36,7 @@ internal sealed class ProjectPlugins(EnginePlugins engine, IPlugin game, Project
             };
             if (configured.TryGetValue(id, out var by)) row["configuredBy"] = by;
             if (plugin.Summary is { } summary) row["summary"] = summary;
+            if (plugin.Icon is { } icon) row["icon"] = icon;
             plugins.Add((JsonNode)row);
             return row;
         }

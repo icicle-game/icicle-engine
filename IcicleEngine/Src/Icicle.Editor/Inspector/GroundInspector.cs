@@ -142,7 +142,7 @@ public sealed partial class InspectorPanel
             Of("range", Number(1, 2000, 1, "m", softMax: 300), usual.Range),
             Of("shadow", new BoolFieldShape(), false),
             Of("align", Number(0, 1, 0.01), usual.Align),
-            Of("maxSlope", InspectorSchema.NumberShape(new(Unit: "rad", Min: 0, Max: 1.5708)), usual.MaxSlope),
+            Of("maxSlope", NumberFieldShape.Of(new(Unit: "rad", Min: 0, Max: 1.5708)), usual.MaxSlope),
             Of("minHeight", Height(noLimit: usual.MinHeight), usual.MinHeight),
             Of("maxHeight", Height(noLimit: usual.MaxHeight), usual.MaxHeight),
             Of("trunk", new GroupFieldShape([Of("radius", Number(0.01, 100, 0.01, "m"), 0.2), Of("height", Number(0.01, 100, 0.01, "m"), 2.0)]), null),

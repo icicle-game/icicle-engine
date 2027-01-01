@@ -8,7 +8,7 @@ namespace Icicle.Physics;
 /// The Camera glides to where this says, so a Game only sets <see cref="Yaw"/> and <see cref="Pitch"/> as the player turns the view.
 /// It must be a root Entity.
 /// </summary>
-[IcicleComponent("icicle.FollowCamera", Requires = [typeof(Transform), typeof(FollowCameraState)])]
+[IcicleComponent("icicle.FollowCamera", Icon = "camera", Requires = [typeof(Transform), typeof(FollowCameraState)])]
 public partial struct FollowCamera
 {
     /// <summary>The Entity it follows. Without one the Camera stays where it is; for another one it glides over.</summary>

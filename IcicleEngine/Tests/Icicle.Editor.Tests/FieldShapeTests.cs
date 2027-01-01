@@ -1,0 +1,106 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Editor.Fields;
+using Icicle.Editor.Inspector;
+using Icicle.Editor.Selection;
+using Xunit;
+
+namespace Icicle.Editor.Tests;
+
+public sealed class FieldShapeTests
+{
+    private static readonly EntityIndex Index = new([5UL], [], [], [], new() { [5UL] = "lamp" }, new() { ["lamp"] = 5UL }, new() { [5UL] = [] });
+
+    /// <summary>Shapes with values as they are kept, and the text of each.</summary>
+    private static readonly (FieldShape Shape, string Kept, string Text)[] Samples =
+    [
+        (new NumberFieldShape(NumberSpec.Default), "0.25", "0.25"),
+        (new NumberFieldShape(NumberSpec.Default), "-1e-7", "-1E-07"),
+        (new NumberFieldShape(new NumberSpec(Integer: true)), "3", "3"),
+        (NumberFieldShape.Of(new NumberSpec(Unit: "rad")), "0.7853982", "45"),
+        (NumberFieldShape.Of(new NumberSpec(Unit: "rad", Max: 1.56)), "1.56", "89.38142"),
+        (new VectorFieldShape(3, new(NumberSpec.Default)), "[1,-2.5,0]", "1, -2.5, 0"),
+        (new VectorFieldShape(2, NumberFieldShape.Of(new NumberSpec(Unit: "rad/s"))), "[3.1415927,-0.5235988]", "180, -30"),
+        (new RotationFieldShape(), "[0,0.70710678,0,0.70710678]", "0, 90, 0"),
+        (new ColorFieldShape(Alpha: true, Linear: true), "[1,0.21404114,0,0.5]", "1, 0.5, 0, 0.5"),
+        (new ColorFieldShape(Alpha: false, Linear: true), "[4,0.21404114,0]", "1.824796, 0.5, 0, 1"),
+        (new ColorFieldShape(Alpha: false, Linear: false), "[1,0.5,0]", "1, 0.5, 0, 1"),
+        (new EnumFieldShape(["soft", "hard"]), "\"hard\"", "hard"),
+        (new FlagsFieldShape([("loop", 1L), ("high", 1L << 31)]), "2147483649", "2147483649"),
+        (new BoolFieldShape(), "true", "true"),
+        (new BoolFieldShape(Number: true), "1", "true"),
+        (new StringFieldShape(), "\" two words \"", " two words "),
+        (new AssetFieldShape("icicle.mesh"), "\"icicle.mesh:cave.glb#mesh/Rock\"", "icicle.mesh:cave.glb#mesh/Rock"),
+        (new EntityFieldShape(static () => Index), "5", "lamp"),
+        (new EntityFieldShape(), "5", "#5"),
+        (new NameFieldShape("icicle.Transform"), "\"hero\"", "hero"),
+        (new NamesFieldShape(), """["hero","thief"]""", "hero, thief"),
+        (new GroupFieldShape([new("radius", "Radius", null, new NumberFieldShape(NumberSpec.Default))]), """{"radius":0.5}""", """{"radius":0.5}"""),
+        (new JsonFieldShape(), "\"auto\"", "auto"),
+        (new JsonFieldShape(), "\"4\"", "\"4\""),
+        (new JsonFieldShape(), """[1,{"a":null}]""", """[1,{"a":null}]"""),
+    ];
+
+    /// <summary>A shape that is added needs a sample, and then it can be copied and pasted.</summary>
+    [Fact]
+    public void AValueOfEveryShapeIsTheSameAfterItWasCopiedAndPasted()
+    {
+#pragma warning disable IL2026 // Test assemblies are not trimmed.
+        Assert.Empty(typeof(FieldShape).Assembly.GetTypes().Where(static type => type.IsSubclassOf(typeof(FieldShape))).Except(Samples.Select(static sample => sample.Shape.GetType())));
+#pragma warning restore IL2026
+        foreach (var (shape, kept, text) in Samples)
+        {
+            var value = JsonNode.Parse(kept);
+            Assert.Equal((shape, text), (shape, shape.Text(shape.Shown(value))));
+            AssertSame(shape, value, shape.Kept(shape.Parse(text)));
+            AssertSame(shape, shape.Zero, shape.Kept(shape.Parse(shape.Text(shape.Shown(shape.Zero)))));
+        }
+    }
+
+    // As exactly as a World keeps its numbers.
+    private static void AssertSame(FieldShape shape, JsonNode? expected, JsonNode? actual) =>
+        Assert.True(Same(expected, actual), $"{shape}: {expected?.ToJsonString()} came back as {actual?.ToJsonString()}");
+
+    private static bool Same(JsonNode? a, JsonNode? b) => (a, b) switch
+    {
+        (JsonArray one, JsonArray two) => one.Count == two.Count && one.Zip(two).All(static pair => Same(pair.First, pair.Second)),
+        (JsonValue one, JsonValue two) when JsonNodeHelpers.TryGetDouble(one, out var x) && JsonNodeHelpers.TryGetDouble(two, out var y) => Math.Abs(x - y) <= 1e-6 * Math.Max(1.0, Math.Abs(x)),
+        // No reference is kept as none or as an empty one.
+        (JsonValue one, null) => JsonNodeHelpers.TryGetString(one, out var text) && text.Length == 0,
+        _ => JsonNode.DeepEquals(a, b),
+    };
+
+    [Theory]
+    [InlineData(typeof(NumberFieldShape), "much", "it takes a number")]
+    [InlineData(typeof(VectorFieldShape), "1, 2", "it takes 3 numbers separated by commas")]
+    [InlineData(typeof(ColorFieldShape), "1, NaN, 0", "it takes 3 numbers separated by commas")]
+    [InlineData(typeof(EnumFieldShape), "Hard", "it takes one of soft, hard")]
+    [InlineData(typeof(FlagsFieldShape), "loop", "it takes the sum of what is on: 1 for loop, 2147483648 for high")]
+    [InlineData(typeof(BoolFieldShape), "yes", "it takes true or false")]
+    [InlineData(typeof(EntityFieldShape), "ghost", "no Entity has this name")]
+    public void ATextThatSaysNoValueIsRefusedWithWhatTheFieldTakes(Type shape, string text, string why) =>
+        Assert.Equal(why, Assert.Throws<FormatException>(() => Samples.First(sample => sample.Shape.GetType() == shape).Shape.Parse(text)).Message);
+
+    /// <summary>At the poles a rotation is made by many angles. Which were typed is known for the last ones only.</summary>
+    [Fact]
+    public void ARotationShowsTheAnglesThatWereTypedUntilManyOthersWere()
+    {
+        var shape = new RotationFieldShape();
+        string TextOf(JsonNode? kept) => shape.Text(shape.Shown(kept));
+        void TypeOthers(int from, int count)
+        {
+            for (var i = from; i < from + count; i++) shape.Kept(shape.Parse(FormattableString.Invariant($"{1.0 + i * 0.13}, {2.0 + i * 0.07}, 3")));
+        }
+
+        var seen = shape.Kept(shape.Parse("10, 90, 30"));
+        var left = shape.Kept(shape.Parse("20, 90, 50"));
+        Assert.Equal(("10, 90, 30", "20, 90, 50"), (TextOf(seen), TextOf(left)));
+        TypeOthers(0, RotationFieldShape.MostRemembered / 2);
+        // What is still looked at stays.
+        Assert.Equal("10, 90, 30", TextOf(seen));
+        TypeOthers(1000, RotationFieldShape.MostRemembered * 2 / 3);
+        Assert.Equal("10, 90, 30", TextOf(seen));
+        Assert.NotEqual("20, 90, 50", TextOf(left));
+    }
+}

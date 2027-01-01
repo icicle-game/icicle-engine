@@ -74,7 +74,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
     private (AppSession? App, EntityIndex? Index, int Version) _hiddenFor;
     private ulong[] _hides = [];
 
-    private (EntityIndex Index, int OpenVersion, string Filter, IReadOnlyList<HierarchyRow> Rows)? _cachedView;
+    private (EntityIndex Index, int OpenVersion, string Filter, ComponentIcons Icons, IReadOnlyList<HierarchyRow> Rows)? _cachedView;
 
     public int Version => _version;
 
@@ -308,7 +308,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var focused = string.Equals(s?.FocusedPanel(), PanelId, StringComparison.Ordinal);
         var sel = _options.Selection.Current;
         var sig = string.Create(CultureInfo.InvariantCulture,
-            $"{focused}|{index?.GetHashCode() ?? 0}|{drop?.ToJson().ToJsonString()}|{string.Join(',', dragged)}");
+            $"{focused}|{index?.GetHashCode() ?? 0}|{(index is null ? 0 : app.Icons.GetHashCode())}|{drop?.ToJson().ToJsonString()}|{string.Join(',', dragged)}");
         // The selection is compared by value instead of joined into the signature, so a large unchanged selection stays free.
         var sameSelection = ReferenceEquals(sel, _frameSelection) || sel.SequenceEquals(_frameSelection, StringComparer.Ordinal);
         if (!sameSelection || !string.Equals(sig, _frameSig, StringComparison.Ordinal))
@@ -511,15 +511,17 @@ public sealed partial class HierarchyPanel : IEditorPanel
     {
         var index = known ?? FollowIndex(_options.World());
         if (index is null) return [];
+        var icons = _options.World().Icons;
         if (_cachedView is { } cached &&
             ReferenceEquals(cached.Index, index) &&
             cached.OpenVersion == _openVersion &&
-            string.Equals(cached.Filter, _filter.Text, StringComparison.Ordinal))
+            string.Equals(cached.Filter, _filter.Text, StringComparison.Ordinal) &&
+            ReferenceEquals(cached.Icons, icons))
         {
             return cached.Rows;
         }
-        var built = HierarchyRows.Build(index, k => _open.Has(k), _filter.Text);
-        _cachedView = (index, _openVersion, _filter.Text, built);
+        var built = HierarchyRows.Build(index, k => _open.Has(k), _filter.Text, icons);
+        _cachedView = (index, _openVersion, _filter.Text, icons, built);
         return built;
     }
 

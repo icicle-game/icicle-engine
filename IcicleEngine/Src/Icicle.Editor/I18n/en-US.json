@@ -1118,10 +1118,8 @@
   "fields": {
     "resetToDefault": "Reset to Default",
     "noLimit": "No limit",
-    "defaultIs": "Default: {value}",
     "lockProportions": "Lock Proportions",
     "reference": "{label}: {asset}",
-    "lightness": "L",
     "chroma": "C",
     "hue": "H",
     "hex": "Hex",
@@ -1289,7 +1287,6 @@
     "noSelection": "No selection — showing scene settings",
     "selected": "{count} entities",
     "componentActions": "Component Actions",
-    "pickAsset": "Pick Asset",
     "none": "None",
     "missing": "Missing",
     "missingAsset": "Missing {type}",
@@ -1632,8 +1629,7 @@
     "pickToState": "Choose destination state",
     "recent": "Recent",
     "inProject": "In Project",
-    "createdGraph": "Created {name}",
-    "defaultBadge": "Default"
+    "createdGraph": "Created {name}"
   },
   "components": {
     "icicle.Time": "Time",
@@ -1646,6 +1642,8 @@
     "icicle.GlobalIllumination": "Global Illumination",
     "icicle.LightmapGI": "Lightmap GI",
     "icicle.Transform": "Transform",
+    "icicle.ChildOf": "Child Of",
+    "icicle.Visibility": "Visibility",
     "icicle.SceneInstance": "Scene Instance",
     "icicle.Volume": "Volume",
     "icicle.VolumeTarget": "Volume Target",
@@ -1699,6 +1697,7 @@
     "icicle.NavAgent": "Nav Agent",
     "icicle.NavAgentState": "Nav Agent State",
     "icicle.StateTree": "State Tree",
+    "icicle.Logic": "Logic Graph",
     "icicle.Cutscene": "Cutscene",
     "icicle.Shot": "Shot",
     "icicle.AudioSource": "Audio Source",

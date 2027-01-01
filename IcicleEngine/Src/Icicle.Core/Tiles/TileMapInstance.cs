@@ -6,7 +6,7 @@ namespace Icicle.Core;
 /// Puts a <see cref="TileMap"/> into the World: the lower left corner of its first tile is at the Entity, and a tile is as big as the
 /// scale of the Entity says, 1 m by 1 m without one. Painting the map changes what is there.
 /// </summary>
-[IcicleComponent("icicle.TileMapInstance", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.TileMapInstance", Icon = "grid", IconRank = 40, Requires = [typeof(Transform)])]
 public partial struct TileMapInstance
 {
     /// <summary>The Tile Map that is here. While another one loads, the old tiles stay.</summary>

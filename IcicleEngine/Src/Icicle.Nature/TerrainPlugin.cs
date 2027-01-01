@@ -9,6 +9,7 @@ public static class TerrainPlugin
 {
     public static PluginDefinition Instance { get; } = new(
         "icicle.terrain",
+        icon: "grid",
         requires: [TransformPlugin.Instance, MeshRendererPlugin.Plugin],
         register: [TerrainField.Kind, Terrain.Definition, TerrainTile.Definition, TerrainGround.Definition, TerrainGround.UpdateSystem],
         startSync: static (ctx, _) => ctx.World.SetResource(new TerrainGround(ctx.Registry.HasPhysics())));

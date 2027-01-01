@@ -11,6 +11,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Themes;
+using Icicle.Editor.Viewport;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -46,7 +47,6 @@ public interface ISettingsHost
 /// </summary>
 public sealed class SettingsModal
 {
-    public const double DefaultCameraSpeed = 4.0;
     private const double CardWidth = 168.0;
     private const double CardPreviewHeight = 76.0;
 
@@ -904,7 +904,7 @@ public sealed class SettingsModal
             var v = _host.Viewport();
             var cell = v.FocusedCell >= 0 && v.FocusedCell < v.Viewports.Count ? v.Viewports[v.FocusedCell] : null;
             var mode = cell?.Mode ?? "lit";
-            var speed = cell?.Camera?.Speed ?? DefaultCameraSpeed;
+            var speed = cell?.Camera?.Speed ?? CameraMath.DefaultSpeed;
 
             return
             [

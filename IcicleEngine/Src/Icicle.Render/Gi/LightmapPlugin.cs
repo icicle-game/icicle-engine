@@ -168,7 +168,7 @@ public partial struct LightmapGI
 }
 
 /// <summary>Takes a mesh that does not move into the lightmap bake.</summary>
-[IcicleComponent("icicle.LightmapStatic", Requires = [typeof(MeshRenderer)])]
+[IcicleComponent("icicle.LightmapStatic", Icon = "light-point", Requires = [typeof(MeshRenderer)])]
 public partial struct LightmapStatic
 {
     /// <summary>Multiplies the texels per meter that this mesh gets in a bake.</summary>
@@ -185,7 +185,7 @@ public partial struct LightmapStatic
 }
 
 /// <summary>Where the baked light of an Entity is. The lightmap bake writes it.</summary>
-[IcicleComponent("icicle.BakedLightmap", Track = true)]
+[IcicleComponent("icicle.BakedLightmap", Icon = "texture", Track = true)]
 public partial struct BakedLightmap
 {
     /// <summary>The file that holds the light.</summary>
@@ -205,7 +205,7 @@ public partial struct BakedLightmap
 }
 
 /// <summary>Gives meshes that touch its Volume other lightmap detail, and limits Light Probes to the box around all such Volumes.</summary>
-[IcicleComponent("icicle.LightmapImportanceVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.LightmapImportanceVolume", Icon = "light-point", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct LightmapImportanceVolume
 {
     /// <summary>Multiplies the texels per meter of meshes that touch the Volume. Where several overlap, the largest counts.</summary>

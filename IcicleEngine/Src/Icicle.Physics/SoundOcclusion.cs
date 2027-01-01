@@ -21,6 +21,7 @@ public static class SoundOcclusionPlugin
     /// <summary>For an App that has both sound and Physics.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.soundOcclusion",
+        icon: "collider",
         requires: [AudioPlugin.Instance, PhysicsPlugin.Instance],
         register: [SoundOcclusion.Definition],
         startSync: static (ctx, _) => ctx.World.Resource<AudioRuntime>().Obstacles = new Colliders(ctx.World));

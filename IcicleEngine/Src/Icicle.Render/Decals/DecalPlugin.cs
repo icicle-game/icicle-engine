@@ -12,7 +12,7 @@ public readonly record struct PlacedDecal(Matrix4x4 WorldFromBox, uint Material,
 public sealed record PlacedDecals(IReadOnlyList<PlacedDecal> All);
 
 /// <summary>The box is 1 m wide and scales with the Transform. It throws the Material along its -Z, with +Y up.</summary>
-[IcicleComponent("icicle.Decal", Requires = [typeof(Transform), typeof(InheritedVisibility)])]
+[IcicleComponent("icicle.Decal", Icon = "material", IconRank = 40, Requires = [typeof(Transform), typeof(InheritedVisibility)])]
 public partial struct Decal
 {
     /// <summary>The Material laid over surfaces. It must be of the Shading Model <c>icicle.pbr</c>, or nothing shows.</summary>

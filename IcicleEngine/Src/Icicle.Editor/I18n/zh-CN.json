@@ -1118,10 +1118,8 @@
   "fields": {
     "resetToDefault": "重置为默认值",
     "noLimit": "不限",
-    "defaultIs": "默认值：{value}",
     "lockProportions": "锁定比例",
     "reference": "{label}：{asset}",
-    "lightness": "L",
     "chroma": "C",
     "hue": "H",
     "hex": "十六进制",
@@ -1289,7 +1287,6 @@
     "noSelection": "未选中实体，显示场景设置",
     "selected": "{count} 个实体",
     "componentActions": "组件操作",
-    "pickAsset": "选择资产",
     "none": "无",
     "missing": "缺失",
     "missingAsset": "缺失的{type}",
@@ -1632,8 +1629,7 @@
     "pickToState": "选择目标状态",
     "recent": "最近打开",
     "inProject": "项目中",
-    "createdGraph": "已创建 {name}",
-    "defaultBadge": "默认"
+    "createdGraph": "已创建 {name}"
   },
   "components": {
     "icicle.Time": "时间",
@@ -1646,6 +1642,8 @@
     "icicle.GlobalIllumination": "全局光照",
     "icicle.LightmapGI": "光照贴图 GI",
     "icicle.Transform": "变换",
+    "icicle.ChildOf": "父级",
+    "icicle.Visibility": "可见性",
     "icicle.SceneInstance": "场景实例",
     "icicle.Volume": "体积",
     "icicle.VolumeTarget": "体积目标",
@@ -1699,6 +1697,7 @@
     "icicle.NavAgent": "导航代理",
     "icicle.NavAgentState": "导航代理状态",
     "icicle.StateTree": "状态树",
+    "icicle.Logic": "逻辑图",
     "icicle.Cutscene": "过场动画",
     "icicle.Shot": "镜头",
     "icicle.AudioSource": "音频源",

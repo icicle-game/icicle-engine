@@ -1,7 +1,5 @@
 using System.Collections.Immutable;
-using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Icicle.Animation;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -16,7 +14,7 @@ namespace Icicle.Editor.Timeline;
 /// The Cutscene that is looked at. The Timeline edits it, the Inspector shows the fields of what is selected in it, and the
 /// Viewport shows its picture and its shots. <see cref="Version"/> changes with everything they show of it.
 /// </summary>
-public sealed partial class CutsceneSession
+public sealed class CutsceneSession
 {
     public const string Component = "icicle.Cutscene";
     public const string ShotComponent = "icicle.Shot";
@@ -115,7 +113,7 @@ public sealed partial class CutsceneSession
     /// <summary>The place in the file of the shot that is shown, while it is previewed.</summary>
     public int? Shot => IsPreviewed ? _state?.Shot : null;
 
-    private (string? Problem, int? Shot)? _state;
+    private (string? Problem, ImmutableArray<(CutsceneList List, int Index)> Blocks, int? Shot)? _state;
 
     /// <summary>Looks at the Cutscene of an Entity.</summary>
     public void Show(string player)
@@ -244,6 +242,7 @@ public sealed partial class CutsceneSession
         _cursor = JsonNodeHelpers.TryGetString(read["cursor"], out var cursor) ? cursor : null;
         _state = updates[^1] is not JsonObject now ? null : (
             JsonNodeHelpers.TryGetString(now["problem"], out var problem) ? problem : null,
+            [.. now["blocks"]!.AsArray().Select(static block => (Enum.Parse<CutsceneList>(block!["list"]!.GetValue<string>(), ignoreCase: true), block["index"]!.GetValue<int>()))],
             JsonNodeHelpers.TryGetInt64(now["shot"], out var shot) ? (int)shot : null);
         Bump();
     }
@@ -323,20 +322,15 @@ public sealed partial class CutsceneSession
         ];
     }
 
-    /// <summary>What is wrong with a block, or null: what the App tells of it, or that nobody has a name in it.</summary>
+    /// <summary>What is wrong with a block, or null: what the App tells when it names it, or that nobody has a name in it.</summary>
     public string? ProblemOf(MessageCatalog messages, CutscenePart part)
     {
         if (Data is not { } data || !CutsceneEditor.Has(data, part)) return null;
-        var problem = Problem;
-        if (problem is not null && CutsceneEditor.AssetOf(data, part) is { } asset && _assets.PathOf(asset) is { } path && (problem.Contains(path, StringComparison.Ordinal) || problem.Contains(asset, StringComparison.Ordinal))) return problem;
-        if (problem is not null && BlockRegex().Match(problem) is { Success: true } block &&
-            block.Groups[1].Value == CutsceneEditor.NameOf(part.List) && block.Groups[2].Value == (part.Index + 1).ToString(CultureInfo.InvariantCulture)) return problem;
-        if (_index is null || CutsceneEditor.NamesIn(data, part).FirstOrDefault(name => Find(name) is null) is not { } missing) return null;
-        return problem?.Contains($"\"{missing}\"", StringComparison.Ordinal) == true ? problem : messages.Format(I18nKeys.TimelineNobody, ("name", missing));
+        if (_state is { Problem: { } problem } state && state.Blocks.Contains((part.List, part.Index))) return problem;
+        return _index is not null && CutsceneEditor.NamesIn(data, part).FirstOrDefault(name => Find(name) is null) is { } missing
+            ? messages.Format(I18nKeys.TimelineNobody, ("name", missing))
+            : null;
     }
-
-    [GeneratedRegex(@"\b(shot|clip|sound|text|event|keys) (\d+)\b")]
-    private static partial Regex BlockRegex();
 
     private void Bump()
     {

@@ -39,6 +39,7 @@ public static class WaterPlugin
 
     public static PluginDefinition Instance { get; } = new(
         "icicle.water",
+        icon: "force-field",
         requires: [TransformPlugin.Instance, VolumePlugin.Instance, ForwardPlusPlugin.Plugin],
         register: [Water.Definition, WaterShader.Model, Told.Definition, WaterSurface.Definition, VolumesAtCamera.Definition, SurfaceSystem],
         finish: static (app, _) =>

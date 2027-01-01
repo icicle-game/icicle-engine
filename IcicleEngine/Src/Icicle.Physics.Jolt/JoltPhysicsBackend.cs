@@ -38,6 +38,7 @@ public static class JoltPhysicsPlugin
 
     public static PluginDefinition Instance { get; } = new(
         Name,
+        icon: "rigid-body",
         provides: PhysicsContracts.BackendContractId,
         requires: [PhysicsPlugin.Instance],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>

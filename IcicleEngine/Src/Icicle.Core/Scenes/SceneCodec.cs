@@ -219,7 +219,7 @@ public sealed class PreparedScenePlan(
 public partial struct Generated;
 
 /// <summary>Spawns the referenced <c>icicle.scene</c> asset as a derived child subtree.</summary>
-[IcicleComponent("icicle.SceneInstance", SceneInstance = true)]
+[IcicleComponent("icicle.SceneInstance", Icon = "scene", IconRank = 5, SceneInstance = true)]
 public partial struct SceneInstance
 {
     /// <summary>The Scene to spawn. A different one replaces the children, and none removes them.</summary>

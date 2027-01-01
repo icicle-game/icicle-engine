@@ -20,7 +20,7 @@ public enum CutsceneState
 /// Plays a Cutscene when it is sent <see cref="PlayCutscene"/>, or at once when its State is Playing. Only one that is not inside a Scene
 /// Instance is kept in a save.
 /// </summary>
-[IcicleComponent("icicle.Cutscene")]
+[IcicleComponent("icicle.Cutscene", Icon = "keyframe", IconRank = 80)]
 public partial struct Cutscene
 {
     /// <summary>The Cutscene to play.</summary>

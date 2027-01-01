@@ -15,6 +15,8 @@
 
 “星星”不是一个类，而是一个带有 `Transform`、`Sprite` 和 `Star` 的实体。给它加一个 `Spin`，它就会转；去掉，就不转。代码不用认识“会转的星星”。
 
+组件可以带一个图标，编辑器里就更好认：`[IcicleComponent("mygame.Star", Icon = "favorite", IconRank = 95)]`。`Icon` 是引擎图标里的一个名字，全部名字在 `IconCatalog.Names`。实体有好几个组件时，层级面板显示 `IconRank` 最大的那个；不写就是 0，从不代表实体。引擎自己的从 5（场景实例）到 90（相机）。
+
 <!-- given
 [IcicleComponent("doc.Star")] public partial struct Star { public float Speed; }
 -->

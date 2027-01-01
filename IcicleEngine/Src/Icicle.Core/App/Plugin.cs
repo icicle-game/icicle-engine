@@ -18,6 +18,9 @@ public interface IPlugin
 
     /// <summary>One line on what it does, for whoever chooses among the <see cref="Optional"/> Plugins of a Game.</summary>
     string? Summary => null;
+
+    /// <summary>Its icon in the Project Settings: the name of one in the font of the engine, such as <c>audio</c>.</summary>
+    string? Icon => null;
     void Build(IAppBuilder app, JsonObject config);
     void Finish(IAppBuilder app, JsonObject config) { }
     ValueTask StartAsync(PluginContext ctx, JsonObject config, CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
@@ -53,10 +56,12 @@ public sealed class PluginDefinition : IPlugin
         Action<PluginContext, JsonObject>? disposeSync = null,
         JsonObject? config = null,
         IReadOnlyList<IPlugin>? optional = null,
-        string? summary = null)
+        string? summary = null,
+        string? icon = null)
     {
         Name = name;
         Summary = summary;
+        Icon = icon;
         Optional = optional ?? [];
         ConfigSchema = config;
         Defaults = defaults ?? (config?["properties"] is JsonObject fields
@@ -87,6 +92,7 @@ public sealed class PluginDefinition : IPlugin
     public IReadOnlyList<PluginRef> Requires => _requiresFactory is not null ? _requiresFactory() : (_requires ?? []);
     public IReadOnlyList<IPlugin> Optional { get; }
     public string? Summary { get; }
+    public string? Icon { get; }
     public string? Provides { get; }
 
     public void Build(IAppBuilder app, JsonObject config)

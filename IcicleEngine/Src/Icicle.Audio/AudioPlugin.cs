@@ -117,6 +117,7 @@ public static class AudioPlugin
     /// </summary>
     public static PluginDefinition Instance { get; } = new(
         PluginName,
+        icon: "audio",
         requires: [TransformPlugin.Instance, VolumePlugin.Instance],
         register:
         [

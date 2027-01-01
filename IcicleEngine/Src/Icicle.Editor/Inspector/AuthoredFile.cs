@@ -29,7 +29,7 @@ public sealed partial class InspectorPanel
         public abstract JsonNode? Json(string path);
 
         /// <summary>Gives a field of a file another value.</summary>
-        public abstract Task EditAsync(BoundField bound, FieldShape shape, FieldEdit<JsonNode?> edit, UndoLabel label, IUndoRecorder? into);
+        public abstract Task EditAsync(BoundField bound, FieldEdit<JsonNode?> edit, UndoLabel label, IUndoRecorder? into);
 
         /// <summary>The rows or the cards of a file, and what is wrong with it.</summary>
         public abstract IReadOnlyList<UiNode> Build(BuildContext ctx, string path);
@@ -96,7 +96,7 @@ public sealed partial class InspectorPanel
                 EditorAsync.Track(panel._options.Main.Undo.GroupAsync(changing!, group => doc.CommitAsync(next, group)), "inspector.change_file");
         }
 
-        public override Task EditAsync(BoundField bound, FieldShape shape, FieldEdit<JsonNode?> edit, UndoLabel label, IUndoRecorder? into)
+        public override Task EditAsync(BoundField bound, FieldEdit<JsonNode?> edit, UndoLabel label, IUndoRecorder? into)
         {
             var doc = documents.At(bound.Owner.Id);
             var (read, write) = Fields!.Value;
@@ -105,12 +105,12 @@ public sealed partial class InspectorPanel
                 key: bound.Key,
                 label: label,
                 undo: panel._options.Main.Undo,
-                start: () => ToDisplay(shape, GetIn(read(doc.File, bound), bound.Path) ?? bound.Default),
+                start: () => bound.Shape.Shown(GetIn(read(doc.File, bound), bound.Path) ?? bound.Field.Default),
                 next: (from, apply) =>
                 {
                     try
                     {
-                        return write(doc.File, bound, (JsonObject)SetIn(read(doc.File, bound), bound.Path, ToWire(shape, apply(from?.DeepClone())))!);
+                        return write(doc.File, bound, (JsonObject)SetIn(read(doc.File, bound), bound.Path, bound.Shape.Kept(apply(from?.DeepClone())))!);
                     }
                     catch (FormatException) when (edit.Phase is FieldPhase.Drag or FieldPhase.End && doc.Doc is not null)
                     {

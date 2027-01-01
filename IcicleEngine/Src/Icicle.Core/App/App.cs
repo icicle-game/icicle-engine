@@ -107,6 +107,7 @@ public sealed class App : IAsyncDisposable
 
         return new PluginDefinition(
             "icicle.app",
+            icon: "game",
             config: Protocol.JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
             {
                 ["seed"] = new() { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = uint.MaxValue, ["default"] = 0, ["description"] = "The same seed gives the same random numbers in every run." },

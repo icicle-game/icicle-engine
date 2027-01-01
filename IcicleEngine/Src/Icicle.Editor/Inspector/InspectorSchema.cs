@@ -8,34 +8,17 @@ using Icicle.Editor.I18n;
 
 namespace Icicle.Editor.Inspector;
 
-/// <summary>Discriminated field widget shape derived from a JSON Schema property and its <c>x-icicle</c> hints.</summary>
-public abstract record FieldShape;
-
-/// <param name="Radians">Whether it is kept in radians, while the Spec and all that is shown and typed are in degrees.</param>
-public sealed record NumberFieldShape(NumberSpec Spec, bool Radians = false) : FieldShape;
-/// <inheritdoc cref="NumberFieldShape"/>
-public sealed record VectorFieldShape(int Size, NumberSpec Spec, bool Radians = false) : FieldShape;
-public sealed record RotationFieldShape : FieldShape;
-public sealed record ColorFieldShape(bool Alpha, bool Linear) : FieldShape;
-public sealed record EnumFieldShape(ImmutableArray<string> Options) : FieldShape;
-/// <summary>A number of which each named bit is a switch.</summary>
-public sealed record FlagsFieldShape(ImmutableArray<(string Name, long Bit)> Flags) : FieldShape;
-/// <param name="Number">Whether it is kept as the number 0 or 1.</param>
-public sealed record BoolFieldShape(bool Number = false) : FieldShape;
-public sealed record StringFieldShape : FieldShape;
-/// <param name="Required">Whether there has to be one.</param>
-public sealed record AssetFieldShape(string AssetKind, bool Required = false) : FieldShape;
-public sealed record GroupFieldShape(ImmutableArray<SchemaField> Fields) : FieldShape;
-public sealed record EntityFieldShape : FieldShape;
-public sealed record JsonFieldShape : FieldShape;
-
 /// <summary>One field entry parsed from a component, resource, or shading-model JSON Schema.</summary>
 public sealed record SchemaField(
     string Key,
     string Label,
     JsonNode? Default,
     FieldShape Shape,
-    string? Description = null);
+    string? Description = null)
+{
+    /// <summary>What a file gets where the field is added to it: its usual value, if it has one.</summary>
+    public JsonNode? Start => Default?.DeepClone() ?? Shape.Zero;
+}
 
 /// <summary>Merged result across a multi-entity selection (uniform JSON value, per-element mixed array, or wholly mixed).</summary>
 public readonly record struct MergedValue
@@ -58,11 +41,9 @@ public readonly record struct MergedValue
         new(false, null, elements);
 }
 
-/// <summary>JSON Schema → <see cref="SchemaField"/> mapping, quaternion/Euler conversion, and multi-selection merging.</summary>
+/// <summary>JSON Schema → <see cref="SchemaField"/> mapping and multi-selection merging.</summary>
 public static class InspectorSchema
 {
-    private const double RadToDeg = 180.0 / Math.PI;
-
     /// <summary>Formats camelCase / snake_case identifiers (<c>castShadows</c>, <c>max_steps</c>) as Title Case.</summary>
     public static string Humanize(string key)
     {
@@ -174,46 +155,6 @@ public static class InspectorSchema
         return builder.MoveToImmutable();
     }
 
-    /// <summary>Converts unit quaternion <c>[x, y, z, w]</c> to XYZ Euler degrees, clamping sub-epsilon noise to 0.</summary>
-    public static double[] EulerOf(double[]? q)
-    {
-        var qx = q is { Length: > 0 } ? q[0] : 0.0;
-        var qy = q is { Length: > 1 } ? q[1] : 0.0;
-        var qz = q is { Length: > 2 } ? q[2] : 0.0;
-        var qw = q is { Length: > 3 } ? q[3] : 1.0;
-        var sinp = 2.0 * (qw * qy - qz * qx);
-        var ex = Math.Atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy)) * RadToDeg;
-        var ey = (Math.Abs(sinp) >= 1.0 ? Math.Sign(sinp) * (Math.PI * 0.5) : Math.Asin(sinp)) * RadToDeg;
-        var ez = Math.Atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz)) * RadToDeg;
-        return
-        [
-            Math.Abs(ex) < 1e-9 ? 0.0 : ex,
-            Math.Abs(ey) < 1e-9 ? 0.0 : ey,
-            Math.Abs(ez) < 1e-9 ? 0.0 : ez,
-        ];
-    }
-
-    /// <summary>Converts XYZ Euler degrees to unit quaternion <c>[x, y, z, w]</c>.</summary>
-    public static double[] QuaternionOf(double[] euler)
-    {
-        var ex = euler.Length > 0 ? euler[0] : 0.0;
-        var ey = euler.Length > 1 ? euler[1] : 0.0;
-        var ez = euler.Length > 2 ? euler[2] : 0.0;
-        var hx = ex / RadToDeg * 0.5;
-        var hy = ey / RadToDeg * 0.5;
-        var hz = ez / RadToDeg * 0.5;
-        var (cx, sx) = (Math.Cos(hx), Math.Sin(hx));
-        var (cy, sy) = (Math.Cos(hy), Math.Sin(hy));
-        var (cz, sz) = (Math.Cos(hz), Math.Sin(hz));
-        return
-        [
-            sx * cy * cz - cx * sy * sz,
-            cx * sy * cz + sx * cy * sz,
-            cx * cy * sz - sx * sy * cz,
-            cx * cy * cz + sx * sy * sz,
-        ];
-    }
-
     /// <summary>Merges values across a multi-entity selection; equal-length arrays report per-component mixed flags.</summary>
     public static MergedValue Merge(IReadOnlyList<JsonNode?> values)
     {
@@ -291,36 +232,6 @@ public static class InspectorSchema
             Decimals: (int?)OptDouble(hints["decimals"]));
     }
 
-    /// <summary>The shape of a number; one that is kept in radians is shown in degrees, as every angle of the Editor is.</summary>
-    internal static NumberFieldShape NumberShape(NumberSpec spec)
-    {
-        static double? In(double? radians) => radians is { } value ? DegreesOf(value) : null;
-        return spec.Unit is "rad" or "rad/s"
-            ? new(spec with { Unit = spec.Unit.Replace("rad", "°", StringComparison.Ordinal), Min = In(spec.Min), Max = In(spec.Max), SoftMin = In(spec.SoftMin), SoftMax = In(spec.SoftMax), Step = null }, Radians: true)
-            : new(spec);
-    }
-
-    /// <summary>The shortest number of degrees that is the same 32-bit float in radians again.</summary>
-    internal static double DegreesOf(double radians)
-    {
-        var exact = radians * (180.0 / Math.PI);
-        for (var digits = 0; digits < 10; digits++)
-        {
-            var degrees = Math.Round(exact, digits);
-            if ((float)RadiansOf(degrees) == (float)radians) return degrees;
-        }
-        return exact;
-    }
-
-    internal static double RadiansOf(double degrees) => ValueCodec.ShortestF32((float)(degrees * (Math.PI / 180.0)));
-
-    /// <summary>The same for a number of a field, whose box rounds: at a bound of <paramref name="spec"/> it is that bound, and not a little more.</summary>
-    internal static double RadiansOf(double degrees, NumberSpec spec)
-    {
-        bool IsAt(double? bound) => bound is { } value && Math.Abs(degrees - value) < 1e-4;
-        return RadiansOf(IsAt(spec.Min) ? spec.Min!.Value : IsAt(spec.Max) ? spec.Max!.Value : degrees);
-    }
-
     private static JsonNode? ZeroOf(JsonObject json)
     {
         if (json.TryGetPropertyValue("default", out var def))
@@ -357,7 +268,7 @@ public static class InspectorSchema
 
         var type = JsonNodeHelpers.TryGetString(json["type"], out var ts) ? ts : null;
         if (type is "number" or "integer")
-            return ReadNumberSpec(json) is { Integer: true, Min: 0.0, Max: 1.0 } ? new BoolFieldShape(Number: true) : NumberShape(ReadNumberSpec(json));
+            return ReadNumberSpec(json) is { Integer: true, Min: 0.0, Max: 1.0 } ? new BoolFieldShape(Number: true) : NumberFieldShape.Of(ReadNumberSpec(json));
         if (type == "boolean")
             return new BoolFieldShape();
         if (type == "string")
@@ -381,10 +292,7 @@ public static class InspectorSchema
                 return new RotationFieldShape();
             var itemType = JsonNodeHelpers.TryGetString(items["type"], out var it) ? it : null;
             if (itemType is "number" or "integer" && n is >= 2 and <= 4 && Meta(items)["flags"] is null)
-            {
-                var one = NumberShape(ReadNumberSpec(items));
-                return new VectorFieldShape(n, one.Spec, one.Radians);
-            }
+                return new VectorFieldShape(n, NumberFieldShape.Of(ReadNumberSpec(items)));
             var defArr = json["default"] as JsonArray;
             var elemFields = ImmutableArray.CreateBuilder<SchemaField>(n);
             for (var i = 0; i < n; i++)

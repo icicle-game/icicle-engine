@@ -76,7 +76,8 @@ public static class HierarchyRows
     public static IReadOnlyList<HierarchyRow> Build(
         EntityIndex index,
         Func<string, bool> isOpen,
-        string filter)
+        string filter,
+        ComponentIcons icons)
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(isOpen);
@@ -109,7 +110,7 @@ public static class HierarchyRows
                 SceneId: index.SceneIdOf(e),
                 Key: key,
                 Depth: depth,
-                Icon: Icons.EntityIcon(comps),
+                Icon: icons.OfEntity(comps),
                 Fold: fold,
                 Context: filtered && !Matches(filter, key, comps),
                 Instance: comps.Contains("icicle.SceneInstance", StringComparer.Ordinal),

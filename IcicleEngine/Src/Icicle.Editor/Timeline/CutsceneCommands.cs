@@ -202,11 +202,11 @@ public sealed partial class TimelinePanel
             {
                 if (await PickWhoAsync(ctx, null) is not { } who) return null;
                 var fields = await FieldsOfAsync(who);
-                var picked = await PickAsync(ctx, static m => m.Get(I18nKeys.CommandsSearchFields), [.. fields.Select(static field =>
+                var picked = await PickAsync(ctx, static m => m.Get(I18nKeys.CommandsSearchFields), [.. fields.Select(field =>
                     new QuickPickItem<JsonObject>(
                         field.Path, new JsonObject { ["path"] = field.Path },
                         m => m.Format(I18nKeys.TimelineTrack, ("target", InspectorSchema.ComponentTitle(field.Path[..field.Path.LastIndexOf('.')], m, out _)), ("path", FieldOf(m, field.Path))),
-                        Icons.ComponentIcon(field.Path[..field.Path.LastIndexOf('.')])))]);
+                        _options.Main.Icons.Of(field.Path[..field.Path.LastIndexOf('.')])))]);
                 if (picked is not null) picked["who"] = who;
                 return picked;
             },

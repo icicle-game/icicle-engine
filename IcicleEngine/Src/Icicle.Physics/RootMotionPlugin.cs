@@ -76,6 +76,7 @@ public static class RootMotionPlugin
     /// <summary>For an App that has both Physics and Animation.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.rootMotion",
+        icon: "translate",
         requires: [PhysicsPlugin.Instance, AnimationPlugin.Instance],
         register: [.. AnimationPlugin.CreateFixedSystems(PhysicsPlugin.PhysicsSetId, before: SystemId), System],
         startSync: static (ctx, _) => ctx.World.InsertObjectResource(

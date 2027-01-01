@@ -370,6 +370,7 @@ public static class VrmMaterialsPlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.vrm.materials",
+        icon: "avatar",
         requires: [VrmPlugin.Instance, MeshRendererPlugin.Plugin],
         register: [MaterialsSystem, ShowSystem, PreviewSystem]);
 }

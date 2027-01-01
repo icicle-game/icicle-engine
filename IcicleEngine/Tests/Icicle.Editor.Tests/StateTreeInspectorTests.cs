@@ -230,6 +230,17 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task AConditionOnAnAngleReadsInDegrees()
+    {
+        var tree = new StateTree([new("shine", When: [new("icicle.SpotLight", StateTreeOp.Less, "outerAngle", 0.7853982)])]);
+        await using var rig = await Rig.StartAsync(new() { [Guard] = TomlCodec.Emit(tree.ToJson()) }, StateTreePlugin.Instance);
+        rig.Asset = Guard;
+        await rig.App.UntilAsync(() => rig.App.Tree.FindKey("state-shine") is not null);
+        await ShowAsync(rig, "shine");
+        Assert.Contains("Spot Light · Outer Angle is less than 45°", rig.App.Tree.PaintList.Select(static n => n.Node.Text?.PlainText));
+    }
+
+    [Fact]
     public async Task AConditionOnAnEnumReadsTheNameOfTheValue()
     {
         var tree = new StateTree([new("tune", When: [new("game.Radio", StateTreeOp.Is, "band", "farAway")])]);

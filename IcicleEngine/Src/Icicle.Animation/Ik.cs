@@ -5,7 +5,7 @@ using Icicle.Core;
 namespace Icicle.Animation;
 
 /// <summary>Bends the middle joint of three so that the end joint reaches a target: an arm or a leg.</summary>
-[IcicleComponent("icicle.TwoBoneIk")]
+[IcicleComponent("icicle.TwoBoneIk", Icon = "skeleton")]
 public partial struct TwoBoneIk
 {
     /// <summary>The upper Joint, such as a shoulder or hip: it turns and stays in place. Nothing happens unless all three Joints are set.</summary>
@@ -34,7 +34,7 @@ public partial struct TwoBoneIk
 }
 
 /// <summary>Bends a chain of joints so that its end reaches a target.</summary>
-[IcicleComponent("icicle.FabrikIk")]
+[IcicleComponent("icicle.FabrikIk", Icon = "skeleton")]
 public partial struct FabrikIk
 {
     /// <summary>The last Joint of the chain, brought to the target; without one nothing happens. Out of reach, the chain stretches straight toward the target.</summary>

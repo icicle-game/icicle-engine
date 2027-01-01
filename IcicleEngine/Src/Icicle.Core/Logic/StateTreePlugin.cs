@@ -13,7 +13,7 @@ public struct StateTreeSeconds
 }
 
 /// <summary>Runs a State Tree on this Entity: its active states give the Entity the Components that make it act.</summary>
-[IcicleComponent("icicle.StateTree")]
+[IcicleComponent("icicle.StateTree", Icon = "hierarchy")]
 public partial struct StateTreeAgent
 {
     /// <summary>The State Tree to run. A different one starts from its beginning, while a changed file goes on in the same state.</summary>
@@ -113,6 +113,7 @@ public static class StateTreePlugin
     /// <summary>Runs State Trees; a Project turns it on with <c>[plugins."icicle.stateTree"]</c> in <c>project.icicle</c>.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.stateTree",
+        icon: "hierarchy",
         requires: [TransformPlugin.Instance],
         register: [StateTree.Kind, Component, Event, Runner, Step, StateMethod, SendMethod],
         startSync: static (ctx, _) => ctx.World.InsertObjectResource(Runner, new StateTreeRunner()));

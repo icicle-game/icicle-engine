@@ -43,7 +43,7 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
-    public void InspectorSchemaHumanizesParsesShapesRoundTripsEulerAndMergesMultiValues()
+    public void InspectorSchemaHumanizesParsesShapesAndMergesMultiValues()
     {
         Assert.Equal("Base Color", InspectorSchema.Humanize("baseColor"));
         Assert.Equal("Hdr Exposure", InspectorSchema.Humanize("hdrExposure"));
@@ -76,13 +76,6 @@ public sealed partial class InspectorPanelTests
         Assert.True(colorShape.Alpha);
         Assert.True(colorShape.Linear);
         Assert.Equal("icicle.mesh", Assert.IsType<AssetFieldShape>(fields.First(f => f.Key == "mesh").Shape).AssetKind);
-
-        // Euler <-> quaternion round-trip
-        var euler = new[] { 15.0, -30.0, 45.0 };
-        var q = InspectorSchema.QuaternionOf(euler);
-        var back = InspectorSchema.EulerOf(q);
-        for (var i = 0; i < 3; i++)
-            Assert.InRange(Math.Abs(back[i] - euler[i]), 0.0, 1e-3);
 
         // Merge uniform, wholly mixed, and per-element mixed arrays
         var uniform = InspectorSchema.Merge([JsonValue.Create(5), JsonValue.Create(5)]);
@@ -142,41 +135,6 @@ public sealed partial class InspectorPanelTests
         Assert.True(p.ContainsKey("baseColor"));
         Assert.False(p.ContainsKey("metallic"));
         Assert.False(p.ContainsKey("rampMode"));
-    }
-
-    [Fact]
-    public void EulerCacheStaysBoundedAtMaxCapacityWithLruEviction()
-    {
-        InspectorPanel.ClearEulerCache();
-        var cap = InspectorPanel.MaxEulerCacheEntries;
-        Assert.Equal(512, cap);
-
-        var firstQuat = InspectorSchema.QuaternionOf([10.0, 20.0, 30.0]);
-        InspectorPanel.SetCachedEuler(firstQuat, [10.0, 20.0, 30.0]);
-
-        var secondQuat = InspectorSchema.QuaternionOf([11.0, 20.0, 30.0]);
-        InspectorPanel.SetCachedEuler(secondQuat, [11.0, 20.0, 30.0]);
-
-        for (var i = 2; i < cap; i++)
-        {
-            var e = new[] { 1.0 + i * 0.13, 2.0 + i * 0.07, 3.0 + i * 0.03 };
-            InspectorPanel.SetCachedEuler(InspectorSchema.QuaternionOf(e), e);
-        }
-        Assert.Equal(cap, InspectorPanel.EulerCacheCount);
-
-        // Promote firstQuat to MRU so secondQuat becomes LRU.
-        Assert.True(InspectorPanel.TryGetCachedEuler(firstQuat, out var hit));
-        Assert.Equal([10.0, 20.0, 30.0], hit);
-
-        // Insert 100 more unique rotations; size must remain capped at 512.
-        for (var i = 0; i < 100; i++)
-        {
-            var e = new[] { 0.25 * (i + 1), 45.5, 90.25 };
-            InspectorPanel.SetCachedEuler(InspectorSchema.QuaternionOf(e), e);
-        }
-        Assert.Equal(cap, InspectorPanel.EulerCacheCount);
-        Assert.True(InspectorPanel.TryGetCachedEuler(firstQuat, out _));
-        Assert.False(InspectorPanel.TryGetCachedEuler(secondQuat, out _));
     }
 
     [Fact]
@@ -932,6 +890,58 @@ public sealed partial class InspectorPanelTests
     }
 
     [Fact]
+    public async Task AnEntityIsCopiedAndPastedByItsName()
+    {
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("thief");
+        await rig.App.SpawnAsync("guard", new JsonObject { ["game.Watch"] = new JsonObject() });
+        await rig.SelectAsync("guard");
+        async Task<string> PasteAsync(string text)
+        {
+            await rig.App.RunAsync("inspector.paste-value", new JsonObject { ["field"] = "game.Watch/target", ["text"] = text });
+            await rig.App.SettleAsync();
+            return (await rig.App.RunAsync("inspector.copy-value", new JsonObject { ["field"] = "game.Watch/target" }))!["text"]!.GetValue<string>();
+        }
+        async Task<Entity> TargetAsync() =>
+            ValueCodec.TryDecodeEntityId((await rig.App.ComponentAsync("guard", "game.Watch"))!["target"], out var target) ? target : throw new InvalidOperationException("It names no Entity.");
+
+        Assert.Equal("thief", await PasteAsync("thief"));
+        Assert.Equal(rig.App.World().FindBySceneId("thief"), await TargetAsync());
+        Assert.Equal("", await PasteAsync(""));
+        Assert.True((await TargetAsync()).IsNone);
+
+        var refused = await rig.App.TryAsync("inspector.paste-value", new JsonObject { ["field"] = "game.Watch/target", ["text"] = "nobody" });
+        Assert.Equal("\"nobody\" can't go in Target: no Entity has this name.", refused.Message);
+    }
+
+    [Fact]
+    public async Task AFieldThatCannotBeEditedOffersOnlyToCopyIt()
+    {
+        await using var rig = await Rig.StartAsync();
+        await SpawnZoneAsync(rig);
+        await rig.App.SpawnAsync("light", new JsonObject { ["icicle.Transform"] = new JsonObject(), ["icicle.PointLight"] = new JsonObject() });
+        await rig.App.UntilAsync(() => rig.App.Main.LastIndex!.EntityOf("zone/lamp") is not null);
+        string[] Offered()
+        {
+            var label = FindNode(rig, "icicle.PointLight/intensity", "label");
+            rig.App.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, label.X + 4, label.Y + 4, 2, 2, Dx: 0.0, Dy: 0.0));
+            rig.App.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, label.X + 4, label.Y + 4, 2, 0, Dx: 0.0, Dy: 0.0));
+            return [.. rig.App.Menus.OpenedContexts[^1].OfType<MenuCommand>().Select(static c => c.Command["inspector.".Length..])];
+        }
+
+        await rig.SelectAsync("light");
+        Assert.Equal(["reset-value", "copy-value", "paste-value", "copy-field-path"], Offered());
+        await rig.SelectAsync("zone/lamp");
+        Assert.Equal(["copy-value", "copy-field-path"], Offered());
+        foreach (var (command, args) in new[] { ("reset-value", new JsonObject()), ("paste-value", new JsonObject { ["text"] = "3" }) })
+        {
+            args["field"] = "icicle.PointLight/intensity";
+            var refused = await rig.App.TryAsync($"inspector.{command}", args);
+            Assert.Equal((false, "Intensity can't be edited here."), (refused.Ok, refused.Message));
+        }
+    }
+
+    [Fact]
     public void AListOfFlagsHasARowForEach()
     {
         var turns = InspectorSchema.FieldsOf(ComponentSchema.Create(("turns", FieldSchema.Array(FieldSchema.FlagsOf(("spin", 1u)), 2))).ToJsonSchema("game.Turns")).Single();
@@ -1025,7 +1035,7 @@ public sealed partial class InspectorPanelTests
             ("one", FieldSchema.F32.Bounds(0, Math.PI).Unit(kept)), ("three", FieldSchema.Vec3f.Unit(kept))).ToJsonSchema("game.Turns"));
         var one = Assert.IsType<NumberFieldShape>(fields[0].Shape).Spec;
         Assert.Equal((shown, 0.0, 180.0), (one.Unit, one.Min!.Value, Math.Round(one.Max!.Value, 4)));
-        Assert.Equal(shown, Assert.IsType<VectorFieldShape>(fields[1].Shape).Spec.Unit);
+        Assert.Equal(shown, Assert.IsType<VectorFieldShape>(fields[1].Shape).Each.Spec.Unit);
     }
 
     [Fact]

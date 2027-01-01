@@ -89,6 +89,12 @@ public class ComponentDefinition : IDefinedEntry
     public IReadOnlyList<ComponentDefinition> Requires { get; }
     public IValueSerializer? Serializer { get; }
 
+    /// <inheritdoc cref="IcicleComponentAttribute.Icon"/>
+    public string? Icon { get; private init; }
+
+    /// <inheritdoc cref="IcicleComponentAttribute.IconRank"/>
+    public int IconRank { get; private init; }
+
     IRegistryKind IDefinedEntry.Kind => Kind;
 
     public void Apply(IAppBuilder app) => app.Add(Kind, this);
@@ -100,7 +106,9 @@ public class ComponentDefinition : IDefinedEntry
         bool derived = false,
         bool sceneInstance = false,
         bool track = false,
-        IReadOnlyList<ComponentDefinition>? requires = null) =>
+        IReadOnlyList<ComponentDefinition>? requires = null,
+        string? icon = null,
+        int iconRank = 0) =>
         new(
             id,
             version,
@@ -110,7 +118,11 @@ public class ComponentDefinition : IDefinedEntry
             isSceneInstance: sceneInstance,
             track: track,
             requires: requires is null ? [] : [.. requires],
-            serializer: null);
+            serializer: null)
+        {
+            Icon = icon,
+            IconRank = iconRank,
+        };
 
     public static ComponentDefinition<T> Define<T>(
         string id,
@@ -122,7 +134,9 @@ public class ComponentDefinition : IDefinedEntry
         bool derived = false,
         bool sceneInstance = false,
         bool track = false,
-        IReadOnlyList<ComponentDefinition>? requires = null)
+        IReadOnlyList<ComponentDefinition>? requires = null,
+        string? icon = null,
+        int iconRank = 0)
         where T : unmanaged =>
         new(
             id,
@@ -136,7 +150,11 @@ public class ComponentDefinition : IDefinedEntry
             writeRow: writeRow,
             isDirectBlittable: readRow is null && writeRow is null
                 ? (schema.FullMask is null && Unsafe.SizeOf<T>() == schema.Size)
-                : (isDirectBlittable && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.Size));
+                : (isDirectBlittable && schema.FullMask is null && Unsafe.SizeOf<T>() == schema.Size))
+        {
+            Icon = icon,
+            IconRank = iconRank,
+        };
 
     public static ComponentDefinition DefineTag(
         string id,
@@ -144,8 +162,10 @@ public class ComponentDefinition : IDefinedEntry
         bool derived = false,
         bool sceneInstance = false,
         bool track = false,
-        IReadOnlyList<ComponentDefinition>? requires = null) =>
-        Define(id, ComponentSchema.Empty, version, derived, sceneInstance, track, requires);
+        IReadOnlyList<ComponentDefinition>? requires = null,
+        string? icon = null,
+        int iconRank = 0) =>
+        Define(id, ComponentSchema.Empty, version, derived, sceneInstance, track, requires, icon, iconRank);
 
     public static ObjectComponentDefinition<T> DefineObject<T>(
         string id,
@@ -187,6 +207,11 @@ public class ComponentDefinition : IDefinedEntry
             ["tag"] = IsTag,
             ["requires"] = JsonUtil.StringArray(Requires.Select(r => r.Id)),
         };
+        if (Icon is not null)
+        {
+            meta["icon"] = Icon;
+            meta["iconRank"] = IconRank;
+        }
         if (IsObject)
         {
             return new JsonObject

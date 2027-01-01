@@ -224,21 +224,14 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
-    public void EditorFieldsRendersAllWidgetsHandlesQuatRoundTripAndRatioLock()
+    public void EditorFieldsRendersAllWidgetsAndHandlesRatioLock()
     {
         var ctx = MakeCtx();
         var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
 
-        // Quaternion <-> Euler round-trip
-        var q = EditorFields.EulerDegToQuat([30.0, -45.0, 60.0]);
-        var euler = EditorFields.QuatToEulerDeg(q);
-        Assert.Equal(30.0, euler[0], 2);
-        Assert.Equal(-45.0, euler[1], 2);
-        Assert.Equal(60.0, euler[2], 2);
-
-        // Vec3 with ratio lock scales other axes proportionally
+        // A vector with ratio lock scales other axes proportionally
         double[]? updated = null;
-        var vecNode = fields.Vec3(ctx, new VectorFieldSpec(
+        var vecNode = fields.Vector(ctx, new VectorFieldSpec(
             "scale", "Scale", [2.0, 4.0, 6.0],
             e => updated = e.Apply([2.0, 4.0, 6.0]),
             DefaultValue: [1.0, 1.0, 1.0],
@@ -254,9 +247,8 @@ public sealed class FieldsPaletteSettingsTests
 
         // Render every remaining widget variant (verifies zero missing i18n keys)
         Assert.NotNull(fields.Text(ctx, new TextFieldSpec("name", "Name", "Hero", _ => { }, DefaultValue: "Default")));
-        Assert.NotNull(fields.Int(ctx, new NumberFieldSpec("count", "Count", FieldValue<double>.Mixed, _ => { })));
-        Assert.NotNull(fields.Float(ctx, new NumberFieldSpec("mass", "Mass", 1.5, _ => { }, DefaultValue: 1.0)));
-        Assert.NotNull(fields.Quat(ctx, "rot", "Rotation", q, _ => { }));
+        Assert.NotNull(fields.Number(ctx, new NumberFieldSpec("count", "Count", FieldValue<double>.Mixed, _ => { })));
+        Assert.NotNull(fields.Number(ctx, new NumberFieldSpec("mass", "Mass", 1.5, _ => { }, DefaultValue: 1.0)));
         Assert.NotNull(fields.Checkbox(ctx, new FieldSpec<bool>("vis", "Visible", true, _ => { }, HasDefault: true, DefaultValue: false)));
         Assert.NotNull(fields.Toggle(ctx, new FieldSpec<bool>("cast", "Cast Shadows", false, _ => { })));
         Assert.NotNull(fields.Dropdown(ctx, new DropdownFieldSpec("mode", "Mode", "a", [new("a", "Alpha"), new("b", "Beta")], _ => { })));
@@ -288,9 +280,6 @@ public sealed class FieldsPaletteSettingsTests
         Assert.Equal("hero", droppedEntity);
 
         Assert.NotNull(fields.Flags(ctx, new FlagsFieldSpec("layers", "Layers", [0b01], [new("Default", 1), new("UI", 2)], _ => { })));
-        var curveNode = fields.Curve(ctx, new CurveFieldSpec("size", "Size", new CurvePoint[] { new(0, 0), new(1, 1) }, _ => { }));
-        var canvas = FindByKey(curveNode, "curve")!;
-        Assert.Single(canvas.VectorPaths!);
     }
 
     [Fact]

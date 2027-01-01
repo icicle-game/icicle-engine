@@ -172,10 +172,8 @@ public sealed class ProjectController
 
     private OfferedProject? Picked => _examples ? _example : _template;
 
-    public bool IsPublishing => _publishing;
     /// <summary>The window that asks how to publish, and shows how far it is.</summary>
     internal PublishWindow Publish => _publish;
-    public string? LastPublishedDir => _lastPublishedDir;
 
     /// <summary>Reads <c>recent.toml</c>, puts any currently open Project first, and probes path existence.</summary>
     public async Task LoadAsync()

@@ -126,4 +126,4 @@ static readonly SystemDefinition Alarm = SystemDefinition.Define(
 
 ## 检查
 
-协议方法 `cutscene.state` 给出正在播放的时刻、镜头、动作、声音和字幕，还有不能播放的原因。`cutscene.preview` 在编辑模式里把场景停在某一秒。写检查脚本时，看完和跳过各查一次，守夜人的 `checks.run` 就是这样做的。
+协议方法 `cutscene.state` 给出正在播放的时刻、镜头、动作、声音和字幕，还有不能播放的原因（`problem`），以及它说的是文件里的哪几块（`blocks`：列表的名字与序号，从 0 数起）。`cutscene.preview` 在编辑模式里把场景停在某一秒。写检查脚本时，看完和跳过各查一次，守夜人的 `checks.run` 就是这样做的。

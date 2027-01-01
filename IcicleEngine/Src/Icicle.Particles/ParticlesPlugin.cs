@@ -617,6 +617,7 @@ public static class ParticlePlugin
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particles",
+        icon: "vfx",
         requires: [RenderPlugin.Plugin, ParticleEcsPlugin.Plugin, RenderAssetsPlugin.Plugin, AssetResidencyPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["budget"] = JsonSchemaValidator.IntegerSchema(1, long.MaxValue).WithDescription("The most GPU memory for all particles, in bytes. Without it only the GPU sets a limit.") }),
         register:

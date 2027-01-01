@@ -253,7 +253,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition RegistrySchema => InspectionMethodDefinition.DefineSync(
         "registry.schema",
-        "Returns JSON Schema 2020-12 definitions for all registered Components, Resources, and Messages; x-icicle of a Component or Resource names the Plugin that registers it.",
+        "Returns JSON Schema 2020-12 definitions for all registered Components, Resources, and Messages; x-icicle of a Component or Resource names the Plugin that registers it, and of a Component its icon.",
         InspectionEffect.Read,
         Empty,
         Open,

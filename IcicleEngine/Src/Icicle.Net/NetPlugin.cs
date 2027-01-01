@@ -46,6 +46,8 @@ public sealed class NetPlugin : IPlugin, IPlaysTogether
 
     public string Name => "icicle.net";
 
+    public string Icon => "avatar";
+
     public IReadOnlyList<PluginRef> Requires => [InputPlugin.Instance];
 
     public JsonObject Defaults => new() { ["ahead"] = 8, ["leastDelay"] = 0, ["mostDelay"] = 15 };

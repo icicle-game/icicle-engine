@@ -51,7 +51,7 @@ public enum VolumeShape
 }
 
 /// <summary>A region of space around the Entity, in which the other Components on it that need one act, such as a <see cref="TriggerVolume"/> or fog.</summary>
-[IcicleComponent("icicle.Volume", Requires = [typeof(Transform)], Track = true)]
+[IcicleComponent("icicle.Volume", Icon = "collider", IconRank = 25, Requires = [typeof(Transform)], Track = true)]
 public partial struct Volume
 {
     /// <summary>The form of the region, with a capsule along Y. It turns and scales with the Transform.</summary>
@@ -90,7 +90,7 @@ public partial struct Volume
 }
 
 /// <summary>Lets a <see cref="TriggerVolume"/> and a <see cref="KillVolume"/> notice this Entity, by the position of its Transform.</summary>
-[IcicleComponent("icicle.VolumeTarget", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.VolumeTarget", Icon = "pin", Requires = [typeof(Transform)])]
 public partial struct VolumeTarget
 {
     /// <summary>Bits of the groups it belongs to; a Volume notices it when its FilterMask shares one of them.</summary>
@@ -98,7 +98,7 @@ public partial struct VolumeTarget
 }
 
 /// <summary>Sends <see cref="VolumeEntered"/>, <see cref="VolumeStayed"/> and <see cref="VolumeExited"/> as each <see cref="VolumeTarget"/> comes, stays and goes. It needs no physics.</summary>
-[IcicleComponent("icicle.TriggerVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.TriggerVolume", Icon = "collider", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct TriggerVolume
 {
     /// <summary>Notices only an Entity whose <see cref="VolumeTarget.Mask"/> shares a bit with this.</summary>
@@ -115,7 +115,7 @@ public partial struct TriggerVolume
 }
 
 /// <summary>What the <see cref="TriggerVolume"/>s know of this <see cref="VolumeTarget"/>, so that a saved game goes on as it was. The engine adds, writes and removes it.</summary>
-[IcicleComponent("icicle.VolumeVisits")]
+[IcicleComponent("icicle.VolumeVisits", Icon = "collider")]
 public partial struct VolumeVisits
 {
     /// <summary>How many triggers one Entity can be inside, or wait for, without a saved game forgetting some of them.</summary>
@@ -133,7 +133,7 @@ public partial struct VolumeVisits
 }
 
 /// <summary>Sends <see cref="VolumeHazard"/> in every Step for each <see cref="VolumeTarget"/> inside. The Game decides what that does to it.</summary>
-[IcicleComponent("icicle.KillVolume", Requires = [typeof(Volume)])]
+[IcicleComponent("icicle.KillVolume", Icon = "warning", IconRank = 40, Requires = [typeof(Volume)])]
 public partial struct KillVolume
 {
     /// <summary>Notices only an Entity whose <see cref="VolumeTarget.Mask"/> shares a bit with this.</summary>

@@ -26,7 +26,7 @@ public enum VisibilityState
 }
 
 /// <summary>Hides an Entity and everything below it in the Hierarchy. Simulation, physics and animation go on.</summary>
-[IcicleComponent("icicle.Visibility", Track = true)]
+[IcicleComponent("icicle.Visibility", Icon = "visible", Track = true)]
 public partial struct Visibility
 {
     /// <summary>Whether this Entity hides itself.</summary>

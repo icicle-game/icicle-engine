@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Commands;
@@ -44,7 +43,7 @@ public sealed class ProjectSettingsModal
     /// <summary>What the Host tells of one Plugin.</summary>
     /// <param name="OptionsFrom">The Plugin whose code sets its options, empty for the Game's own; null when the Project does.</param>
     private sealed record PluginRow(
-        string Id, PluginGroup Group, string? Summary, JsonObject? Schema, ImmutableArray<SchemaField> Fields, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
+        string Id, PluginGroup Group, string? Summary, IconName Icon, JsonObject? Schema, ImmutableArray<SchemaField> Fields, IReadOnlyList<string> Needs, bool GameNeedsIt, IReadOnlyList<string> UsedBy, string? OptionsFrom);
 
     private readonly ProjectSettingsOptions _options;
     private readonly EditorFields _fields;
@@ -182,6 +181,7 @@ public sealed class ProjectSettingsModal
                 row!["id"]!.GetValue<string>(),
                 row["group"]!.GetValue<string>() switch { "always" => PluginGroup.Always, "engine" => PluginGroup.Engine, _ => PluginGroup.Game },
                 row["summary"]?.GetValue<string>(),
+                row["icon"]?.GetValue<string>() is { } name && IconCatalog.TryParse(name, out var icon) ? icon : IconName.Component,
                 row["schema"] as JsonObject,
                 row["schema"] is JsonObject schema ? InspectorSchema.FieldsOf(schema) : [],
                 JsonNodeHelpers.Strings(row["needs"]),
@@ -256,7 +256,7 @@ public sealed class ProjectSettingsModal
         SettingsFrame.Page PageOf(PluginRow row)
         {
             var name = NameOf(msg, row.Id, out var localized);
-            return new(row.Id, name, Icons.PluginIcon(row.Id), HintOf(msg, row),
+            return new(row.Id, name, row.Icon, HintOf(msg, row),
                 msg.Get(row.Group == PluginGroup.Always ? I18nKeys.ProjectSettingsGroupGame : I18nKeys.ProjectSettingsGroupPlugins), Verbatim: !localized);
         }
 
@@ -354,7 +354,7 @@ public sealed class ProjectSettingsModal
 
         var track = EditorControls.Switch(t, new ToggleSpec("track", name, on, static _ => { }, Disabled: locked is not null));
         var line = EditorControls.CardRow(t,
-            new CardRowSpec("switch", name, HintOf(msg, row), Icons.PluginIcon(row.Id), on ? t.Color.Text.Primary : t.Color.Text.Tertiary,
+            new CardRowSpec("switch", name, HintOf(msg, row), row.Icon, on ? t.Color.Text.Primary : t.Color.Text.Tertiary,
                 Strong: true, TitleVerbatim: !localized, HintVerbatim: !localized),
             track with { Role = null, Name = null, States = null, Variants = null, OnClick = null });
         var children = new List<UiNode>
@@ -490,7 +490,10 @@ public sealed class ProjectSettingsModal
         var usual = row.Schema!["properties"]![field.Key]!["default"];
         var value = Shown[row.Id]?[field.Key] ?? usual;
         var option = $"{row.Id}.{field.Key}";
-        var shown = _dragged is { } dragged && dragged.Option == option ? dragged.Value : value;
+        var shape = field.Shape;
+        var standard = shape.Shown(usual);
+        var from = shape.Shown(value);
+        var now = _dragged is { } dragged && dragged.Option == option ? shape.Shown(dragged.Value) : from;
 
         void Set(JsonNode? next) => Change(content =>
         {
@@ -506,39 +509,38 @@ public sealed class ProjectSettingsModal
         });
 
         // A drag rebuilds the Game once, when it ends.
-        Action<FieldEdit<T>> Edit<T>(T from, Func<T, JsonNode?> write) => edit =>
+        Action<FieldEdit<T>> Edit<T>(T before, Func<T, JsonNode?> write) => edit =>
         {
-            _dragged = edit.Phase == FieldPhase.Drag ? (option, write(edit.Apply(from))) : null;
+            _dragged = edit.Phase == FieldPhase.Drag ? (option, write(edit.Apply(before))) : null;
             if (edit.Phase is FieldPhase.Drag or FieldPhase.Cancel) _options.Rebuild();
-            else Set(write(edit.Apply(from)));
+            else Set(write(edit.Apply(before)));
         };
 
-        static string Written(JsonNode? node) => JsonNodeHelpers.TryGetString(node, out var text) ? text : node is null ? "" : JsonUtil.ToCompactJson(node);
-        static JsonNode? Read(string text)
+        // Words that say no value of it go to the Game as they are, and that says what it takes.
+        JsonNode? Typed(string text)
         {
-            if (string.IsNullOrWhiteSpace(text)) return null;
-            try { return JsonNode.Parse(text); }
-            catch (JsonException) { return JsonValue.Create(text.Trim()); }
+            if (text.Length == 0) return null;
+            try { return shape.Kept(shape.Parse(text)); }
+            catch (FormatException) { return JsonValue.Create(text); }
         }
 
-        switch (field.Shape)
+        switch (shape)
         {
-            case NumberFieldShape { Radians: false } number when JsonNodeHelpers.TryGetDouble(usual, out var standard) && JsonNodeHelpers.TryGetDouble(value, out var from) && JsonNodeHelpers.TryGetDouble(shown, out var now):
-                return _fields.Number(ctx, new NumberFieldSpec(option, label, now,
-                    Edit(from, to => number.Spec.Integer ? JsonValue.Create((long)Math.Round(to)) : JsonValue.Create(to)), number.Spec, standard, disabled, tooltip, !localized));
-            case BoolFieldShape { Number: false } when JsonNodeHelpers.TryGetBool(usual, out var standard) && JsonNodeHelpers.TryGetBool(value, out var from):
-                return _fields.Toggle(ctx, new FieldSpec<bool>(option, label, from, Edit(from, static to => JsonValue.Create(to)), true, standard, disabled, tooltip, !localized));
-            case EnumFieldShape choice when JsonNodeHelpers.TryGetString(usual, out var standard) && JsonNodeHelpers.TryGetString(value, out var from):
-                return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, from, InspectorSchema.ValueOptions(row.Id, choice.Options, ctx.Messages),
-                    Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
-            case FlagsFieldShape flags when JsonNodeHelpers.TryGetInt64(usual, out var standard) && JsonNodeHelpers.TryGetInt64(value, out var from):
-                return _fields.Flags(ctx, new FlagsFieldSpec(option, label, [from], InspectorSchema.FlagOptions(row.Id, flags, ctx.Messages),
-                    Edit(from, static to => JsonValue.Create(to)), standard, disabled, tooltip, !localized));
+            case NumberFieldShape number when JsonNodeHelpers.TryGetDouble(standard, out var usually) && JsonNodeHelpers.TryGetDouble(from, out var before) && JsonNodeHelpers.TryGetDouble(now, out var held):
+                return _fields.Number(ctx, new NumberFieldSpec(option, label, held, Edit(before, to => shape.Kept(JsonValue.Create(to))), number.Spec, usually, disabled, tooltip, !localized));
+            case BoolFieldShape when JsonNodeHelpers.TryGetBool(standard, out var usually) && JsonNodeHelpers.TryGetBool(from, out var before):
+                return _fields.Toggle(ctx, new FieldSpec<bool>(option, label, before, Edit(before, to => shape.Kept(JsonValue.Create(to))), true, usually, disabled, tooltip, !localized));
+            case EnumFieldShape choice when JsonNodeHelpers.TryGetString(standard, out var usually) && JsonNodeHelpers.TryGetString(from, out var before):
+                return _fields.Dropdown(ctx, new DropdownFieldSpec(option, label, before, InspectorSchema.ValueOptions(row.Id, choice.Options, ctx.Messages),
+                    Edit(before, static to => JsonValue.Create(to)), usually, disabled, tooltip, !localized));
+            case FlagsFieldShape flags when JsonNodeHelpers.TryGetInt64(standard, out var usually) && JsonNodeHelpers.TryGetInt64(from, out var before):
+                return _fields.Flags(ctx, new FlagsFieldSpec(option, label, [before], InspectorSchema.FlagOptions(row.Id, flags, ctx.Messages),
+                    Edit(before, static to => JsonValue.Create(to)), usually, disabled, tooltip, !localized));
             default:
-                var asText = field.Shape is StringFieldShape;
-                return _fields.Text(ctx, new TextFieldSpec(option, label, Written(value),
-                    Edit(Written(value), to => asText && to.Length > 0 ? JsonValue.Create(to) : Read(to)),
-                    Placeholder: ctx.Messages.Get(I18nKeys.ProjectSettingsNotSet), DefaultValue: usual is null ? null : Written(usual), Disabled: disabled, LabelTooltip: tooltip, LabelVerbatim: !localized));
+                // Without a value it is empty, and not what the shape shows of none.
+                var text = value is null ? string.Empty : shape.Text(from);
+                return _fields.Text(ctx, new TextFieldSpec(option, label, text, Edit(text, Typed),
+                    Placeholder: ctx.Messages.Get(I18nKeys.ProjectSettingsNotSet), DefaultValue: usual is null ? null : shape.Text(standard), Disabled: disabled, LabelTooltip: tooltip, LabelVerbatim: !localized));
         }
     }
 }

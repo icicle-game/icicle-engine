@@ -88,7 +88,7 @@ public static class CutscenePlugin
 
     private static readonly InspectionMethodDefinition StateMethod = InspectionMethodDefinition.DefineSync(
         "cutscene.state",
-        "Reads the Cutscene of an Entity, null when it has none: state, whether it is previewed, time and duration in seconds, the index of the shot it shows (null for the Camera of the game before the first), the indices of the clips, sounds and texts that are on, and problem, which tells why it cannot be played (null when it can). With the cursor of an earlier read as since, only when it changed (subscribable via since).",
+        "Reads the Cutscene of an Entity, null when it has none: state, whether it is previewed, time and duration in seconds, the index of the shot it shows (null for the Camera of the game before the first), the indices of the clips, sounds and texts that are on, problem, which tells why it cannot be played (null when it can), and blocks, which names each block of the file that this is about by its list and its index there. With the cursor of an earlier read as since, only when it changed (subscribable via since).",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject> { ["entity"] = ValueCodec.EntityRefSchema, ["since"] = JsonSchemaValidator.StringSchema() },
@@ -109,6 +109,7 @@ public static class CutscenePlugin
     /// <summary>Plays Cutscenes; a Project turns it on with <c>[plugins."icicle.cutscene"]</c> in <c>project.icicle</c>.</summary>
     public static PluginDefinition Instance { get; } = new(
         "icicle.cutscene",
+        icon: "keyframe",
         requires: [TransformPlugin.Instance, CameraPlugin.Plugin, AnimationPlugin.Instance],
         register:
         [

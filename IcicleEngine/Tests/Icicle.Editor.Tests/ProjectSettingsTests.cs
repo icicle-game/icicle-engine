@@ -100,7 +100,11 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
                 Row("icicle.nav", byGame: true, configuredBy: "game", schema: physics),
                 Row("icicle.physics.jolt", schema: physics),
                 Row("icicle.footIk", needs: ["icicle.animation", "icicle.physics.jolt"]),
-                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: Options(("drops", JsonSchemaValidator.IntegerSchema(1, 9000)))),
+                Row("acme.weather", group: "game", summary: "Rain, snow and wind.", schema: Options(
+                    ("drops", JsonSchemaValidator.IntegerSchema(1, 9000)),
+                    ("slant", FieldSchema.F32.Default(0.7853982f).Unit("rad").JsonSchema),
+                    ("wind", FieldSchema.Vec3f.JsonSchema),
+                    ("sky", FieldSchema.Vec3f.Color().JsonSchema))),
                 .. _content.ContainsKey("icicle.net") ? [Row("icicle.net", schema: Options(("mostDelay", JsonSchemaValidator.IntegerSchema(1, 30).WithDefault(20))))] : (JsonNode[])[],
             ]),
         };
@@ -363,6 +367,16 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         Assert.Equal(("", "Not set"), (Box("acme.weather", "drops").Value, Box("acme.weather", "drops").Placeholder));
         Assert.Equal("""{"drops":800}""", await TypeAsync("acme.weather", "drops", "800"));
         Assert.Equal("{}", await TypeAsync("acme.weather", "drops", ""));
+
+        // What has no field of its own here is typed as the Inspector copies it. What is not that goes to the Game as it is, which says what it takes.
+        Assert.Equal("""{"wind":[1,0,-2.5]}""", await TypeAsync("acme.weather", "wind", "1, 0, -2.5"));
+        Assert.Equal("1, 0, -2.5", Box("acme.weather", "wind").Value);
+        Assert.Equal("""{"wind":"west"}""", await TypeAsync("acme.weather", "wind", "west"));
+        Assert.Equal("{}", await TypeAsync("acme.weather", "wind", ""));
+        Assert.Equal("""{"sky":[1,0,0]}""", await TypeAsync("acme.weather", "sky", "1, 0, 0"));
+        Assert.Equal("1, 0, 0, 1", Box("acme.weather", "sky").Value);
+        Assert.Equal("{}", await TypeAsync("acme.weather", "sky", ""));
+        Assert.Contains("45.0°", Texts(Field("acme.weather", "slant")));
 
         // A choice is shown by its name and written as its word.
         await PressAsync(Find(Field("icicle.physics.jolt", "broadPhase"), "select"));

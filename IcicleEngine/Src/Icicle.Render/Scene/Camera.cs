@@ -182,7 +182,7 @@ public enum CameraClear
 }
 
 /// <summary>How a Camera maps the World to its picture.</summary>
-[IcicleComponent("icicle.Projection")]
+[IcicleComponent("icicle.Projection", Icon = "camera")]
 public partial struct Projection
 {
     /// <summary>How distance changes the size of things.</summary>
@@ -208,7 +208,7 @@ public partial struct Projection
 }
 
 /// <summary>Draws the World as its Entity sees it, looking along -Z with +Y up.</summary>
-[IcicleComponent("icicle.Camera", Requires = [typeof(Projection), typeof(Transform)])]
+[IcicleComponent("icicle.Camera", Icon = "camera", IconRank = 90, Requires = [typeof(Projection), typeof(Transform)])]
 public partial struct Camera
 {
     /// <summary>Cameras with the same target draw from the lowest to the highest, each over those before it.</summary>

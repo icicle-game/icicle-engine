@@ -499,7 +499,7 @@ Editor 界面里一个有名字的外观取值（颜色、尺寸、字体、圆�
 _Avoid_: Style variable, Theme color, Skin value
 
 **Icon**:
-Editor 界面里一个有语义名字的单色图形，取自随引擎附带的图标字体，按名字和尺寸档引用；颜色只由所在控件的状态或它表达的状态决定，不按类型上色。
+Editor 界面里一个有语义名字的单色图形，取自随引擎附带的图标字体，按名字和尺寸档引用；Asset Kind、Component 和 Plugin 在自己的定义里说用哪一个。颜色只由所在控件的状态或它表达的状态决定，不按类型上色。
 _Avoid_: Glyph（专指文字字形）, Symbol, Sprite（Sprite 是游戏里的 2D 图像）
 
 **Theme**:

@@ -5,7 +5,7 @@ using Icicle.Core.Protocol;
 namespace Icicle.Core;
 
 /// <summary>Loads a Scene under this Entity while a <see cref="StreamingSource"/> is near its <see cref="Volume"/>, and takes it away again when none is.</summary>
-[IcicleComponent("icicle.SubScene", Requires = [typeof(Volume)], Track = true, SceneInstance = true)]
+[IcicleComponent("icicle.SubScene", Icon = "scene", IconRank = 30, Requires = [typeof(Volume)], Track = true, SceneInstance = true)]
 public partial struct SubScene
 {
     /// <summary>The Scene to load; empty loads none and takes away the one that is there.</summary>
@@ -46,7 +46,7 @@ public partial struct SubSceneState
 }
 
 /// <summary>A place around which each <see cref="SubScene"/> loads, such as the player. Without any, the first Camera that draws to the window takes its place.</summary>
-[IcicleComponent("icicle.StreamingSource", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.StreamingSource", Icon = "pin", IconRank = 30, Requires = [typeof(Transform)])]
 public partial struct StreamingSource
 {
     /// <summary>Off, nothing loads around this Entity.</summary>

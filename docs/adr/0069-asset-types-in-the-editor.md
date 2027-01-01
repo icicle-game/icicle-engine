@@ -7,6 +7,7 @@
 - `AssetKind` 与 `Importer` 可选声明 `look: { label?, icon?, hue? }`（`AssetLook`），经 `asset.kinds`、`asset.importers` 给出。`label` 是英文名；`icon` 是 Icon Name（ADR-0065）；`hue` 是八个语义色之一（`scene`、`mesh`、`material`、`texture`、`animation`、`audio`、`vfx`、`script`）。core 不依赖 ui，所以三者都是普通字符串，由 Editor 核对：不认识的图标退回 `file`，不认识的颜色退回 `other`。
 - 产出一种 Asset Kind 的 Importer，源文件按那个 Asset Kind 显示（`.png` 是 Texture）；产出多种的按 Importer 自己的外观（`.glb` 是 Model）。
 - 引擎自带种类的名字在 Editor 的消息目录里按 id 翻译（`assetTypes`）；Plugin 的种类显示它声明的 `label`，没有就由 id 最后一段得出（`game.lootTable` → Loot Table），不翻译。没有人认领的文件是 File。
+- Component 和 Plugin 的图标同样写在自己的定义里：`[IcicleComponent(…, Icon, IconRank)]` 随 `registry.schema` 的 `x-icicle` 给出，`PluginDefinition` 的 `icon` 随 `host.plugins` 给出。一个 Entity 用它的 Component 里 `IconRank` 最大的那个图标，同样大时按 id，0 从不代表 Entity。不认识的图标退回 `component`。引擎里作者能添加的 Component 和能启用的 Plugin 都有图标，由测试保证；引擎推导出来的 Component 没有。Editor 里不再有它们的表。
 - Plugin 只能从八色里选，不能自带颜色：自带颜色会撞色，也过不了主题的对比度底线。
 
 ## Asset Browser

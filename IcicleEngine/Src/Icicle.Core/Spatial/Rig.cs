@@ -2,11 +2,11 @@ using System.Runtime.CompilerServices;
 namespace Icicle.Core;
 
 /// <summary>Marks the Entity that stands for a whole set of Joints: each <see cref="Joint"/> and each <see cref="SkinnedMesh"/> that belong together name it.</summary>
-[IcicleComponent("icicle.Skeleton")]
+[IcicleComponent("icicle.Skeleton", Icon = "skeleton", IconRank = 12)]
 public partial struct Skeleton;
 
 /// <summary>One bone of a Model: its Transform moves the vertices of a <see cref="SkinnedMesh"/> that are bound to it.</summary>
-[IcicleComponent("icicle.Joint", Requires = [typeof(Transform)])]
+[IcicleComponent("icicle.Joint", Icon = "joint", Requires = [typeof(Transform)])]
 public partial struct Joint
 {
     /// <summary>The Entity with the <c>Skeleton</c> that it belongs to.</summary>
@@ -16,7 +16,7 @@ public partial struct Joint
 }
 
 /// <summary>Draws the Mesh of this Entity bent by the Joints of a Skeleton, which also place it: its own Transform does not move it.</summary>
-[IcicleComponent("icicle.SkinnedMesh")]
+[IcicleComponent("icicle.SkinnedMesh", Icon = "mesh", IconRank = 10)]
 public partial struct SkinnedMesh
 {
     /// <summary>The Entity with the <c>Skeleton</c> whose Joints bend the Mesh.</summary>
@@ -30,7 +30,7 @@ public struct MorphWeightValues
 }
 
 /// <summary>How far the Mesh of this Entity is changed towards its morph targets, such as the expressions of a face.</summary>
-[IcicleComponent("icicle.MorphWeights")]
+[IcicleComponent("icicle.MorphWeights", Icon = "avatar")]
 public partial struct MorphWeights
 {
     /// <summary>Share of each morph target, in the order of the Mesh: 0 leaves it out, 1 applies it in full.</summary>
@@ -39,7 +39,7 @@ public partial struct MorphWeights
 }
 
 /// <summary>Lets Animation Clips move this Entity: a Clip finds it by <see cref="Id"/> under its <c>AnimationPlayer</c>.</summary>
-[IcicleComponent("icicle.AnimationTarget")]
+[IcicleComponent("icicle.AnimationTarget", Icon = "animation")]
 public partial struct AnimationTarget
 {
     /// <summary>The Entity with the <c>AnimationPlayer</c> that moves this one. When empty, the engine writes the nearest one here, from the Entity itself upwards.</summary>

@@ -273,11 +273,11 @@ public sealed class PreviewTests
     {
         await using var set = await StartAsync();
         async Task<string> State() => ((JsonArray)(await set.Call("cutscene.state", ("entity", "alarm")))!["updates"]!)[0]!.ToJsonString();
-        Assert.Equal("""{"state":"stopped","preview":false,"time":0,"duration":5,"shot":null,"clips":[],"sounds":[],"texts":[],"problem":null}""", await State());
+        Assert.Equal("""{"state":"stopped","preview":false,"time":0,"duration":5,"shot":null,"clips":[],"sounds":[],"texts":[],"problem":null,"blocks":[]}""", await State());
         await set.Preview(1.25);
-        Assert.Equal("""{"state":"stopped","preview":true,"time":1.25,"duration":5,"shot":0,"clips":[0],"sounds":[0],"texts":[0],"problem":null}""", await State());
+        Assert.Equal("""{"state":"stopped","preview":true,"time":1.25,"duration":5,"shot":0,"clips":[0],"sounds":[0],"texts":[0],"problem":null,"blocks":[]}""", await State());
         await set.Preview(99.0);
-        Assert.Equal("""{"state":"stopped","preview":true,"time":5,"duration":5,"shot":1,"clips":[],"sounds":[],"texts":[],"problem":null}""", await State());
+        Assert.Equal("""{"state":"stopped","preview":true,"time":5,"duration":5,"shot":1,"clips":[],"sounds":[],"texts":[],"problem":null,"blocks":[]}""", await State());
         var cursor = (await set.Call("cutscene.state", ("entity", "alarm")))!["cursor"]!.GetValue<string>();
         Assert.Empty((JsonArray)(await set.Call("cutscene.state", ("entity", "alarm"), ("since", cursor)))!["updates"]!);
 
@@ -293,5 +293,50 @@ public sealed class PreviewTests
         playing.Stage.Steps(9);
         var state = ((JsonArray)(await playing.Call("cutscene.state", ("entity", "alarm")))!["updates"]!)[0]!;
         Assert.Equal(("playing", 0, 1), (state["state"]!.GetValue<string>(), state["shot"]!.GetValue<int>(), ((JsonArray)state["sounds"]!).Count));
+    }
+
+    private const string LookClip = "\"icicle.animationClip:Look.anim\"", Bell = "\"icicle.audio:Bell.wav\"";
+    private const string MoreClips = $"""
+        [[clips]]
+        at = 1.5
+        who = "guard"
+        clip = {LookClip}
+        [[clips]]
+        at = 2.0
+        who = "guard"
+        clip = {LookClip}
+        [[sounds]]
+        """;
+
+    [Theory]
+    [InlineData("view = \"far\"", "view = \"gone\"", "nobody is called \"gone\"", "shots 0")]
+    [InlineData("view = \"far\"", "view = \"door\"", "shot 1 is seen from \"door\", which has no icicle.Shot", "shots 0")]
+    [InlineData("who = \"guard\"", "who = \"door\"", "clip 1 is for \"door\", and has no Animation Player, nor has anything below it", "clips 0")]
+    [InlineData("mark = \"door\"", "mark = \"gone\"", "nobody is called \"gone\"", "clips 0")]
+    [InlineData("mark = \"door\"", "mark = \"lamp\"", "clip 1 is for \"guard\", and its mark has no Transform", "clips 0")]
+    [InlineData("length = 2.0", "from = 9.5", "clip 1 begins after the end of its Animation Clip", "clips 0")]
+    [InlineData("[[sounds]]", MoreClips, "clip 3: \"guard\" plays 2 others already, and that is as many as go together", "clips 2")]
+    [InlineData(LookClip, "\"icicle.animationClip:Lookout.anim\"", "\"icicle.animationClip:Lookout.anim\" could not be loaded", "clips 0")]
+    [InlineData(Bell, "\"icicle.audio:Bells.wav\"", "\"icicle.audio:Bells.wav\" could not be loaded", "sounds 0")]
+    [InlineData(Bell, $"{Bell}\nwho = \"gone\"", "nobody is called \"gone\"", "sounds 0")]
+    [InlineData("who = \"lamp\"", "who = \"door\"", "keys 1 drive game.Lamp.power, and \"door\" has no game.Lamp", "keys 0")]
+    // The guard and the lamp are both somebody who is not there.
+    [InlineData("who =", "who = \"gone\" #", "nobody is called \"gone\"", "clips 0, keys 0")]
+    public async Task EveryProblemNamesTheBlocksItIsIn(string good, string bad, string says, string blocks)
+    {
+        await using var set = await StartAsync(Text.Replace(good, bad, StringComparison.Ordinal));
+        var state = ((JsonArray)(await set.Call("cutscene.state", ("entity", "alarm")))!["updates"]!)[0]!;
+        Assert.Equal((says, blocks), (state["problem"]!.GetValue<string>(), string.Join(", ", ((JsonArray)state["blocks"]!).Select(static b => $"{b!["list"]} {b["index"]}"))));
+    }
+
+    [Fact]
+    public async Task AProblemOfTheWholeCutsceneIsInNoBlock()
+    {
+        await using var set = await StartAsync();
+        async Task<string> State() => ((JsonArray)(await set.Call("cutscene.state", ("entity", "alarm")))!["updates"]!)[0]!.ToJsonString();
+        set.World.Set(set.Stage.Alarm, set.Stage.Now with { Camera = set.Stage.Find("lamp") });
+        Assert.EndsWith("""has no icicle.Camera","blocks":[]}""", await State());
+        set.World.Set(set.Stage.Alarm, new Cutscene());
+        Assert.EndsWith("""it has no Asset","blocks":[]}""", await State());
     }
 }

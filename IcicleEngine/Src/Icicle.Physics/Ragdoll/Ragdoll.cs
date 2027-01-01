@@ -5,7 +5,7 @@ using Icicle.Core;
 namespace Icicle.Physics;
 
 /// <summary>Lets the figure below this Entity fall down limp: physics then moves every Joint that has a <see cref="RagdollPart"/>. It belongs on the Animation Player.</summary>
-[IcicleComponent("icicle.Ragdoll", Requires = [typeof(RagdollState)])]
+[IcicleComponent("icicle.Ragdoll", Icon = "joint", Requires = [typeof(RagdollState)])]
 public partial struct Ragdoll
 {
     /// <summary>On, the figure falls and lies the way physics moves it, and a <see cref="CharacterController"/> above it takes no part in physics. Off, the figure goes back to its animation.</summary>
@@ -34,7 +34,7 @@ public partial struct Ragdoll
 /// The capsule that stands for a Joint of a limp figure, and how far it may turn. A part hangs on the nearest Joint above it that is a part too;
 /// one part has none, and the whole figure hangs on it.
 /// </summary>
-[IcicleComponent("icicle.RagdollPart", Requires = [typeof(Velocity), typeof(StepPoses)])]
+[IcicleComponent("icicle.RagdollPart", Icon = "joint", Requires = [typeof(Velocity), typeof(StepPoses)])]
 public partial record struct RagdollPart
 {
     /// <summary>Where the middle line of the capsule starts, in the space of the Joint.</summary>
@@ -90,6 +90,7 @@ public static class RagdollPlugin
 {
     public static PluginDefinition Plugin { get; } = new(
         "icicle.ragdoll",
+        icon: "joint",
         requires: [PhysicsPlugin.Instance, AnimationPlugin.Instance],
         register: [Ragdoll.Definition, RagdollPart.Definition, RagdollState.Definition, LimpFigures.Definition, RagdollSteps.SyncSystem, RagdollSteps.ReadSystem, RagdollSteps.PoseSystem],
         startSync: static (ctx, _) => ctx.World.SetResource(new LimpFigures()));

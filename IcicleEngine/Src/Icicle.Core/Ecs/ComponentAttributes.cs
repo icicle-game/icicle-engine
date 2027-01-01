@@ -10,6 +10,15 @@ public sealed class IcicleComponentAttribute(string id) : Attribute
 {
     public string Id { get; } = id;
     public int Version { get; set; } = 1;
+
+    /// <summary>Its icon in tools: the name of one in the font of the engine, such as <c>camera</c> or <c>rigid-body</c>.</summary>
+    public string? Icon { get; set; }
+
+    /// <summary>
+    /// How much it says about what an Entity is: the Component with the highest rank gives the Entity its icon, and one with
+    /// 0 never does. Those of the engine go from 5, of a Scene Instance, to 90, of a <c>Camera</c>.
+    /// </summary>
+    public int IconRank { get; set; }
     public bool Derived { get; set; }
     public bool SceneInstance { get; set; }
 
