@@ -1,3 +1,4 @@
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Host.Browser;
@@ -303,6 +304,29 @@ public sealed class StartAgainTests : IDisposable
         Assert.Contains(before.Log.Read().Records, static line => line.Level == LogLevel.Error && line.Message.StartsWith("The game did not start again: ", StringComparison.Ordinal));
         host.Tick(0);
         Assert.Equal(1u, StepsOf(before));
+    }
+
+    /// <summary>The sound of a phone is there once, for all games that follow each other.</summary>
+    [Fact]
+    public async Task AGameOnAPhoneIsHeardAfterItStartedAgain()
+    {
+        var bundle = await PublishedGameTests.WriteBundleAsync(Path.Combine(_root, "bundle"));
+        var audio = new NativeHostTests.CountingAudio();
+        await using (var phone = new MobileGame { Audio = audio })
+        {
+            phone.Lifecycle.SetActive(true);
+            phone.Lifecycle.SetSurfaceReady(true);
+            await phone.StartAsync(bundle, Path.Combine(_root, "player"), static () => new PluginDefinition("game", requires: [PluginRef.From(AudioPlugin.Instance)]), EnginePlugins.None, splash: false, default);
+            var menu = phone.App!;
+            var asked = menu.Host.StartAgainAsync(new StartData(1));
+            for (var frame = 0; frame < 2; frame++) phone.Lifecycle.Frame(0);
+            await asked;
+            Assert.NotSame(menu, phone.App);
+            Assert.True(menu.IsDisposed);
+            Assert.False(audio.Disposed);
+            Assert.Equal("counting", phone.App!.Host.Audio!.Backend);
+        }
+        Assert.True(audio.Disposed);
     }
 
     [Theory]

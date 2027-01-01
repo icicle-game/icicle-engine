@@ -13,7 +13,7 @@ Commit messages and PR descriptions may reference issues (e.g. `Fixes #42`).
 
 ## Optional and Nullable types
 
-All projects compile with `<Nullable>enable</Nullable>`, `<IsAotCompatible>true</IsAotCompatible>`, and `<IsTrimmable>true</IsTrimmable>` (outside test and WebAssembly projects).
+All projects compile with `<Nullable>enable</Nullable>`, `<IsAotCompatible>true</IsAotCompatible>`, and `<IsTrimmable>true</IsTrimmable>` (outside test projects).
 
 - Use standard C# nullable annotations (`T?`) for ordinary optional values and parameters.
 - When wire protocols or component/schema patches must distinguish **omitted** from **explicit `null`**, use `Optional<T>` from `Icicle.Core` (e.g. `Optional<T?>`).

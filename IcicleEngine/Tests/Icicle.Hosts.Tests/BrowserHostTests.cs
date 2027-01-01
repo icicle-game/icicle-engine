@@ -738,18 +738,6 @@ public sealed class BrowserHostTests
         Assert.Equal([false], bridge.TextRebuildCalls);
         backend.RebuildAndReplay();
         Assert.Equal([false, true], bridge.TextRebuildCalls);
-
-        // RegisterAsDefault wires TextEngine.LoadAsync; restore immediately afterwards.
-        try
-        {
-            BrowserTextBackend.RegisterAsDefault(bridge, "./icicle-text.wasm");
-            var engine = await TextEngine.LoadAsync();
-            Assert.Equal("freetype 2.15.0; harfbuzz 15.1.0", engine.Version);
-        }
-        finally
-        {
-            TextEngine.RegisterDefaultBackendFactory(null);
-        }
     }
 
     [Fact]

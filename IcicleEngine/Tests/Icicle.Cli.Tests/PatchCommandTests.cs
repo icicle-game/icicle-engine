@@ -496,6 +496,7 @@ public sealed class PatchCommandTests : IDisposable
         var (code, stdout) = await PatchAsync(projDir, release);
         Assert.Equal(2, code);
         Assert.Contains("has version 0.0.1-other of the engine", stdout);
+        Assert.Contains("--assets-only", stdout);
         Assert.Equal(0, (await PatchAsync(projDir, release, "--assets-only")).Code);
     }
 

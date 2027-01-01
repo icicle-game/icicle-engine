@@ -51,12 +51,6 @@ public sealed class BrowserTextBackend : ITextRasterBackend
         TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(backend));
     }
 
-    public static void RegisterAsDefault(IBrowserBridge bridge, string wasmUrl = "./icicle-text.wasm")
-    {
-        ArgumentNullException.ThrowIfNull(bridge);
-        TextEngine.RegisterDefaultBackendFactory(async () => await LoadAsync(bridge, wasmUrl).ConfigureAwait(false));
-    }
-
     public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting)
     {
         if (bytes.IsEmpty) return -1;

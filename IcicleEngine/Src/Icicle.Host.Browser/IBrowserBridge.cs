@@ -29,7 +29,7 @@ public readonly record struct BrowserTextInitResult(
 
 /// <summary>
 /// Testable abstraction over the ES module bridge (<c>icicle-browser.js</c>).
-/// In <c>browser-wasm</c> production runs, <see cref="BrowserInterop.CreateBridge"/> delegates to <c>[JSImport]</c>.
+/// On a page, that of <see cref="BrowserInterop.CreateBridgeAsync"/> delegates to <c>[JSImport]</c>.
 /// </summary>
 public interface IBrowserBridge
 {

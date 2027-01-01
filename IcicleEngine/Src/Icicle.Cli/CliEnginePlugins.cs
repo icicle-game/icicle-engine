@@ -53,15 +53,16 @@ public static class CliEnginePlugins
     /// <param name="Expression">The Plugin as written here, which the generated entry point of a published Game repeats.</param>
     private sealed record Row<T>(Type Home, T Plugin, Part[]? Parts = null, [CallerArgumentExpression(nameof(Plugin))] string Expression = "") : Module(Home, Parts ?? []);
 
-    private static readonly string[] SoundLicenses = ["Native/Desktop/Licenses/miniaudio-MIT-0.txt", "Native/Desktop/Licenses/stb_vorbis-MIT.txt"];
+    private static readonly string[] SoundLicenses = ["Native/Desktop/Licenses/IRC_Composite-PublicDomain.txt", "Native/Desktop/Licenses/miniaudio-MIT-0.txt", "Native/Desktop/Licenses/stb_vorbis-MIT.txt"];
     private static readonly string[] ShapingLicenses = ["Native/Text/Licenses/FTL.txt", "Native/Text/Licenses/HarfBuzz-MIT.txt"];
     private static readonly string[] JoltLicenses = ["Native/Jolt/Licenses/JoltPhysics-MIT.txt"];
 
     /// <summary>What every release has.</summary>
     private static readonly Part[] InEvery =
     [
+        new(Releases.All, Licenses: ["Src/Icicle.Host.Native/Licenses/dotnet-LICENSE.txt", "Src/Icicle.Host.Native/Licenses/dotnet-ThirdPartyNotices.txt"]),
         new(Releases.Native, "wgpu_native", ["Native/WebGpu/LICENSE.wgpu-native-APACHE", "Native/WebGpu/LICENSE.wgpu-native-MIT"], Override: "ICICLE_WGPU_NATIVE_LIB"),
-        new(Releases.Desktop, "icicle_desktop", ["Native/Desktop/Licenses/GLFW-Zlib.txt", "Native/Desktop/Licenses/IRC_Composite-PublicDomain.txt", .. SoundLicenses], Override: "ICICLE_DESKTOP_ADDON"),
+        new(Releases.Desktop, "icicle_desktop", ["Native/Desktop/Licenses/GLFW-Zlib.txt", .. SoundLicenses], Override: "ICICLE_DESKTOP_ADDON"),
         new(Releases.Native, "icicle_text", ShapingLicenses, Override: "ICICLE_TEXT_LIB"),
         new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-browser.js"),
     ];

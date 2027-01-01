@@ -491,23 +491,24 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Equal(IcicleErrorCodes.InvalidInput, noBakeErr.Code);
     }
 
+    private const string DotnetLicenses = "LICENSES/dotnet-LICENSE.txt LICENSES/dotnet-ThirdPartyNotices.txt ";
     private const string WebGpuLicenses = "LICENSES/LICENSE.wgpu-native-APACHE LICENSES/LICENSE.wgpu-native-MIT ";
     private const string TextLicenses = "LICENSES/FTL.txt LICENSES/HarfBuzz-MIT.txt ";
-    private const string SoundLicenses = "LICENSES/miniaudio-MIT-0.txt LICENSES/stb_vorbis-MIT.txt ";
+    private const string SoundLicenses = "LICENSES/IRC_Composite-PublicDomain.txt LICENSES/miniaudio-MIT-0.txt LICENSES/stb_vorbis-MIT.txt ";
     private const string FontLicenses = "LICENSES/Lucide-ISC.txt LICENSES/OFL-1.1-Inter.txt LICENSES/OFL-1.1-JetBrainsMono.txt LICENSES/OFL-1.1-NotoSansSC.txt ";
 
     /// <summary>What a release has of the engine beside its code, the calls that make it ready and the permissions: without any Plugin, and what each Plugin adds. One that is not here adds nothing.</summary>
     private static (string Always, Dictionary<string, string> Brought) WhatIsCarried(PublishTarget target) => target switch
     {
         PublishTarget.Desktop => (
-            "wgpu_native icicle_desktop icicle_text LICENSES/GLFW-Zlib.txt LICENSES/IRC_Composite-PublicDomain.txt " + WebGpuLicenses + TextLicenses + SoundLicenses,
+            "wgpu_native icicle_desktop icicle_text LICENSES/GLFW-Zlib.txt " + DotnetLicenses + WebGpuLicenses + TextLicenses + SoundLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
                 ["icicle.ui"] = "BuiltInFonts.Register " + FontLicenses,
             }),
         PublishTarget.Web => (
-            "icicle-browser.js",
+            "icicle-browser.js " + DotnetLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle-jolt.wasm JoltPhysicsBackend.RegisterDefaultBridge BrowserJoltBridge.LoadAsync LICENSES/JoltPhysics-MIT.txt",
@@ -515,7 +516,7 @@ public sealed class PreviewAndPublishTests : IDisposable
                 ["icicle.ui"] = "icicle-text.wasm BrowserTextBackend.RegisterAsync BuiltInFonts.Register " + TextLicenses + FontLicenses,
             }),
         _ => (
-            "wgpu_native icicle_text " + WebGpuLicenses + TextLicenses,
+            "wgpu_native icicle_text " + DotnetLicenses + WebGpuLicenses + TextLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
@@ -554,7 +555,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     public async Task AReleaseWithoutTheLicenceOfWhatItCarriesIsRefusedBeforeAnythingIsBuilt(PublishTarget target, string license)
     {
         var engine = Path.Combine(_tempRoot, "engine");
-        foreach (var folder in new[] { "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
+        foreach (var folder in new[] { "Src/Icicle.Host.Native/Licenses", "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
         {
             var to = Directory.CreateDirectory(Path.Combine(engine, folder)).FullName;
             foreach (var file in Directory.EnumerateFiles(Path.Combine(Publish.FindRepoRoot()!, folder))) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
