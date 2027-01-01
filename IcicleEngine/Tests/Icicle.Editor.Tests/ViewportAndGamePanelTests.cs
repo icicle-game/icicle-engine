@@ -171,11 +171,10 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
-    public async Task ViewportPanelSupportsSplitCellsViewModesUpscalingDropPointAndMemoBoundaries()
+    public async Task ViewportPanelSupportsSplitCellsViewModesDropPointAndMemoBoundaries()
     {
         var worldMat = MakeWorldTransform(new Vector3(0, 0, 10));
         var projMat = MakeReversedDepthPerspective(Math.PI / 3.0, 16.0 / 9.0, 0.1, 500.0);
-        var refuseUpscaler = false;
 
         var rpc = new CorePanelTestHarness.RecordingRpc();
         rpc.Handler = (_, method, _) =>
@@ -203,8 +202,6 @@ public sealed class ViewportAndGamePanelTests
             }
             if (method == "render.pick")
                 return Task.FromResult<JsonNode?>(new JsonObject { ["stale"] = false });
-            if (method == "render.set_upscaling" && refuseUpscaler)
-                return Task.FromException<JsonNode?>(new InvalidOperationException("dlss unavailable"));
             return Task.FromResult<JsonNode?>(new JsonObject());
         };
 
@@ -284,20 +281,6 @@ public sealed class ViewportAndGamePanelTests
         Assert.True((await registry.RunAsync("viewport.frame-all", null, CommandSource.Protocol)).Ok);
         Assert.True((await registry.RunAsync("viewport.camera-speed", new JsonObject { ["speed"] = 12.0 }, CommandSource.Protocol)).Ok);
         Assert.Equal(12.0, panel.State().Viewports[0].Camera!.Speed);
-
-        // Upscaling success & error recording
-        Assert.True((await registry.RunAsync("viewport.upscaling", new JsonObject
-        {
-            ["backend"] = "tsr",
-            ["quality"] = "balanced",
-        }, CommandSource.Protocol)).Ok);
-        Assert.Null(panel.UpscalingError);
-        Assert.Equal("tsr", panel.RequestedUpscaling!["backend"]!.GetValue<string>());
-
-        refuseUpscaler = true;
-        var refused = await registry.RunAsync("viewport.upscaling", new JsonObject { ["backend"] = "dlss" }, CommandSource.Protocol);
-        Assert.False(refused.Ok);
-        Assert.Contains("dlss unavailable", panel.UpscalingError);
 
         // DropPoint falls back to GroundPoint when pick returns no hit
         var pt = await panel.DropPointAsync(0, 240, 300);
@@ -1821,7 +1804,7 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        Assert.Equal(112, actual.Length);
+        Assert.Equal(111, actual.Length);
     }
 
     private static string FindEnUsJson()

@@ -675,6 +675,8 @@ public static class EditorShot
                 RunCommandAsync(editor, "settings.open", new JsonObject { ["page"] = "viewport" }, ct),
             ["project-settings"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "project.settings", null, ct),
+            ["project-rendering"] = static (editor, _, _, ct) =>
+                RunCommandAsync(editor, "project.settings", new JsonObject { ["page"] = "icicle.render" }, ct),
             ["field-menu"] = async (editor, main, play, ct) =>
             {
                 await SelectLastEntityAsync(editor, main, play, ct).ConfigureAwait(false);

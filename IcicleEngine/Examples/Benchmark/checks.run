@@ -233,4 +233,4 @@ total = 247
 frame = 44
 call = "screen.read"
 [steps.expect]
-messages = [{ key = "stress.load" }, { key = "stress.tier" }, { key = "stress.keys", text = "Up/Down: tier | Left/Right or 1 to 6: load | V: Forward+ or Visibility Buffer | M: view mode" }]
+messages = [{ key = "stress.load" }, { key = "stress.tier" }, { key = "stress.keys", text = "Up/Down: tier | Left/Right or 1 to 6: load | V: Forward+ or Deferred | M: view mode" }]

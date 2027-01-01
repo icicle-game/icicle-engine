@@ -7,7 +7,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -82,13 +82,13 @@ public sealed class Bc5NormalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task FrontLitQuadWithFlatBc5NormalMapRendersBrightlyLitNotInvertedBlack(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -183,13 +183,13 @@ public sealed class Bc5NormalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task BlackBc5NormalWithZeroScaleResolvesToGeometricNormalWithoutNaN(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try

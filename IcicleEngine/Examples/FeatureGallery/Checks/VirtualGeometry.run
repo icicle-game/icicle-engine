@@ -9,7 +9,7 @@ frame = 5
 call = "render.graph_snapshot"
 
 [steps.expect]
-views = [{ path = "icicle.visibilityBuffer" }]
+views = [{ path = "icicle.deferred" }]
 passes = [
   { id = "camera-0/icicle.view", culled = { "$null" = true } },
   { id = "camera-0/icicle.cullUniforms", culled = { "$null" = true } },

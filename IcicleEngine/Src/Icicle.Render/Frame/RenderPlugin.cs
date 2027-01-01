@@ -877,12 +877,18 @@ public static partial class RenderPlugin
             return obj;
         });
 
+    // A Project is played on any GPU, so it names no upscaler that needs a certain one; "auto" takes that where there is one.
+    private static readonly string[] ProjectUpscalers = ["none", "auto", "tsr", "wgsl-fsr", "wgsl-fsr1"];
+
     /// <summary>Opens the windows and draws what the Cameras see; every game has it without asking.</summary>
     public static PluginDefinition Plugin { get; } = new(
         "icicle.render",
         requires: [RenderViewsPlugin.Plugin],
         config: JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
+            ["upscaler"] = JsonSchemaValidator.EnumSchema(ProjectUpscalers).WithDefault("none").WithDescription("What draws the 3D picture smaller and scales it up with smooth edges. auto takes the one of the GPU where it has one, and tsr elsewhere. none draws every pixel."),
+            ["quality"] = JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]).WithDefault(UpscaleQuality.Quality.ToWireName()).WithDescription("How much smaller the picture is drawn: quality draws 1/1.5 of the width and height, performance half. nativeAA draws every pixel and only smooths the edges."),
+            ["sharpness"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1, ["default"] = 0 }.WithDescription("How much the picture is sharpened after it was scaled up."),
             ["width"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(1280).WithDescription("The width of the picture in a run without a window. A window has its own size."),
             ["height"] = JsonSchemaValidator.IntegerSchema(1, int.MaxValue).WithDefault(720).WithDescription("The height of the picture in a run without a window. A window has its own size."),
         }),
@@ -988,10 +994,14 @@ public static partial class RenderPlugin
             _ = ct;
             var world = ctx.World;
             world.InsertObjectResource(SceneLightingResources.SceneLighting, Lighting.Default);
+            var options = new JsonFields(config);
+            var renderViews = world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+            renderViews.ProjectUpscaling = options.String("upscaler") is var upscaler and not "none"
+                ? new UpscalingSettings(upscaler, UpscaleMath.ParseQuality(options.String("quality")), options.Float("sharpness"))
+                : null;
             var rh = ctx.Host as IRenderHost;
             if (rh is null || (rh.Gpu is null && rh.SharedDeviceFactory is null)) return;
 
-            var size = new JsonFields(config);
             var features = ctx.Registry.GetEntries(RenderFeatureEntry.RegistryKind).ToArray();
             var paths = new Dictionary<string, RenderPath>(StringComparer.Ordinal);
             foreach (var e in ctx.Registry.GetEntries(RenderPathEntry.RegistryKind))
@@ -1002,7 +1012,7 @@ public static partial class RenderPlugin
             rh.PresentationTargets?.TryGetValue("main", out mainPresented);
             var mainSize = mainPresented is { Width: > 0, Height: > 0 }
                 ? new WindowSize((int)mainPresented.Width, (int)mainPresented.Height)
-                : new WindowSize(size.Integer("width"), size.Integer("height"));
+                : new WindowSize(options.Integer("width"), options.Integer("height"));
             windows.Add("main", mainSize, mainPresented);
 
             var gpuProfiles = new GpuProfileLog();
@@ -1204,13 +1214,9 @@ public static partial class RenderPlugin
             };
 
             runtime.Current = Open(await NewSessionAsync(1).ConfigureAwait(false));
-            var renderViews = new RenderViews
-            {
-                WindowSummariesProvider = windows.Summaries,
-                NativeUpscaler = rh.Upscaler,
-                AdapterInfo = runtime.Current.Session.Device.AdapterInfo,
-            };
-            world.InsertObjectResource(RenderViews.Resource, renderViews);
+            renderViews.WindowSummariesProvider = windows.Summaries;
+            renderViews.NativeUpscaler = rh.Upscaler;
+            renderViews.AdapterInfo = runtime.Current.Session.Device.AdapterInfo;
             world.InsertObjectResource(Renderer.Resource, runtime.Current.Renderer);
             world.InsertObjectResource<IFramePacing>(
                 CoreResources.FramePacing,

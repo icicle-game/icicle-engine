@@ -168,13 +168,13 @@ public sealed class CacheCodeDocumentTests
         await session.CallAsync("world.get_components", new JsonObject { ["entity"] = $"#{part}" });
         Assert.Equal(part, rig.Sent("world.get_components")[^1]["entity"]!.GetValue<ulong>());
 
-        // view_info deduped inside STATS_MS window, cleared by set_upscaling.
+        // view_info deduped inside STATS_MS window, cleared by set_view_override.
         int Asked(string method) => rig.Sent(method).Count;
         _ = await session.CallAsync("render.view_info");
         await rig.FrameAsync();
         _ = await session.CallAsync("render.view_info");
         Assert.Equal(1, Asked("render.view_info"));
-        _ = await session.CallAsync("render.set_upscaling", new JsonObject { ["enabled"] = false });
+        _ = await session.CallAsync("render.set_view_override", new JsonObject { ["override"] = null });
         _ = await session.CallAsync("render.view_info");
         Assert.Equal(2, Asked("render.view_info"));
 

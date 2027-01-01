@@ -12,7 +12,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render.OpaqueGeometry;
 
@@ -380,7 +380,7 @@ public sealed class OpaqueGeometry : IDisposable
             _pages,
             _textures,
             Materials,
-            bin => LinkModel("icicle_draw::sampled_pages", bin.ModelId, bin.Switches, FeedbackConditions, VisibilityBufferRenderer.ResolveConstants));
+            bin => LinkModel("icicle_draw::sampled_pages", bin.ModelId, bin.Switches, FeedbackConditions, DeferredRenderer.ResolveConstants));
 
         _drawn = new Dictionary<string, BucketDraw>(StringComparer.Ordinal)
         {

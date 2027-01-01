@@ -5,7 +5,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using static Icicle.Render.Tests.ScreenSpaceStage;
 
 namespace Icicle.Render.Tests;
@@ -16,7 +16,7 @@ public sealed class VirtualShadowGpuTests
     /// <summary>From -X, 45 degrees up: a thing casts a shadow as long as it is high towards +X.</summary>
     private static readonly Vector3 ToSun = new(-1f, 1f, 0f);
 
-    private static async Task<ScreenSpaceStage> FieldAsync(string path = VisibilityBufferRenderer.PathId)
+    private static async Task<ScreenSpaceStage> FieldAsync(string path = DeferredRenderer.PathId)
     {
         var stage = await SunlitAsync(path, ToSun, ("virtualShadows", 1u));
         stage.Box("field", new(0f, -0.1f, -200f), new(100f, 0.1f, 250f), BuiltInShadingModels.Pbr, new(0.8f));
@@ -251,7 +251,7 @@ public sealed class VirtualShadowGpuTests
             CoreComponents.Transform.Init(("translation", new[] { 0f, 8f, -8f }), ("rotation", new[] { -MathF.Sqrt(0.5f), 0f, 0f, MathF.Sqrt(0.5f) })),
             CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", 1f), ("near", 0.1f), ("far", 100f)),
             CameraComponents.Camera.Init(
-                ("path", VisibilityBufferRenderer.PathId), ("order", order), ("target", "image"), ("image", image), ("width", 128u), ("height", 128u)));
+                ("path", DeferredRenderer.PathId), ("order", order), ("target", "image"), ("image", image), ("width", 128u), ("height", 128u)));
         await using var stage = await FieldAsync();
         var post = Post(stage, -1f, -8f);
         var camera = Drawing(stage, 1u, 0);

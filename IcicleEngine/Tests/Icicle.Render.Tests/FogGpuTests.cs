@@ -6,7 +6,7 @@ using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -61,7 +61,7 @@ public sealed class FogGpuTests
             var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
             var host = new TestGpuHost(gpu);
             var app = App.Create(new AppOptions(
-                Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+                Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin],
                 Host: host));
             await app.StartAsync();
             await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
@@ -162,7 +162,7 @@ public sealed class FogGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task HeightFogHidesWhatTheDensityAlongTheRayHides(string path)
     {
         await using var stage = await Stage.CreateAsync(path);
@@ -288,7 +288,7 @@ public sealed class FogGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task VolumetricFogInOpenSunlightIsTheHeightFogNearAndFar(string path)
     {
         await using var stage = await Stage.CreateAsync(path);
@@ -320,7 +320,7 @@ public sealed class FogGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task FogInTheShadeOfARoofGetsNoSunlight(string path)
     {
         await using var stage = await Stage.CreateAsync(path);
@@ -418,7 +418,7 @@ public sealed class FogGpuTests
 
     [Theory]
     [InlineData("box", ForwardPlusRenderer.PathId)]
-    [InlineData("sphere", VisibilityBufferRenderer.PathId)]
+    [InlineData("sphere", DeferredRenderer.PathId)]
     [InlineData("capsule", ForwardPlusRenderer.PathId)]
     public async Task AFogVolumeFogsWhatItsVolumeWeighs(string shape, string path)
     {

@@ -572,6 +572,7 @@ Used in: DawnCloister.
 - `FieldSchema Slider(double min, double max, double? step = null)`
 - `FieldSchema Color(string space = "linear", bool premultiplied = false)`
 - `FieldSchema Unit(string symbol)`: The unit that the Inspector shows beside the value, such as `m`. An angle is kept in `rad`, or `rad/s`, and the Inspector shows and takes degrees.
+- `FieldSchema EntryOf(string registryKind)`: The Registry kind of which the text names an entry; the schema that an App sends lists those it has registered.
 - `FieldSchema Label(string text)`
 - `FieldSchema Describe(string? text)`: What the field means, for the Inspector, the reference pages and whoever reads the schema.
 - `static uint FloatToCanonicalBits(float f)`
@@ -983,6 +984,7 @@ Used in: Benchmark, Crowd, DawnCloister, FirstPerson, LakeLights, LanternTrail, 
 - `bool Premultiplied`: Whether the RGB of the color is multiplied by its alpha.
 - `bool AsNumber`: Whether files and the protocol hold the bool as the number 0 or 1.
 - `string? AssetKind`: The kind of Asset an `AssetHandle` names. On a fixed string: an Asset that is only loaded when someone asks for it.
+- `string? RegistryKind`: The Registry kind of which a fixed string names an entry, such as `icicle.renderPath`: the Inspector offers those that are registered.
 - `bool Required`: Whether a Message that names no Asset here is refused where it is sent.
 - `bool Animatable`: Whether Animation Clips may drive it.
 - `bool Rotation`: Whether Animation Clips drive it as a rotation.

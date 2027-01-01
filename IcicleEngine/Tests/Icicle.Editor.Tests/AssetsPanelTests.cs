@@ -93,8 +93,6 @@ internal static class CorePanelTestHarness
         public double? Fps { get; set; } = 60.0;
         public GpuStatusInfo? Gpu { get; set; }
         public ActiveUpscalerInfo? Upscaler { get; set; }
-        public WindowUpscalingInfo? Upscaling { get; set; }
-        public string? MissingUpscaler { get; set; }
     }
 
     /// <summary>

@@ -1,7 +1,7 @@
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.ForwardPlus;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using static Icicle.Render.Tests.ScreenSpaceStage;
 
 namespace Icicle.Render.Tests;
@@ -33,7 +33,7 @@ public sealed class ScreenLightGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, false)]
-    [InlineData(VisibilityBufferRenderer.PathId, false)]
+    [InlineData(DeferredRenderer.PathId, false)]
     [InlineData(ForwardPlusRenderer.PathId, true)]
     public async Task AFloorIsLitByWhatStandsNextToIt(string path, bool orthographic)
     {

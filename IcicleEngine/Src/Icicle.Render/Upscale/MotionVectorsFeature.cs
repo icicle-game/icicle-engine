@@ -14,7 +14,7 @@ namespace Icicle.Render.Upscale;
 /// <summary>
 /// <c>icicle.motion_vectors</c>: fullscreen MRT pass producing unjittered, undilated render-pixel
 /// motion vectors (<c>rg16float</c>, <c>prevPx - currPx</c>) and temporal reactivity mask (<c>r8unorm</c>)
-/// for both <c>icicle.forwardPlus</c> and <c>icicle.visibilityBuffer</c>, followed by a depth-equal
+/// for both <c>icicle.forwardPlus</c> and <c>icicle.deferred</c>, followed by a depth-equal
 /// deformed-instance raster pass when deformed entities are active.
 /// </summary>
 public static class MotionVectorsFeature

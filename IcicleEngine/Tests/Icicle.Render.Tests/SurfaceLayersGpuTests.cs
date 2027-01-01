@@ -5,7 +5,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render.Tests;
 
@@ -45,7 +45,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ASurfaceReflectsAsStronglyAsItsIndexOfRefractionSays(string path)
     {
         async Task Reflects(Vector3 straight, string what, params (string, JsonNode?)[] more)
@@ -68,7 +68,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ACoatKeepsWhatItReflectsFromTheSurfaceUnderIt(string path)
     {
         await using var stage = await StageAsync(path, Vector3.Zero, 0f, Vector3.Zero, 0f, 1f, ("emissiveFactor", Rgb(1f, 1f, 1f)), ("clearcoatFactor", 1f));
@@ -82,7 +82,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ACoatLiesFlatOverABumpySurface(string path)
     {
         async Task<float> SunSpot(bool tangents, params (string, JsonNode?)[] more)
@@ -111,7 +111,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ASmoothCoatOnARoughFloorMirrorsWhatStandsOnIt(string path)
     {
         async Task<Vector3> Reflection(float coat)
@@ -148,7 +148,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ClothShinesMostSeenFromTheSideAndAddsNoLight(string path)
     {
         foreach (var roughness in (float[])[0.3f, 0.6f, 1f])
@@ -167,7 +167,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task TheSunStretchesAlongTheTangentOfBrushedMetal(string path)
     {
         async Task<(float AlongX, float AlongZ)> Spot(bool tangents, params (string, JsonNode?)[] more)
@@ -195,7 +195,7 @@ public sealed class SurfaceLayersGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task AllLayersGoTogetherOnEveryKindOfSurface(string path)
     {
         (string, JsonNode?)[] all =

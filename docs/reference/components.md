@@ -50,7 +50,7 @@ Draws the World as its Entity sees it, looking along -Z with +Y up. Brings `icic
 | `viewport` | 4 × number | `[0, 0, 1, 1]` | The part of the target to draw into: x, y, width and height from its top left, as shares from 0 to 1. |
 | `clear` | `color`, `none` |  | What is behind everything the Camera draws. |
 | `clearColor` | 4 × number, a color | `[0, 0, 0, 1]` | The color behind everything, with the Clear Color. Where its alpha is below 1, earlier Cameras show through. |
-| `path` | text | `"icicle.forwardPlus"` | The Render Path that draws the picture: icicle.forwardPlus or icicle.visibilityBuffer for 3D, icicle.2d for Sprites. An unknown one is an error. |
+| `path` | text | `"icicle.forwardPlus"` | The Render Path that draws the picture: icicle.forwardPlus or icicle.deferred for 3D, icicle.2d for Sprites. An unknown one is an error. |
 | `player` | whole number, at least 0 |  | In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine. |
 
 ### icicle.CameraShown
@@ -99,7 +99,7 @@ Light from far away that shines along the Entity's -Z everywhere. The one of the
 | `castShadows` | whole number, 0 to 1 | `1` | Whether things cast shadows in this light. For lights other than the sun it only counts in a lightmap bake. |
 | `shadowDistance` | number, 1 to 1000, in m | `100` | How far from the Camera shadows show; they fade out over the last tenth. |
 | `shadowCascades` | whole number, 1 to 4 | `4` | How many shadow maps share ShadowDistance, each for a deeper part of it than the one before. More make near shadows finer; VirtualShadows takes their place. |
-| `virtualShadows` | whole number, 0 to 1 |  | Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path icicle.visibilityBuffer do so; others keep cascades. |
+| `virtualShadows` | whole number, 0 to 1 |  | Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path icicle.deferred do so; others keep cascades. |
 | `sourceAngle` | number, 0 to 0.5, in rad | `0.0093` | How wide the light looks in the sky. The wider, the softer a shadow gets away from what casts it; 0 makes hard edges. |
 
 ### icicle.FogVolume

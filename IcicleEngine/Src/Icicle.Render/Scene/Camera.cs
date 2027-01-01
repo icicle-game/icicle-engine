@@ -229,7 +229,8 @@ public partial struct Camera
     [IcicleField(Color = true, Premultiplied = true)]
     public Vector4 ClearColor = new(0f, 0f, 0f, 1f);
 
-    /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.visibilityBuffer</c> for 3D, <c>icicle.2d</c> for Sprites. An unknown one is an error.</summary>
+    /// <summary>The Render Path that draws the picture: <c>icicle.forwardPlus</c> or <c>icicle.deferred</c> for 3D, <c>icicle.2d</c> for Sprites. An unknown one is an error.</summary>
+    [IcicleField(RegistryKind = "icicle.renderPath")]
     public FixedString64 Path = "icicle.forwardPlus";
 
     /// <summary>In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine.</summary>

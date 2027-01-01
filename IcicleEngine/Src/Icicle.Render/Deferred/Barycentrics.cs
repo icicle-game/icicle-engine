@@ -1,6 +1,6 @@
 using Icicle.Render.Shaders;
 
-namespace Icicle.Render.VisibilityBuffer;
+namespace Icicle.Render.Deferred;
 
 /// <summary>
 /// Division-free homogeneous edge-function barycentrics and analytic screen-space derivatives

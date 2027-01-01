@@ -6,7 +6,7 @@ using Icicle.Gpu;
 using Icicle.Render.Features;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Upscale;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render;
 
@@ -45,7 +45,8 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private readonly Dictionary<string, GridSettings> _grids = new(StringComparer.Ordinal);
     private ConsoleValues? _console;
     private int _consoleRevisionSeen;
-    private readonly Dictionary<string, UpscalingSettings> _windowUpscaling = new(StringComparer.Ordinal);
+    // What was asked of a Window: null keeps it at full size, and one that is not here goes by what the Project says.
+    private readonly Dictionary<string, UpscalingSettings?> _windowUpscaling = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, UpscalingSettings> _cameraUpscaling = [];
     private readonly Dictionary<string, RenderedView> _rendered = new(StringComparer.Ordinal);
     private long _lastRenderedStep = long.MinValue;
@@ -192,7 +193,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
 
     /// <summary>
     /// Draws the 3D picture of the window, or just that of <paramref name="camera"/>, which only "main" has, smaller and scales it
-    /// up; null goes back to full size. Throws when the GPU has no such upscaler.
+    /// up, in place of what the Project says; null draws it at full size. Throws when the GPU has no such upscaler.
     /// </summary>
     public void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)
     {
@@ -205,8 +206,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         }
         else
         {
-            if (settings is null || settings.Backend == "none") _windowUpscaling.Remove(window);
-            else _windowUpscaling[window] = settings;
+            _windowUpscaling[window] = settings is null || settings.Backend == "none" ? null : settings;
         }
         Resolve();
     }
@@ -217,8 +217,12 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
             throw new ArgumentException($"A camera cannot be named for Window \"{window}\": only main has Cameras.", nameof(camera));
     }
 
+    /// <summary>The upscaling that the Project gives every window; null without any.</summary>
+    internal UpscalingSettings? ProjectUpscaling { get; set; }
+
+    /// <summary>What <see cref="SetUpscaling"/> set for <paramref name="window"/>, or else what the Project says; null at full size.</summary>
     public UpscalingSettings? UpscalingSetting(string window) =>
-        _windowUpscaling.GetValueOrDefault(window);
+        _windowUpscaling.TryGetValue(window, out var asked) ? asked : ProjectUpscaling;
 
     /// <summary><see cref="UpscalingSetting"/> under what the Dev Console has set.</summary>
     internal UpscalingSettings? UpscalingOf(string window) =>
@@ -534,7 +538,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         // Forward+ doesn't rasterize per-pixel triangle IDs. Use the shared geometry pools
         // for this view only, leaving the authored camera path and sibling views unchanged.
         if (mode is ViewMode.Triangles or ViewMode.Clusters or ViewMode.Lod && path.Id == ForwardPlusRenderer.PathId)
-            return _targets.Paths.FirstOrDefault(p => p.Id == VisibilityBufferRenderer.PathId) ?? path;
+            return _targets.Paths.FirstOrDefault(p => p.Id == DeferredRenderer.PathId) ?? path;
         return path;
     }
 

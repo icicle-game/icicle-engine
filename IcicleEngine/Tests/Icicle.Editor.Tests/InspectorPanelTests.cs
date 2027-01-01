@@ -289,6 +289,7 @@ public sealed partial class InspectorPanelTests
         ComponentDefinition.Define("game.FlagComp", ComponentSchema.Create(("isOpen", FieldSchema.U32.Default(1u).Bounds(0, 1)), ("doors", FieldSchema.U32.Bounds(0, 2)))),
         ComponentDefinition.Define("game.TrickComp", ComponentSchema.Create(("tricks", FieldSchema.FlagsOf(("loop", 1u), ("rollOver", 4u)).Default(5u)))),
         ComponentDefinition.Define("game.Radio", ComponentSchema.Create(("band", FieldSchema.EnumOf("sfx", "farAway", "point")))),
+        new RenderPathEntry(new Icicle.Gpu.RenderPath("game.noir", [])),
     ]);
 
     private static JsonObject Light(double intensity) => new() { ["icicle.PointLight"] = new JsonObject { ["intensity"] = intensity } };
@@ -965,6 +966,24 @@ public sealed partial class InspectorPanelTests
 
         var copied = await rig.App.RunAsync("inspector.copy-value", new JsonObject { ["field"] = band });
         Assert.Equal("farAway", copied!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task TheRenderPathOfACameraIsPickedFromTheRegisteredOnes()
+    {
+        const string path = "icicle.Camera/path";
+        await using var rig = await Rig.StartAsync();
+        await rig.App.SpawnAsync("eye", new JsonObject { ["icicle.Camera"] = new JsonObject() });
+        await rig.SelectAsync("eye");
+
+        Assert.Equal("3D · Forward+", Shown(rig.In(MessageCatalog.ZhCn), path));
+        rig.App.Click(FindNode(rig, path, "select").Id);
+        await rig.App.SettleAsync();
+        // One that a game registers has no name but its id.
+        Assert.Equal(["3D · Deferred", "2D", "game.noir"], new[] { "icicle.deferred", "icicle.2d", "game.noir" }.Select(id => FindNode(rig, path, id).Node.Text!.PlainText));
+        rig.App.Click(FindNode(rig, path, "game.noir").Id);
+        await rig.App.SettleAsync();
+        Assert.Equal("game.noir", (await rig.App.ComponentAsync("eye", "icicle.Camera"))!["path"]!.GetValue<string>());
     }
 
     /// <summary>As a Rotation is, whatever the engine keeps it in.</summary>

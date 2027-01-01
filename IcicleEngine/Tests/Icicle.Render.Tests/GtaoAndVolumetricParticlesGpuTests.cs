@@ -7,7 +7,7 @@ using Icicle.Particles;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -79,7 +79,7 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -213,7 +213,7 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
             }
 
             await VerifyPathAsync(ForwardPlusRenderer.PathId, "gtao_fp");
-            await VerifyPathAsync(VisibilityBufferRenderer.PathId, "gtao_vb");
+            await VerifyPathAsync(DeferredRenderer.PathId, "gtao_vb");
         }
         finally
         {
@@ -397,7 +397,7 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -481,7 +481,7 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
                 CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
-            // Use tonemap=none + aoEnabled=1 to stress GTAO + VisibilityBuffer + volumetric particles simultaneously.
+            // Use tonemap=none + aoEnabled=1 to stress GTAO + Deferred + volumetric particles simultaneously.
             app.World.Spawn(LightingComponents.PostProcess.Init(
                 ("tonemap", "none"),
                 ("exposure", 0f),
@@ -568,7 +568,7 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
             }
 
             await VerifyPathAsync(ForwardPlusRenderer.PathId, "vol_fp");
-            await VerifyPathAsync(VisibilityBufferRenderer.PathId, "vol_vb");
+            await VerifyPathAsync(DeferredRenderer.PathId, "vol_vb");
         }
         finally
         {

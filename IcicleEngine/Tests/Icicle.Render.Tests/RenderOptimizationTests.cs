@@ -12,7 +12,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -124,13 +124,13 @@ public sealed class RenderOptimizationTests
     }
 
     [Fact]
-    public async Task VisibilityBufferSkipsUndrawnOpaqueCapacityAndSizesCullWorkFromPrimary()
+    public async Task DeferredSkipsUndrawnOpaqueCapacityAndSizesCullWorkFromPrimary()
     {
         using var rawGpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var gpu = new RecordingGpu(rawGpu);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -150,7 +150,7 @@ public sealed class RenderOptimizationTests
             var cam = app.World.Spawn();
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })));
             app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId)));
 
             var recorder = gpu.LastDevice!;
             recorder.Buffers.Clear();
@@ -161,7 +161,7 @@ public sealed class RenderOptimizationTests
             var expectedWorkBytes = 4UL * ((ulong)ClusterCuller.WorkHeaderWords + (ulong)expectedChunks * 4UL + (ulong)count * 2UL);
             Assert.Equal(expectedWorkBytes, workSize);
 
-            // Undrawn OpaquePass bucket is omitted under VisibilityBuffer: Prepass + Prepass_pass2 + 4 squares of the sun's shadow = 6 * count (not 7 * count).
+            // Undrawn OpaquePass bucket is omitted under Deferred: Prepass + Prepass_pass2 + 4 squares of the sun's shadow = 6 * count (not 7 * count).
             var visSize = recorder.Buffers.Last(b => b.Label.Contains(PublishedResources.VisibleClusters, StringComparison.Ordinal)).Size;
             Assert.Equal(8UL * 6UL * count, visSize);
         }
@@ -284,12 +284,12 @@ public sealed class RenderOptimizationTests
     }
 
     [Fact]
-    public async Task VisibilityBufferTiledLightCullingMatchesForwardPlusAcrossActiveAndOutOfRangeLights()
+    public async Task DeferredTiledLightCullingMatchesForwardPlusAcrossActiveAndOutOfRangeLights()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -355,7 +355,7 @@ public sealed class RenderOptimizationTests
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "fp.png" });
 
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0.02f, 0.03f, 0.05f, 1f })));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0.02f, 0.03f, 0.05f, 1f })));
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
@@ -379,7 +379,7 @@ public sealed class RenderOptimizationTests
                         maxDiff = Math.Max(maxDiff, Math.Abs(fp.Pixels[p + c] - vb.Pixels[p + c]));
                 }
             }
-            Assert.True(maxDiff <= 2, $"VisibilityBuffer differed from ForwardPlus by max channel delta {maxDiff}.");
+            Assert.True(maxDiff <= 2, $"Deferred differed from ForwardPlus by max channel delta {maxDiff}.");
 
             // Sanity-check the cube center is actually lit by red point + green spot + blue directional lights.
             var center = (32 * vb.Width + 32) * 4;

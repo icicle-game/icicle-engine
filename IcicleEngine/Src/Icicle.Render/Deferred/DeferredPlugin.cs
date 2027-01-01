@@ -2,29 +2,29 @@ using Icicle.Core;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render;
 
 /// <summary>
-/// Registers the <c>icicle.visibilityBuffer</c> Render Path and its Render Features, sharing
+/// Registers the <c>icicle.deferred</c> Render Path and its Render Features, sharing
 /// <see cref="ForwardPlusPlugin"/>'s <see cref="MaterialTable"/>, <see cref="Pools.InstancePool"/>,
-/// and <see cref="Pools.GeometryPool"/> so any Camera can choose <c>icicle.visibilityBuffer</c>
+/// and <see cref="Pools.GeometryPool"/> so any Camera can choose <c>icicle.deferred</c>
 /// without duplicating residency.
 /// </summary>
-public static class VisibilityBufferPlugin
+public static class DeferredPlugin
 {
     public static ResourceDefinition Resource { get; } =
-        ResourceDefinition.DefineObject<VisibilityBufferRenderer>("icicle.VisibilityBuffer", state: false);
+        ResourceDefinition.DefineObject<DeferredRenderer>("icicle.Deferred", state: false);
 
     public static PluginDefinition Plugin { get; } = new(
-        "icicle.visibilityBuffer",
+        "icicle.deferred",
         requires: [ForwardPlusPlugin.Plugin],
         register:
         [
             Resource,
-            new RenderPathEntry(VisibilityBufferRenderer.DefaultPath),
-            .. RenderFeatureEntry.FromResource<VisibilityBufferRenderer>(
+            new RenderPathEntry(DeferredRenderer.DefaultPath),
+            .. RenderFeatureEntry.FromResource<DeferredRenderer>(
                 Resource,
                 static vb => vb.Features,
                 "icicle.visCull",
@@ -53,7 +53,7 @@ public static class VisibilityBufferPlugin
                 var models = ctx.Registry.GetEntries(ShadingModelDefinition.RegistryKind)
                     .Select(static e => e.Value)
                     .ToArray();
-                r.Own(Resource, new VisibilityBufferRenderer(new OpaqueGeometryOptions
+                r.Own(Resource, new DeferredRenderer(new OpaqueGeometryOptions
                 {
                     Session = r.Session,
                     Models = models,

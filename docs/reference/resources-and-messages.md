@@ -14,6 +14,8 @@ What a World has one of. Those that hold a C# object have no fields here; the pa
 
 #### icicle.ConsoleValues
 
+#### icicle.Deferred
+
 #### icicle.Deformer
 
 #### icicle.DevConsole
@@ -138,8 +140,6 @@ The clock of the game. The engine writes it.
 | `dt` | number |  | Seconds that the running Schedule moves the game on: the time since the last Step, or the fixed timestep in FixedUpdate. |
 | `elapsed` | number |  | Seconds the game has run, without pauses. |
 | `frame` | whole number, at least 0 |  | How many Steps the game has run. |
-
-#### icicle.VisibilityBuffer
 
 #### icicle.VolumeOverlapState
 

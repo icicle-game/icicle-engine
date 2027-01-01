@@ -9,7 +9,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.Tests;
 using Icicle.WebGpu.Native;
 using static Icicle.Render.Tests.ScreenSpaceStage;
@@ -106,10 +106,10 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
     [InlineData(ForwardPlusRenderer.PathId, "lamp")]
     [InlineData(ForwardPlusRenderer.PathId, "blended")]
     [InlineData(ForwardPlusRenderer.PathId, "wireframe")]
-    [InlineData(VisibilityBufferRenderer.PathId, "sun")]
-    [InlineData(VisibilityBufferRenderer.PathId, "lamp")]
-    [InlineData(VisibilityBufferRenderer.PathId, "blended")]
-    [InlineData(VisibilityBufferRenderer.PathId, "wireframe")]
+    [InlineData(DeferredRenderer.PathId, "sun")]
+    [InlineData(DeferredRenderer.PathId, "lamp")]
+    [InlineData(DeferredRenderer.PathId, "blended")]
+    [InlineData(DeferredRenderer.PathId, "wireframe")]
     public async Task AMeshThatItsMaterialMovesLooksAsIfItStoodThere(string path, string how)
     {
         async Task<(RgbaImage Image, string? Middle, string Ball)> Seen(bool pushed)
@@ -132,7 +132,7 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ATileThatItsMaterialTurnsToTheEyeIsDrawn(string path)
     {
         await using var stage = await FloorAsync(path);
@@ -151,7 +151,7 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
     [Fact]
     public async Task TheShadowPagesOfAMeshThatItsMaterialMovesAreDrawnOnce()
     {
-        await using var stage = await FloorAsync(VisibilityBufferRenderer.PathId, pages: true);
+        await using var stage = await FloorAsync(DeferredRenderer.PathId, pages: true);
         stage.Place(
             BakedMesh.FromMeshData(Primitives.CreateSphere(0.5f, 48, 32)), There, Quaternion.Identity, Pushed, new(0.2f, 0.9f, 0.4f), name: "ball", more: [("rise", 1f)]);
         await stage.ShootAsync();
@@ -166,7 +166,7 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task WhatIsLeftOfEarlierPicturesIsNotTrustedWhereAMaterialMovesAMesh(string path)
     {
         await using var stage = await FloorAsync(path);
@@ -182,11 +182,11 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         using var host = new LoseableGpuHost(gpu);
-        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, .. plugins], Host: host));
+        await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin, .. plugins], Host: host));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
         var world = app.World;
-        world.Spawn(CoreComponents.Transform.Init(("rotation", new[] { -0.5f, 0f, 0f, 0.866f })), LightingComponents.DirectionalLight.Init(("virtualShadows", path == VisibilityBufferRenderer.PathId ? 1u : 0u)));
+        world.Spawn(CoreComponents.Transform.Init(("rotation", new[] { -0.5f, 0f, 0f, 0.866f })), LightingComponents.DirectionalLight.Init(("virtualShadows", path == DeferredRenderer.PathId ? 1u : 0u)));
         world.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, 0f })), LightingComponents.PointLight.Init(("castShadows", 1u)));
         world.Spawn(CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })), CameraComponents.Projection.Init(("kind", "perspective")), CameraComponents.Camera.Init(("path", path)));
         var mesh = app.Assets.Create("icicle.mesh:box", BakedMesh.FromMeshData(Primitives.CreateBox()));
@@ -218,7 +218,7 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task NothingOfItIsInTheShadersOfAGameWhoseMaterialsMoveNothing(string path)
     {
         var without = await ShadersAsync(path);
@@ -231,7 +231,7 @@ fn outline_color(s: Surface, lit: vec3f, v: vec3f) -> vec4f { return vec4f(1.0, 
     }
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task AGameThatCouldHaveWaterButHasNoneCompilesNoShaderForIt(string path) =>
         Assert.All((await ShadersAsync(path, WaterPlugin.Instance)).Except(await ShadersAsync(path)), static code => Assert.Contains("fn cull_", code, StringComparison.Ordinal));
 }

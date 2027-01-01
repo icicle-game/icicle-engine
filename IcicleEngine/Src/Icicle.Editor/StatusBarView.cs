@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Editor.Controls;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Settings;
 using Icicle.UI;
 using Icicle.UI.Icons;
 
@@ -285,8 +286,8 @@ public static class StatusBarView
                 "gpu",
                 Caption(gpuText),
                 new UiTooltip(msg.Get(I18nKeys.ShellGpuTitle), Description: msg.Get(I18nKeys.ShellGpuHint)),
-                command: "settings.open",
-                args: new JsonObject { ["page"] = "upscaling" },
+                command: "project.settings",
+                args: new JsonObject { ["page"] = ProjectSettingsModal.RenderPage },
                 extra: gpu.Software ? new UiStyle { Color = t.Color.Status.Warning } : null);
         }
 
@@ -299,8 +300,8 @@ public static class StatusBarView
                 "upscaler",
                 Caption(msg.Format(I18nKeys.ShellUpscaling, ("name", upName), ("ratio", up.RenderScale))),
                 new UiTooltip(msg.Get(I18nKeys.ShellUpscalingTitle), Description: msg.Get(I18nKeys.ShellUpscalingHint)),
-                command: "settings.open",
-                args: new JsonObject { ["page"] = "upscaling" });
+                command: "project.settings",
+                args: new JsonObject { ["page"] = ProjectSettingsModal.RenderPage });
         }
 
         // 9. UI Scale (only shown when != 100%).

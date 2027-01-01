@@ -6,17 +6,17 @@ using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Shaders;
 
-namespace Icicle.Render.VisibilityBuffer;
+namespace Icicle.Render.Deferred;
 
 /// <summary>
-/// Hardware Visibility Buffer 3D Render Path (<c>icicle.visibilityBuffer</c>):
+/// The 3D Render Path <c>icicle.deferred</c>, which finds the triangle at every pixel first and shades afterwards, from a Visibility Buffer:
 /// shared two-pass HZB GPU cluster culling, <c>r32uint</c> visibility ID rasterization
 /// (<c>((visIdx &lt;&lt; 7) | triIdx) + 1</c>), 8x8 tile shading-bin classification, and per-bin
 /// deferred compute shading resolve within WebGPU default binding limits.
 /// </summary>
-public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
+public sealed class DeferredRenderer : IClusterStatsReader, IDisposable
 {
-    public const string PathId = "icicle.visibilityBuffer";
+    public const string PathId = "icicle.deferred";
     private const int OffsetAlignment = 256;
     private const int ClassifyBins = 64;
 
@@ -336,7 +336,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
         return ShaderLibrary.GetOrAdd("icicle_vis", modules);
     }
 
-    public VisibilityBufferRenderer(OpaqueGeometryOptions options)
+    public DeferredRenderer(OpaqueGeometryOptions options)
     {
         _session = options.Session;
         var device = _session.Device;

@@ -582,7 +582,7 @@ public sealed class DndDockAndShellTests
         var bar = StatusBarView.Build(ctx, new StatusBarViewModel(
             Play: PlayState.Paused,
             Receipt: new StatusReceipt(1, _ => "Saved"),
-            Feed: new CorePanelTestHarness.StubFeed { Errors = 2, Warnings = 1, Problem = "err", Jobs = new(1, 4), Gpu = new("RTX 4080", "high", false), Upscaler = new("tsr", 0.67), Upscaling = new(true, "tsr", "quality", 0.67) },
+            Feed: new CorePanelTestHarness.StubFeed { Errors = 2, Warnings = 1, Problem = "err", Jobs = new(1, 4), Gpu = new("RTX 4080", "high", false), Upscaler = new("tsr", 0.67) },
             Selected: 2,
             Entities: 10,
             UiScale: 1.25,

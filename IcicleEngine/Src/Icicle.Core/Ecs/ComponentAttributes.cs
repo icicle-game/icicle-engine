@@ -75,6 +75,9 @@ public sealed class IcicleFieldAttribute : Attribute
     /// <summary>The kind of Asset an <see cref="AssetHandle"/> names. On a fixed string: an Asset that is only loaded when someone asks for it.</summary>
     public string? AssetKind { get; set; }
 
+    /// <summary>The Registry kind of which a fixed string names an entry, such as <c>icicle.renderPath</c>: the Inspector offers those that are registered.</summary>
+    public string? RegistryKind { get; set; }
+
     /// <summary>Whether a Message that names no Asset here is refused where it is sent.</summary>
     public bool Required { get; set; }
 

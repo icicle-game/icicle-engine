@@ -23,19 +23,19 @@ public sealed class I18nTests
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 260),
-        ("descriptions", 258),
-        ("settings", 57),
-        ("projectSettings", 27),
+        ("commands", 259),
+        ("descriptions", 257),
+        ("settings", 43),
+        ("projectSettings", 30),
         ("plugins", 20),
         ("pluginHints", 20),
-        ("optionHints", 16),
+        ("optionHints", 19),
         ("palette", 7),
         ("categories", 18),
         ("themeDiagnostics", 15),
         ("console", 14),
         ("hierarchy", 35),
-        ("viewport", 148),
+        ("viewport", 146),
         ("fields", 14),
         ("fieldGallery", 21),
         ("common", 18),
@@ -51,8 +51,8 @@ public sealed class I18nTests
         ("vfxParams", 54),
         ("animGraph", 70),
         ("components", 98),
-        ("inspectorFields", 496),
-        ("inspectorValues", 162),
+        ("inspectorFields", 499),
+        ("inspectorValues", 177),
     ];
 
     [Fact]
@@ -342,7 +342,10 @@ public sealed class I18nTests
         {
             ["sfx"] = "SFX", ["ui"] = "UI", ["ccd"] = "CCD", ["hdri"] = "HDRI", ["globalSdf"] = "Global SDF",
             ["pbrNeutral"] = "PBR Neutral", ["aces"] = "ACES", ["agx"] = "AgX", ["exp2"] = "Exponential Squared",
-            ["pixelsPerUnit"] = "Pixels per Unit", ["fixedToWorld"] = "Fixed to World", ["includesDirect"] = "Includes Direct Light",
+            ["pixelsPerUnit"] = "Pixels per Unit", ["fixedToWorld"] = "Fixed to World",
+            ["icicle.forwardPlus"] = "3D · Forward+", ["icicle.deferred"] = "3D · Deferred", ["icicle.2d"] = "2D", ["icicle.ui"] = "Interface",
+            ["icicle.render.none"] = "Off", ["icicle.render.tsr"] = "TSR", ["icicle.render.wgsl-fsr"] = "FSR", ["icicle.render.wgsl-fsr1"] = "FSR1",
+            ["includesDirect"] = "Includes Direct Light",
         };
         var en = MessageCatalog.EnUs;
         Assert.All(en.KeyOrder("inspectorValues"), key =>
@@ -414,7 +417,7 @@ public sealed class I18nTests
             var def = entry.Value;
             if (def.IsObject) continue;
             // A condition of a State Tree also asks for what the engine writes and the Inspector leaves out.
-            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema())) AllValuesAreNamed(def.Id, field);
+            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema(app.Registry))) AllValuesAreNamed(def.Id, field);
             if (def.IsDerived || hidden.Contains(def.Id)) continue;
             var enTitle = InspectorSchema.ComponentTitle(def.Id, en, out var enLoc);
             var zhTitle = InspectorSchema.ComponentTitle(def.Id, zh, out var zhLoc);
@@ -424,7 +427,7 @@ public sealed class I18nTests
             Assert.NotEmpty(zhTitle);
             Assert.StartsWith("［", xaTitle);
 
-            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema()))
+            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema(app.Registry)))
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing field localization for {def.Id}.{field.Key}");
@@ -437,7 +440,7 @@ public sealed class I18nTests
             if (def.IsObject || !def.IsState) continue;
             _ = InspectorSchema.ComponentTitle(def.Id, zh, out var resLoc);
             Assert.True(resLoc, $"Missing resource localization for {def.Id}");
-            foreach (var field in InspectorSchema.FieldsOf(def.Schema.ToJsonSchema(def.Id)))
+            foreach (var field in InspectorSchema.FieldsOf(def.Schema.ToJsonSchema(def.Id, app.Registry)))
             {
                 _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
                 Assert.True(fLoc, $"Missing resource field localization for {def.Id}.{field.Key}");

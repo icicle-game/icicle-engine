@@ -102,7 +102,7 @@ Used in: Benchmark, FirstPerson, LakeLights, Platformer, TidalStation.
 - `Vector4 Viewport`: The part of the target to draw into: x, y, width and height from its top left, as shares from 0 to 1.
 - `CameraClear Clear`: What is behind everything the Camera draws.
 - `Vector4 ClearColor`: The color behind everything, with the Clear `CameraClear.Color`. Where its alpha is below 1, earlier Cameras show through.
-- `FixedString64 Path`: The Render Path that draws the picture: `icicle.forwardPlus` or `icicle.visibilityBuffer` for 3D, `icicle.2d` for Sprites. An unknown one is an error.
+- `FixedString64 Path`: The Render Path that draws the picture: `icicle.forwardPlus` or `icicle.deferred` for 3D, `icicle.2d` for Sprites. An unknown one is an error.
 - `uint Player`: In a game for several, the number of the player who sees its picture, from 1; 0 is for all. It is drawn on no other machine.
 
 ## CameraView
@@ -574,8 +574,8 @@ Used in: Benchmark, PhysicsPile, Swarm.
 - `bool HasOverride(string window)`
 - `void SetMode(string window, ViewMode mode, Entity? camera = null)`: Shows the window in another way, such as lighting only, or just the View of `camera`, which only "main" has; `ViewMode.Lit` goes back to normal.
 - `void SetGrid(string window, GridSettings? grid)`
-- `void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)`: Draws the 3D picture of the window, or just that of `camera`, which only "main" has, smaller and scales it up; null goes back to full size. Throws when the GPU has no such upscaler.
-- `UpscalingSettings? UpscalingSetting(string window)`
+- `void SetUpscaling(string window, UpscalingSettings? settings, Entity? camera = null)`: Draws the 3D picture of the window, or just that of `camera`, which only "main" has, smaller and scales it up, in place of what the Project says; null draws it at full size. Throws when the GPU has no such upscaler.
+- `UpscalingSettings? UpscalingSetting(string window)`: What `RenderViews.SetUpscaling` set for `window`, or else what the Project says; null at full size.
 - `ViewMode WindowMode(string window)`: What `RenderViews.SetMode` set for `window`.
 - `void RemoveWindow(string window)`
 - `ViewMode ModeOf(string viewId)`

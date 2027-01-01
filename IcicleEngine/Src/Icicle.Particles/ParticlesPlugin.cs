@@ -5,7 +5,7 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Render;
 using Icicle.Render.ForwardPlus;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Particles;
 
@@ -88,7 +88,7 @@ public sealed class ParticleRuntime : IDisposable, IResource<ParticleRuntime>
 
 /// <summary>
 /// Full GPU Particle &amp; VFX Plugin: registers GPU compute simulation, bitonic sort, 3D/2D render features
-/// (attached dynamically to <c>icicle.forwardPlus</c>, <c>icicle.visibilityBuffer</c>, and <c>icicle.2d</c>),
+/// (attached dynamically to <c>icicle.forwardPlus</c>, <c>icicle.deferred</c>, and <c>icicle.2d</c>),
 /// 4 perf counters, and <c>particles.stats</c>, <c>particles.preview</c>, and <c>particles.burst</c> methods.
 /// </summary>
 public static class ParticlePlugin
@@ -213,7 +213,7 @@ public static class ParticlePlugin
     private static CameraView? SelectPrimary3dView(IReadOnlyList<CameraView> views)
     {
         static bool Is3d(CameraView v) =>
-            v.Path.Id is ForwardPlusRenderer.PathId or VisibilityBufferRenderer.PathId;
+            v.Path.Id is ForwardPlusRenderer.PathId or DeferredRenderer.PathId;
         CameraView? fallback = null;
         foreach (var v in views)
         {
@@ -746,7 +746,7 @@ public static class ParticlePlugin
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is null) return;
 
-            Renderer.EnableFeatureOnPaths(renderer, [ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], "icicle.particles.render");
+            Renderer.EnableFeatureOnPaths(renderer, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], "icicle.particles.render");
             Renderer.EnableFeatureOnPaths(renderer, ["icicle.2d"], "icicle.particles.render2d");
 
             // The VFX preview outlives the GPU Session, so each session's runtime carries the last one's on.

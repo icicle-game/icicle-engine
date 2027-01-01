@@ -6,7 +6,7 @@ namespace Icicle.Render;
 /// <summary>
 /// Default render <see cref="PluginGroup"/> bundling core and advanced render plugins:
 /// <see cref="WorldStreamingPlugin"/>, <see cref="RenderPlugin"/>, <see cref="ForwardPlusPlugin"/>,
-/// <see cref="VisibilityBufferPlugin"/>, <see cref="LightingPlugin"/>, <see cref="DecalPlugin"/>, <see cref="GiPlugin"/>,
+/// <see cref="DeferredPlugin"/>, <see cref="LightingPlugin"/>, <see cref="DecalPlugin"/>, <see cref="GiPlugin"/>,
 /// <see cref="LightmapPlugin"/>, <see cref="Path2dPlugin"/>, and <see cref="ToonPlugin"/>.
 /// </summary>
 public static class RenderPlugins
@@ -18,7 +18,7 @@ public static class RenderPlugins
             WorldStreamingPlugin.Instance,
             RenderPlugin.Plugin,
             ForwardPlusPlugin.Plugin,
-            VisibilityBufferPlugin.Plugin,
+            DeferredPlugin.Plugin,
             LightingPlugin.Plugin,
             DecalPlugin.Plugin,
             GiPlugin.Plugin,

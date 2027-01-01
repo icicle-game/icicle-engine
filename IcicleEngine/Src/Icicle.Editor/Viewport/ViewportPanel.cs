@@ -50,7 +50,6 @@ public sealed record ViewportPanelOptions(
     IStatusFeedSnapshot Feed,
     Func<int, UiDrop>? Drop = null,
     IUserPreferenceStore? Preferences = null,
-    Func<Task>? PullFeed = null,
     StatGroups? Stats = null,
     GroundFiles? Ground = null,
     AssetCatalogue? Assets = null,
@@ -321,12 +320,8 @@ public sealed class ViewportPanel : IEditorPanel
 
     private DesignTokens? _theme;
     private EditorCommandRegistry? _registry;
-    private string? _upscalingError;
-    private JsonObject? _requestedUpscaling;
 
     public int Version => _version + (_options.Cutscenes?.Version ?? 0);
-    public string? UpscalingError => _upscalingError;
-    public JsonObject? RequestedUpscaling => _requestedUpscaling is null ? null : (JsonObject)_requestedUpscaling.DeepClone();
     public int CellCount => _count;
     public int FocusedCell => _focused;
     public string ActiveTool => _tool;
@@ -354,12 +349,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (options is { Ground: { } ground, Assets: { } assets })
             _brush = new GroundBrush(ground, assets, toast => _registry?.CreateContext(CommandSource.Button, interactive: true).Toast(toast), Bump);
 
-        main.OnReplaced(() =>
-        {
-            HandleAppReplaced(main);
-            if (_requestedUpscaling is not null)
-                EditorAsync.Track(main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()), "viewport.restore_upscaling");
-        });
+        main.OnReplaced(() => HandleAppReplaced(main));
         game.OnReplaced(() => HandleAppReplaced(game));
         options.Play.OnEntered(EnterPlay);
         options.Play.OnLeft(LeavePlay);
@@ -417,8 +407,6 @@ public sealed class ViewportPanel : IEditorPanel
         _gesture = null;
         _sound.Turn(false);
         ForgetShownWorld();
-        _requestedUpscaling = null;
-        _upscalingError = null;
         ClearTopLeftReveal();
         ClearTopLeftSurfaceFocus();
         foreach (var cells in _edit is { } edit ? new[] { _cells, edit.Cells } : [_cells])
@@ -1226,60 +1214,6 @@ public sealed class ViewportPanel : IEditorPanel
                 },
                 required: ["cell"]),
         });
-
-        commands.Register(new EditorCommand(
-            "viewport.upscaling",
-            m => m.Get(I18nKeys.CommandsViewportUpscaling),
-            async (ctx, args) =>
-            {
-                var obj = args as JsonObject ?? new JsonObject();
-                var current = _options.Feed.Upscaling;
-                var asked = new JsonObject
-                {
-                    ["window"] = JsonNodeHelpers.TryGetString(obj["window"], out var w) ? w : "main",
-                    ["enabled"] = JsonNodeHelpers.TryGetBool(obj["enabled"], out var en) ? en : (current?.Enabled ?? true),
-                    ["backend"] = JsonNodeHelpers.TryGetString(obj["backend"], out var bk) ? bk : (current?.Backend ?? "auto"),
-                    ["quality"] = JsonNodeHelpers.TryGetString(obj["quality"], out var ql) ? ql : (current?.Quality ?? "quality"),
-                };
-                if (JsonNodeHelpers.TryGetDouble(obj["renderScale"], out var rs))
-                    asked["renderScale"] = rs;
-                if (JsonNodeHelpers.TryGetDouble(obj["sharpness"], out var sh))
-                    asked["sharpness"] = sh;
-
-                try
-                {
-                    await ctx.CallAsync(_options.Play.Main.Id, "render.set_upscaling", asked);
-                    _requestedUpscaling = (JsonObject)asked.DeepClone();
-                    _upscalingError = null;
-                }
-                catch (Exception ex)
-                {
-                    _upscalingError = ex.Message;
-                    throw;
-                }
-                finally
-                {
-                    if (_options.PullFeed is not null)
-                    {
-                        try { await _options.PullFeed(); }
-                        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pull_feed", ex); }
-                    }
-                    Bump();
-                }
-                return null;
-            })
-        {
-            Palette = false,
-            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
-            {
-                ["window"] = JsonSchemaValidator.StringSchema(),
-                ["enabled"] = JsonSchemaValidator.BoolSchema(),
-                ["backend"] = JsonSchemaValidator.EnumSchema([.. SettingsModal.UpscalerChoices]),
-                ["quality"] = JsonSchemaValidator.EnumSchema([.. SettingsModal.UpscaleQualities]),
-                ["renderScale"] = JsonSchemaValidator.NumberSchema(),
-                ["sharpness"] = JsonSchemaValidator.NumberSchema(),
-            }),
-        });
     }
 
     private void RegisterBrush(EditorCommandRegistry commands, GroundBrush brush)
@@ -1942,17 +1876,6 @@ public sealed class ViewportPanel : IEditorPanel
                 Tooltip: new UiTooltip(
                     m.Get(I18nKeys.ViewportSoftwareTitle),
                     Description: m.Format(I18nKeys.ViewportSoftwareHint, ("name", gpu.Name))),
-                OnClick: static () => { })));
-        }
-        if (_options.Feed.MissingUpscaler is { } missing)
-        {
-            buttons.Add(EditorControls.ChromeButton(t, new ChromeButtonSpec(
-                Key: "upscaler",
-                Icon: IconName.Warning,
-                Color: t.Color.Status.Warning,
-                Tooltip: new UiTooltip(
-                    m.Get(I18nKeys.ViewportUpscalerTitle),
-                    Description: m.Format(I18nKeys.ViewportUpscalerHint, ("name", missing.ToUpperInvariant()))),
                 OnClick: static () => { })));
         }
         if (buttons.Count == 0) return [];
@@ -3338,7 +3261,7 @@ public sealed class ViewportPanel : IEditorPanel
         value.ToString("0.####", CultureInfo.InvariantCulture);
 
     private static string FeedSignature(IStatusFeedSnapshot feed) =>
-        $"{feed.Gpu?.Software}|{feed.Gpu?.Name}|{feed.MissingUpscaler}";
+        $"{feed.Gpu?.Software}|{feed.Gpu?.Name}";
 
     private static (ulong? Entity, string? SceneId) ReadPickRecord(JsonObject record) =>
         (ReadOptionalEntity(record["entity"]), JsonNodeHelpers.TryGetString(record["sceneId"], out var sid) ? sid : null);

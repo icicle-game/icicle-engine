@@ -4,7 +4,7 @@ using Icicle.Render;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Nature;
 
@@ -62,7 +62,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
             }
         }
 
-        var solid = views.Where(static view => view.Path.Id is ForwardPlusRenderer.PathId or VisibilityBufferRenderer.PathId).ToDictionary(static view => view.Id);
+        var solid = views.Where(static view => view.Path.Id is ForwardPlusRenderer.PathId or DeferredRenderer.PathId).ToDictionary(static view => view.Id);
         foreach (var (place, drawn) in _drawn)
         {
             if (solid.ContainsKey(place.View) && shown.ContainsKey(place.Water)) continue;

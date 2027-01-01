@@ -45,10 +45,10 @@ public partial struct GeometryView
     public uint Mode;
     [IcicleField(Unit = "m")] public float Radius = 22f;
 
-    public readonly string Path => ForwardPlus ? "icicle.forwardPlus" : "icicle.visibilityBuffer";
+    public readonly string Path => ForwardPlus ? "icicle.forwardPlus" : "icicle.deferred";
 }
 
-/// <summary>Draws the Scene the other way: through the Visibility Buffer or with Forward+.</summary>
+/// <summary>Draws the Scene the other way: with Deferred or with Forward+.</summary>
 [IcicleMessage("stress.geometry.SwitchPath")]
 public partial struct SwitchPath;
 
@@ -56,7 +56,7 @@ public partial struct SwitchPath;
 [IcicleMessage("stress.geometry.NextView")]
 public partial struct NextView;
 
-/// <summary>Thousands of sculptures that turn in rings within rings, behind walls that hide some, under colored lights: Transforms down a hierarchy, culling and the Visibility Buffer.</summary>
+/// <summary>Thousands of sculptures that turn in rings within rings, behind walls that hide some, under colored lights: Transforms down a hierarchy, culling and the Deferred path.</summary>
 public static class GeometryLoad
 {
     private const int MaterialCount = 16;
@@ -321,7 +321,7 @@ public static class GeometryLoad
         Light = new Lighting([0.58f, 1.0f, 0.48f], [2.4f, 2.25f, 2.05f], [0.24f, 0.30f, 0.42f], [0.10f, 0.09f, 0.08f]),
         Keys =
         [
-            new("KeyV", "Forward+ or Visibility Buffer", static world => world.Send(new SwitchPath())),
+            new("KeyV", "Forward+ or Deferred", static world => world.Send(new SwitchPath())),
             new("KeyM", "view mode", static world => world.Send(new NextView())),
         ],
         Asks = static (world, tier) =>

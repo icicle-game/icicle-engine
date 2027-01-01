@@ -218,6 +218,12 @@ public sealed class FieldSchema
     public FieldSchema Unit(string symbol) =>
         WithJson(WithMeta(_json, new JsonObject { ["unit"] = symbol }));
 
+    /// <summary>The Registry kind of which the text names an entry; the schema that an App sends lists those it has registered.</summary>
+    public FieldSchema EntryOf(string registryKind) =>
+        Kind == FieldKind.FixedString
+            ? WithJson(WithMeta(_json, new JsonObject { ["registry"] = registryKind }))
+            : throw new InvalidOperationException("Only a fixed string can name an entry of a Registry.");
+
     public FieldSchema Label(string text)
     {
         var next = (JsonObject)_json.DeepClone();
@@ -1186,7 +1192,9 @@ public sealed class ComponentSchema
     }
 
     /// <summary>Produces a JSON Schema 2020-12 object with all-zero defaults computed for every field.</summary>
-    public JsonObject ToJsonSchema(string id)
+    /// <param name="id">The title of the schema.</param>
+    /// <param name="registry">The Registry whose entries the fields that name one list; null leaves those fields plain text.</param>
+    public JsonObject ToJsonSchema(string id, IRegistry? registry = null)
     {
         var props = new JsonObject();
         var empty = new uint[Math.Max(1, StrideWords)];
@@ -1196,6 +1204,8 @@ public sealed class ComponentSchema
             var defVal = f.Field.Read(empty, f.WordOffset);
             var fieldSchema = f.Field.JsonSchema;
             fieldSchema["default"] = FieldSchema.ValueToJson(f.Field, defVal);
+            if ((string?)fieldSchema["x-icicle"]?["registry"] is { } named && registry?.GetKinds().FirstOrDefault(kind => kind.Id == named) is { } known)
+                fieldSchema["enum"] = JsonUtil.StringArray(registry.GetUntypedEntries(known).Where(static entry => entry.Enabled).Select(static entry => entry.Id));
             props[f.Name] = fieldSchema;
         }
         var schema = new JsonObject

@@ -88,7 +88,7 @@ public sealed class CameraShownGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     [InlineData("icicle.2d")]
     public async Task AColorAndBarsLieOverThePictureOnlyWhileTheyAreAskedFor(string path)
     {

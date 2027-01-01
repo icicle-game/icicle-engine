@@ -10,7 +10,7 @@ using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.Tests;
 using Icicle.WebGpu.Native;
 
@@ -94,13 +94,13 @@ public sealed class HdriAndReflectionProbeGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task SkyEnvironmentHdri_RendersHdriSkyboxAndReflections_RotatesZeroRebake_AndFallsBackWhenMissing(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -255,13 +255,13 @@ public sealed class HdriAndReflectionProbeGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ReflectionProbe_OverridesSpecular_BlendsOutsideObb_RespectsPriorityAndBoxProjection(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -393,13 +393,13 @@ public sealed class HdriAndReflectionProbeGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ReflectionProbe_RespectsWebGpuBindingCeiling_WithDdgiOnAndOff_Translucent_LocalShadows_AndLitParticles(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try

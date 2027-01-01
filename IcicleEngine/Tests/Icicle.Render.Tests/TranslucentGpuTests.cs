@@ -10,7 +10,7 @@ using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Upscale;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -117,7 +117,7 @@ public sealed class TranslucentGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -134,7 +134,7 @@ public sealed class TranslucentGpuTests
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
                 CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
-            foreach (var pathId in new[] { ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId })
+            foreach (var pathId in new[] { ForwardPlusRenderer.PathId, DeferredRenderer.PathId })
             {
                 app.World.Insert(cam, CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
                 app.Step(1.0 / 60.0);
@@ -156,13 +156,13 @@ public sealed class TranslucentGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task BackToFrontSort_FresnelSpecular_ZeroAlphaInvisible_Additive_AndUnlitToonBlend(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -361,7 +361,7 @@ public sealed class TranslucentGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ReactiveMaskWrittenAndOpaqueSceneDepthUntouched_WithTsrActive(string pathId)
     {
         const int size = 64;
@@ -369,7 +369,7 @@ public sealed class TranslucentGpuTests
         const string captureFeatureId = "test.capture_translucent_reactive";
         var capturePlugin = new PluginDefinition(
             "test.translucentReactiveCapture",
-            requires: [RenderPlugin.Plugin, ForwardPlusPlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            requires: [RenderPlugin.Plugin, ForwardPlusPlugin.Plugin, DeferredPlugin.Plugin],
             register:
             [
                 RenderFeatureEntry.Define(
@@ -403,7 +403,7 @@ public sealed class TranslucentGpuTests
                 if (renderer is null) return;
                 await renderer.OnSession(r =>
                 {
-                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], captureFeatureId);
+                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], captureFeatureId);
                     capture.Reactive = r.Session.CreateTexture(new GpuTextureDescriptor
                     {
                         Label = "test.capture.translucent.rm",
@@ -417,7 +417,7 @@ public sealed class TranslucentGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin, capturePlugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin, capturePlugin],
             Host: host));
         await app.StartAsync();
         try
@@ -548,12 +548,12 @@ public sealed class TranslucentGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Opaque)]
-    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Opaque)]
+    [InlineData(DeferredRenderer.PathId, AlphaMode.Opaque)]
     public async Task ASkinnedMeshPosedIntoViewReadsTheImageTargetItsMaterialSamples(string pathId, AlphaMode alphaMode)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         await using var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
@@ -568,17 +568,17 @@ public sealed class TranslucentGpuTests
     [InlineData(ForwardPlusRenderer.PathId, -1, true, 1)]
     [InlineData(ForwardPlusRenderer.PathId, 1, true, 1)]
     [InlineData(ForwardPlusRenderer.PathId, -1, false, 1)]
-    [InlineData(VisibilityBufferRenderer.PathId, -1, true, 1)]
-    [InlineData(VisibilityBufferRenderer.PathId, -1, false, 1)]
+    [InlineData(DeferredRenderer.PathId, -1, true, 1)]
+    [InlineData(DeferredRenderer.PathId, -1, false, 1)]
     [InlineData(ForwardPlusRenderer.PathId, -2, true, 2)]
     [InlineData(ForwardPlusRenderer.PathId, -2, false, 2)]
-    [InlineData(VisibilityBufferRenderer.PathId, -2, true, 2)]
-    [InlineData(VisibilityBufferRenderer.PathId, -2, false, 2)]
+    [InlineData(DeferredRenderer.PathId, -2, true, 2)]
+    [InlineData(DeferredRenderer.PathId, -2, false, 2)]
     public async Task ShadowsOfCutOutsThatShowImagesCanFallIntoTheViewsThatRenderTheImages(string pathId, int order, bool local, int images)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         await using var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: new TestGpuHost(gpu)));
         await app.StartAsync();
         await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
@@ -640,14 +640,14 @@ public sealed class TranslucentGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Blend)]
     [InlineData(ForwardPlusRenderer.PathId, AlphaMode.Opaque)]
-    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Blend)]
-    [InlineData(VisibilityBufferRenderer.PathId, AlphaMode.Opaque)]
+    [InlineData(DeferredRenderer.PathId, AlphaMode.Blend)]
+    [InlineData(DeferredRenderer.PathId, AlphaMode.Opaque)]
     public async Task ASkinnedMeshPosedOutsideItsBindPoseBoundsIsDrawn(string pathId, AlphaMode alphaMode)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -692,12 +692,12 @@ public sealed class TranslucentGpuTests
     }
 
     [Fact]
-    public async Task VisibilityBufferWithDdgiAndTranslucentGlass_ZeroValidationErrors_AndGlobalSdfSkipsGlass()
+    public async Task DeferredWithDdgiAndTranslucentGlass_ZeroValidationErrors_AndGlobalSdfSkipsGlass()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -762,7 +762,7 @@ public sealed class TranslucentGpuTests
                     ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
                     ("rotation", LookAtRotationQuat(camEye, camTarget))),
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-                CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
             app.World.InsertResource(
                 GiPlugin.GlobalIllumination,
@@ -780,14 +780,14 @@ public sealed class TranslucentGpuTests
             for (var i = 0; i < 8; i++) app.Step(1.0 / 60.0);
 
             var err = await device.PopErrorScopeAsync();
-            Assert.True(err is null, $"VisibilityBuffer + DDGI + Blend WebGPU validation error: {err?.Message}");
+            Assert.True(err is null, $"Deferred + DDGI + Blend WebGPU validation error: {err?.Message}");
             AssertNoFailedPipelines(app);
 
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "vb_ddgi_glass.png" });
             var rgb = RegionMeanRgb(host.Images["vb_ddgi_glass.png"], 12, 12, 35, 35);
             // Red emissive wall bounces through the glass partition onto the white wall, seen through the glass.
             Assert.True(rgb.R > 35.0 && rgb.R > rgb.B + 20.0,
-                $"Expected red DDGI bounce through glass partition on VisibilityBuffer, got ({rgb.R:F1}, {rgb.G:F1}, {rgb.B:F1}).");
+                $"Expected red DDGI bounce through glass partition on Deferred, got ({rgb.R:F1}, {rgb.G:F1}, {rgb.B:F1}).");
         }
         finally
         {

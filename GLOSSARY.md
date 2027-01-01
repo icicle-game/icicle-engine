@@ -675,7 +675,7 @@ _Avoid_: Blackboard entry, Global texture, Shared slot
 _Avoid_: Renderer feature, Render plugin, Render module
 
 **Render Path**:
-一个 View 按顺序运行的一组 Render Feature；forward+ 和 visibility buffer 是两条不同的 Render Path。
+一个 View 按顺序运行的一组 Render Feature；Forward+ 和 Deferred 是两条不同的 Render Path。
 _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering mode
 
 **View**:
@@ -778,9 +778,13 @@ _Avoid_: Nanite（那是 UE5 的专有实现名）, Meshlet LOD, Micro-polygon
 同一 Section 各细节层级 Cluster 构成的有向无环图；相邻组在简化时锁定共享边界，使任意屏幕误差阈值都能切出无缝且无重画的可见 Cluster 集合。
 _Avoid_: LOD tree, Meshlet hierarchy, Cluster graph
 
+**Deferred**:
+先看清每个像素上是哪个三角形、再统一着色的 Render Path（`icicle.deferred`），中文界面叫“延迟渲染”；看清的结果记在 Visibility Buffer 里。
+_Avoid_: 可见性缓冲（那是它用的一张缓冲，不是这条路径）
+
 **Visibility Buffer**:
-先把可见像素对应的可见 Cluster 与三角形编号光栅到整数缓冲，再按 Shading Model 延迟重建顶点属性并着色的 Render Path。
-_Avoid_: VisBuffer（缩写只用于代码）, G-Buffer（那是存材质属性的）, Deferred shading
+Deferred 路径的一张整数缓冲，记着每个像素上可见的 Cluster 与三角形编号；着色时再按 Shading Model 由它重建顶点属性。
+_Avoid_: VisBuffer（缩写只用于代码）, G-Buffer（那是存材质属性的）
 
 **HZB**:
 对场景深度按 2 的幂逐级保守归约得到的层级深度金字塔（Reversed-Z 下取最小值），用于 GPU 遮挡剔除与两阶段补画。
@@ -1384,7 +1388,7 @@ _Avoid_: Light probe, Cubemap actor, Specular volume
 _Avoid_: CSM（缩写只用于代码）, Shadow split
 
 **Virtual Shadow**:
-太阳影子的另一种做法（`DirectionalLight.virtualShadows`）：一张纹素和屏幕像素一样细的大阴影图，只有画面看到的 Shadow Page 才存在，没有变化就不重画。只在可见性缓冲路径上；别处用 Sun Cascades。
+太阳影子的另一种做法（`DirectionalLight.virtualShadows`）：一张纹素和屏幕像素一样细的大阴影图，只有画面看到的 Shadow Page 才存在，没有变化就不重画。只在 Deferred 路径上；别处用 Sun Cascades。
 _Avoid_: VSM（也指方差阴影）, Ray-traced shadow, Cached shadow map
 
 **Shadow Page**:

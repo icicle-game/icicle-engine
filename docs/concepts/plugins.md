@@ -17,6 +17,17 @@ maxBodies = 20000
 
 `icicle.app` 和 `icicle.render` 这样的插件总是启用，不在开关列表里，选项在左边的**应用**和**渲染**页。只有改了选项，文件里才有它们的表。
 
+**渲染**页决定画面怎么画，编辑、播放和发布的游戏都用它：
+
+```toml
+[plugins."icicle.render"]
+upscaler = "tsr"         # none、auto、tsr、wgsl-fsr 或 wgsl-fsr1
+quality = "performance"  # 画多大再放大
+sharpness = 0.3          # 放大之后锐化多少
+```
+
+启动参数 `--upscaler`、`--upscale-quality` 和 `--upscale-sharpness` 可以临时换掉其中一项。用哪条管线在每个相机的**渲染路径**里选。
+
 编辑器、`icicle run` 和发布的游戏用的是同一份清单，不会出现“编辑器里能跑，发布后不行”。改了清单以后，旧的发布版不能再打补丁，要重新发布。
 
 同一个插件的选项只能写在一处：写在 `project.icicle` 里，或者写在代码里。

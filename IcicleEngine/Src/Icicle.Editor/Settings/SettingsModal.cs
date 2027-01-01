@@ -36,15 +36,13 @@ public interface ISettingsHost
     bool Rebound(string id);
     ViewportSettingsSnapshot Viewport();
     bool FocusGameView();
-    IStatusFeedSnapshot Feed { get; }
-    string? UpscalingError();
     void Rebuild();
 }
 
 /// <summary>
-/// Four-page Editor Settings modal (<c>appearance</c>, <c>keymap</c>, <c>viewport</c>, <c>upscaling</c>)
+/// Three-page Editor Settings modal (<c>appearance</c>, <c>keymap</c>, <c>viewport</c>)
 /// featuring live theme preview cards, interactive shortcut recording with conflict resolution,
-/// viewport defaults, and upscaling status/controls.
+/// and viewport defaults.
 /// </summary>
 public sealed class SettingsModal
 {
@@ -54,14 +52,7 @@ public sealed class SettingsModal
 
     /// <summary>Settings page ids in display order.</summary>
     public static readonly ImmutableArray<string> SettingsPages =
-        ["appearance", "keymap", "viewport", "upscaling"];
-
-    /// <summary>Upscaler backend ids requested via <c>viewport.upscaling</c>.</summary>
-    public static readonly ImmutableArray<string> UpscalerChoices =
-        ["auto", "tsr", "wgsl-fsr", "wgsl-fsr1", "fsr3", "fsr4", "dlss", "xess", "directsr", "metalfx"];
-
-    /// <summary>Upscaler quality preset ids.</summary>
-    public static readonly ImmutableArray<string> UpscaleQualities = [.. UpscaleMath.QualityNames];
+        ["appearance", "keymap", "viewport"];
 
     public static readonly ImmutableArray<double> SnapSteps =
         [0.01, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0];
@@ -90,17 +81,6 @@ public sealed class SettingsModal
         ("motionVectors", "modeMotionVectors"),
         ("reactiveMask", "modeReactiveMask"),
     ];
-
-    private static readonly FrozenDictionary<string, string> QualityMessageKeys =
-        new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["nativeAA"] = "qualityNativeAa",
-            ["ultraQuality"] = "qualityUltraQuality",
-            ["quality"] = "qualityQuality",
-            ["balanced"] = "qualityBalanced",
-            ["performance"] = "qualityPerformance",
-            ["ultraPerformance"] = "qualityUltraPerformance",
-        }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private static readonly ConditionalWeakTable<ThemeDefinition, DesignTokens> PreviewTokensCache = [];
 
@@ -976,93 +956,10 @@ public sealed class SettingsModal
             ];
         }
 
-        IReadOnlyList<UiNode> BuildUpscaling()
-        {
-            var feed = _host.Feed;
-            var requested = feed.Upscaling;
-            if (requested is null)
-                return [Label("none", t.Type.Body, msg.Get(I18nKeys.SettingsNoUpscaling), t.Color.Text.Tertiary)];
-
-            string UpscalerName(MessageCatalog m, string backend) =>
-                string.Equals(backend, "auto", StringComparison.Ordinal)
-                    ? m.Get(I18nKeys.SettingsUpscalerAuto)
-                    : (StatusBarView.Upscalers.TryGetValue(backend, out var label) ? label : backend);
-
-            UiNode ValueRow(string key, string name, string shown, UiColor? color = null) =>
-                EditorControls.CardRow(t, new CardRowSpec(key, name), Label("value", t.Type.Body, shown, color ?? t.Color.Text.Secondary, verbatim: true));
-
-            var error = _host.UpscalingError();
-            var running = feed.Upscaler;
-            var page = new List<UiNode>(3)
-            {
-                SettingsFrame.Section(t, "asked", title: null,
-                    Flag("enabled", msg.Get(I18nKeys.SettingsUpscalingEnabled), requested.Enabled, "viewport.upscaling", "enabled"),
-                    Choice(
-                        "upscaler",
-                        msg.Get(I18nKeys.SettingsUpscaler),
-                        UpscalerChoices,
-                        requested.Backend,
-                        UpscalerName,
-                        "viewport.upscaling",
-                        static backend => new JsonObject { ["enabled"] = true, ["backend"] = backend }),
-                    Choice(
-                        "quality",
-                        msg.Get(I18nKeys.SettingsQuality),
-                        UpscaleQualities,
-                        requested.Quality,
-                        static (m, q) => QualityMessageKeys.TryGetValue(q, out var k) ? m.Get("settings", k) : q,
-                        "viewport.upscaling",
-                        static quality => new JsonObject { ["enabled"] = true, ["quality"] = quality })),
-            };
-
-            if (error is not null)
-            {
-                page.Add(new UiNode
-                {
-                    Key = "error",
-                    Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[2], AlignItems = AlignItems.Start },
-                    Children =
-                    [
-                        Icon("icon", IconName.Error, t.Color.Status.Danger),
-                        new UiNode
-                        {
-                            Key = "text",
-                            Text = TextOf(t.Type.Caption, error, verbatim: true),
-                            Style = new UiStyle { Color = t.Color.Status.Danger, FlexShrink = 1.0 },
-                        },
-                    ],
-                });
-            }
-
-            var now = new List<UiNode>(2)
-            {
-                ValueRow(
-                    "running",
-                    msg.Get(I18nKeys.SettingsUpscalingRunning),
-                    running is not null
-                        ? msg.Format(I18nKeys.ShellUpscaling, ("name", UpscalerName(msg, running.Backend)), ("ratio", running.RenderScale))
-                        : msg.Get(I18nKeys.SettingsUpscalingOff)),
-            };
-            if (feed.Gpu is { } gpu)
-            {
-                now.Add(ValueRow(
-                    "gpu",
-                    msg.Get(I18nKeys.ShellGpuTitle),
-                    gpu.Software
-                        ? msg.Format(I18nKeys.ShellSoftwareAdapter, ("name", gpu.Name))
-                        : msg.Format(I18nKeys.ShellGpu, ("name", gpu.Name), ("tier", gpu.Tier)),
-                    gpu.Software ? t.Color.Status.Warning : t.Color.Text.Secondary));
-            }
-            page.Add(SettingsFrame.Section(t, "now", title: null, now));
-
-            return page;
-        }
-
         IReadOnlyList<UiNode> pageContent = _page switch
         {
             "keymap" => BuildKeymap(),
             "viewport" => BuildViewport(),
-            "upscaling" => BuildUpscaling(),
             _ => BuildAppearance(),
         };
 
@@ -1075,7 +972,6 @@ public sealed class SettingsModal
     {
         "keymap" => IconName.Keyboard,
         "viewport" => IconName.Viewport,
-        "upscaling" => IconName.Scale,
         _ => IconName.Theme,
     };
 
@@ -1090,7 +986,6 @@ public sealed class SettingsModal
     {
         "keymap" => "pageKeymap",
         "viewport" => "pageViewport",
-        "upscaling" => "pageUpscaling",
         _ => "pageAppearance",
     });
 }

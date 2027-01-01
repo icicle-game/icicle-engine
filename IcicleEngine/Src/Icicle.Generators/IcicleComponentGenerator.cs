@@ -388,6 +388,7 @@ public sealed class IcicleComponentGenerator : IIncrementalGenerator
             schema += $".Slider({string.Join(", ", slider.Values.Select(static v => Literal((double)v.Value!)))})";
         if (Is("Color")) schema += Is("Premultiplied") ? ".Color(premultiplied: true)" : ".Color()";
         if (Of<string>("Unit") is { } unit) schema += $".Unit({Literal(unit)})";
+        if (Of<string>("RegistryKind") is { } registry) schema += $".EntryOf({Literal(registry)})";
         if (Of<string>("Label") is { } label) schema += $".Label({Literal(label)})";
         schema += Description(declared.DeclaringSyntaxReferences.Select(static r => r.GetSyntax().FirstAncestorOrSelf<MemberDeclarationSyntax>()));
         if (field.HasDefault)

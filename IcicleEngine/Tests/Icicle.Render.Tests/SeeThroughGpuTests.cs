@@ -4,7 +4,7 @@ using Icicle.Core;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render.Tests;
 
@@ -37,7 +37,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ThickGlassBendsTheViewOfWhatIsBehindIt(string path)
     {
         // Through (1, 1, 0) the eye sees the wall at x = 1.67. In a meter of glass the ray goes on at 12.2 instead of 18.4 degrees, and leaves it towards 1.52.
@@ -54,7 +54,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task RoughGlassBlursWhatIsBehindIt(string path)
     {
         async Task<(Vector3 Left, Vector3 Right)> Beside(float roughness)
@@ -73,7 +73,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task GlassTintsMoreTheThickerItIs(string path)
     {
         await using var stage = await WallAsync(path, 5f);
@@ -100,7 +100,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task WhatStandsInFrontOfTheGlassIsNotSeenInIt(string path)
     {
         await using var stage = await WallAsync(path, 10f);
@@ -119,7 +119,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task TheNearestGlassCountsAndWhatIsBlendedStaysInView(string path)
     {
         await using var stage = await WallAsync(path, 10f);
@@ -142,7 +142,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task OnlyAViewWithGlassCopiesThePicture(string path)
     {
         await using var stage = await WallAsync(path, 0f);
@@ -162,7 +162,7 @@ public sealed class SeeThroughGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task AllLightThatMeetsClearGlassGoesThroughOrComesBack(string path)
     {
         await using var stage = await WallAsync(path, 5f);

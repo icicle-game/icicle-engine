@@ -7,7 +7,7 @@ using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -391,7 +391,7 @@ public sealed class StreamedVirtualGeometryGpuTests
                     ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
                     ("rotation", LookAtRotationQuat(camEye, camTarget))),
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-                CameraComponents.Camera.Init(("path", sunPages ? VisibilityBufferRenderer.PathId : ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                CameraComponents.Camera.Init(("path", sunPages ? DeferredRenderer.PathId : ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
             var device = Renderer.Of(app).Session.Device;
             device.PushErrorScope(GpuErrorFilter.Validation);

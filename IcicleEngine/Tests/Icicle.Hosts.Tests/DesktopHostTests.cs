@@ -1047,7 +1047,7 @@ public sealed class DesktopHostTests
         var addon = DesktopNativeAddon.Load();
         addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
 
-        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler, Icicle.Render.UpscalingSettings? own = null)
+        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler, Icicle.Render.UpscalingSettings? own = null, UpscaleQuality? quality = null)
         {
             Icicle.Render.UpscalingSettings? seen = null;
             var capture = new PluginDefinition(
@@ -1081,6 +1081,7 @@ public sealed class DesktopHostTests
                     WatchCode = false,
                 },
                 MaxFrames = 1,
+                UpscaleQuality = quality,
             });
             Assert.True(result.Ok);
             return seen;
@@ -1091,6 +1092,9 @@ public sealed class DesktopHostTests
         var own = new Icicle.Render.UpscalingSettings("wgsl-fsr", UpscaleQuality.Quality, 0.5f);
         Assert.Equal(own, await RunWith("auto", own));
         Assert.Null(await RunWith("none", own));
+        // A flag changes what it names and leaves the rest as it is.
+        Assert.Equal(own with { Quality = UpscaleQuality.Performance }, await RunWith("auto", own, UpscaleQuality.Performance));
+        Assert.Equal(own with { Backend = "tsr" }, await RunWith("tsr", own));
     }
 
     [Fact]

@@ -176,7 +176,8 @@ public class ComponentDefinition : IDefinedEntry
         return new ComponentInit(this, map);
     }
 
-    public JsonObject ToJsonSchema()
+    /// <param name="registry">The Registry whose entries the fields that name one list; null leaves those fields plain text.</param>
+    public JsonObject ToJsonSchema(IRegistry? registry = null)
     {
         var meta = new JsonObject
         {
@@ -195,7 +196,7 @@ public class ComponentDefinition : IDefinedEntry
                 ["x-icicle"] = meta,
             };
         }
-        var doc = Schema.ToJsonSchema(Id);
+        var doc = Schema.ToJsonSchema(Id, registry);
         doc["x-icicle"] = meta;
         return doc;
     }

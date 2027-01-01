@@ -29,7 +29,7 @@ public sealed class TerrainGpuTests
     /// <summary>Seen from far away each square picks a level of its own, and what is under the ground must not show between them.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task NoGapOpensBetweenLevels(string path)
     {
         var (stage, _) = await StageAsync(path, 256, 6f);
@@ -55,7 +55,7 @@ public sealed class TerrainGpuTests
     /// <summary>A red plane cuts through the hills: it shows where they are lower.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task TheGroundIsDrawnAsHighAsItIs(string path)
     {
         var (stage, field) = await StageAsync(path, 64, 2f);

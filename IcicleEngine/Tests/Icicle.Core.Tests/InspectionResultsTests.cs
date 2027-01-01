@@ -4,6 +4,20 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core.Tests;
 
+/// <summary>Plays one of the tunes that are registered.</summary>
+[IcicleComponent("game.Radio")]
+public partial struct Radio
+{
+    [IcicleField(RegistryKind = "game.tune")] public FixedString64 Playing = "game.waltz";
+}
+
+internal sealed class Tune(RegistryKind<Tune> kind, string id) : IDefinedEntry
+{
+    public string Id => id;
+    public IRegistryKind Kind => kind;
+    public void Apply(IAppBuilder app) => app.Add(kind, this);
+}
+
 /// <summary>What Core's Inspection Methods answer and what they refuse.</summary>
 public sealed class InspectionResultsTests
 {
@@ -117,6 +131,27 @@ public sealed class InspectionResultsTests
         // By this the Editor keeps the App's own Resources out of the Inspector.
         Assert.Equal(["icicle.app", "icicle.app", "icicle.app"], new[] { "icicle.Time", "icicle.FixedTime", "icicle.Rng" }.Select(id => Plugin("resources", id)));
         Assert.Equal(StoragePlugin.Instance.Name, Plugin("resources", "icicle.Storage"));
+    }
+
+    [Fact]
+    public async Task AFieldThatNamesAnEntryOfARegistryOffersTheOnesThereAre()
+    {
+        var tune = new RegistryKind<Tune>("game.tune", [Verb.Add, Verb.Disable]);
+        await using var app = App.Create(new AppOptions(Plugins:
+        [
+            InspectionPlugin.Instance,
+            new PluginDefinition("game", register:
+            [
+                Radio.Definition, new Tune(tune, "game.waltz"), new Tune(tune, "game.silence"), new Tune(tune, "game.polka"),
+                RegistryOverrides.Disable(tune, "game.silence"),
+            ]),
+        ]));
+        await app.StartAsync();
+        var (client, _) = Connect(app);
+
+        var playing = (await CallAsync(client, "registry.schema"))["components"]!["game.Radio"]!["properties"]!["playing"]!;
+        Assert.Equal(["game.waltz", "game.polka"], playing["enum"]!.AsArray().Select(static name => name!.GetValue<string>()));
+        Assert.Equal("game.waltz", playing["default"]!.GetValue<string>());
     }
 
     [Fact]

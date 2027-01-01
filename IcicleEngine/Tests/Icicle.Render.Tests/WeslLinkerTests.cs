@@ -6,7 +6,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -1312,7 +1312,7 @@ public sealed class WeslLinkerGpuTests
 
         Assert.Same(Icicle.Render.ForwardPlus.ForwardPlusRenderer.BuildLibrary([]), Icicle.Render.ForwardPlus.ForwardPlusRenderer.BuildLibrary([]));
         Assert.Same(Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]), Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]));
-        Assert.Same(Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]), Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]));
+        Assert.Same(Icicle.Render.Deferred.DeferredRenderer.BuildLibrary([]), Icicle.Render.Deferred.DeferredRenderer.BuildLibrary([]));
     }
 
     [Fact]
@@ -1362,7 +1362,7 @@ public sealed class WeslLinkerGpuTests
             ["./lib.wesl"] = "fn sample(handle: u32, uv: vec2f, ddx: vec2f, ddy: vec2f) -> vec4f { return vec4f(uv, ddx); }\nfn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f { return vec4f(uv, lod, 1.0); }\n",
         }));
         libraries.Add(Barycentrics.Library);
-        libraries.Add(VisibilityBufferRenderer.BuildLibrary(models));
+        libraries.Add(DeferredRenderer.BuildLibrary(models));
         libraries.Add(ForwardPlusRenderer.BuildLibrary(models));
         libraries.Add(DrawShaders.BuildLibrary(models));
         foreach (var model in models) libraries.Add(model.ParamsLibrary);
@@ -1371,7 +1371,7 @@ public sealed class WeslLinkerGpuTests
             module,
             CapabilityTier.T1,
             conditions: new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_pbr_clearcoat"] = true, [SunPages.Condition] = true },
-            constants: module.StartsWith("icicle_vis", StringComparison.Ordinal) ? VisibilityBufferRenderer.ResolveConstants : DrawShaders.DrawConstants).Code;
+            constants: module.StartsWith("icicle_vis", StringComparison.Ordinal) ? DeferredRenderer.ResolveConstants : DrawShaders.DrawConstants).Code;
 
         var starts = Regex.Matches(code, @"\bfn (\w+)\s*\(");
         var bodies = starts.Select((start, i) => (start.Groups[1].Value, code[(start.Index + start.Length)..(i + 1 < starts.Count ? starts[i + 1].Index : code.Length)])).ToDictionary();

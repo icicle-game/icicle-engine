@@ -9,7 +9,7 @@
 
 **基于 .NET 11（C#）构建的确定性、WebGPU 原生、支持 AI 检视的 3D 与 2D 游戏引擎，面向原生桌面端（Vulkan / `wgpu-native`、NativeAOT）、Web 端（`.NET 11 browser-wasm` + `navigator.gpu`）与移动端工程导出（Android Vulkan / iOS Metal）。**
 
-Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与 Visibility Buffer 渲染管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`258` 条命令、`2,311` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
+Icicle Engine 融合了纯托管面向数据（SoA）的 ECS 核心、GPU 驱动的 WebGPU Forward+ 与延迟渲染（Visibility Buffer）管线、跨平台逐位确定性的 `JoltPhysics v5.7.0`（原生 + SIMD128 WASM）与纯 C# 2.5D NavMesh、纯 C# glTF/GLB/VRM 及图像/SDF/ClusterDAG 导入器、跨平台空间音频、自托管 GPU 编辑器（`12` 个可停靠面板、`258` 条命令、`2,311` 条 `en-US` / `zh-CN` 本地化词条），以及一等公民的 JSON-RPC 2.0 检视协议与零依赖 MCP 服务。
 
 ![Icicle Engine 编辑器 — Tidal Station（Glacier 暗色主题）](docs/images/editor-glacier-zh.webp)
 
@@ -184,7 +184,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 | `Icicle.Audio` | 纯 C# WAV/OGG/MP3 文件头解析器、混音总线、每个声音在双耳中的效果（左右、远近、墙、房间回声、耳机）、`AudioVolume`、`audio.*` RPC |
 | `Icicle.Physics` | 2D/3D 刚体、形状、关节、角色控制器、确定性物理查询、Volume、纯 C# 2.5D NavMesh、`physics.*` 与 `nav.*` RPC |
 | `Icicle.Physics.Jolt` | 双目标 `JoltPhysics v5.7.0`（MIT）后端，共用同一精简 C ABI（`libicicle_jolt` 经 `[LibraryImport]` + `icicle-jolt.wasm` 经 `[JSImport]` / `JSType.MemoryView`） |
-| `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、Visibility Buffer 与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
+| `Icicle.Render` | 纯 C# WESL 着色器链接器、Forward+、延迟渲染与 `GeometryStreamer`、按页缓存的纹理流送、2D 路径、Deformer、Toon、Global SDF + DDGI、Lightmap GI、太阳级联阴影 + 虚拟阴影、软阴影、贴花、PBR 分层与透射、高度雾/体积雾、GTAO + SSIL、SSR、调色/LUT、景深、动态模糊、Motion Vectors + TSR/WGSL-FSR/FSR1、31+ 项 RPC |
 | `Icicle.Particles` | GPU 粒子、`.vfx` 资产、`particles.*` RPC |
 | `Icicle.Net` | 几个人一起玩：每个 World 收到同样的输入，不等别人先走、猜错再改正，房间、中继、晚加入和断线重连 |
 | `Icicle.Nature` | 有山有谷的地形，风里的草和树，还有物体会浮起来、角色能游泳的水 |

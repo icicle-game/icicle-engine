@@ -10,7 +10,7 @@ using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -216,12 +216,12 @@ public sealed class GiQualityTests
     }
 
     [Fact]
-    public async Task DdgiDynamicPointAndSpotLightsProduceIndirectBounceOnForwardPlusAndVisibilityBuffer()
+    public async Task DdgiDynamicPointAndSpotLightsProduceIndirectBounceOnForwardPlusAndDeferred()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -317,14 +317,14 @@ public sealed class GiQualityTests
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "dyn_fp.png" });
             var fpRgb = AverageRegionRgb(host.Images["dyn_fp.png"], 12, 12, 35, 35);
 
-            // Switch to VisibilityBuffer and verify zero validation errors + matching indirect bounce.
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+            // Switch to Deferred and verify zero validation errors + matching indirect bounce.
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
             device.PushErrorScope(GpuErrorFilter.Validation);
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
             var errVb = await device.PopErrorScopeAsync();
-            Assert.True(errVb is null, $"VisibilityBuffer WebGPU validation error: {errVb?.Message}");
+            Assert.True(errVb is null, $"Deferred WebGPU validation error: {errVb?.Message}");
             AssertNoFailedPipelines(app);
 
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "dyn_vb.png" });
@@ -336,7 +336,7 @@ public sealed class GiQualityTests
                 $"Expected Forward+ DDGI dynamic bounce RGB with R>40, G>30, B<5, got ({fpRgb.R:F1}, {fpRgb.G:F1}, {fpRgb.B:F1}).");
             Assert.True(
                 vbRgb.R > 40.0 && vbRgb.G > 30.0 && vbRgb.B < 5.0,
-                $"Expected VisibilityBuffer DDGI dynamic bounce RGB with R>40, G>30, B<5, got ({vbRgb.R:F1}, {vbRgb.G:F1}, {vbRgb.B:F1}).");
+                $"Expected Deferred DDGI dynamic bounce RGB with R>40, G>30, B<5, got ({vbRgb.R:F1}, {vbRgb.G:F1}, {vbRgb.B:F1}).");
         }
         finally
         {

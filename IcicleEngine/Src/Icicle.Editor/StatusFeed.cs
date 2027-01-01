@@ -8,7 +8,6 @@ namespace Icicle.Editor;
 public sealed record JobProgress(int Done, int Total);
 public sealed record GpuStatusInfo(string Name, string Tier, bool Software);
 public sealed record ActiveUpscalerInfo(string Backend, double RenderScale);
-public sealed record WindowUpscalingInfo(bool Enabled, string Backend, string Quality, double? RenderScale = null);
 
 /// <summary>Snapshot of status bar metrics for one hosted App.</summary>
 public interface IStatusFeedSnapshot
@@ -20,8 +19,6 @@ public interface IStatusFeedSnapshot
     double? Fps { get; }
     GpuStatusInfo? Gpu { get; }
     ActiveUpscalerInfo? Upscaler { get; }
-    WindowUpscalingInfo? Upscaling { get; }
-    string? MissingUpscaler { get; }
 }
 
 /// <summary>Polls log error/warning counts, asset job progress, FPS, GPU adapter info, and upscaling over JSON-RPC.</summary>
@@ -49,8 +46,6 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
     public double? Fps { get; private set; }
     public GpuStatusInfo? Gpu { get; private set; }
     public ActiveUpscalerInfo? Upscaler { get; private set; }
-    public WindowUpscalingInfo? Upscaling { get; private set; }
-    public string? MissingUpscaler { get; private set; }
 
     public StatusFeed(AppSession app, Action? onChange = null)
     {
@@ -165,7 +160,6 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
         }
 
         JsonObject? mainView = null;
-        JsonObject? mainWin = null;
         if (read.Views is JsonObject viewsObj)
         {
             if (viewsObj["views"] is JsonArray viewsArr)
@@ -175,17 +169,6 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
                     if (v is JsonObject vo && JsonNodeHelpers.TryGetString(vo["window"], out var wn) && wn == "main")
                     {
                         mainView = vo;
-                        break;
-                    }
-                }
-            }
-            if (viewsObj["windows"] is JsonArray winsArr)
-            {
-                foreach (var w in winsArr)
-                {
-                    if (w is JsonObject wo && JsonNodeHelpers.TryGetString(wo["id"], out var wi) && wi == "main")
-                    {
-                        mainWin = wo;
                         break;
                     }
                 }
@@ -203,30 +186,13 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
             Upscaler = null;
         }
 
-        if (mainWin?["upscaling"] is JsonObject wuObj)
-        {
-            var enabled = JsonNodeHelpers.TryGetBool(wuObj["enabled"], out var en) && en;
-            var backend = JsonNodeHelpers.TryGetString(wuObj["backend"], out var wb) ? wb : "auto";
-            var quality = JsonNodeHelpers.TryGetString(wuObj["quality"], out var wq) ? wq : "quality";
-            double? scale = JsonNodeHelpers.TryGetDouble(wuObj["renderScale"], out var wrs) ? wrs : null;
-            Upscaling = new WindowUpscalingInfo(enabled, backend, quality, scale);
-        }
-        else
-        {
-            Upscaling = null;
-        }
-
-        MissingUpscaler = mainView is not null && Upscaling is { Enabled: true } && (Upscaler?.Backend ?? "none") == "none"
-            ? Upscaling.Backend
-            : null;
-
         if (!string.Equals(SnapshotSignature(), before, StringComparison.Ordinal))
             _onChange?.Invoke();
     }
 
     private string SnapshotSignature() =>
         string.Create(CultureInfo.InvariantCulture,
-            $"{Errors}|{Warnings}|{Problem}|{Jobs}|{Fps}|{Gpu}|{Upscaler}|{Upscaling}|{MissingUpscaler}");
+            $"{Errors}|{Warnings}|{Problem}|{Jobs}|{Fps}|{Gpu}|{Upscaler}");
 
     private static async Task<JsonNode?> TryCallAsync(Func<Task<JsonNode?>> call)
     {

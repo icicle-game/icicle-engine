@@ -7,7 +7,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render.Tests;
 
@@ -70,7 +70,7 @@ public sealed class DecalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ADecalPaintsWhatIsInItsBoxAndNothingElse(string path)
     {
         await using var stage = await FieldAsync(path);
@@ -101,7 +101,7 @@ public sealed class DecalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ThePictureStandsUprightForOneWhoLooksAlongTheDecal(string path)
     {
         await using var stage = await FieldAsync(path);
@@ -149,7 +149,7 @@ public sealed class DecalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task ADecalBringsItsOwnMetalAndNormals(string path)
     {
         await using var stage = await FieldAsync(path);
@@ -169,7 +169,7 @@ public sealed class DecalGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task APatternThatIsTooFineForThePictureIsEven(string path)
     {
         await using var stage = await FieldAsync(path);

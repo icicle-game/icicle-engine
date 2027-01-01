@@ -1,4 +1,4 @@
-# 太阳阴影：级联是通用做法，按页分配的虚拟阴影只在可见性缓冲路径上；半影按光源大小算，两者共用
+# 太阳阴影：级联是通用做法，按页分配的虚拟阴影只在 Deferred 路径上；半影按光源大小算，两者共用
 
 ## 级联
 
@@ -15,7 +15,7 @@
 - **放不下时变粗，不留洞。** 页的总数有限（1024）。看的页太多时先保证粗的；一页的 Cluster 太多、列表放不下时，整页留到后面的帧再画。缺的页由更粗的一级代替。预先保证粗的优先，结果就与历史无关。
 - **一页一份 Cluster 实例。** 每个“Cluster × 页”是一个实例，用 `clip-distances` 裁到自己的页。WebGPU 没有多视口，这个 Optional Feature 是不拆 draw call 的唯一办法。
 
-**只在可见性缓冲路径上。** 选页、剔除和排序都是 GPU 计算，需要那条路径已有的 Cluster 列表。Forward+、T0 和没有 `clip-distances` 的设备继续用级联；画面仍然正确，只是远处更粗。`render.cluster_stats` 的 `shadowPages` 说明这一帧要了、画了、缺了多少页。
+**只在 Deferred 路径上。** 选页、剔除和排序都是 GPU 计算，需要那条路径已有的 Cluster 列表。Forward+、T0 和没有 `clip-distances` 的设备继续用级联；画面仍然正确，只是远处更粗。`render.cluster_stats` 的 `shadowPages` 说明这一帧要了、画了、缺了多少页。
 
 ## 软阴影
 

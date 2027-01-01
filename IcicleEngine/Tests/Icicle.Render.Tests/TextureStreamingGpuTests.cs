@@ -6,7 +6,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 
 namespace Icicle.Render.Tests;
 
@@ -52,7 +52,7 @@ public sealed class TextureStreamingGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task AViewLooksTheSameWhenOnlyWhatItSamplesFits(string path)
     {
         await using var roomy = await RoomAsync(path, 400);
@@ -79,8 +79,8 @@ public sealed class TextureStreamingGpuTests
     [Fact]
     public async Task WhereEvenThatIsTooMuchTheSceneIsDrawnWithCoarserLevels()
     {
-        await using var roomy = await RoomAsync(VisibilityBufferRenderer.PathId, 400);
-        await using var tiny = await RoomAsync(VisibilityBufferRenderer.PathId, 16);
+        await using var roomy = await RoomAsync(DeferredRenderer.PathId, 400);
+        await using var tiny = await RoomAsync(DeferredRenderer.PathId, 16);
 
         var (whole, coarse) = (await roomy.ShootAsync(), await tiny.ShootAsync());
 

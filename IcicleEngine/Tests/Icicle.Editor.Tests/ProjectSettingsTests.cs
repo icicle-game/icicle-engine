@@ -89,7 +89,11 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
             ["plugins"] = new JsonArray(
             [
                 Row("icicle.app", group: "always", schema: Options(("seed", JsonSchemaValidator.IntegerSchema(0).WithDefault(0)))),
-                Row("icicle.render", group: "always", schema: Options(("width", JsonSchemaValidator.IntegerSchema(1).WithDefault(1280)))),
+                Row("icicle.render", group: "always", schema: Options(
+                    ("upscaler", JsonSchemaValidator.EnumSchema("none", "auto", "tsr").WithDefault("none")),
+                    ("quality", JsonSchemaValidator.EnumSchema([.. UpscaleMath.QualityNames]).WithDefault("quality")),
+                    ("sharpness", JsonSchemaValidator.NumberSchema().WithDefault(0)),
+                    ("width", JsonSchemaValidator.IntegerSchema(1).WithDefault(1280)))),
                 Row("icicle.assetResidency", group: "always", schema: Options(("budgets", Options(("geometry", JsonSchemaValidator.IntegerSchema()))))),
                 Row("icicle.animation"),
                 Row("icicle.audio", usedBy: [.. Enumerable.Range(1, 7).Select(static i => $"Assets/Scenes/level{i}.scene")]),
@@ -265,6 +269,37 @@ public sealed class ProjectSettingsTests : IAsyncLifetime
         await _rig.DoAsync(() => _rig.Undo.RedoAsync());
         await _rig.SettleAsync();
         Assert.NotNull(Find(Page, "list"));
+    }
+
+    [Fact]
+    public async Task TheWindowOpensOnlyOnceItHasThePageThatWasAskedFor()
+    {
+        var answered = new TaskCompletionSource();
+        _rig.Hold = ("host.plugins", answered.Task);
+        Task opening = null!;
+        _rig.Run(() => opening = _rig.Registry.RunAsync("project.settings", new JsonObject { ["page"] = "icicle.render" }, CommandSource.Protocol));
+        await _rig.SettleAsync();
+        Assert.False(_modal.IsOpen);
+        answered.SetResult();
+        await _rig.UntilAsync(() => opening.IsCompleted);
+        Assert.Equal("icicle.render", Assert.Single(Tabs.Children!, static tab => tab.States?.Selected == true).Key);
+    }
+
+    [Fact]
+    public async Task HowThePictureIsScaledUpIsChosenOnThePageOfTheRenderer()
+    {
+        await _rig.RunAsync("project.settings", new JsonObject { ["page"] = "icicle.render" });
+        await _rig.SettleAsync();
+        string[] rows = ["Upscaling", "Upscaler", "Off", "Quality", "Quality", "Sharpness", "Without a Window"];
+        Assert.Equal(rows, Texts(Page).Where(text => rows.Contains(text)));
+        // Neither counts while nothing is scaled up.
+        bool Locked(string option) => Find(Find(Page, $"icicle.render.{option}"), "control")!.Children![0].States?.Disabled == true;
+        Assert.Equal((false, true, true), (Locked("upscaler"), Locked("quality"), Locked("sharpness")));
+
+        await PressAsync(Find(Find(Page, "icicle.render.upscaler"), "select"));
+        await PressAsync(Find(Page, "tsr"));
+        Assert.Equal("""{"icicle.render":{"upscaler":"tsr"}}""", Content);
+        Assert.Equal((false, false, false), (Locked("upscaler"), Locked("quality"), Locked("sharpness")));
     }
 
     [Fact]

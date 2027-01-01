@@ -28,7 +28,7 @@ id = "camera"
 
 [entities.components."icicle.Camera"]
 clearColor = [0.08, 0.11, 0.16, 1.0]
-path = "icicle.visibilityBuffer"
+path = "icicle.deferred"
 
 [entities.components."icicle.Projection"]
 kind = "perspective"

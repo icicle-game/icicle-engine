@@ -446,7 +446,7 @@ public static class DesktopDriver
             var off = pref == "none";
             Task Upscale(string appId, App app)
             {
-                // "auto" is also the default when no upscaler is named, so it alone leaves upscaling to the Game.
+                // "auto" is also the default when no upscaler is named, so it alone leaves upscaling to the Project and the Game.
                 if (appId != "main" || (pref == "auto" && options.UpscaleQuality is null && options.UpscaleSharpness is null)) return Task.CompletedTask;
                 string? problem = null;
                 try
@@ -454,8 +454,16 @@ public static class DesktopDriver
                     app.BetweenSteps(() =>
                     {
                         if (app.World.FindObjectResource<RenderViews>(RenderViews.Resource) is { } views)
-                            views.SetUpscaling("main", off ? null : new UpscalingSettings(
-                                pref, options.UpscaleQuality ?? UpscaleQuality.Quality, (float)(options.UpscaleSharpness ?? 0)));
+                        {
+                            var own = views.UpscalingSetting("main") ?? new UpscalingSettings();
+                            views.SetUpscaling("main", off ? null : own with
+                            {
+                                Backend = pref == "auto" ? own.Backend : pref,
+                                Quality = options.UpscaleQuality ?? own.Quality,
+                                RenderScale = options.UpscaleQuality is null ? own.RenderScale : null,
+                                Sharpness = (float?)options.UpscaleSharpness ?? own.Sharpness,
+                            });
+                        }
                         else if (!off)
                             problem = "the Game does not render.";
                     });

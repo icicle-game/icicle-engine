@@ -9,7 +9,7 @@ using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -100,7 +100,7 @@ public sealed class LocalShadowAtlasGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -127,7 +127,7 @@ public sealed class LocalShadowAtlasGpuTests
             var device = Renderer.Of(app).Session.Device;
             device.PushErrorScope(GpuErrorFilter.Validation);
 
-            foreach (var pathId in new[] { ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId })
+            foreach (var pathId in new[] { ForwardPlusRenderer.PathId, DeferredRenderer.PathId })
             {
                 app.World.Insert(cam, CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
                 app.Step(1.0 / 60.0);
@@ -157,13 +157,13 @@ public sealed class LocalShadowAtlasGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task SpotLightShadow_DarkensBlockedFloor_AndDisablingCastShadowsRemovesShadowAndPass(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -227,7 +227,7 @@ public sealed class LocalShadowAtlasGpuTests
 
             var snapOn = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
             var passesOn = snapOn!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
-            var expectedPass = pathId == VisibilityBufferRenderer.PathId ? "visLocalShadow" : "localShadow";
+            var expectedPass = pathId == DeferredRenderer.PathId ? "visLocalShadow" : "localShadow";
             Assert.Contains(passesOn, id => id.EndsWith($"/{expectedPass}", StringComparison.Ordinal));
             var shadowResOn = snapOn["resources"]!.AsArray()
                 .Select(r => r!.AsObject())
@@ -276,13 +276,13 @@ public sealed class LocalShadowAtlasGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task LongRangeSpotLightShadow_DoesNotDropOutAtMidRangeDepth(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -361,13 +361,13 @@ public sealed class LocalShadowAtlasGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task PointLightShadow_DarkensDistinctCubeFaces_WithoutCrossTileBleeding(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -463,13 +463,13 @@ public sealed class LocalShadowAtlasGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task TranslucentBlendGlass_DoesNotCastHardOpaqueLocalShadow(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -562,12 +562,12 @@ public sealed class LocalShadowAtlasGpuTests
     }
 
     [Fact]
-    public async Task VisibilityBuffer_WithDdgi_BlendGlass_LocalShadows_AndLitParticles_ZeroValidationErrors()
+    public async Task Deferred_WithDdgi_BlendGlass_LocalShadows_AndLitParticles_ZeroValidationErrors()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin, GiPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -655,7 +655,7 @@ public sealed class LocalShadowAtlasGpuTests
                     ("translation", new[] { 0f, 3.0f, 5.5f }),
                     ("rotation", LookAtRotationQuat(new(0f, 3.0f, 5.5f), Vector3.Zero))),
                 CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
-                CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
 
             var device = Renderer.Of(app).Session.Device;
             device.PushErrorScope(GpuErrorFilter.Validation);

@@ -8,7 +8,7 @@ namespace Icicle.Render.Tests;
 
 public sealed class PlantGpuTests
 {
-    public static TheoryData<string> Paths => ["icicle.forwardPlus", "icicle.visibilityBuffer"];
+    public static TheoryData<string> Paths => ["icicle.forwardPlus", "icicle.deferred"];
 
     private static readonly PlantKind Grass = new() { Name = "Grass", PerSquareMeter = 12f, Range = 20f, Material = "icicle.material:#red" };
 

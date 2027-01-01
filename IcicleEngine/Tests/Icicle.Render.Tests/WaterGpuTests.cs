@@ -20,7 +20,7 @@ public sealed class WaterGpuTests
     [Theory]
     [InlineData("icicle.forwardPlus", 0f)]
     [InlineData("icicle.forwardPlus", 0.02f)]
-    [InlineData("icicle.visibilityBuffer", -0.02f)]
+    [InlineData("icicle.deferred", -0.02f)]
     public async Task TheSurfaceIsDrawnAsHighAsItStandsInTheSimulation(string path, float plane)
     {
         await using var stage = await StageAsync(path);
@@ -49,7 +49,7 @@ public sealed class WaterGpuTests
     /// <summary>Where squares of different sizes meet nothing shows through: no pixel is as red as the ground far below.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task NoGapOpensInASea(string path)
     {
         await using var stage = await StageAsync(path);
@@ -85,7 +85,7 @@ public sealed class WaterGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task WaterTakesMoreOfTheLightTheDeeperItIs(string path)
     {
         await using var stage = await StageAsync(path);
@@ -116,7 +116,7 @@ public sealed class WaterGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task StillWaterMirrorsWhatThePictureShowsWhereThatIsSwitchedOn(string path)
     {
         await using var stage = await StageAsync(path);
@@ -216,7 +216,7 @@ public sealed class WaterGpuTests
     /// <summary>So much fog that one sees nothing else.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task FogBeforeWaterDoesNotTakeItsColor(string path)
     {
         await using var stage = await StageAsync(path);
@@ -230,7 +230,7 @@ public sealed class WaterGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task ThroughGlassOneSeesTheWaterBehindIt(string path)
     {
         await using var stage = await StageAsync(path);
@@ -253,7 +253,7 @@ public sealed class WaterGpuTests
     /// <summary>Light that meets the surface from below at more than 48.6 degrees off the vertical does not get out, so nothing above is seen there.</summary>
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task FromBelowOneSeesOutOverheadAndTheFloorMirroredFurtherOff(string path)
     {
         await using var stage = await StageAsync(path);
@@ -367,7 +367,7 @@ public sealed class WaterGpuTests
     [Fact]
     public async Task TheShadowPagesOfTheSunStayWhileWavesRunAndTheCameraMoves()
     {
-        await using var stage = await ScreenSpaceStage.SunlitAsync("icicle.visibilityBuffer", new(0.3f, 1f, 0.2f), [WaterPlugin.Instance], ("virtualShadows", 1u));
+        await using var stage = await ScreenSpaceStage.SunlitAsync("icicle.deferred", new(0.3f, 1f, 0.2f), [WaterPlugin.Instance], ("virtualShadows", 1u));
         stage.Box("ground", new(0f, -2f, 0f), new(30f, 0.1f, 30f), BuiltInShadingModels.Pbr, Vector3.One);
         Fill(stage, new(0f, -5f, 0f), new(30f, 5f, 30f), new Water());
         stage.LookFrom(new(0f, 3f, 0f), new(3f, 0f, 3f));

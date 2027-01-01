@@ -201,6 +201,29 @@ public sealed class ViewMethodTests
     }
 
     [Fact]
+    public async Task EveryWindowIsScaledUpAsTheProjectSaysUntilItIsAskedOtherwise()
+    {
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Configure: new Dictionary<string, JsonObject> { ["icicle.render"] = new() { ["upscaler"] = "tsr", ["quality"] = "performance", ["sharpness"] = 0.25 } }));
+        await app.StartAsync();
+        var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+        var projects = new UpscalingSettings("tsr", UpscaleQuality.Performance, 0.25f);
+        Assert.Equal((projects, projects), (views.UpscalingSetting("main"), views.UpscalingSetting("viewport")));
+
+        views.SetUpscaling("main", null);
+        Assert.Equal((null, projects), (views.UpscalingSetting("main"), views.UpscalingSetting("viewport")));
+
+        // One that only some GPUs have would end the Game on the others.
+        var refused = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await using var other = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Configure: new Dictionary<string, JsonObject> { ["icicle.render"] = new() { ["upscaler"] = "dlss" } }));
+            await other.StartAsync();
+        });
+        Assert.Contains("upscaler", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AGameThatAsksForAnUpscalerTheGpuLacksOrForACameraOfAnotherWindowIsTold()
     {
         var (app, client) = await StartAsync();

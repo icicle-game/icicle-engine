@@ -84,7 +84,7 @@ What the command line behind the ` key can change, in the Editor, in a Game star
 | `render.sun.shadowCascades` | whole number, 1 to 4 | `4` | How many shadow maps share ShadowDistance, each for a deeper part of it than the one before. More make near shadows finer; VirtualShadows takes their place. |
 | `render.sun.shadowDistance` | number, 1 to 1000, in m | `100` | How far from the Camera shadows show; they fade out over the last tenth. |
 | `render.sun.sourceAngle` | number, 0 to 0.5, in rad | `0.0093` | How wide the light looks in the sky. The wider, the softer a shadow gets away from what casts it; 0 makes hard edges. |
-| `render.sun.virtualShadows` | whole number, 0 to 1 |  | Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path icicle.visibilityBuffer do so; others keep cascades. |
+| `render.sun.virtualShadows` | whole number, 0 to 1 |  | Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path icicle.deferred do so; others keep cascades. |
 | `render.tonemap` | `pbrNeutral`, `aces`, `agx`, `reinhard`, `none` |  | How light of any brightness is brought into the range a display shows. |
 | `render.upscaleQuality` | `nativeAA`, `ultraQuality`, `quality`, `balanced`, `performance`, `ultraPerformance` | `"quality"` | How many pixels are drawn while render.upscaler is not none. |
 | `render.upscaler` | `auto`, `none`, `tsr`, `wgsl-fsr1`, `wgsl-fsr`, `dlss`, `fsr3`, `fsr4`, `xess`, `directsr`, `metalfx` | `"none"` | What turns fewer drawn pixels into those of the main Window. |

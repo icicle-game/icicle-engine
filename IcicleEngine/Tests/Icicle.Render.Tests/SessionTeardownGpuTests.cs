@@ -8,7 +8,7 @@ using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.Tests;
 using Icicle.WebGpu.Native;
 
@@ -39,7 +39,7 @@ public sealed class SessionTeardownGpuTests
     {
         var path = plugin switch
         {
-            "icicle.visibilityBuffer" => VisibilityBufferRenderer.PathId,
+            "icicle.deferred" => DeferredRenderer.PathId,
             "icicle.2d" => "icicle.2d",
             _ => ForwardPlusRenderer.PathId,
         };
@@ -99,7 +99,7 @@ public sealed class SessionTeardownGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     [InlineData("icicle.2d")]
     [InlineData("icicle.gi")]
     [InlineData("icicle.particles")]
@@ -376,7 +376,7 @@ public sealed class SessionTeardownGpuTests
     // The World never learns of the loss: a run that loses its device ends in the same World and picture as one that steps as often without.
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     [InlineData("icicle.2d")]
     public async Task ARunThatLosesItsDeviceMatchesAControlRunInWorldHashAndScreenshot(string plugin)
     {

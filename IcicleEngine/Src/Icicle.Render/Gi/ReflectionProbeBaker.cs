@@ -416,7 +416,7 @@ public static class ReflectionProbeBaker
         ProbeCopyFeatureId,
     ];
 
-    private static readonly string[] VisibilityBufferCaptureFeatures =
+    private static readonly string[] DeferredCaptureFeatures =
     [
         "icicle.visCull",
         "icicle.visShadow",
@@ -616,7 +616,7 @@ public static class ReflectionProbeBaker
         {
             var features =
                 state.Paths.ContainsKey(ForwardPlusRenderer.PathId) ? ForwardPlusCaptureFeatures :
-                state.Paths.ContainsKey("icicle.visibilityBuffer") ? VisibilityBufferCaptureFeatures :
+                state.Paths.ContainsKey("icicle.deferred") ? DeferredCaptureFeatures :
                 null;
             return features is null ? null : new ProbeCapture(probes, size, new RenderPath(
                 "icicle.probeCapture",

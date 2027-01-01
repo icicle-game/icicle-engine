@@ -262,7 +262,7 @@ public static class CoreInspectionMethods
             var comps = new JsonObject();
             foreach (var e in ctx.App.Registry.GetEntries(ComponentDefinition.Kind).OrderBy(static e => e.Id, StringComparer.Ordinal))
             {
-                comps[e.Id] = e.Value.ToJsonSchema();
+                comps[e.Id] = e.Value.ToJsonSchema(ctx.App.Registry);
                 comps[e.Id]!["x-icicle"]!["plugin"] = e.Plugin;
             }
             var ress = new JsonObject();
@@ -270,13 +270,13 @@ public static class CoreInspectionMethods
             {
                 var r = e.Value;
                 var meta = new JsonObject { ["version"] = r.Version, ["object"] = r.IsObject, ["state"] = r.IsState, ["plugin"] = e.Plugin };
-                var schema = r.IsObject ? new JsonObject { ["title"] = r.Id } : r.Schema.ToJsonSchema(r.Id);
+                var schema = r.IsObject ? new JsonObject { ["title"] = r.Id } : r.Schema.ToJsonSchema(r.Id, ctx.App.Registry);
                 schema["x-icicle"] = meta;
                 ress[r.Id] = schema;
             }
             var msgs = new JsonObject();
             foreach (var e in ctx.App.Registry.GetEntries(MessageDefinition.Kind).OrderBy(static e => e.Id, StringComparer.Ordinal))
-                msgs[e.Id] = e.Value.Schema.ToJsonSchema(e.Id);
+                msgs[e.Id] = e.Value.Schema.ToJsonSchema(e.Id, ctx.App.Registry);
             return new JsonObject { ["components"] = comps, ["resources"] = ress, ["messages"] = msgs };
         });
 

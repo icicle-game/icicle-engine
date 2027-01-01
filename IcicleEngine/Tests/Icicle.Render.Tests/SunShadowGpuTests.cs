@@ -3,7 +3,7 @@ using Icicle.Core;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using static Icicle.Render.Tests.ScreenSpaceStage;
 
 namespace Icicle.Render.Tests;
@@ -14,13 +14,13 @@ public sealed class SunShadowGpuTests
     /// <summary>From -X, 45 degrees up: a thing casts a shadow as long as it is high towards +X.</summary>
     private static readonly Vector3 ToSun = new(-1f, 1f, 0f);
 
-    /// <summary>The visibility buffer, with pages in place of squares.</summary>
+    /// <summary>Deferred, with pages in place of squares.</summary>
     private const string Pages = "pages";
 
     private static async Task<ScreenSpaceStage> FieldAsync(string path, params (string, object?)[] sun)
     {
         var stage = path == Pages
-            ? await SunlitAsync(VisibilityBufferRenderer.PathId, ToSun, [("virtualShadows", 1u), .. sun])
+            ? await SunlitAsync(DeferredRenderer.PathId, ToSun, [("virtualShadows", 1u), .. sun])
             : await SunlitAsync(path, ToSun, sun);
         stage.Box("field", new(0f, -0.1f, -200f), new(100f, 0.1f, 250f), BuiltInShadingModels.Pbr, new(0.8f));
         return stage;
@@ -31,7 +31,7 @@ public sealed class SunShadowGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     [InlineData(Pages)]
     public async Task ThingsFarAwayAndThinThingsNearByCastShadowsInOnePicture(string path)
     {
@@ -50,7 +50,7 @@ public sealed class SunShadowGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     [InlineData(Pages)]
     public async Task AShadowThatRunsIntoTheDistanceHasNoGapsAndFadesOutAtItsEnd(string path)
     {
@@ -108,7 +108,7 @@ public sealed class SunShadowGpuTests
     public async Task TheLevelOfDetailInTheShadowMapDoesNotShadeTheOneOnScreen(uint virtualShadows, float offsetInTexels, float eyeHeight)
     {
         await using var stage = await SunlitAsync(
-            virtualShadows == 0u ? ForwardPlusRenderer.PathId : VisibilityBufferRenderer.PathId, ToSun,
+            virtualShadows == 0u ? ForwardPlusRenderer.PathId : DeferredRenderer.PathId, ToSun,
             ("shadowDistance", 40f), ("shadowCascades", 1u), ("virtualShadows", virtualShadows));
         const float texel = 0.0362f;
         // From near by the detailed square is on screen, from high up the simplified one.
@@ -148,7 +148,7 @@ public sealed class SunShadowGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, 2f, 0.05f)]
     [InlineData(ForwardPlusRenderer.PathId, 10f, 0.02f)]
-    [InlineData(VisibilityBufferRenderer.PathId, 10f, 0.02f)]
+    [InlineData(DeferredRenderer.PathId, 10f, 0.02f)]
     [InlineData(Pages, 2f, 0.05f)]
     [InlineData(Pages, 10f, 0.02f)]
     [InlineData(Pages, 25f, 0.01f)]
@@ -255,9 +255,9 @@ public sealed class SunShadowGpuTests
     [InlineData(ForwardPlusRenderer.PathId, 0u, 0f)]
     [InlineData(ForwardPlusRenderer.PathId, 0u, 0.0093f)]
     [InlineData(ForwardPlusRenderer.PathId, 0u, 0.05f)]
-    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0f)]
-    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0.0093f)]
-    [InlineData(VisibilityBufferRenderer.PathId, 1u, 0.05f)]
+    [InlineData(DeferredRenderer.PathId, 1u, 0f)]
+    [InlineData(DeferredRenderer.PathId, 1u, 0.0093f)]
+    [InlineData(DeferredRenderer.PathId, 1u, 0.05f)]
     public async Task NothingShadesAnEmptyField(string path, uint virtualShadows, float sourceAngle)
     {
         await using var stage = await SunlitAsync(path, Vector3.Normalize(new(0.62f, 0.55f, 0.18f)), ("sourceAngle", sourceAngle), ("virtualShadows", virtualShadows));
@@ -275,7 +275,7 @@ public sealed class SunShadowGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, "icicle.PointLight")]
-    [InlineData(VisibilityBufferRenderer.PathId, "icicle.PointLight")]
+    [InlineData(DeferredRenderer.PathId, "icicle.PointLight")]
     [InlineData(ForwardPlusRenderer.PathId, "icicle.SpotLight")]
     public async Task ALampCastsShadowsAsSoftAsItIsLarge(string path, string kind)
     {

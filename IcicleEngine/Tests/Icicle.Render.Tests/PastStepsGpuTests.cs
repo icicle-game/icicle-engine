@@ -35,7 +35,7 @@ public sealed class PastStepsGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task APastStepIsDrawnAsItWasAndThePresentComesBack(string path)
     {
         await using var stage = await ScreenSpaceStage.SunlitAsync(path, new(0.4f, 1f, 0.3f));

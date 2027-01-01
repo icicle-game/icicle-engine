@@ -6,7 +6,7 @@ using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -120,7 +120,7 @@ internal sealed class ScreenSpaceStage : IAsyncDisposable
         var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, VisibilityBufferPlugin.Plugin, .. plugins],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, DeferredPlugin.Plugin, .. plugins],
             Host: host,
             Configure: configure));
         await app.StartAsync();

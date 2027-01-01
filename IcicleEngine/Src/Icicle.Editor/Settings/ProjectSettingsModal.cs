@@ -34,6 +34,8 @@ public sealed record ProjectSettingsOptions(
 public sealed class ProjectSettingsModal
 {
     private const string PluginsPage = "plugins";
+    /// <summary>The page that says how the picture is drawn.</summary>
+    internal const string RenderPage = "icicle.render";
     private const string SetPluginsCommand = "project.set-plugins";
     private const int FilesShown = 5;
 
@@ -109,14 +111,22 @@ public sealed class ProjectSettingsModal
         registry.Register(new EditorCommand(
             Id: "project.settings",
             Title: static m => m.Get(I18nKeys.CommandsProjectSettings),
-            Run: async (_, _) =>
+            Run: async (_, args) =>
             {
-                (_open, _page, _rows, _problem) = (true, PluginsPage, [], null);
-                await ReadAsync();
+                // The window opens with its pages: the focus goes to the open one, and a page opens when it gets the focus.
+                await ReadAsync(JsonNodeHelpers.TryGetString(args?["page"], out var page) ? page : PluginsPage);
+                _open = true;
+                _options.Rebuild();
                 return null;
             })
         {
             Icon = IconName.Settings,
+            ParamsSchema = new JsonObject
+            {
+                ["type"] = "object",
+                ["properties"] = new JsonObject { ["page"] = new JsonObject { ["type"] = "string", ["description"] = "The Plugin whose options to show; the list of Plugins without it." } },
+                ["additionalProperties"] = false,
+            },
             Enabled = _ => _options.ProjectOpen() ? null : static m => m.Get(I18nKeys.CommandsRequiresProject),
         });
 
@@ -161,7 +171,8 @@ public sealed class ProjectSettingsModal
 
     private async Task<JsonObject> PluginsAsync() => (JsonObject)(await _options.Main.CallAsync("host.plugins", new JsonObject()))!;
 
-    private async Task ReadAsync()
+    /// <param name="page">The page to turn to; null stays on the one that is open.</param>
+    private async Task ReadAsync(string? page = null)
     {
         try
         {
@@ -184,6 +195,7 @@ public sealed class ProjectSettingsModal
         {
             (_rows, _problem) = ([], ex.Message);
         }
+        _page = page ?? _page;
         KeepPage();
         _options.Rebuild();
     }
@@ -429,6 +441,7 @@ public sealed class ProjectSettingsModal
                 msg.Format(I18nKeys.ProjectSettingsOptionsFrom, ("name", from.Length == 0 ? msg.Get(I18nKeys.ProjectSettingsGameCode) : NameOf(msg, from, out _))), t.Color.Text.Primary);
         }
         var locked = _options.Code.Refused()?.Invoke(msg);
+        if (row.Id == RenderPage) return Rendering(ctx, row, locked);
         UiNode[] options = [.. row.Fields.Select(field => Option(ctx, row, field, locked))];
         if (row.Id != PlaySession.NetPlugin) return SettingsFrame.Section(t, "options", title: null, options);
         var network = _options.Play().Network;
@@ -439,6 +452,21 @@ public sealed class ProjectSettingsModal
                 NetworkField(ctx, "delay", network.Delay, 1000, msg.Get(I18nKeys.ProjectSettingsNetworkDelay), msg.Get(I18nKeys.ProjectSettingsNetworkDelayHint)),
                 NetworkField(ctx, "jitter", network.Jitter, 1000, msg.Get(I18nKeys.ProjectSettingsNetworkJitter), msg.Get(I18nKeys.ProjectSettingsNetworkJitterHint)),
                 NetworkField(ctx, "loss", network.Loss, 50, msg.Get(I18nKeys.ProjectSettingsNetworkLoss), msg.Get(I18nKeys.ProjectSettingsNetworkLossHint))),
+        ], new UiStyle { FlexShrink = 0.0 });
+    }
+
+    // How the picture is scaled up comes first; its size only counts where no window gives one.
+    private UiNode Rendering(BuildContext ctx, PluginRow row, string? locked)
+    {
+        var (t, msg) = (ctx.Tokens, ctx.Messages);
+        var off = !JsonNodeHelpers.TryGetString(Shown[row.Id]?["upscaler"], out var upscaler) || upscaler == "none";
+        UiNode[] Rows(Func<string, bool> which) =>
+            [.. row.Fields.Where(field => which(field.Key)).Select(field => Option(ctx, row, field, locked ?? (off && field.Key is "quality" or "sharpness" ? msg.Get(I18nKeys.ProjectSettingsNeedsUpscaler) : null)))];
+        static bool IsSize(string key) => key is "width" or "height";
+        return Column("rendering", t.Space[4],
+        [
+            SettingsFrame.Section(t, "upscaling", msg.Get(I18nKeys.ProjectSettingsUpscaling), Rows(static key => !IsSize(key))),
+            SettingsFrame.Section(t, "size", msg.Get(I18nKeys.ProjectSettingsWithoutWindow), Rows(IsSize)),
         ], new UiStyle { FlexShrink = 0.0 });
     }
 

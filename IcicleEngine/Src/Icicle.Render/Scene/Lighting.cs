@@ -41,7 +41,7 @@ public partial struct DirectionalLight
     [IcicleField(Min = 1, Max = SunCascades.Most)]
     public uint ShadowCascades = (uint)SunCascades.Most;
 
-    /// <summary>Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path <c>icicle.visibilityBuffer</c> do so; others keep cascades.</summary>
+    /// <summary>Draws shadows about as fine as the pixels of the picture at any distance. Only Cameras on the Render Path <c>icicle.deferred</c> do so; others keep cascades.</summary>
     [IcicleField(AsNumber = true)]
     public bool VirtualShadows;
 

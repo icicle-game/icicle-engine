@@ -100,27 +100,12 @@ public sealed class FieldsPaletteSettingsTests
         public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
     }
 
-    private sealed class StubFeed : IStatusFeedSnapshot
-    {
-        public int Errors => 0;
-        public int Warnings => 0;
-        public string? Problem => null;
-        public JobProgress? Jobs => null;
-        public double? Fps => 60.0;
-        public GpuStatusInfo? Gpu => new("RTX 4080", "high", false);
-        public ActiveUpscalerInfo? Upscaler => new("tsr", 0.75);
-        public WindowUpscalingInfo? Upscaling => new(true, "tsr", "quality", 0.75);
-        public string? MissingUpscaler => null;
-    }
-
     private sealed class StubSettingsHost(
         EditorCommandRegistry registry,
         AppearanceController appearance,
-        Dictionary<string, ImmutableArray<string>> bindings,
-        IStatusFeedSnapshot? feed = null) : ISettingsHost
+        Dictionary<string, ImmutableArray<string>> bindings) : ISettingsHost
     {
         public int Rebuilds { get; private set; }
-        public string? LastError { get; set; }
         public EditorCommandRegistry Registry => registry;
         public IMenuController Menus { get; } = new StubMenuController();
         public AppearanceController Appearance => appearance;
@@ -134,8 +119,6 @@ public sealed class FieldsPaletteSettingsTests
             Snap: new EditorSnapState(new EditorSnapAxisState(true, 0.5), new EditorSnapAxisState(false, 15.0)),
             Show: new EditorShowState(true, true, true, false));
         public bool FocusGameView() => true;
-        public IStatusFeedSnapshot Feed { get; } = feed ?? new StubFeed();
-        public string? UpscalingError() => LastError;
         public void Rebuild() => Rebuilds++;
     }
 
@@ -505,11 +488,9 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
-    public async Task SettingsModalBuildsFourPagesHandlesKeymapConflictAndEscapePriority()
+    public async Task SettingsModalBuildsItsPagesHandlesKeymapConflictAndEscapePriority()
     {
-        Assert.Equal(["appearance", "keymap", "viewport", "upscaling"], SettingsModal.SettingsPages.ToArray());
-        Assert.Contains("tsr", SettingsModal.UpscalerChoices);
-        Assert.Contains("quality", SettingsModal.UpscaleQualities);
+        Assert.Equal(["appearance", "keymap", "viewport"], SettingsModal.SettingsPages.ToArray());
 
         var selection = new SelectionModel();
         var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
@@ -540,7 +521,7 @@ public sealed class FieldsPaletteSettingsTests
             Changed: () => { }));
         appearance.Register(registry);
 
-        var host = new StubSettingsHost(registry, appearance, bindings) { LastError = "FSR3 unavailable" };
+        var host = new StubSettingsHost(registry, appearance, bindings);
         var modal = new SettingsModal(host);
         modal.Register(registry);
 
@@ -605,71 +586,42 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
-    public async Task TheUpscalingSwitchDrivesTheRealRenderMethodsAndTheStatusBarAndWarningFollow()
+    public async Task TheStatusBarSaysWhichUpscalerRunsAndOpensWhereItIsChosen()
     {
         await using var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderViewsPlugin.Plugin]));
         await app.StartAsync();
-        app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Targets = new ViewTargets(
+        var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+        views.Targets = new ViewTargets(
             new Dictionary<string, IGpuTexture>(StringComparer.Ordinal) { ["main"] = new WindowTexture() },
             [new RenderPath("icicle.2d", []), new RenderPath("icicle.forwardPlus", [])]);
         var camera = app.World.Spawn([.. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus" })]);
         app.Step(1.0 / 60.0);
 
         var now = 0.0;
-        var selection = new SelectionModel();
-        var main = new AppSession(new AppSessionOptions("main", _ => app.Inspection.CreateHandler(), selection, () => now));
+        var main = new AppSession(new AppSessionOptions("main", _ => app.Inspection.CreateHandler(), new SelectionModel(), () => now));
         var feed = new StatusFeed(main);
-        var services = new CorePanelTestHarness.StubServices(selection, (_, m, p) => main.CallAsync(m, p));
-        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
-        var viewport = new ViewportPanel(new ViewportPanelOptions(
-            Play: CorePanelTestHarness.Play(main, main),
-            Selection: selection,
-            Surface: () => null,
-            Rebuild: () => { },
-            RequestFrame: () => { },
-            Feed: feed,
-            PullFeed: feed.PullAsync));
-        viewport.Register(registry);
-        var appearance = new AppearanceController(new AppearanceOptions((_, _, _, _) => Task.FromResult(true), _ => { }, () => { }));
-        var modal = new SettingsModal(new StubSettingsHost(registry, appearance, [], feed));
-        var ctx = MakeCtx();
-        UiNode Switch() => FindByKey(FindByKey(modal.Node(ctx)!, "enabled")!, "switch")!;
-        UiNode? StatusItem() => FindByKey(StatusBarView.Build(ctx, new StatusBarViewModel(PlayState.Stopped, null, feed, 0, 0, 1.0, (_, _) => { })), "upscaler");
-        async Task ClickSwitchAsync(bool turnsOn)
+        var ran = new List<string>();
+        UiNode? StatusItem() => FindByKey(StatusBarView.Build(MakeCtx(), new StatusBarViewModel(
+            PlayState.Stopped, null, feed, 0, 0, 1.0, (command, args) => ran.Add($"{command} {args?.ToJsonString()}"))), "upscaler");
+        async Task PullAsync()
         {
-            Switch().OnClick!(new UiPointerEvent("s", "s", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
-            await WaitUntilAsync(() => feed.Upscaling?.Enabled == turnsOn);
+            app.Step(1.0 / 60.0);
+            now += 1000.0;
+            await feed.PullAsync();
         }
 
-        // Nothing was requested yet: the page still offers the switch, off.
-        await feed.PullAsync();
-        modal.Open("upscaling");
-        Assert.Equal(new WindowUpscalingInfo(false, "auto", "quality", null), feed.Upscaling);
-        Assert.Equal(UiCheckedState.Unchecked, Switch().States!.Checked);
+        await PullAsync();
         Assert.Null(StatusItem());
 
-        await ClickSwitchAsync(turnsOn: true);
-        Assert.Equal(new WindowUpscalingInfo(true, "auto", "quality", null), feed.Upscaling);
-        Assert.Equal(UiCheckedState.Checked, Switch().States!.Checked);
-        Assert.Equal("tsr", feed.Upscaler!.Backend);
-        Assert.Equal(1.0 / 1.5, feed.Upscaler.RenderScale, 3);
-        Assert.NotNull(StatusItem());
-        Assert.Null(feed.MissingUpscaler);
+        views.SetUpscaling("main", new UpscalingSettings("auto", UpscaleQuality.Performance));
+        await PullAsync();
+        Assert.Equal(new ActiveUpscalerInfo("tsr", 0.5), feed.Upscaler);
+        StatusItem()!.OnClick!(new UiPointerEvent("s", "s", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        Assert.Equal("""project.settings {"page":"icicle.render"}""", Assert.Single(ran));
 
-        // A quality chosen next keeps the rest, and the panel reads back the name it sent.
-        Assert.True((await registry.RunAsync("viewport.upscaling", new JsonObject { ["quality"] = "ultraPerformance", ["renderScale"] = 0.5 }, CommandSource.Protocol)).Ok);
-        Assert.Equal(new WindowUpscalingInfo(true, "auto", "ultraPerformance", 0.5), feed.Upscaling);
-
-        // The 2D path runs no upscaler, so what was asked for is missing.
+        // The 2D path runs none.
         app.World.Insert(camera, CameraComponents.Camera.Init(("path", "icicle.2d")));
-        app.Step(1.0 / 60.0);
-        now += 1000.0;
-        await feed.PullAsync();
+        await PullAsync();
         Assert.Null(StatusItem());
-        Assert.Equal("auto", feed.MissingUpscaler);
-
-        await ClickSwitchAsync(turnsOn: false);
-        Assert.Equal(UiCheckedState.Unchecked, Switch().States!.Checked);
-        Assert.Null(feed.MissingUpscaler);
     }
 }

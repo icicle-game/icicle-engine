@@ -38,7 +38,7 @@ public sealed class DepthOfFieldGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task WhatIsBehindTheFocusBlursOverTheCircleOfConfusion(string path)
     {
         await using var stage = await StageAsync(path);
@@ -71,7 +71,7 @@ public sealed class DepthOfFieldGpuTests
 
     [Theory]
     [InlineData("icicle.forwardPlus")]
-    [InlineData("icicle.visibilityBuffer")]
+    [InlineData("icicle.deferred")]
     public async Task WhatIsBeforeTheFocusSpreadsOverSharpEdges(string path)
     {
         await using var stage = await StageAsync(path);

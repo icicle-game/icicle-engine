@@ -48,7 +48,7 @@ public sealed class MotionBlurGpuTests
     [Theory]
     [InlineData("icicle.forwardPlus", 60)]
     [InlineData("icicle.forwardPlus", 30)]
-    [InlineData("icicle.visibilityBuffer", 60)]
+    [InlineData("icicle.deferred", 60)]
     public async Task WhatMovesBlursOverItsWayWhileTheShutterIsOpen_TheSameAtEveryFrameRate(string path, int framesPerSecond)
     {
         await using var stage = await StageAsync(path);

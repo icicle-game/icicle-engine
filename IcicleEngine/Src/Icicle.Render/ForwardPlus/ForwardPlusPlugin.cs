@@ -49,7 +49,7 @@ public static class ForwardPlusPlugin
                     {
                         if (string.Equals(v.Id, requested, StringComparison.Ordinal)) { chosen = v; break; }
                     }
-                    else if (v.Path.Id is ForwardPlusRenderer.PathId or "icicle.visibilityBuffer")
+                    else if (v.Path.Id is ForwardPlusRenderer.PathId or "icicle.deferred")
                     {
                         chosen = v;
                         break;
@@ -72,8 +72,8 @@ public static class ForwardPlusPlugin
                     ?? throw new IcicleError(IcicleErrorCodes.BadState, "ForwardPlus is not active.");
                 stats = await fp.ReadClusterStatsAsync(chosen.Id).ConfigureAwait(false);
             }
-            else if (chosen.Path.Id == "icicle.visibilityBuffer" &&
-                     ctx.App.Registry.GetEntry(ResourceDefinition.Kind, "icicle.VisibilityBuffer")?.Value is { } vbRes &&
+            else if (chosen.Path.Id == "icicle.deferred" &&
+                     ctx.App.Registry.GetEntry(ResourceDefinition.Kind, "icicle.Deferred")?.Value is { } vbRes &&
                      ctx.App.World.GetObjectResource<IClusterStatsReader>(vbRes) is { } vbReader)
             {
                 stats = await vbReader.ReadClusterStatsAsync(chosen.Id).ConfigureAwait(false);

@@ -6,7 +6,7 @@ using Icicle.Particles;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Materials;
 using Icicle.Render.Pools;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -73,7 +73,7 @@ public sealed class AutoExposureAndIblGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -263,7 +263,7 @@ public sealed class AutoExposureAndIblGpuTests
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -357,8 +357,8 @@ public sealed class AutoExposureAndIblGpuTests
                 $"Expected dark HDR scene to adapt up significantly (early={darkEarly}, adapted={darkAdapted})");
             Assert.InRange(darkAdapted, 90, 150);
 
-            // 5. Verify VisibilityBuffer path works cleanly with autoExposure (0 validation/pipeline errors).
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+            // 5. Verify Deferred path works cleanly with autoExposure (0 validation/pipeline errors).
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
@@ -444,12 +444,12 @@ public sealed class AutoExposureAndIblGpuTests
     }
 
     [Fact]
-    public async Task ZeroBindingIbl_ReflectsSkyZenithVsGroundOnSmoothVsRoughMetal_OnForwardPlusAndVisibilityBufferWithParticles()
+    public async Task ZeroBindingIbl_ReflectsSkyZenithVsGroundOnSmoothVsRoughMetal_OnForwardPlusAndDeferredWithParticles()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -559,7 +559,7 @@ public sealed class AutoExposureAndIblGpuTests
             }
 
             await VerifyPathAsync(ForwardPlusRenderer.PathId, "ibl_fp.png");
-            await VerifyPathAsync(VisibilityBufferRenderer.PathId, "ibl_vb.png");
+            await VerifyPathAsync(DeferredRenderer.PathId, "ibl_vb.png");
         }
         finally
         {

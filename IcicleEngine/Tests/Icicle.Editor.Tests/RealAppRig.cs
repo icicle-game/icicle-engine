@@ -53,7 +53,7 @@ internal sealed class RealAppRig : IAsyncDisposable
         return new PluginDefinition("icicle.withoutGpu", register:
         [
             .. New(ComponentDefinition.Kind), .. New(ResourceDefinition.Kind), .. New(AssetKindDefinition.Kind), .. New(ImporterDefinition.Kind),
-            .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
+            .. New(MaterialMapperDefinition.Kind), .. New(ShadingModelDefinition.RegistryKind), .. New(RenderPathEntry.RegistryKind), RenderPlugin.ShadingModelsMethod, BoundsMethod.Definition,
         ]);
     }
 

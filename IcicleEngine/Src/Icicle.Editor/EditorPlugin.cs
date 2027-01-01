@@ -227,7 +227,7 @@ public static class EditorPlugin
                 [_self.Id] = _self,
             };
 
-            // The Viewport draws the GPU and upscaler warnings the feed reads.
+            // The Viewport draws the GPU warning the feed reads.
             _feed = new StatusFeed(_main, () => _viewport?.Invalidate());
             _window = _main.Poll("host.window", AppSession.StatsMs, () => _main.CallAsync("host.window", new JsonObject()), ShowWindow);
 
@@ -399,7 +399,6 @@ public static class EditorPlugin
                         if (cell is not null) _ui?.Focus(cell.Id, UiInputModality.Pointer);
                     }),
                 Preferences: _preferences,
-                PullFeed: () => _feed.PullAsync(),
                 Stats: statGroups,
                 Ground: ground,
                 Assets: _assets,
@@ -1953,8 +1952,6 @@ public static class EditorPlugin
             public bool Rebound(string id) => owner._shortcuts.IsRebound(id);
             public ViewportSettingsSnapshot Viewport() => owner._viewport.SettingsSnapshot();
             public bool FocusGameView() => owner._play.FocusGameView;
-            public IStatusFeedSnapshot Feed => owner._feed;
-            public string? UpscalingError() => owner._viewport.UpscalingError;
             public void Rebuild() => owner.RebuildShell();
         }
 

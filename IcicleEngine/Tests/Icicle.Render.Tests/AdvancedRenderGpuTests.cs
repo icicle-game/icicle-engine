@@ -11,7 +11,7 @@ using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 using Icicle.Render.Upscale;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Render.Tests;
@@ -89,12 +89,12 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
-    public async Task VisibilityBufferRendersCubeMatchingForwardPlusCenterHit()
+    public async Task DeferredRendersCubeMatchingForwardPlusCenterHit()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -130,8 +130,8 @@ public sealed class AdvancedRenderGpuTests
             Assert.NotNull(fpPick);
             Assert.Equal(cube.Raw, fpPick!["entity"]!.GetValue<ulong>());
 
-            // Switch camera to icicle.visibilityBuffer.
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
+            // Switch camera to icicle.deferred.
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
             app.Step(1.0 / 60.0);
@@ -161,12 +161,12 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
-    public async Task VisibilityBufferResolvesShadingBinWithMoreTilesThanOneDispatchDimension()
+    public async Task DeferredResolvesShadingBinWithMoreTilesThanOneDispatchDimension()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var host = new TestGpuHost(gpu);
         var app = App.Create(new AppOptions(
-            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin, DeferredPlugin.Plugin],
             Host: host));
         await app.StartAsync();
         try
@@ -195,7 +195,7 @@ public sealed class AdvancedRenderGpuTests
             var cam = app.World.Spawn();
             app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5.0f })));
             app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", DeferredRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
 
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.ready");
@@ -408,6 +408,24 @@ public sealed class AdvancedRenderGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task ThePictureOfAGameIsScaledUpAsItsProjectSays()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Host: new TestGpuHost(gpu),
+            Configure: new Dictionary<string, JsonObject> { ["icicle.render"] = new() { ["upscaler"] = "tsr", ["quality"] = "performance", ["width"] = 64, ["height"] = 32 } }));
+        await app.StartAsync();
+        var cam = app.World.Spawn();
+        app.World.Insert(cam, CoreComponents.Transform.Init());
+        app.World.Insert(cam, CameraComponents.Projection.Init());
+        app.World.Insert(cam, CameraComponents.Camera.Init());
+        app.Step(1.0 / 60.0);
+        var view = Assert.Single(app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Views);
+        Assert.Equal((UpscaleKind.Tsr, UpscaleQuality.Performance, (32u, 16u)), (view.Upscaling?.Backend, view.Upscaling?.Quality, view.RenderSize));
     }
 
     [Fact]
@@ -1319,7 +1337,7 @@ public sealed class AdvancedRenderGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task DeformedMeshOutputsPerVertexMotionVectorsAndZeroReactiveOnBothPathsAndPreservesOnRedraw(string pathId)
     {
         const int size = 64;
@@ -1327,7 +1345,7 @@ public sealed class AdvancedRenderGpuTests
         const string captureFeatureId = "test.capture_motion";
         var capturePlugin = new PluginDefinition(
             "test.motionCapture",
-            requires: [RenderPlugin.Plugin, ForwardPlusPlugin.Plugin, VisibilityBufferPlugin.Plugin],
+            requires: [RenderPlugin.Plugin, ForwardPlusPlugin.Plugin, DeferredPlugin.Plugin],
             register:
             [
                 RenderFeatureEntry.Define(
@@ -1379,7 +1397,7 @@ public sealed class AdvancedRenderGpuTests
                 if (renderer is null) return;
                 await renderer.OnSession(r =>
                 {
-                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId], captureFeatureId);
+                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId, DeferredRenderer.PathId], captureFeatureId);
                     capture.Motion = r.Session.CreateTexture(new GpuTextureDescriptor
                     {
                         Label = "test.capture.mv",

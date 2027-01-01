@@ -794,7 +794,7 @@ public static class StressCatalog
 
     public static IReadOnlyList<(string Slug, string Scene, string Focus)> All { get; } =
     [
-        ("geometry", "Assets/Scenes/Geometry.scene", "Hierarchy Transforms, Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
+        ("geometry", "Assets/Scenes/Geometry.scene", "Hierarchy Transforms, Cluster DAG, HZB, Deferred, 16 Draw Buckets, 256 dynamic lights"),
         ("particles", "Assets/Scenes/Particles.scene", "Million-scale GPU VFX particles, 64 Force Fields, Global SDF collision"),
         ("physics", "Assets/Scenes/Physics.scene", "Jolt 3D rigid body towers, sensors, CCD salvos, Physics Queries in bulk"),
         ("sprites", "Assets/Scenes/Sprites.scene", "500k 2D Sprite Pool, Sort Keys and Sorting.order buckets in 4 layers, parallel spatial boids"),

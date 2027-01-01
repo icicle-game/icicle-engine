@@ -134,13 +134,13 @@ public static class InspectorSchema
 
     /// <summary>
     /// What an author reads for a value of an enum or one of flags: the name it has for <paramref name="ownerId"/>, then the one
-    /// it has everywhere, then its own word as <see cref="Humanize"/> writes it. Files keep the word.
+    /// it has everywhere, then its own word as <see cref="Humanize"/> writes it, or the id as it is of something a Game registered. Files keep the word.
     /// </summary>
     public static string ValueLabel(string ownerId, string value, MessageCatalog messages, out bool localized)
     {
         ArgumentNullException.ThrowIfNull(messages);
         localized = messages.TryGet("inspectorValues", $"{ownerId}.{value}", out var name) || messages.TryGet("inspectorValues", value, out name);
-        return localized ? name : Humanize(value);
+        return localized ? name : value.Contains('.', StringComparison.Ordinal) ? value : Humanize(value);
     }
 
     /// <summary>The choices of a field, by name.</summary>

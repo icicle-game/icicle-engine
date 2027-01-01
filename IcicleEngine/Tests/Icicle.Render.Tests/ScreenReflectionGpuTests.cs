@@ -1,7 +1,7 @@
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.ForwardPlus;
-using Icicle.Render.VisibilityBuffer;
+using Icicle.Render.Deferred;
 using static Icicle.Render.Tests.ScreenSpaceStage;
 
 namespace Icicle.Render.Tests;
@@ -17,7 +17,7 @@ public sealed class ScreenReflectionGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId, false)]
-    [InlineData(VisibilityBufferRenderer.PathId, false)]
+    [InlineData(DeferredRenderer.PathId, false)]
     [InlineData(ForwardPlusRenderer.PathId, true)]
     public async Task AMirrorFloorShowsWhatStandsOnItInPlaceOfTheSkyLight(string path, bool orthographic)
     {
@@ -64,7 +64,7 @@ public sealed class ScreenReflectionGpuTests
 
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
-    [InlineData(VisibilityBufferRenderer.PathId)]
+    [InlineData(DeferredRenderer.PathId)]
     public async Task TurningReflectionsOnNeverLeavesTheFloorUndrawn(string path)
     {
         await using var stage = await MirrorAsync(path, 0.03f);
