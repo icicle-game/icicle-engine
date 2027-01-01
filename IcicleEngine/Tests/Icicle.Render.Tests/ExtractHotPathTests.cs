@@ -207,7 +207,7 @@ public sealed class ExtractHotPathTests
 
         int Allocate(InstanceOwner owner, int count)
         {
-            Assert.True(pool.Reserve(owner, Triangle.Mesh, count));
+            Assert.True(pool.Reserve(owner, new(Triangle.Mesh, []), count));
             return pool.SlotsOf(owner)!.Value.First;
         }
         var s0 = Allocate(eZero, 1);

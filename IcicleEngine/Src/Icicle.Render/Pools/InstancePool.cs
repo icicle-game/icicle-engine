@@ -43,6 +43,27 @@ public readonly record struct InstanceLook
     public uint? DeformedVertices { get; init; }
 }
 
+/// <summary>
+/// The lists of visible clusters in which one Render Path draws the Instances of a pool. They lie in one buffer, in which every list has room
+/// for all clusters that may be in it.
+/// </summary>
+/// <param name="most">The most that <paramref name="of"/> answers.</param>
+/// <param name="of">In how many lists the clusters of a Material are; 0 when the path does not draw it from them.</param>
+internal sealed class ClusterLists(int most, Func<int, int> of)
+{
+    public int Most => most;
+    public int Of(int material) => of(material);
+    /// <summary>The picture, by the count of <see cref="InstancePool.BeginPicture"/>, in which the path last drew.</summary>
+    public int DrawnIn { get; set; }
+
+    /// <summary>How many entries a device lets the buffer have.</summary>
+    public static long MostEntries(GpuSession session) =>
+        (long)(Math.Min(session.Device.Limits.MaxStorageBufferBindingSize, session.Device.Limits.MaxBufferSize) / ClusterCuller.VisibleClusterBytes);
+
+    public static string? Refusal(GpuSession session, long entries) =>
+        GrowableBuffer.StorageRefusal(session, "The Visible Clusters buffer", [(ulong)entries * ClusterCuller.VisibleClusterBytes]);
+}
+
 /// <summary>The slots of one <see cref="InstanceOwner"/> in <see cref="InstancePool"/>, which are next to each other.</summary>
 public readonly record struct InstanceSlots(int First, int Count);
 
@@ -154,14 +175,13 @@ struct Instance {
 
     private const uint DenseEntityCap = 2_097_152u;
 
-    /// <summary>The slots of an owner, and how many clusters all of them have, in all levels of detail.</summary>
-    private readonly record struct Room(int First, int Count, long Clusters);
-
     private readonly List<InstanceOwner?> _owners = [];
-    private Room[] _denseSlots = [];
+    private InstanceSlots[] _denseSlots = [];
     private ulong[] _denseEntities = [];
-    private readonly Dictionary<InstanceOwner, Room> _slots = [];
+    private readonly Dictionary<InstanceOwner, InstanceSlots> _slots = [];
     private long _clusters;
+    private readonly List<ClusterLists> _lists = [];
+    private int _picture;
     private int _ownerCount;
     private uint _parts;
     private readonly Dictionary<InstanceOwner, string> _refused = [];
@@ -193,9 +213,6 @@ struct Instance {
 
     /// <summary>The world sphere around a deformed Instance as it is posed; set by the Deformer that poses this pool.</summary>
     internal Func<InstancePick, (Vector3 Center, float Radius)>? PosedSphere { get; set; }
-
-    /// <summary>In how many lists of one picture a cluster may be, each of which has room for all of them; set by the OpaqueGeometry drawing this pool.</summary>
-    internal int ListsOfClusters { get; set; }
 
     /// <summary>Those who are told where Instances change.</summary>
     internal List<ChangedPlaces> Watching { get; } = [];
@@ -249,6 +266,7 @@ struct Instance {
     private void AdjustClusters(int material, int delta)
     {
         if (delta == 0) return;
+        _clusters += delta;
         var next = _clustersByMaterial.GetValueOrDefault(material) + delta;
         if (next > 0) _clustersByMaterial[material] = next;
         else _clustersByMaterial.Remove(material);
@@ -341,7 +359,7 @@ struct Instance {
         return found;
     }
 
-    private bool TryGetSlots(InstanceOwner owner, out Room slots)
+    private bool TryGetSlots(InstanceOwner owner, out InstanceSlots slots)
     {
         var idx = owner.Entity.Index;
         if (!owner.IsPart && idx < (uint)_denseSlots.Length)
@@ -366,7 +384,7 @@ struct Instance {
         return _slots.TryGetValue(owner, out slots);
     }
 
-    private void SetSlots(InstanceOwner owner, Room value)
+    private void SetSlots(InstanceOwner owner, InstanceSlots value)
     {
         var idx = owner.Entity.Index;
         if (!owner.IsPart && idx < DenseEntityCap)
@@ -397,7 +415,7 @@ struct Instance {
         _slots[owner] = value;
     }
 
-    private bool RemoveSlots(InstanceOwner owner, out Room slots)
+    private bool RemoveSlots(InstanceOwner owner, out InstanceSlots slots)
     {
         var idx = owner.Entity.Index;
         if (!owner.IsPart && idx < (uint)_denseSlots.Length)
@@ -424,31 +442,83 @@ struct Instance {
     /// <summary>An owner for something that belongs to an Entity and is no Entity itself, such as a patch of grass or a surface of water.</summary>
     public InstanceOwner NewPartOf(Entity entity) => new(entity, ++_parts);
 
+    /// <summary>Adds a Render Path that draws this pool. It takes room from the start, as if it had drawn.</summary>
+    internal ClusterLists AddLists(int most, Func<int, int> of)
+    {
+        var lists = new ClusterLists(most, of) { DrawnIn = _picture };
+        _lists.Add(lists);
+        return lists;
+    }
+
+    /// <summary>To be called before what is in a picture is placed. A Render Path that drew nothing in the last one takes no room in this.</summary>
+    internal void BeginPicture() => _picture++;
+
+    /// <summary>To be called by a Render Path that draws.</summary>
+    internal void DrawnBy(ClusterLists lists) => lists.DrawnIn = _picture;
+
+    /// <summary>Takes out those that came last, until that many entries of the lists are free, and refuses them. False when nothing takes any.</summary>
+    internal bool TakeOut(ClusterLists lists, long entries, string reason)
+    {
+        var any = false;
+        for (var slot = Length - 1; slot >= 0 && entries > 0; slot--)
+        {
+            if (_owners[slot] is not { } owner || !TryGetSlots(owner, out var own)) continue;
+            slot = own.First;
+            var freed = EntriesOf(own, lists);
+            if (freed == 0) continue;
+            Free(owner);
+            _refused[owner] = reason;
+            entries -= freed;
+            any = true;
+        }
+        return any;
+    }
+
+    /// <summary>What the slots take of the lists.</summary>
+    private long EntriesOf(InstanceSlots slots, ClusterLists lists)
+    {
+        var entries = 0L;
+        for (var at = slots.First * RecordWords; at < (slots.First + slots.Count) * RecordWords; at += RecordWords)
+            entries += (long)_words[at + 17] * lists.Of((int)_words[at + 18]);
+        return entries;
+    }
+
+    /// <summary>Why the lists of a Render Path have no room for the mesh in the place of what the owner has; null when they all have.</summary>
+    private string? ListsRefusal(InstanceSlots own, ResolvedMesh mesh, int count)
+    {
+        if (_session is null) return null;
+        var (sections, clusters) = (mesh.Mesh.Sections, _clusters);
+        for (var i = 0; i < sections.Count; i++) clusters += (long)count * sections[i].ClusterCount;
+        foreach (var lists in _lists)
+        {
+            // Nearly always there is room even if all were in every list.
+            if (lists.DrawnIn < _picture - 1 || clusters * lists.Most <= ClusterLists.MostEntries(_session)) continue;
+            var more = -EntriesOf(own, lists);
+            for (var i = 0; i < sections.Count; i++) more += (long)count * sections[i].ClusterCount * lists.Of((int)mesh.MaterialOf(i));
+            if (more <= 0) continue;
+            foreach (var (material, there) in _clustersByMaterial) more += (long)there * lists.Of(material);
+            if (ClusterLists.Refusal(_session, more) is { } full) return full;
+        }
+        return null;
+    }
+
     /// <summary>
-    /// Makes room to draw the mesh <paramref name="count"/> times. An owner that has as much keeps its slots. False when the GPU has none:
-    /// the owner then has no slots and is in <see cref="Refused"/> until it is given room or freed.
+    /// Makes room to draw the mesh <paramref name="count"/> times, all of which are to be placed. An owner that has as much keeps its slots. False
+    /// when the GPU has none: the owner then has no slots and is in <see cref="Refused"/> until it is given room or freed.
     /// </summary>
-    public bool Reserve(InstanceOwner owner, GeometryMesh mesh, int count = 1)
+    public bool Reserve(InstanceOwner owner, ResolvedMesh mesh, int count = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(count);
-        var (slots, clusters) = (count * mesh.Sections.Count, 0L);
-        for (var i = 0; i < mesh.Sections.Count; i++) clusters += (long)count * mesh.Sections[i].ClusterCount;
+        var slots = count * mesh.Mesh.Sections.Count;
         _refused.Remove(owner);
         TryGetSlots(owner, out var own);
-        if (own.Count == slots && own.Clusters == clusters) return true;
-        var all = _clusters - own.Clusters + clusters;
-        if (_session is not null && GrowableBuffer.StorageRefusal(_session, "The Visible Clusters buffer", [(ulong)all * (ulong)ListsOfClusters * ClusterCuller.VisibleClusterBytes]) is { } tooMany)
+        if (ListsRefusal(own, mesh, count) is { } tooMany)
         {
             Free(owner);
             _refused[owner] = tooMany;
             return false;
         }
-        if (own.Count == slots)
-        {
-            _clusters = all;
-            SetSlots(owner, own with { Clusters = clusters });
-            return true;
-        }
+        if (own.Count == slots) return true;
         Free(owner);
         if (slots == 0) return true;
         try
@@ -467,8 +537,7 @@ struct Instance {
             _owners[s] = owner;
             _freshSlots.Add(s);
         }
-        _clusters += clusters;
-        SetSlots(owner, new Room(first, slots, clusters));
+        SetSlots(owner, new InstanceSlots(first, slots));
         return true;
     }
 
@@ -501,7 +570,6 @@ struct Instance {
     {
         _refused.Remove(owner);
         if (!RemoveSlots(owner, out var slots)) return;
-        _clusters -= slots.Clusters;
         _onlyIn.Remove(owner);
         for (var s = slots.First; s < slots.First + slots.Count; s++)
             _owners[s] = null;
@@ -524,7 +592,7 @@ struct Instance {
     }
 
     public InstanceSlots? SlotsOf(InstanceOwner owner) =>
-        TryGetSlots(owner, out var s) ? new(s.First, s.Count) : null;
+        TryGetSlots(owner, out var s) ? s : null;
 
     public InstanceOwner? OwnerOf(int slot) =>
         (uint)slot < (uint)_owners.Count ? _owners[slot] : null;
@@ -601,7 +669,7 @@ struct Instance {
         {
             words[16] = (uint)sections[i].FirstCluster;
             words[17] = (uint)sections[i].ClusterCount;
-            words[18] = i < mesh.Materials.Length ? mesh.Materials[i] : 0u;
+            words[18] = mesh.MaterialOf(i);
             words[23] = (uint)sections[i].LeafClusterCount;
             words[24] = !look.WithoutSdf && mesh.SdfIds is { } sdfs && i < sdfs.Length ? sdfs[i] : 0u;
             Write(slots.First + index * sections.Count + i, words);

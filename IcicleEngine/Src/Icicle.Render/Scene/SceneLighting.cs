@@ -278,7 +278,7 @@ public interface IFrameInputs
     float Time { get; }
     /// <summary>The seconds of the game since the last picture: fewer in slow motion, none while it is paused.</summary>
     float DeltaTime => 0f;
-    /// <summary>The real seconds since the last picture, whatever the clock of the game does; 0 when they are not known, as where no Step draws it.</summary>
+    /// <summary>The real seconds since the last picture, whatever the clock of the game does; 0 when nobody knows them, as in a redraw.</summary>
     double RealDelta => 0.0;
     byte[]? Lights { get; }
     bool CastShadows { get; }
@@ -337,8 +337,7 @@ public static class SceneLightingResources
 
         public float Time => world.GetResource(CoreResources.Time).Elapsed;
         public float DeltaTime => world.GetResource(CoreResources.Time).Dt;
-        // Not GameClock.UnscaledDelta, which stands still in an App that is edited.
-        public double RealDelta => world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Plan.Dt ?? 0.0;
+        public double RealDelta => world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.SincePicture ?? 0.0;
 
         public byte[]? Lights => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Lights;
         public bool CastShadows => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.CastShadows ?? true;

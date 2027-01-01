@@ -216,7 +216,7 @@ public sealed class AdvancedRenderGpuTests
         }
     }
 
-    private sealed class FailingNativeUpscaler(bool failCreate) : INativeUpscaler, INativeUpscalerContext
+    private sealed class NativeUpscalerStub(bool failCreate = false, bool runs = false) : INativeUpscaler, INativeUpscalerContext
     {
         public UpscaleKind Kind => UpscaleKind.Fsr3;
         public NativeUpscalerCapabilities Capabilities { get; } = new(true, true, true, true, true);
@@ -225,11 +225,11 @@ public sealed class AdvancedRenderGpuTests
             UpscaleMath.QueryDefaultResolution(query, Kind);
         public INativeUpscalerContext CreateContext(IGpuDevice device, NativeUpscalerConfig config) =>
             failCreate ? throw new InvalidOperationException("driver refused the context") : this;
-        public double FrameMs { get; private set; }
+        public List<double> FrameMs { get; } = [];
         public bool Evaluate(NativeUpscalerDispatchInputs inputs)
         {
-            FrameMs = inputs.DeltaTimeMs;
-            return false;
+            FrameMs.Add(inputs.DeltaTimeMs);
+            return runs;
         }
         public void Dispose() { }
     }
@@ -239,52 +239,73 @@ public sealed class AdvancedRenderGpuTests
     [InlineData(false, "did not run")]
     public async Task NativeUpscalerFailureFailsTheFrameInsteadOfFallingBack(bool failCreate, string reason)
     {
-        var error = await FirstFrameErrorOfAsync(new FailingNativeUpscaler(failCreate));
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        await using var app = await StartUpscaledAsync(gpu, new NativeUpscalerStub(failCreate));
+        var error = Assert.Throws<IcicleError>(() => app.Step(0.04));
         Assert.Equal(IcicleErrorCodes.BadState, error.Code);
         Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
         Assert.Contains(reason, error.Message);
     }
 
-    [Theory]
-    [InlineData(1.0, false, AppMode.Play)]
-    [InlineData(0.25, false, AppMode.Play)]
-    [InlineData(1.0, true, AppMode.Play)]
-    [InlineData(1.0, false, AppMode.Edit)]
-    public async Task ANativeUpscalerIsToldTheRealTimeThatAPictureTook(double scale, bool paused, AppMode mode)
+    /// <summary>Makes no Step after the first, as a game does that waits for another player, whose picture still moves.</summary>
+    private sealed class WaitingSource(App app) : IStepSource
     {
-        var upscaler = new FailingNativeUpscaler(failCreate: false);
-        await FirstFrameErrorOfAsync(upscaler, mode, clock => (clock.Scale, clock.Paused) = (scale, paused));
-        Assert.Equal(40.0, upscaler.FrameMs, 1e-3);
+        private bool _begun;
+        public bool StandsStill => _begun;
+
+        public void Advance(double elapsed, MakeStep step)
+        {
+            if (!_begun) step(new(elapsed));
+            else app.World.Spawn();
+            _begun = true;
+        }
     }
 
-    /// <summary>What a frame of 40 ms ends with.</summary>
-    private static async Task<IcicleError> FirstFrameErrorOfAsync(FailingNativeUpscaler upscaler, AppMode mode = AppMode.Play, Action<GameClock>? set = null)
+    [Theory]
+    [InlineData(1.0, false, AppMode.Play, false)]
+    [InlineData(0.25, false, AppMode.Play, false)]
+    [InlineData(1.0, true, AppMode.Play, false)]
+    [InlineData(1.0, false, AppMode.Edit, false)]
+    [InlineData(1.0, false, AppMode.Play, true)]
+    public async Task ANativeUpscalerIsToldTheRealTimeSinceTheLastPicture(double scale, bool paused, AppMode mode, bool waits)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var upscaler = new NativeUpscalerStub(runs: true);
+        await using var app = await StartUpscaledAsync(gpu, upscaler, mode);
+        (app.Clock.Scale, app.Clock.Paused) = (scale, paused);
+        if (waits) app.World.InsertObjectResource<IStepSource>(CoreResources.StepSource, new WaitingSource(app));
+        Action<double>? next = null;
+        AppDriver.Start(app, frame => next = frame);
+        foreach (var now in new[] { 1000.0, 1040.0, 1065.0 })
+        {
+            // A frame for which the GPU is not ready yet is asked for again.
+            for (var pictures = upscaler.FrameMs.Count; upscaler.FrameMs.Count == pictures; await Task.Delay(1))
+            {
+                Assert.False(AppDriver.GetPaused(app), string.Join('\n', app.Log.Read().Records.Select(static record => record.Message)));
+                next!(now);
+            }
+        }
+        Assert.Equal([0.0, 40.0, 25.0], upscaler.FrameMs.Select(static ms => Math.Round(ms, 3)));
+    }
+
+    /// <summary>An App with a Camera whose picture the upscaler of a vendor makes larger.</summary>
+    private static async Task<App> StartUpscaledAsync(IGpu gpu, NativeUpscalerStub upscaler, AppMode mode = AppMode.Play)
+    {
         var host = new TestGpuHost(gpu) { Upscaler = upscaler };
         var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance, RenderPlugins.Default, ParticlePlugin.Plugin, LightmapBakePlugin.Plugin], Host: host, Mode: mode));
         await app.StartAsync();
-        try
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+        var cam = app.World.Spawn();
+        app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
+        app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+        app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+        await CallRpcAsync(app, "render.set_upscaling", new JsonObject
         {
-            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-            var cam = app.World.Spawn();
-            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
-            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
-            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
-            await CallRpcAsync(app, "render.set_upscaling", new JsonObject
-            {
-                ["enabled"] = true,
-                ["backend"] = "fsr3",
-                ["renderScale"] = 0.5,
-            });
-
-            set?.Invoke(app.Clock);
-            return Assert.Throws<IcicleError>(() => app.Step(0.04));
-        }
-        finally
-        {
-            await app.DisposeAsync();
-        }
+            ["enabled"] = true,
+            ["backend"] = "fsr3",
+            ["renderScale"] = 0.5,
+        });
+        return app;
     }
 
     [Fact]

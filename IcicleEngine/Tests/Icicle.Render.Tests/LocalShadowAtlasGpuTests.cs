@@ -1113,7 +1113,7 @@ public sealed class LocalShadowAtlasGpuTests
         var floor = new Entity(1);
         var floorWorld = (float[])ViewMath.Identity3x4.Clone();
         floorWorld[7] = -0.1f;
-        Assert.True(instances.Reserve(floor, floorGm));
+        Assert.True(instances.Reserve(floor, new(floorGm, [])));
         instances.Place(floor, 0, new(floorGm, [(uint)whiteMat]), floorWorld);
 
         const int size = 64;

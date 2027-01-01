@@ -30,7 +30,7 @@ public sealed class PickedDrawsTests
     {
         using var pool = new InstancePool();
         var owner = new Entity(1);
-        Assert.True(pool.Reserve(owner, mesh));
+        Assert.True(pool.Reserve(owner, new(mesh, [])));
         pool.Place(owner, 0, new(mesh, [3u]), [scale, 0f, 0f, x, 0f, scale, 0f, 0f, 0f, 0f, scale, 0f], new() { DeformedVertices = deformed });
         var slot = pool.SlotsOf(owner)!.Value.First;
         Assert.True(pool.TryPick(slot, out var pick));
@@ -53,7 +53,7 @@ public sealed class PickedDrawsTests
         using var pool = new InstancePool();
         InstanceOwner owner = new Entity(1);
         Assert.Throws<InvalidOperationException>(() => pool.Place(owner, 0, new(Mesh(), [3u]), ViewMath.Identity3x4));
-        Assert.True(pool.Reserve(owner, Mesh()));
+        Assert.True(pool.Reserve(owner, new(Mesh(), [])));
         Assert.False(pool.TryPick(0, out _));
         pool.Place(owner, 0, new(Mesh(), [3u]), ViewMath.Identity3x4);
         Assert.True(pool.TryPick(0, out _));
