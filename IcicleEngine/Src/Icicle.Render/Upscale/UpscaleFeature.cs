@@ -60,20 +60,7 @@ public static class UpscaleFeature
 
         return new DelegateViewFeature(
             FeatureId,
-            after:
-            [
-                "icicle.opaque",
-                "icicle.outline",
-                "icicle.visResolve",
-                "icicle.visOutline",
-                "icicle.transparent2d",
-                "icicle.motion_vectors",
-                "icicle.transparent",
-                "icicle.visTransparent",
-                "icicle.particles.render",
-                "icicle.particles.render2d",
-            ],
-            before: ["icicle.tonemap"],
+            point: ScenePoint.Upscale,
             publishes: [PublishedResources.UpscaledColor],
             setup: (graph, context) =>
             {

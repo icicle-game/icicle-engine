@@ -253,15 +253,7 @@ struct MotionOut {
         var deformedDraws = new List<DeformedClusterDraw>();
         return new DelegateViewFeature(
             FeatureId,
-            after:
-            [
-                "icicle.opaque",
-                "icicle.outline",
-                "icicle.visResolve",
-                "icicle.visOutline",
-                "icicle.transparent2d",
-            ],
-            before: ["icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
             publishes: [PublishedResources.MotionVectors, PublishedResources.ReactiveMask],
             setup: (graph, context) =>
             {

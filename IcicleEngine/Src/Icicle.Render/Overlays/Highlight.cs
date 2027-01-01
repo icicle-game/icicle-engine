@@ -146,7 +146,7 @@ fn entry(id: u32) -> i32 {
         FeatureId,
         static ctx => new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.tonemap"],
+            point: ScenePoint.AfterTonemap,
             before: ["icicle.debug_draw"],
             setup: (graph, context) =>
             {
@@ -274,7 +274,8 @@ fn entry(id: u32) -> i32 {
                         [1] = GraphAccess.Read(sceneId.Value, GraphTextureUsage.Sampled),
                     },
                 });
-            }));
+            }),
+        runsIn: RenderPathKind.Scene3D);
 
     public static void SetLayer(World world, string layer, Entity[] entities, float[]? color = null, IEnumerable<string>? windows = null, double order = 0)
     {

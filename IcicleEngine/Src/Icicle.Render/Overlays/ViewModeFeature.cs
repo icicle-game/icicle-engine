@@ -314,9 +314,10 @@ struct ProbeOut {
         FeatureId,
         static ctx => new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.tonemap"],
+            point: ScenePoint.AfterTonemap,
             before: ["icicle.highlight"],
-            setup: (graph, context) => Setup(graph, context, ctx.Session, ctx.World)));
+            setup: (graph, context) => Setup(graph, context, ctx.Session, ctx.World)),
+        runsIn: RenderPathKind.Scene3D);
 
     private static void Setup(IGraphBuilder graph, ViewContext context, GpuSession session, World world)
     {

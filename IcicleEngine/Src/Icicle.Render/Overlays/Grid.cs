@@ -130,6 +130,7 @@ fn coverage(d: vec2f, width: f32) -> f32 {
         FeatureId,
         static ctx => new DelegateViewFeature(
             FeatureId,
+            point: ScenePoint.AfterTonemap,
             after: ["icicle.view_mode"],
             before: ["icicle.highlight"],
             setup: (graph, context) =>
@@ -203,5 +204,6 @@ fn coverage(d: vec2f, width: f32) -> f32 {
                         [1] = GraphAccess.Read(CameraComponents.DepthOrFar(graph), GraphTextureUsage.Sampled),
                     },
                 });
-            }));
+            }),
+        runsIn: RenderPathKind.Scene3D);
 }

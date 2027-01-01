@@ -392,6 +392,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
     public static IViewFeature Create(GpuSession session, IFrameInputs? frame = null) =>
         new DelegateViewFeature(
             FeatureId,
+            point: ScenePoint.Tonemap,
             setup: (graph, context) =>
             {
                 var view = CameraView.FromContext(context);

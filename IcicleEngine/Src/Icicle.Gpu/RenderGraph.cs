@@ -207,7 +207,7 @@ public enum RenderPathKind
 
 /// <summary>How a View is drawn.</summary>
 /// <param name="Id">What <c>Camera.Path</c> names it by.</param>
-/// <param name="Features">The ids of the Render Features that run; the order in which they do comes from their anchors.</param>
+/// <param name="Features">The ids of the Render Features that run; the order in which they do comes from their points and anchors.</param>
 /// <param name="Options">What the Render Features read; null without any.</param>
 /// <param name="Kind">What it draws.</param>
 public sealed record RenderPath(

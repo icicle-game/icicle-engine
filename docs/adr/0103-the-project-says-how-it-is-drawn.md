@@ -12,7 +12,7 @@
 
 **另一条 3D 管线叫 Deferred。** 标识是 `icicle.deferred`，中文界面叫“延迟渲染”，与 Forward+ 相对。以前叫 Visibility Buffer，那是它内部一张缓冲的名字，选管线的人看不出区别。
 
-**Render Path 自己说明画的是什么。** 定义里的 `Kind` 是 3D 的 Scene、2D 的 Scene 或界面，不写就是 3D。水、草、粒子和超分跟着 3D 走，所以游戏自己注册的 3D 管线也有，不必叫 `icicle.forwardPlus`。哪个 View 显示 Scene 只由 `RenderViews.SceneView` 回答：实时全局光照、Volume 和草都围着它，不会再跟着监视器或界面的相机走。没有相机的窗口（编辑器的视口）用 Scene 的相机那条管线画。编辑器从 `render.view_info` 的 `kind` 和 `showsScene` 读到同样的答案。
+**Render Path 自己说明画的是什么。** 定义里的 `Kind` 是 3D 的 Scene、2D 的 Scene 或界面，不写就是 3D。水、草、粒子和超分跟着 3D 走，所以游戏自己注册的 3D 管线也有，不必叫 `icicle.forwardPlus`。Render Feature 注册时用 `runsIn` 说明它属于哪一种画面，这一种的每条 Render Path 就都会运行它；Render Path 只写画表面的那几个和色调映射。Render Feature 站在画面的哪一步也由它自己说（`ScenePoint`），不必知道每条管线里的 Pass 叫什么。以前两条内置管线各抄一份同样的清单，漏抄了没有任何提示。`render.set_path` 仍然是写什么就运行什么。哪个 View 显示 Scene 只由 `RenderViews.SceneView` 回答：实时全局光照、Volume 和草都围着它，不会再跟着监视器或界面的相机走。没有相机的窗口（编辑器的视口）用 Scene 的相机那条管线画。编辑器从 `render.view_info` 的 `kind` 和 `showsScene` 读到同样的答案。
 
 ## Considered Options
 

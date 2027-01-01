@@ -123,8 +123,7 @@ fn distance_at(px: vec2i) -> f32 {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.upscale"],
-            before: ["icicle.tonemap"],
+            point: ScenePoint.BeforeTonemap,
             publishes: [PublishedResources.MotionBlurredColor],
             setup: (graph, context) =>
             {

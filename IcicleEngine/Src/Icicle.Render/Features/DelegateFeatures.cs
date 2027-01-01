@@ -8,12 +8,14 @@ public sealed class DelegateViewFeature(
     Action<IGraphBuilder, ViewContext> setup,
     IReadOnlyList<string>? before = null,
     IReadOnlyList<string>? after = null,
-    IReadOnlyList<string>? publishes = null) : IViewFeature
+    IReadOnlyList<string>? publishes = null,
+    ScenePoint? point = null) : IViewFeature
 {
     public string Id { get; } = id;
     public IReadOnlyList<string>? Before { get; } = before;
     public IReadOnlyList<string>? After { get; } = after;
     public IReadOnlyList<string>? Publishes { get; } = publishes;
+    public ScenePoint? Point { get; } = point;
     public void Setup(IGraphBuilder graph, ViewContext view) => setup(graph, view);
 }
 

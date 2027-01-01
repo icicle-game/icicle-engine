@@ -222,7 +222,7 @@ struct Out {
             var cache = new SessionCache();
             return new DelegateViewFeature(
                 FeatureId,
-                after: ["icicle.tonemap"],
+                point: ScenePoint.AfterTonemap,
                 setup: (graph, context) =>
                 {
                     var state = StateByWorld.GetValue(ctx.World, static _ => new State());
@@ -351,7 +351,8 @@ struct Out {
                             DrawKind(triPipe.Pipeline, isLines: false);
                         });
                 });
-        });
+        },
+        runsIn: RenderPathKind.Scene3D);
 
     private static DebugShape ParseShape(JsonFields shape)
     {

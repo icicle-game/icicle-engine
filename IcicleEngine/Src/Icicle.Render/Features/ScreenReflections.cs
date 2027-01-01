@@ -202,12 +202,11 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.opaque", "icicle.visResolve"],
-            before: ["icicle.wireframe", "icicle.outline", "icicle.visOutline", "icicle.ssao", "icicle.volumetricFog", "icicle.sky", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.AfterSurfaces,
             setup: (graph, context) =>
             {
                 if (ViewLook.Of(context, frame, session) is not { Reflections: true, Post: { } post }) return;
-                // Missing while the pipelines that record it still compile.
+                // Missing while the pipelines that record it still compile, and in a path that records none.
                 if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface) return;
                 var view = CameraView.FromContext(context);
                 var color = graph.Published<GraphTexture>(PublishedResources.SceneColor);

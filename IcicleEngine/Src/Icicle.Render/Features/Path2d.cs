@@ -478,10 +478,12 @@ struct Out {
                 }),
             new DelegateViewFeature(
                 "icicle.sprite.cull",
+                point: ScenePoint.Surfaces,
                 publishes: [PublishedResources.VisibleSprites, PublishedResources.SpriteDraws, PublishedResources.SpriteView],
                 setup: SetupCull),
             new DelegateViewFeature(
                 "icicle.transparent2d",
+                point: ScenePoint.Transparent,
                 publishes: [PublishedResources.SceneColor, PublishedResources.SceneId],
                 setup: SetupTransparent2d),
         ];

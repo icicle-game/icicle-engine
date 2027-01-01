@@ -27,22 +27,9 @@ public sealed class DeferredRenderer : IDisposable
             "icicle.visShadow",
             "icicle.visRaster",
             "icicle.visResolve",
-            "icicle.ssr",
             "icicle.visOutline",
-            "icicle.ssao",
-            "icicle.ssil",
-            "icicle.volumetricFog",
-            "icicle.sky",
-            "icicle.motion_vectors",
             "icicle.visTransparent",
-            "icicle.dof",
-            "icicle.upscale",
-            "icicle.motionBlur",
             "icicle.tonemap",
-            "icicle.view_mode",
-            "icicle.grid",
-            "icicle.highlight",
-            "icicle.debug_draw",
         ],
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["tonemap"] = "pbrNeutral" });
 
@@ -447,8 +434,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, mode: u32, tile_
 
         var resolve = new DelegateViewFeature(
             "icicle.visResolve",
+            point: ScenePoint.Surfaces,
             after: ["icicle.visRaster"],
-            before: ["icicle.visOutline", "icicle.tonemap"],
             publishes: [PublishedResources.SceneColor, PublishedResources.SceneNormal, PublishedResources.SceneId, PublishedResources.SceneSurface],
             setup: SetupResolve);
 

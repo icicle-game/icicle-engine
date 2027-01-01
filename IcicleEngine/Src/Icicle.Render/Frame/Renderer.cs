@@ -249,17 +249,6 @@ public sealed class Renderer : IResource<Renderer>
         return state.Renderer;
     }
 
-    /// <summary>Lets every Render Path of that kind run the Render Feature too, also those of the game.</summary>
-    public static void EnableFeatureOnPaths(Renderer renderer, RenderPathKind kind, string featureId)
-    {
-        var paths = StateOf(renderer).Paths;
-        foreach (var (id, path) in paths.ToArray())
-        {
-            if (path.Kind == kind && !path.Features.Contains(featureId, StringComparer.Ordinal))
-                paths[id] = path with { Features = [.. path.Features, featureId] };
-        }
-    }
-
     public static IcicleError NoFrameYet() =>
         new(IcicleErrorCodes.BadState, "No Step has rendered a frame yet.", hint: "Call app.step first.");
 }

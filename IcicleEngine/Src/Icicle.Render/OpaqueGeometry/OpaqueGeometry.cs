@@ -416,6 +416,7 @@ public sealed class OpaqueGeometry : IDisposable
 
         CullFeature = new DelegateViewFeature(
             path.Features.Cull,
+            point: ScenePoint.Surfaces,
             publishes:
             [
                 PublishedResources.View,
@@ -434,26 +435,27 @@ public sealed class OpaqueGeometry : IDisposable
 
         ShadowFeature = new DelegateViewFeature(
             path.Features.Shadow,
+            point: ScenePoint.Surfaces,
             after: [path.Features.Cull],
             publishes: [PublishedResources.ShadowMap, PublishedResources.LocalShadows],
             setup: SetupShadow);
 
         RasterFeature = new DelegateViewFeature(
             path.Features.Raster,
+            point: ScenePoint.Surfaces,
             after: [path.Features.Shadow],
             publishes: [.. path.Raster.Targets.Select(kv => kv.Key), PublishedResources.SceneDepth, PublishedResources.Hzb, PublishedResources.ShadowPages],
             setup: SetupRaster);
 
         OutlineFeature = new DelegateViewFeature(
             path.Features.Outline,
-            after: [path.Features.Shade],
-            before: ["icicle.tonemap"],
+            point: ScenePoint.Outlines,
             setup: SetupOutline);
 
         TransparentFeature = new DelegateViewFeature(
             path.Features.Transparent,
-            after: [path.Features.Shade, path.Features.Outline, "icicle.ssao", "icicle.sky", "icicle.motion_vectors"],
-            before: ["icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.Transparent,
+            before: ["icicle.particles.render"],
             setup: SetupTransparent);
     }
 
