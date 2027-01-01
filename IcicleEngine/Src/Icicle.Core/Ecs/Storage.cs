@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -248,15 +249,25 @@ public sealed class SaveStore<T>
         var key = _prefix + slot;
         var saved = new SaveSlot<T>(_version, _now(), data);
         // The game may change its data before the turn of this comes.
-        var json = JsonUtil.ToCompactJson(new JsonObject
+        var json = "";
+        ExceptionDispatchInfo? wrong = null;
+        try
         {
-            ["version"] = _version,
-            ["savedAt"] = saved.SavedAt,
-            ["data"] = _serialize(data),
-        });
-        Decode(slot, json);
+            json = JsonUtil.ToCompactJson(new JsonObject
+            {
+                ["version"] = _version,
+                ["savedAt"] = saved.SavedAt,
+                ["data"] = _serialize(data),
+            });
+            Decode(slot, json);
+        }
+        catch (Exception ex)
+        {
+            wrong = ExceptionDispatchInfo.Capture(ex);
+        }
         return new(_storage.InTurnAsync(key, async () =>
         {
+            wrong?.Throw();
             var previous = await _storage.ReadAsync(key, cancellationToken).ConfigureAwait(false);
             if (previous is not null && !reset) Decode(slot, previous);
             if (!await _storage.ReplaceAsync(key, previous, json, reset ? null : BackupKey(key), cancellationToken).ConfigureAwait(false))
