@@ -65,7 +65,8 @@ public sealed partial class InspectorPanel
                 () => [.. PartFields(ctx, path, data, part), .. told is null ? [] : (UiNode[])[Wrong(ctx, "cutscene-part-problem", told)]],
                 menu: null, titleVerbatim: false);
         }
-        var problem = isOpen && cutscenes.Problem != told ? cutscenes.Problem : null;
+        // Why a file cannot be loaded stands above its cards, and nothing more is known of one that is not.
+        var problem = isOpen && cutscenes.Open!.LoadError is null && cutscenes.Problem != told ? cutscenes.Problem : null;
         var owner = _cutscene!.Owner(path, "cutscene");
         yield return BuildCard(ctx, "cutscene:file", _options.Assets.NameOf(path), IconName.Keyframe,
             () =>

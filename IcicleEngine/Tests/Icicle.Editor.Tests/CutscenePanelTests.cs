@@ -120,7 +120,7 @@ public sealed class CutscenePanelTests
 
     private static JsonObject At(double x, double y, double z) => new() { ["translation"] = new JsonArray(x, y, z) };
 
-    private static async Task<Shown> ShowAsync(string? file = Alarm, string? asset = $"icicle.cutscene:{Path}", string? select = "alarm", Dictionary<string, string>? more = null)
+    private static async Task<Shown> ShowAsync(string? file = Alarm, string? asset = $"icicle.cutscene:{Path}", string? select = "alarm", Dictionary<string, string>? more = null, string? inspected = null)
     {
         var files = new Dictionary<string, string>(more ?? []) { [Model] = TestFiles.WavingModel };
         if (file is not null) files[Path] = file;
@@ -144,7 +144,7 @@ public sealed class CutscenePanelTests
         await rig.SpawnAsync("alarm", new JsonObject { ["icicle.Cutscene"] = asset is null ? [] : new JsonObject { ["asset"] = asset } });
         InspectorPanel inspector = null!;
         inspector = new InspectorPanel(new InspectorPanelOptions(
-            rig.Main, rig.Assets, () => rig.Play.Shown, () => rig.Selection.Current, static () => null,
+            rig.Main, rig.Assets, () => rig.Play.Shown, () => rig.Selection.Current, () => inspected,
             new EditorFields(new FieldsOptions(() => inspector.Invalidate(), () => rig.Surface)), rig.Menus, () => rig.Surface, static () => { }, () => rig.Now, Cutscenes: rig.Cutscenes));
         rig.Show((PanelIds.Viewport, viewport), (PanelIds.Timeline, timeline), (PanelIds.Inspector, inspector));
         if (select is not null) rig.Selection.Set([select], select);
@@ -807,6 +807,23 @@ public sealed class CutscenePanelTests
         await rig.SettleAsync();
         Assert.Null(rig.Tree.FindKey("cutscene-part-problem"));
         Assert.Equal(rig.Cutscenes.Problem, shown.Node("cutscene-problem").Node.Text!.PlainText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhyAFileCannotBeLoadedStandsOnceInTheInspector(bool played)
+    {
+        var file = Alarm.Replace("[[texts]]", "[[sounds]]\nat = 1.0\nsound = \"icicle.audio:bell.wav\"\n\n[[texts]]", StringComparison.Ordinal);
+        await using var shown = played ? await ShowAsync(file) : await ShowAsync(file, asset: null, select: null, inspected: Path);
+        var rig = shown.Rig;
+        if (!played) await rig.RunAsync("timeline.open", new JsonObject { ["path"] = Path });
+        await rig.UntilAsync(() => rig.Cutscenes.Problem is not null && rig.Tree.FindKey("file-error") is not null && rig.Tree.FindKey("card-cutscene:file") is not null);
+        Assert.StartsWith("sound 1: the game has no sound", shown.Node("file-error").Node.Text!.PlainText);
+        rig.Run(() => rig.Cutscenes.Select(new CutscenePart(CutsceneList.Sounds, 0)));
+        await rig.UntilAsync(() => rig.Tree.FindKey("card-cutscene:part") is not null);
+        Assert.Null(rig.Tree.FindKey("cutscene-problem"));
+        Assert.Null(rig.Tree.FindKey("cutscene-part-problem"));
     }
 
     [Fact]
