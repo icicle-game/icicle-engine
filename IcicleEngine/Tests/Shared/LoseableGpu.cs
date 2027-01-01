@@ -269,6 +269,8 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     public LoseableDevice? CurrentDevice { get; private set; }
     /// <summary>Whether all Apps get the same device, as those of a Host with several do.</summary>
     public bool IsShared { get; init; }
+    /// <summary>Whether there is no other device after the one that was lost.</summary>
+    public bool IsGone { get; set; }
     public string Name => "test-gpu-loseable";
     public bool SharedMemory => false;
     public bool Threads => false;
@@ -280,6 +282,7 @@ internal sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public Func<Task<IGpuDevice>> SharedDeviceFactory => async () =>
     {
+        if (IsGone) throw new InvalidOperationException("There is no GPU any more.");
         if (IsShared && CurrentDevice is { } shared) return shared;
         var session = await GpuSession.CreateAsync(gpu);
         _ownedSessions.Add(session);

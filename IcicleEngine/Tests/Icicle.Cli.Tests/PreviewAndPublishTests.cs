@@ -657,7 +657,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var workerJs = await File.ReadAllTextAsync(workerJsPath);
         // The two scripts only name files; both halves of the page live in icicle-browser.js, next to them.
         var browserJs = await File.ReadAllTextAsync(Path.Combine(threadedRes.OutputDir, "icicle-browser.js"));
-        foreach (var (script, imports) in new[] { (mainJs, "giveCanvasToWorker, reportFailure"), (workerJs, "receiveCanvas, reportFailure, reportStarted") })
+        foreach (var (script, imports) in new[] { (mainJs, "giveCanvasToWorker, reportFailure"), (workerJs, "holdThreadStarts, receiveCanvas, reportFailure, reportStarted") })
         {
             Assert.StartsWith($"import {{ {imports} }} from './icicle-browser.js';", script);
             foreach (var name in imports.Split(", ")) Assert.Contains($"export function {name}(", browserJs);
@@ -672,6 +672,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(sidecarIdx >= 0 && importIdx > sidecarIdx, "globalThis.dotnetSidecar must be set before importing dotnet.js in a Dedicated Worker.");
         Assert.Contains("DangerousAllowBlockingWait", workerJs);
         Assert.Contains("pthreadPoolInitialSize", workerJs);
+        Assert.Contains("pthreadPoolUnusedSize: 1,", workerJs);
+        Assert.InRange(workerJs.IndexOf("holdThreadStarts(runtime.Module.PThread);", StringComparison.Ordinal),
+            workerJs.IndexOf(".create();", StringComparison.Ordinal), workerJs.IndexOf("getAssemblyExports(", StringComparison.Ordinal));
         Assert.Contains("WorkerGlobalScope", workerJs);
         Assert.DoesNotContain("document.", workerJs);
         Assert.DoesNotContain("window.", workerJs);

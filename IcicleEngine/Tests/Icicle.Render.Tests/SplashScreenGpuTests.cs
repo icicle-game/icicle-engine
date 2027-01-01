@@ -181,9 +181,10 @@ public sealed class SplashScreenGpuTests
         var game = new PluginDefinition("test.game", register: [SystemDefinition.Define("test.step", _ => steps++, on: CoreSchedules.Update)]);
         await using var app = App.Create(new AppOptions([RenderPlugins.Default, game], Host: host));
         await app.StartAsync();
-        app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+        app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(("clearColor", new[] { 1f, 1f, 1f, 1f })), CameraComponents.Projection.Init());
         var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
-        var whole = FirstPicture.WholeAsync(app);
+        var whole = new SplashScreen(window, Renderer.StateOf(app).Session.Device).FadeOverAsync(app);
+        var covered = 0;
         AppDriver.Start(app, frames.Enqueue);
         if (isStarted && frames.TryDequeue(out var first)) first(0);
 
@@ -191,13 +192,73 @@ public sealed class SplashScreenGpuTests
         for (var clock = System.Diagnostics.Stopwatch.StartNew(); !whole.IsCompleted; await Task.Delay(1))
         {
             Assert.True(clock.Elapsed < TimeSpan.FromMinutes(1), "The first picture did not become whole.");
-            if (frames.TryDequeue(out var frame)) frame(clock.Elapsed.TotalMilliseconds);
-            if (AppDriver.GetPaused(app) == true) Assert.Equal(1, steps);
+            if (!frames.TryDequeue(out var frame)) continue;
+            frame(clock.Elapsed.TotalMilliseconds);
+            if (AppDriver.GetPaused(app) != true) continue;
+            Assert.Equal(1, steps);
+            var state = Renderer.StateOf(app);
+            if (state.IsDown || state.Session.Generation != 2) continue;
+            Assert.Equal(13, (await state.Session.ReadTextureAsync(window.Shown!))[0]);
+            covered++;
         }
         Assert.Equal(2, Renderer.LiveOf(app).Session.Generation);
+        Assert.True(covered > 0, "The first picture on the next device needed no pipeline that was still to be built.");
         for (var i = 0; i < 500 && steps < 3; i++, await Task.Delay(1))
             if (frames.TryDequeue(out var frame)) frame(1000 + i);
         Assert.True(steps >= 3, $"The Game stopped after {steps} Steps.");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGameThatGetsNoOtherDeviceEndsInsteadOfWaitingForItsFirstPicture(bool isStarted)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu) { PresentationTargets = new Dictionary<string, IPresentationTarget> { ["main"] = new Window() } };
+        await using var app = App.Create(new AppOptions([RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+        var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+        var told = new List<string>();
+        _ = FirstPicture.WholeAsync(app);
+        AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnPausedChange: (_, reason) => { if (reason is not null) told.Add(reason); }));
+        if (isStarted && frames.TryDequeue(out var first)) first(0);
+
+        host.IsGone = true;
+        host.CurrentDevice!.TriggerLost();
+        for (var clock = System.Diagnostics.Stopwatch.StartNew(); AppDriver.GetFailureCode(app) is null; await Task.Delay(1))
+        {
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "The Game still waits for a picture.");
+            if (frames.TryDequeue(out var frame)) frame(clock.Elapsed.TotalMilliseconds);
+        }
+        Assert.EndsWith("There is no GPU any more.", Assert.Single(told));
+        for (var i = 0; i < 20; i++, await Task.Delay(1))
+            if (frames.TryDequeue(out var frame)) frame(0);
+        Assert.Empty(frames);
+    }
+
+    [Fact]
+    public async Task ItCoversTheAppThatTakesThePlaceOfTheOneItCovered()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var window = new Window();
+        async Task<App> StartAsync()
+        {
+            var app = App.Create(new AppOptions([RenderPlugins.Default], Host: new Host(gpu, window)));
+            await app.StartAsync();
+            app.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(("clearColor", new[] { 1f, 1f, 1f, 1f })), CameraComponents.Projection.Init());
+            return app;
+        }
+        var first = await StartAsync();
+        var screen = new SplashScreen(window, Renderer.StateOf(first).Session.Device);
+        _ = screen.FadeOverAsync(first);
+        first.Step(0);
+        await first.DisposeAsync();
+
+        await using var next = await StartAsync();
+        _ = screen.FadeOverAsync(next);
+        next.Step(0);
+        Assert.Equal(13, (await Renderer.StateOf(next).Session.ReadTextureAsync(window.Shown!))[0]);
     }
 
     [Fact]

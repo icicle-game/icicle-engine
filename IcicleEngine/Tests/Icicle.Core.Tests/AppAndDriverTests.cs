@@ -429,6 +429,37 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task ARedrawOnAnotherThreadWaitsForTheStepThatAskedForIt()
+    {
+        var draws = 0;
+        App app = null!;
+        var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+        Task? other = null;
+        var game = new PluginDefinition("game", register:
+        [
+            SystemDefinition.Define("game.stop", on: CoreSchedules.Update, run: _ =>
+            {
+                AppDriver.Pause(app);
+                app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
+                Assert.True(frames.TryDequeue(out var redraw));
+                other = Task.Run(() => redraw(1016.0));
+                // It cannot end while this Step runs.
+                other.Wait(100);
+            }),
+            SystemDefinition.Define("game.draw", on: CoreSchedules.Render, edit: EditPolicy.Run, run: _ => draws++),
+        ]);
+        await using (app = App.Create(new AppOptions(Plugins: [game])))
+        {
+            await app.StartAsync();
+            AppDriver.Start(app, frames.Enqueue);
+            Assert.True(frames.TryDequeue(out var first));
+            first(1000.0);
+            await other!.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        Assert.Equal(2, draws);
+    }
+
+    [Fact]
     public void ExplicitParallelExecutorOnSingleThreadedHostThrowsAppBuildError()
     {
         var ex = Assert.Throws<AppBuildError>(() => App.Create(new AppOptions(

@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Editor;
 using Icicle.Host.Native;
@@ -610,7 +609,7 @@ public static partial class Publish
     /// <summary>Generates the Dedicated Worker ES module entry point for threaded Web bundles.</summary>
     public static string GenerateWebWorkerJs() =>
         """
-        import { receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
+        import { holdThreadStarts, receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
 
         self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
 
@@ -631,12 +630,14 @@ public static partial class Publish
               .withConfig({
                 jsThreadBlockingMode: 'DangerousAllowBlockingWait',
                 pthreadPoolInitialSize: poolSize,
-                pthreadPoolUnusedSize: 6,
+                // So many stay idle, and the next thread gets a new one. With 0, .NET 11 would give that one to two threads.
+                pthreadPoolUnusedSize: 1,
               })
               .create();
           } finally {
             if (savedWgs !== undefined) globalThis.WorkerGlobalScope = savedWgs;
           }
+          holdThreadStarts(runtime.Module.PThread);
           const { getAssemblyExports, getConfig } = runtime;
           const config = getConfig();
           const exports = await getAssemblyExports(config.mainAssemblyName);
@@ -883,7 +884,6 @@ public static partial class Publish
             if (!Directory.Exists(gameOut))
                 throw new IcicleError("icicle.build_failed", "Expected customer assembly output directory was not produced.");
 
-            var engine = EngineAssemblies(prepared.RepoRoot);
             var assemblies = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var dlls = new DirectoryInfo(gameOut)
                 .EnumerateFiles("*.dll", SearchOption.TopDirectoryOnly)
@@ -894,7 +894,7 @@ public static partial class Publish
                 ct.ThrowIfCancellationRequested();
                 var fileName = dll.Name;
                 var isEntry = string.Equals(fileName, entryAsmFile, StringComparison.OrdinalIgnoreCase);
-                if (!isEntry && engine.Contains(fileName))
+                if (!isEntry && EngineAssemblies.Files.ContainsKey(Path.GetFileNameWithoutExtension(fileName)))
                     continue;
                 if (!AssetManifest.IsSafeAssemblyName(fileName))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Unsafe customer assembly name \"{fileName}\".");
@@ -912,13 +912,6 @@ public static partial class Publish
             SafeDeleteDirectory(tempDir);
         }
     }
-
-    /// <summary>The files that the projects of the engine build.</summary>
-    private static HashSet<string> EngineAssemblies(string repoRoot) =>
-        Directory.EnumerateDirectories(Path.Combine(repoRoot, "Src"))
-            .SelectMany(static folder => Directory.EnumerateFiles(folder, "*.csproj"))
-            .Select(static project => (XDocument.Load(project).Descendants("AssemblyName").FirstOrDefault()?.Value ?? Path.GetFileNameWithoutExtension(project)) + ".dll")
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     internal static PublishProcessRunner DefaultProcessRunner => static (file, args, dir, ct) => RunProcessAsync(file, args, dir, ct);
 

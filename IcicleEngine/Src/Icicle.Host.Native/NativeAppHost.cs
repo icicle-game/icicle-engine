@@ -979,7 +979,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             next = await BuildAndStartAppAsync(
                 launch,
-                old.Asked with { Paused = old.Paused, Start = start },
+                old.Asked with { Paused = !old.App.AwaitsPicture && old.Paused, Start = start },
                 explicitPlugin: null,
                 generation: old.Generation + 1,
                 revision: revision,

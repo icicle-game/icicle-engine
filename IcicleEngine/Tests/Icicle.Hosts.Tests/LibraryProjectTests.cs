@@ -67,6 +67,24 @@ public sealed class LibraryProjectTests : IDisposable
     }
 
     [Fact]
+    public void ALibraryNamedLikeTheEngineIsNoPartOfIt()
+    {
+        Write("Icicle.Extras/Icicle.Extras.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        Write("Icicle.Extras/Extras.cs", "namespace Icicle.Extras; public static class Lucky { public const string Name = \"extras.n7\"; public static string Of() => Name; }");
+        Write("Trail/Trail.csproj", References("../Icicle.Extras/Icicle.Extras.csproj"));
+        var dir = TestProject.Write(Path.Combine(_root, "Trail"), """
+            using Icicle.Core;
+            using Icicle.Extras;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition(Lucky.Of()); }
+            """);
+        var source = new GameSource(Path.Combine(dir, "Src"), Path.Combine(dir, "Src", "Game.cs"), dir);
+
+        Assert.Equal(["Icicle.Core"], RoslynGameLoader.FindEntry(source).EngineUse.Keys);
+        using var revision = GameLoader.LoadFromSource(source);
+        Assert.Equal("extras.n7", revision.Plugin.Name);
+    }
+
+    [Fact]
     public async Task EditingALibraryAndAddingAMissingFileAreCodeChangesARebuildPicksUp()
     {
         var dir = WriteProject();

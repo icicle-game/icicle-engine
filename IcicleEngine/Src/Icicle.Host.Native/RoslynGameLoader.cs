@@ -210,7 +210,7 @@ public static class RoslynGameLoader
     /// <summary>What the compiled code refers to, and what the namespaces it opens come from: these too must be there for it to compile.</summary>
     private static Dictionary<string, IReadOnlySet<string>> EngineUseOf(List<Compilation> assemblies)
     {
-        static bool IsEngine(string assembly) => assembly.StartsWith("Icicle.", StringComparison.Ordinal);
+        static bool IsEngine(string assembly) => EngineAssemblies.Files.ContainsKey(assembly);
         var use = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
         var engine = assemblies[^1].References.Select(assemblies[^1].GetAssemblyOrModuleSymbol).OfType<IAssemblySymbol>().Where(static a => IsEngine(a.Name)).ToDictionary(
             static assembly => assembly.Name,
@@ -485,21 +485,7 @@ public static class RoslynGameLoader
             }
         }
 
-        void AddEngineDirectory(string? dir)
-        {
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
-                return;
-            foreach (var dll in Directory.EnumerateFiles(dir, "Icicle.*.dll"))
-            {
-                var name = Path.GetFileName(dll);
-                if (name.EndsWith(".Tests.dll", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                AddPath(dll);
-            }
-        }
-
-        AddEngineDirectory(AppContext.BaseDirectory);
-        AddEngineDirectory(LoaderDirectory());
+        foreach (var file in EngineAssemblies.Files.Values) AddPath(file);
 
         if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string tpa)
         {
@@ -508,20 +494,6 @@ public static class RoslynGameLoader
         }
 
         return refs;
-    }
-
-    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
-    private static string? LoaderDirectory()
-    {
-        try
-        {
-            var loc = typeof(RoslynGameLoader).Assembly.Location;
-            return string.IsNullOrEmpty(loc) ? null : Path.GetDirectoryName(loc);
-        }
-        catch
-        {
-            return null;
-        }
     }
 
     private static IPlugin CreatePlugin(Assembly assembly, GameEntry entry, GameSource source)
@@ -547,30 +519,9 @@ public static class RoslynGameLoader
         [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
         protected override Assembly? Load(AssemblyName assemblyName)
         {
-            var simple = assemblyName.Name;
-            if (string.IsNullOrEmpty(simple) ||
-                !simple.StartsWith("Icicle.", StringComparison.Ordinal) ||
-                simple.EndsWith(".Tests", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-
-            foreach (var loaded in Default.Assemblies)
-            {
-                if (string.Equals(loaded.GetName().Name, simple, StringComparison.OrdinalIgnoreCase))
-                    return loaded;
-            }
-
-            var candidateFile = $"{simple}.dll";
-            foreach (var dir in new[] { AppContext.BaseDirectory, LoaderDirectory() })
-            {
-                if (string.IsNullOrEmpty(dir)) continue;
-                var full = Path.Combine(dir, candidateFile);
-                if (File.Exists(full))
-                    return Default.LoadFromAssemblyPath(full);
-            }
-
-            return null;
+            if (assemblyName.Name is not { } name || !EngineAssemblies.Files.TryGetValue(name, out var file)) return null;
+            return Default.Assemblies.FirstOrDefault(loaded => string.Equals(loaded.GetName().Name, name, StringComparison.OrdinalIgnoreCase))
+                ?? Default.LoadFromAssemblyPath(file);
         }
     }
 }

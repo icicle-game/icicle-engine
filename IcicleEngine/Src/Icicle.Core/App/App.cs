@@ -224,6 +224,8 @@ public sealed class App : IAsyncDisposable
 
     /// <summary>What <see cref="AppDriver.Pause(App)"/> or its undoing last said while the App had no Driver.</summary>
     internal bool? PausedUndriven { get; set; }
+    /// <summary>Whether it waits for its first picture, until it runs again. Nobody has paused it then, whatever its Driver says.</summary>
+    internal bool AwaitsPicture { get; set; }
     public bool Stepping => _turns.SystemsRun;
     public bool IsDisposed => _turns.Closed;
 

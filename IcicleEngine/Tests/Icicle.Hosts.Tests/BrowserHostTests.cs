@@ -899,6 +899,48 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task AWebGameThatStartsAgainInItsFirstStepIsReadyWithThePictureOfTheAppThatTakesItsPlace()
+    {
+        var dir = Directory.CreateTempSubdirectory("icicle-again-").FullName;
+        try
+        {
+            var bridge = await FakeBrowserBridge.ServingAsync(await PublishedGameTests.WriteBundleAsync(Path.Combine(dir, "bundle")));
+            var games = 0;
+            IPlugin Game()
+            {
+                // The picture of the first App never becomes whole.
+                bridge.PipelinesWait = games++ == 0 ? new TaskCompletionSource().Task : Task.CompletedTask;
+                IHost host = null!;
+                return new PluginDefinition("test.game",
+                    register: [SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (StartData start) =>
+                    {
+                        if (start.Data.IsEmpty) _ = host.StartAgainAsync(new StartData(1, new byte[] { 1 }));
+                    })],
+                    startSync: (ctx, _) =>
+                    {
+                        host = ctx.Host;
+                        ctx.World.Spawn(CoreComponents.Transform.Init(), CameraComponents.Camera.Init(), CameraComponents.Projection.Init());
+                    });
+            }
+            List<string> failures = [];
+            var ready = PublishedWebGame.StartAsync(bridge, "https://cdn.test/game", Game, new EnginePlugins([RenderPlugins.Default], []), failures.Add);
+            for (var clock = System.Diagnostics.Stopwatch.StartNew(); !ready.IsCompleted; await Task.Delay(1))
+            {
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), "The page still shows its splash screen.");
+                bridge.PumpOneFrame(0);
+            }
+            await using var web = await ready;
+            Assert.Equal(1, web.App.World.GetObjectResource<StartData>(StartData.Definition)!.Data.Length);
+            Assert.False(web.Paused);
+            Assert.Empty(failures);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MountedAppSkipsItsStepWhileFramePacingIsNotReady()
     {
         var bridge = new FakeBrowserBridge();
@@ -1502,7 +1544,7 @@ public sealed class BrowserHostTests
         public Task<int> GpuDeviceCreateComputePipelineAsync(int deviceHandle, string descriptorJson) =>
             ThrowPipelineError
                 ? Task.FromException<int>(new InvalidOperationException("ICICLE_PIPELINE_ERROR:validation:invalid wgsl"))
-                : Task.FromResult(LastCreatedComputePipelineHandle = _nextHandle++);
+                : BuiltAsync(LastCreatedComputePipelineHandle = _nextHandle++);
         public int GpuDeviceCreateRenderPipeline(int deviceHandle, string descriptorJson)
         {
             LastRenderPipelineJson = descriptorJson;
@@ -1511,7 +1553,14 @@ public sealed class BrowserHostTests
         public Task<int> GpuDeviceCreateRenderPipelineAsync(int deviceHandle, string descriptorJson)
         {
             LastRenderPipelineJson = descriptorJson;
-            return Task.FromResult(LastCreatedRenderPipelineHandle = _nextHandle++);
+            return BuiltAsync(LastCreatedRenderPipelineHandle = _nextHandle++);
+        }
+        /// <summary>What every pipeline that is asked for now waits for.</summary>
+        public Task PipelinesWait { get; set; } = Task.CompletedTask;
+        private async Task<int> BuiltAsync(int pipeline)
+        {
+            await PipelinesWait;
+            return pipeline;
         }
         public int GpuPipelineGetBindGroupLayout(int pipelineHandle, int index)
         {
