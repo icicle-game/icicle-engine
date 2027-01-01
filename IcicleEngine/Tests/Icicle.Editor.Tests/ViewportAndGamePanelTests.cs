@@ -1559,13 +1559,12 @@ public sealed class ViewportAndGamePanelTests
         Assert.Equal(["size", "scale", "stats"], StripKeys());
         Assert.All(new[] { "size", "scale", "stats" }, key => Assert.DoesNotContain("/game/", tree.FindKey(key)!.Id));
         pic!.Node.OnPointerDown!(new UiPointerEvent(pic.Id, pic.Id, pic.Id, 10, 10, 0, InputModifier.None, 1, () => { }, _ => { }));
-        await Task.Delay(20);
+        JsonObject LastFocusCall() => rpc.Calls.Last(static c => c.Method == "host.set_input_focus").Params!;
+        await TestWait.WaitUntilAsync(() => LastFocusCall()["appId"]?.GetValue<string>() == "play");
         Assert.True(panel.InputToGame);
         Assert.Equal(["release", "size", "scale", "stats"], StripKeys());
 
         // Shift+F1 on the picture hands the input back, and the next press takes it again.
-        JsonObject LastFocusCall() => rpc.Calls.Last(static c => c.Method == "host.set_input_focus").Params!;
-        Assert.Equal("play", LastFocusCall()["appId"]!.GetValue<string>());
         pic.Node.OnKeyDown!(new UiKeyEvent(pic.Id, "F1", "F1", InputModifier.Shift, false, "", () => { }));
         Assert.False(panel.InputToGame);
         Assert.Null(LastFocusCall()["appId"]);
