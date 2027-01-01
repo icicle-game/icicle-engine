@@ -2124,7 +2124,7 @@ public sealed partial class AssetStore : IDisposable, IResource<AssetStore>
     /// Resolves a non-zero Asset handle to the canonical string hashed by <see cref="WorldHasher"/>
     /// (inline compact JSON for anonymous inlineable assets, otherwise canonical ref string).
     /// </summary>
-    public string ResolveCanonicalForHash(uint handle)
+    internal string ResolveCanonicalForHash(uint handle)
     {
         if (handle == 0u) return string.Empty;
         lock (_gate)

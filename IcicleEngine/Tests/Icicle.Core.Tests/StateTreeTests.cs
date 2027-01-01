@@ -589,7 +589,7 @@ public sealed class StateTreeTests
             each.Step();
             each.Step(0.4);
         }
-        string Hash(Rig of) => WorldHasher.Compute(of.World, of.App.Assets.ResolveCanonicalForHash).Hash;
+        string Hash(Rig of) => WorldHasher.Compute(of.World).Hash;
         Assert.Equal(Hash(rig), Hash(other));
 
         var saved = SceneCodec.SaveScene(rig.App).Scene;

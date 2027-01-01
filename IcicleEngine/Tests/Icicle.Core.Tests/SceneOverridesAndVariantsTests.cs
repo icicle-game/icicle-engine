@@ -4254,7 +4254,7 @@ public sealed class SceneOverridesAndVariantsTests
                     }),
             });
         var holder = app.World.Spawn(SceneComponents.SceneOverrides.Init(unknownCompOv));
-        var hashResult = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash);
+        var hashResult = WorldHasher.Compute(app.World);
         Assert.False(string.IsNullOrEmpty(hashResult.Hash));
         app.World.Despawn(holder);
 

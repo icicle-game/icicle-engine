@@ -329,7 +329,7 @@ public sealed class StartAgainTests : IDisposable
         {
             for (var i = done; i < 3; i++) step();
             Assert.Equal((3u, 4), (StepsOf(app), app.World.AliveEntityCount));
-            return WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            return WorldHasher.Compute(app.World).Hash;
         }
 
         using var published = await PublishedGame.OpenAsync(new PublishedGameOptions { BundleDir = bundle, Game = Game, SettingsDir = _root, PlayerStorage = _ => new MemoryStorage() });

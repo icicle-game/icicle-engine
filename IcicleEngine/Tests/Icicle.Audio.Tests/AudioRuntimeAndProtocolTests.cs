@@ -195,7 +195,7 @@ public sealed class AudioRuntimeAndProtocolTests
             Assert.Equal(0f, end.Time);
             Assert.Equal([emitter], finishedEntities);
 
-            return WorldHasher.Compute(app.World, h => app.Assets.GetInfo(h)?.Ref ?? string.Empty).Hash;
+            return WorldHasher.Compute(app.World).Hash;
         }
 
         var fake = new FakeAudioBackend();

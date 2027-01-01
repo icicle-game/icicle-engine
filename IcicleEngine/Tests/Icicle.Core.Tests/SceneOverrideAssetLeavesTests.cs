@@ -270,7 +270,7 @@ public sealed class SceneOverrideAssetLeavesTests
             JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(mixed, app.Assets)));
 
         app.World.Spawn(CoreComponents.SceneId.Init("holder"), SceneComponents.SceneOverrides.Init(mixed));
-        var detail = SceneCodec.GetWorldDetail(app.World, app.Assets.ResolveCanonicalForHash);
+        var detail = SceneCodec.GetWorldDetail(app.World);
         Assert.Equal("ca1d1c8531cf7c46", detail.Entities.Single(static e => e.Id == "holder").Hash);
     }
 

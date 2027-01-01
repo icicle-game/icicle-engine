@@ -390,7 +390,7 @@ public sealed class NetSession : IResource<NetSession>, IStepSource
     }
 
     internal static ulong HashOf(World world) =>
-        ulong.Parse(WorldHasher.Compute(world, world.Resource<AssetStore>().ResolveCanonicalForHash).Hash, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        ulong.Parse(WorldHasher.Compute(world).Hash, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
 
     /// <summary>Has the input as far ahead as the connection needs. It gets less only when that skips nothing the player did.</summary>
     private void Follow(Seat seat, uint tick, bool unchanged)

@@ -155,7 +155,7 @@ internal sealed class Machine(Table table, PluginDefinition game, JsonObject? op
     public uint Tick => (uint)World.Resource<TimeData>().Frame;
     public string Hash => HashOf(App);
 
-    private static string HashOf(App app) => WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+    private static string HashOf(App app) => WorldHasher.Compute(app.World).Hash;
 
     /// <summary>In the order of their players.</summary>
     public Runner[] Runners

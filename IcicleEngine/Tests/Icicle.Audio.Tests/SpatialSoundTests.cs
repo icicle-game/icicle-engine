@@ -240,7 +240,7 @@ public sealed class SpatialSoundTests : IAsyncDisposable
                 Move(source, new Vector3(i * 2f, 0f, -45f - i));
                 _app.World.Send(new PlaySound(_clip, new Vector3(i, 0f, 0f)));
                 _app.Step(0.05);
-                hashes.Add(WorldHasher.Compute(_app.World, handle => _app.Assets.GetInfo(handle)?.Ref ?? string.Empty).Hash);
+                hashes.Add(WorldHasher.Compute(_app.World).Hash);
             }
             await _app.DisposeAsync();
             return hashes;

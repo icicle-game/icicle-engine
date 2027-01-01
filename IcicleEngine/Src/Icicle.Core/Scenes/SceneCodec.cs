@@ -1286,13 +1286,13 @@ public static class SceneCodec
         TomlEmitter.Emit(scene, SceneJsonSchema(registry));
 
     /// <summary>Produces canonical-order entity/resource details matching <see cref="WorldHasher.Compute"/>.</summary>
-    public static WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver = null) => GetWorldDetail(world, assetRefResolver, static (_, rank) => $"~{rank}");
+    public static WorldDetail GetWorldDetail(World world) => GetWorldDetail(world, static (_, rank) => $"~{rank}");
 
     /// <param name="nameOf">The id of an Entity without a Scene Id, of it and its place in the order of the hash.</param>
-    internal static WorldDetail GetWorldDetail(World world, Func<uint, string>? assetRefResolver, Func<Entity, int, string> nameOf)
+    internal static WorldDetail GetWorldDetail(World world, Func<Entity, int, string> nameOf)
     {
         ArgumentNullException.ThrowIfNull(world);
-        var snap = WorldHasher.ComputeCanonical(world, assetRefResolver);
+        var snap = WorldHasher.ComputeCanonical(world);
         var ids = new Dictionary<Entity, string>(snap.Entities.Count);
         for (var k = 0; k < snap.Order.Length; k++)
         {

@@ -238,7 +238,7 @@ public sealed class PlantGpuTests
                 stage.App.Step(1.0 / 60.0);
             }
             Assert.InRange(Query<PlantTrunk>.In(stage.App.World).Count(), 60, 100);
-            hashes.Add(WorldHasher.Compute(stage.App.World, stage.App.Assets.ResolveCanonicalForHash).Hash);
+            hashes.Add(WorldHasher.Compute(stage.App.World).Hash);
         }
         Assert.Equal(hashes[0], hashes[1]);
     }
