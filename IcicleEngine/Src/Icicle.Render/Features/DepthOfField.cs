@@ -245,12 +245,7 @@ fn median(v_in: array<vec4f, 9>) -> vec4f {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after:
-            [
-                "icicle.opaque", "icicle.visResolve", "icicle.outline", "icicle.visOutline", "icicle.sky", "icicle.motion_vectors",
-                "icicle.transparent", "icicle.visTransparent", "icicle.particles.render",
-            ],
-            before: ["icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeUpscale,
             setup: (graph, context) =>
             {
                 if (ViewLook.Of(context, frame, session) is not { DepthOfField: true, Post: { } post }) return;

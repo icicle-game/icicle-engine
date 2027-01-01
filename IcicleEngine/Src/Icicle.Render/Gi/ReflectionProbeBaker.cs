@@ -420,7 +420,7 @@ public static class ReflectionProbeBaker
     public static IViewFeature CreateProbeCopyFeature() =>
         new DelegateViewFeature(
             ProbeCopyFeatureId,
-            after: ["icicle.opaque", "icicle.sky", "icicle.transparent"],
+            point: ScenePoint.BeforeUpscale,
             setup: static (graph, ctx) =>
             {
                 var sceneColor = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);

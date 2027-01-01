@@ -211,12 +211,14 @@ public sealed class RenderUnitTests
     public void InstancePoolReusesAdjacentFreedSlotsForLargerAllocation()
     {
         using var pool = new InstancePool();
-        pool.Allocate(1, 1);
-        pool.Allocate(2, 1);
-        pool.Free(1);
-        pool.Free(2);
+        var mesh = ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1));
+        Assert.True(pool.Reserve(new Entity(1), mesh));
+        Assert.True(pool.Reserve(new Entity(2), mesh));
+        pool.Free(new Entity(1));
+        pool.Free(new Entity(2));
 
-        Assert.Equal(0, pool.Allocate(3, 2));
+        Assert.True(pool.Reserve(new Entity(3), mesh, 2));
+        Assert.Equal(new InstanceSlots(0, 2), pool.SlotsOf(new Entity(3)));
         Assert.Equal(2, pool.Length);
     }
 

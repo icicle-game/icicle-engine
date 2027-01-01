@@ -1,4 +1,5 @@
 using Icicle.Gpu;
+using Icicle.Render.Fog;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.OpaqueGeometry;
 
@@ -226,12 +227,13 @@ fn same_surface(p: vec3f, n: vec3f, there_px: vec2i, there: vec4f, size: vec2u) 
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.opaque", "icicle.visResolve", "icicle.ssr", "icicle.wireframe", "icicle.outline", "icicle.visOutline", "icicle.ssao"],
-            before: ["icicle.volumetricFog", "icicle.sky", "icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
+            after: [AoFeature.FeatureId],
+            before: [VolumetricFog.FeatureId, SkyFeature.FeatureId],
             setup: (graph, context) =>
             {
                 if (ViewLook.Of(context, frame, session) is not { IndirectLight: true, Post: { } post }) return;
-                // Missing while the pipelines that record it still compile.
+                // Missing while the pipelines that record it still compile, and in a path that records none.
                 if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface) return;
                 var view = CameraView.FromContext(context);
                 var color = graph.Published<GraphTexture>(PublishedResources.SceneColor);

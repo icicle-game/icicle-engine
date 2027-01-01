@@ -33,10 +33,6 @@ public static class DeferredPlugin
                 "icicle.visResolve",
                 "icicle.visOutline",
                 "icicle.visTransparent"),
-            RegistryOverrides.Order(
-                RenderFeatureEntry.RegistryKind,
-                "icicle.tonemap",
-                new Anchors(After: ["icicle.visResolve", "icicle.visOutline"])),
         ],
         start: static async (ctx, _, _) =>
         {

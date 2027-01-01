@@ -109,10 +109,6 @@ public sealed record CameraView
             ? cv
             : throw new InvalidOperationException($"View \"{ctx.View.Id}\" is not a Camera's.");
 
-    /// <summary>The Camera whose View is drawn now; false when no Camera is behind it, as with a preview.</summary>
-    public static bool TryFromContext(ViewContext ctx, out CameraView? cv) =>
-        Attachments.TryGetValue(ctx.View, out cv);
-
     /// <summary>Links a cloned <see cref="RenderView"/> (e.g. with <c>Clear</c> set) to the same <see cref="CameraView"/>.</summary>
     public static void Attach(RenderView from, RenderView to)
     {

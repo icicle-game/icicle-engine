@@ -8,7 +8,7 @@ public sealed class CoreGpuConsoleSerialCollection;
 [Collection("CoreGpuConsoleSerial")]
 public sealed class CoreGpuUnitTests
 {
-    private sealed record TestAnchor(string Id, IReadOnlyList<string>? Before = null, IReadOnlyList<string>? After = null)
+    private sealed record TestAnchor(string Id, IReadOnlyList<string>? Before = null, IReadOnlyList<string>? After = null, ScenePoint? Point = null)
         : IAnchoredFeature;
 
     [Fact]
@@ -132,6 +132,23 @@ public sealed class CoreGpuUnitTests
         var pass1 = new FakeRenderPassEncoder("p1");
         s1.MultiDrawIndirect(pass1, buf1, 16, 3);
         Assert.Equal([(16UL, (uint?)null), (32UL, null), (48UL, null)], pass1.IndirectCalls);
+    }
+
+    [Fact]
+    public void AFeatureRunsAtItsPointWhereverItIsRegisteredAndAnchorsDecideAmongThoseAtOne()
+    {
+        var ordered = FeatureOrder.Sort<TestAnchor>([
+            new("tonemap", Point: ScenePoint.Tonemap),
+            new("sky", Point: ScenePoint.BeforeTransparent),
+            new("fog", Before: ["sky"], Point: ScenePoint.BeforeTransparent),
+            new("overlay", After: ["tonemap"]),
+            new("surfaces", Point: ScenePoint.Surfaces),
+        ]);
+        Assert.Equal(["surfaces", "fog", "sky", "tonemap", "overlay"], ordered.Select(f => f.Id).ToArray());
+
+        var error = Assert.Throws<InvalidOperationException>(() => FeatureOrder.Sort<TestAnchor>([
+            new("sky", Point: ScenePoint.BeforeTransparent), new("late", Before: ["sky"], Point: ScenePoint.AfterTonemap)]));
+        Assert.Contains("\"sky\", \"late\"", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]

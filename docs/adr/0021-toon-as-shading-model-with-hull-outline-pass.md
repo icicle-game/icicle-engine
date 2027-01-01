@@ -1,6 +1,6 @@
 # 二次元渲染不是第二条管线：Toon 是一个 Shading Model，描边是向 Shading Model 要钩子的 Material Pass，逐实例数据走 Instance Schema，色调映射不按材质区分
 
-> **Note:** Instance Schema、`icicle.ToonInstance`、`icicle.ToonFace` 和 `icicle.ToonLight` 没有实现。内线 Feature 的 id 是 `icicle.screen_space_lines`。
+> **Note:** Instance Schema、`icicle.ToonInstance`、`icicle.ToonFace` 和 `icicle.ToonLight` 没有实现。下文的屏幕空间线（Screen-space Line，`icicle.lines`）也没有，现在只有外轮廓。
 
 二次元渲染没有自己的 Render Path，也没有自己的渲染器。卡通着色是引擎自带的 Shading Model `icicle.toon`，和 `icicle.pbr` 在同一个 View、同一个 `icicle.opaque` Material Pass 里按 Draw Bucket 绘制。它的 Material Schema 在 v1 就一次定全，是 VRM 的 MToon 1.0 超集：字段名和默认值与 `VRMC_materials_mtoon` 1.0 逐字一致，引擎扩展（ramp 贴图、接收阴影系数、顶点色用法、脸部阈值图）作为额外字段放在同一个 schema 里。实现可以分批落地，还没求值的字段照样能存、能校验，schema 描述里标明"尚未求值"，写入非默认值时给出一次警告。`icicle.toon` 不声明 Shading Model 开关，所有可选效果都靠数据分支（句柄为 0 就不采样、系数为 0 就跳过），所以每个 Material Pass × Render State 只多出一个 toon Draw Bucket。MToon 的各项都能放进 ADR-0014 的四个函数：明暗分界（linearstep 或 ramp）和阴影在 `direct` 里逐光源计算；`giEqualizationFactor` 在 `indirect` 里对上、下方向调用 `irradiance`；自发光和 MatCap 在 `resolve` 里加；参数化 rim 的 `rimLightingMixFactor` 对光照是线性的，所以拆进 `direct`、`indirect`、`resolve` 三处累加，契约不用改。UV 动画在 `surface` 里读引擎模块 `icicle::frame` 的时间，这个时间是各次 Step 的 `dt` 之和，不是挂钟时间，所以 Headless run 的截图可以复现。
 

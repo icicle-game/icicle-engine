@@ -122,17 +122,8 @@ public sealed class ComputePassTests
         {
             var entity = new Entity((ulong)i + 1);
             regions[i] = deformer.Place(entity, mesh)!.Value;
-            instances.Write(instances.Allocate(entity.Raw, 1), new InstanceRecord
-            {
-                World = ViewMath.Identity3x4,
-                Bounds = [0f, 0f, 0f, 0.5f],
-                FirstCluster = 0u,
-                ClusterCount = 1u,
-                Material = 0u,
-                Flags = InstancePool.FlagDeformed,
-                DeformVertexBase = regions[i],
-                StaticVertexBase = (uint)mesh.StaticVertexBase,
-            });
+            Assert.True(instances.Reserve(entity, mesh));
+            instances.Place(entity, 0, new(mesh, [0u]), ViewMath.Identity3x4, new() { DeformedVertices = regions[i] });
             poses[entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u);
         }
         await deformer.ReadyAsync();

@@ -710,9 +710,9 @@ public static class ParticlePlugin
             .. RenderFeatureEntry.FromResource<ParticleRuntime>(
                 ParticleRuntime.Resource,
                 static rt => rt.Features,
-                "icicle.particles.simulate",
-                "icicle.particles.render",
-                "icicle.particles.render2d"),
+                "icicle.particles.simulate"),
+            .. RenderFeatureEntry.FromResource<ParticleRuntime>(ParticleRuntime.Resource, static rt => rt.Features, RenderPathKind.Scene3D, "icicle.particles.render"),
+            .. RenderFeatureEntry.FromResource<ParticleRuntime>(ParticleRuntime.Resource, static rt => rt.Features, RenderPathKind.Scene2D, "icicle.particles.render2d"),
             ExtractSystem,
             StatsMethod,
             PreviewMethod,
@@ -729,9 +729,6 @@ public static class ParticlePlugin
             var world = ctx.World;
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is null) return;
-
-            Renderer.EnableFeatureOnPaths(renderer, RenderPathKind.Scene3D, "icicle.particles.render");
-            Renderer.EnableFeatureOnPaths(renderer, RenderPathKind.Scene2D, "icicle.particles.render2d");
 
             // The VFX preview outlives the GPU Session, so each session's runtime carries the last one's on.
             VfxPreviewState? preview = null;

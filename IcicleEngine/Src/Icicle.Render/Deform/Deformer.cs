@@ -570,7 +570,7 @@ var<workgroup> hi: array<vec3f, 64>;
             var placed = _jobPlaced[i];
             if (placed.History == DeformHistory.NeverDeformed || !_regions.ContainsKey(placed.Entity))
                 continue;
-            var slots = _instances.SlotsOf(placed.Entity.Raw);
+            var slots = _instances.SlotsOf(placed.Entity);
             if (slots is null || slots.Value.Count <= 0) continue;
             var hasPrevFlag = placed.History == DeformHistory.HasPrev ? 1u : 0u;
             for (var slot = slots.Value.First; slot < slots.Value.First + slots.Value.Count; slot++)
@@ -591,8 +591,8 @@ var<workgroup> hi: array<vec3f, 64>;
     /// <summary>Around the vertices as the last <see cref="Pose(DeformFrame)"/> moves them, worked out once per Pose.</summary>
     private (Vector3 Center, float Radius) SphereOf(InstancePick pick)
     {
-        if (_instances.EntityOf(pick.Slot) is not { } entity ||
-            !_regions.TryGetValue(new Entity(entity), out var placed) || placed.Mesh.Posed is not { } posed)
+        if (_instances.OwnerOf(pick.Slot) is not { } owner ||
+            !_regions.TryGetValue(owner.Entity, out var placed) || placed.Mesh.Posed is not { } posed)
         {
             return (pick.Center, float.PositiveInfinity);
         }
@@ -620,7 +620,7 @@ var<workgroup> hi: array<vec3f, 64>;
 
         foreach (var (entity, placed) in _regions)
         {
-            var slots = _instances.SlotsOf(entity.Raw);
+            var slots = _instances.SlotsOf(entity);
             var hasPose = instances.TryGetValue(entity, out var pose);
             var at = (int)(JobWords * _jobs++);
             _jobWords[at] = (uint)placed.Mesh.VertexBase;

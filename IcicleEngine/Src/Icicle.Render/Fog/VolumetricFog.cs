@@ -238,12 +238,12 @@ fn local_fog(world: vec3f) -> LocalFog {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.shadow", "icicle.visShadow", "icicle.opaque", "icicle.visResolve"],
-            before: ["icicle.sky", "icicle.transparent", "icicle.visTransparent", "icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
+            before: [SkyFeature.FeatureId],
             publishes: [PublishedResources.FogVolume],
             setup: (graph, context) =>
             {
-                if (ViewLook.Of(context, frame, session).FogRange == 0f) return;
+                if (ViewLook.Of(context, frame, session).FogRange == 0f || graph.TryPublished<GraphTexture>(PublishedResources.ShadowMap) is not { } shadows) return;
                 var view = CameraView.FromContext(context);
                 var (width, height) = OpaqueGeometry.OpaqueGeometry.ViewSizeOf(view);
                 if (width == 0u || height == 0u) return;
@@ -271,7 +271,7 @@ fn local_fog(world: vec3f) -> LocalFog {
                     {
                         [0] = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.View), GraphBufferUsage.Uniform),
                         [1] = GraphAccess.Read(graph.UploadBuffer<float>("icicle.volumetricFog.froxels", data), GraphBufferUsage.Uniform),
-                        [2] = new PassBinding(GraphAccess.Read(graph.Published<GraphTexture>(PublishedResources.ShadowMap), GraphTextureUsage.Sampled)) { View = AsArray },
+                        [2] = new PassBinding(GraphAccess.Read(shadows, GraphTextureUsage.Sampled)) { View = AsArray },
                         [3] = PassBinding.Of(resources.Shadow),
                         [4] = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.Lights), GraphBufferUsage.Storage),
                         [5] = GraphAccess.Read(graph.Published<GraphBuffer>(PublishedResources.LocalShadows), GraphBufferUsage.Uniform),

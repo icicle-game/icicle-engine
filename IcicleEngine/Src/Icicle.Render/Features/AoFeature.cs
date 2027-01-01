@@ -215,8 +215,8 @@ struct AoApplyOut {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.opaque", "icicle.wireframe", "icicle.outline", "icicle.visResolve", "icicle.visOutline"],
-            before: ["icicle.sky", "icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
+            before: [SkyFeature.FeatureId],
             publishes: [PublishedResources.SceneAo],
             setup: (graph, context) =>
             {

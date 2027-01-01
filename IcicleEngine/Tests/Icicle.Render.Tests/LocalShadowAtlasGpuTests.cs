@@ -1110,19 +1110,11 @@ public sealed class LocalShadowAtlasGpuTests
                 ["metallicFactor"] = JsonValue.Create(0.0),
                 ["roughnessFactor"] = JsonValue.Create(0.95),
             }));
-        var floorSlot = instances.Allocate(1UL, 1);
+        var floor = new Entity(1);
         var floorWorld = (float[])ViewMath.Identity3x4.Clone();
         floorWorld[7] = -0.1f;
-        instances.Write(floorSlot, new InstanceRecord
-        {
-            World = floorWorld,
-            Bounds = floorGm.Bounds,
-            FirstCluster = (uint)floorGm.Sections[0].FirstCluster,
-            ClusterCount = (uint)floorGm.Sections[0].ClusterCount,
-            LeafClusterCount = (uint)floorGm.Sections[0].LeafClusterCount,
-            Material = (uint)whiteMat,
-            StaticVertexBase = (uint)floorGm.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(floor, floorGm));
+        instances.Place(floor, 0, new(floorGm, [(uint)whiteMat]), floorWorld);
 
         const int size = 64;
         using var target = session.CreateTexture(new GpuTextureDescriptor

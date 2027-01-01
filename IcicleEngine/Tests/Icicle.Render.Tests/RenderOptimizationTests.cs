@@ -20,82 +20,6 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class RenderOptimizationTests
 {
-    private sealed class RecordingGpu(IGpu inner) : IGpu
-    {
-        public RecordingGpuDevice? LastDevice { get; private set; }
-
-        public async Task<IGpuAdapter?> RequestAdapterAsync(GpuRequestAdapterOptions? options = null)
-        {
-            var a = await inner.RequestAdapterAsync(options);
-            return a is null ? null : new RecordingGpuAdapter(a, d => LastDevice = d);
-        }
-
-        public GpuTextureFormat GetPreferredCanvasFormat() => inner.GetPreferredCanvasFormat();
-        public void Dispose() => inner.Dispose();
-    }
-
-    private sealed class RecordingGpuAdapter(IGpuAdapter inner, Action<RecordingGpuDevice> onDevice) : IGpuAdapter
-    {
-        public IReadOnlySet<string> Features => inner.Features;
-        public GpuLimits Limits => inner.Limits;
-        public GpuAdapterInfo Info => inner.Info;
-
-        public async Task<IGpuDevice> RequestDeviceAsync(GpuDeviceDescriptor? descriptor = null)
-        {
-            var d = new RecordingGpuDevice(await inner.RequestDeviceAsync(descriptor));
-            onDevice(d);
-            return d;
-        }
-
-        public void Dispose() => inner.Dispose();
-    }
-
-    private sealed class RecordingGpuDevice(IGpuDevice inner) : IGpuDevice
-    {
-        public GpuLimits? OverrideLimits { get; set; }
-        public List<(string Label, ulong Size)> Buffers { get; } = [];
-
-        public string Label { get => inner.Label; set => inner.Label = value; }
-        public IReadOnlySet<string> Features => inner.Features;
-        public GpuLimits Limits => OverrideLimits ?? inner.Limits;
-        public GpuAdapterInfo AdapterInfo => inner.AdapterInfo;
-        public IGpuQueue Queue => inner.Queue;
-        public Task<GpuDeviceLostInfo> Lost => inner.Lost;
-        public event Action<GpuError>? UncapturedError
-        {
-            add => inner.UncapturedError += value;
-            remove => inner.UncapturedError -= value;
-        }
-
-        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor)
-        {
-            Buffers.Add((descriptor.Label, descriptor.Size));
-            return inner.CreateBuffer(descriptor);
-        }
-
-        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
-        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
-        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
-        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
-        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
-        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
-        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
-        public Task? ComputePipelineGate { get; set; }
-        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
-            ComputePipelineGate is { } gate
-                ? gate.ContinueWith(_ => inner.CreateComputePipelineAsync(descriptor), TaskScheduler.Default).Unwrap()
-                : inner.CreateComputePipelineAsync(descriptor);
-        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
-        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
-        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
-        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
-        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
-        public void PushErrorScope(GpuErrorFilter filter) => inner.PushErrorScope(filter);
-        public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
-        public void Destroy() => inner.Destroy();
-        public void Dispose() => inner.Dispose();
-    }
-
     private sealed class TestGpuHost(IGpu gpu) : IRenderHost
     {
         public string Name => "test-gpu-opt";
@@ -492,22 +416,15 @@ public sealed class RenderOptimizationTests
         var matSlot = (uint)materials.Add(MaterialData.Create(BuiltInShadingModels.Pbr));
         var boxSdf = meshSdf.Add(null, [-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f]);
         var unitSphereR = MathF.Sqrt(0.75f);
+        var box = ResidentMesh.Of(unitSphereR, new GeometryMeshSection(0, 1, 1));
         var validBoxes = new List<(Vector3 Center, float HalfExt, float WorldR)>();
         ulong nextEntity = 1;
 
         void AddBox(Vector3 pos, Vector3 scale, uint sdfId = 0)
         {
-            var slot = instances.Allocate(nextEntity++, 1);
-            var id = sdfId == 0 ? boxSdf : sdfId;
-            instances.Write(slot, new InstanceRecord
-            {
-                World = [scale.X, 0, 0, pos.X, 0, scale.Y, 0, pos.Y, 0, 0, scale.Z, pos.Z],
-                Bounds = [0, 0, 0, unitSphereR],
-                FirstCluster = 0,
-                ClusterCount = 1,
-                Material = matSlot,
-                SdfId = id,
-            });
+            var entity = new Entity(nextEntity++);
+            Assert.True(instances.Reserve(entity, box));
+            instances.Place(entity, 0, new(box, [matSlot], [sdfId == 0 ? boxSdf : sdfId]), [scale.X, 0, 0, pos.X, 0, scale.Y, 0, pos.Y, 0, 0, scale.Z, pos.Z]);
             var absS = Vector3.Abs(scale);
             var minS = MathF.Min(absS.X, MathF.Min(absS.Y, absS.Z));
             var maxS = MathF.Max(absS.X, MathF.Max(absS.Y, absS.Z));
@@ -671,21 +588,15 @@ public sealed class RenderOptimizationTests
         var matSlot = materials.Add(MaterialData.Create(BuiltInShadingModels.Pbr));
         var boxSdf = meshSdf.Add(null, [-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f]);
         ulong nextEntity = 1;
-        int AddBox(Vector3 pos, uint sdfId)
+        var box = ResidentMesh.Of(MathF.Sqrt(0.75f), new GeometryMeshSection(0, 1, 1));
+        Entity AddBox(Vector3 pos, uint sdfId)
         {
-            var slot = instances.Allocate(nextEntity++, 1);
-            WriteBox(slot, pos, sdfId);
-            return slot;
+            var entity = new Entity(nextEntity++);
+            Assert.True(instances.Reserve(entity, box));
+            WriteBox(entity, pos, sdfId);
+            return entity;
         }
-        void WriteBox(int slot, Vector3 pos, uint sdfId) => instances.Write(slot, new InstanceRecord
-        {
-            World = [1, 0, 0, pos.X, 0, 1, 0, pos.Y, 0, 0, 1, pos.Z],
-            Bounds = [0, 0, 0, MathF.Sqrt(0.75f)],
-            FirstCluster = 0,
-            ClusterCount = 1,
-            Material = (uint)matSlot,
-            SdfId = sdfId,
-        });
+        void WriteBox(Entity entity, Vector3 pos, uint sdfId) => instances.Place(entity, 0, new(box, [(uint)matSlot], [sdfId]), [1, 0, 0, pos.X, 0, 1, 0, pos.Y, 0, 0, 1, pos.Z]);
         var moving = AddBox(new Vector3(1f, 0f, 0f), boxSdf);
         AddBox(new Vector3(-1.5f, 0.5f, 0f), boxSdf);
 
@@ -824,20 +735,12 @@ public sealed class RenderOptimizationTests
         const int count = 65_600; // > WebGPU 65,535 maxComputeWorkgroupsPerDimension (folds to 65535 x 2 x 1).
         var world = (float[])ViewMath.Identity3x4.Clone();
         world[11] = -5f;
-        var bounds = new[] { 0f, 0f, 0f, 1f };
+        var mesh = new ResolvedMesh(box, [0u]);
         for (var i = 0; i < count; i++)
         {
-            var slot = instances.Allocate((1UL << 32) | (uint)(i + 1), 1);
-            instances.Write(slot, new InstanceRecord
-            {
-                World = world,
-                Bounds = bounds,
-                FirstCluster = (uint)section.FirstCluster,
-                ClusterCount = (uint)section.ClusterCount,
-                Material = 0u,
-                Flags = 0u,
-                PageBase = uint.MaxValue,
-            });
+            var entity = Entity.FromParts((uint)(i + 1), 1);
+            instances.Reserve(entity, box);
+            instances.Place(entity, 0, mesh, world);
         }
 
         using var target = session.CreateTexture(new GpuTextureDescriptor

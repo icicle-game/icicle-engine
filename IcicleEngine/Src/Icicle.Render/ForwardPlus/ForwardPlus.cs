@@ -22,23 +22,10 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.shadow",
             "icicle.prepass",
             "icicle.opaque",
-            "icicle.ssr",
             "icicle.wireframe",
             "icicle.outline",
-            "icicle.ssao",
-            "icicle.ssil",
-            "icicle.volumetricFog",
-            "icicle.sky",
-            "icicle.motion_vectors",
             "icicle.transparent",
-            "icicle.dof",
-            "icicle.upscale",
-            "icicle.motionBlur",
             "icicle.tonemap",
-            "icicle.view_mode",
-            "icicle.grid",
-            "icicle.highlight",
-            "icicle.debug_draw",
         ],
         new Dictionary<string, object?>(StringComparer.Ordinal) { ["tonemap"] = "pbrNeutral" });
 
@@ -204,6 +191,7 @@ struct Shaded {
 
         var opaque = new DelegateViewFeature(
             "icicle.opaque",
+            point: ScenePoint.Surfaces,
             after: ["icicle.prepass"],
             publishes: [PublishedResources.SceneColor, PublishedResources.SceneSurface],
             setup: (graph, context) =>
@@ -233,7 +221,7 @@ struct Shaded {
         var over = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha);
         var wireframe = new DelegateViewFeature(
             "icicle.wireframe",
-            after: ["icicle.opaque"],
+            point: ScenePoint.Outlines,
             before: ["icicle.outline"],
             setup: (graph, context) =>
             {
@@ -292,9 +280,7 @@ struct Shaded {
         ];
     }
 
-    public DrawBucketState[] GetDrawBuckets() => _opaqueGeometry.GetDrawBuckets();
     public Task<ClusterStats> ReadClusterStatsAsync(string viewId) => _opaqueGeometry.ReadClusterStatsAsync(viewId);
-    public Task<uint[]> ReadPageFeedbackAsync(string viewId) => _opaqueGeometry.ReadPageFeedbackAsync(viewId);
     public Task ReadyAsync() => _opaqueGeometry.ReadyAsync();
 
     public void Dispose() => _opaqueGeometry.Dispose();

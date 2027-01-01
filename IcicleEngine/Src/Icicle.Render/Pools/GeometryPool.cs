@@ -294,9 +294,6 @@ fn uv1(v: u32) -> vec2f {
     public int UsedPages => _space[CounterPages].End;
     public ulong? Budget => _budget;
 
-    /// <summary>Current 12-word base offset header (word index of Streams 0..11 in the pool buffer).</summary>
-    public ReadOnlySpan<uint> StreamBases => _bases;
-
     /// <summary>Computes stream base word offsets for the given counter capacities.</summary>
     public static uint[] ComputeStreamBases(
         int vertices,

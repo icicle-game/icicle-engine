@@ -14,7 +14,6 @@ using Icicle.Render.Upscale;
 namespace Icicle.Render;
 
 /// <summary>Default headless main window dimensions configured on <see cref="RenderPlugin"/>.</summary>
-public sealed record RenderConfig(int Width = 1280, int Height = 720);
 
 /// <summary>
 /// Core render plugin managing <see cref="GpuSession"/> lifecycle, automatic device-loss rebuild
@@ -58,6 +57,7 @@ public static partial class RenderPlugin
         public IReadOnlyList<string>? Before => before.Count > 0 ? before : null;
         public IReadOnlyList<string>? After => after.Count > 0 ? after : null;
         public IReadOnlyList<string>? Publishes => inner.Publishes;
+        public ScenePoint? Point => inner.Point;
         public void Setup(IGraphBuilder graph, ViewContext view) => inner.Setup(graph, view);
     }
 
@@ -836,10 +836,7 @@ public static partial class RenderPlugin
                     ["features"] = RenderJson.Strings(state.Features),
                 };
             }
-            foreach (var e in ctx.App.Registry.GetEntries(RenderPathEntry.RegistryKind))
-            {
-                if (e.Enabled) pathsArr.Add((JsonNode?)SerializePath(e.Value.Path));
-            }
+            foreach (var path in RenderPathEntry.All(ctx.App.Registry)) pathsArr.Add((JsonNode?)SerializePath(path));
             var featIds = ctx.App.Registry.GetEntries(RenderFeatureEntry.RegistryKind)
                 .Where(static e => e.Enabled)
                 .Select(static e => e.Id);
@@ -913,16 +910,12 @@ public static partial class RenderPlugin
             ViewModeFeature.Entry,
             GridFeature.Entry,
             RenderFeatureEntry.Define(
-                MotionVectorsFeature.FeatureId,
-                static ctx => MotionVectorsFeature.Create(
-                    ctx.Session,
-                    SceneLightingResources.FromWorld(ctx.World),
-                    () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource))),
-            RenderFeatureEntry.Define(
                 UpscaleFeature.FeatureId,
                 static ctx => UpscaleFeature.Create(
                     ctx.Session,
-                    (ctx.Host as IRenderHost)?.Upscaler)),
+                    SceneLightingResources.FromWorld(ctx.World),
+                    (ctx.Host as IRenderHost)?.Upscaler),
+                runsIn: RenderPathKind.Scene3D),
             BoundsMethod.Definition,
             CaptureService.ScreenshotMethod,
             CaptureService.PickMethod,
@@ -942,28 +935,42 @@ public static partial class RenderPlugin
             RenderFeatureEntry.Define("icicle.image", static ctx => ImageTargets.CreateCopyFeature(() => ctx.World.GetObjectResource<Renderer>(Renderer.Resource)!.Pages)),
             RenderFeatureEntry.Define(
                 AoFeature.FeatureId,
-                static ctx => AoFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => AoFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 ScreenReflections.FeatureId,
-                static ctx => ScreenReflections.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => ScreenReflections.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 ScreenLight.FeatureId,
-                static ctx => ScreenLight.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => ScreenLight.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 VolumetricFog.FeatureId,
-                static ctx => VolumetricFog.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => VolumetricFog.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
+            RenderFeatureEntry.Define(
+                MotionVectorsFeature.FeatureId,
+                static ctx => MotionVectorsFeature.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 SkyFeature.FeatureId,
                 static ctx => SkyFeature.Create(
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
-                    () => ctx.World.GetObjectResource<Renderer>(Renderer.Resource))),
+                    () => ctx.World.GetObjectResource<Renderer>(Renderer.Resource)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 DepthOfField.FeatureId,
-                static ctx => DepthOfField.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => DepthOfField.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(
                 MotionBlur.FeatureId,
-                static ctx => MotionBlur.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+                static ctx => MotionBlur.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World)),
+                runsIn: RenderPathKind.Scene3D),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,
             ScreenOverlay.SetScreenLayoutMethod,
@@ -999,9 +1006,7 @@ public static partial class RenderPlugin
             if (rh is null || (rh.Gpu is null && rh.SharedDeviceFactory is null)) return;
 
             var features = ctx.Registry.GetEntries(RenderFeatureEntry.RegistryKind).ToArray();
-            var paths = new Dictionary<string, RenderPath>(StringComparer.Ordinal);
-            foreach (var e in ctx.Registry.GetEntries(RenderPathEntry.RegistryKind))
-                paths[e.Id] = e.Value.Path;
+            var paths = RenderPathEntry.All(ctx.Registry).ToDictionary(static path => path.Id, StringComparer.Ordinal);
 
             var windows = new WindowManager();
             IPresentationTarget? mainPresented = null;

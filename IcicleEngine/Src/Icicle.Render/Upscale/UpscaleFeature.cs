@@ -48,8 +48,8 @@ public static class UpscaleFeature
 
     public static IViewFeature Create(
         GpuSession session,
-        INativeUpscaler? upscaler = null,
-        Func<double>? deltaTimeMs = null)
+        IFrameInputs frame,
+        INativeUpscaler? upscaler = null)
     {
         var device = session.Device;
         var adapterInfo = device.AdapterInfo;
@@ -60,20 +60,7 @@ public static class UpscaleFeature
 
         return new DelegateViewFeature(
             FeatureId,
-            after:
-            [
-                "icicle.opaque",
-                "icicle.outline",
-                "icicle.visResolve",
-                "icicle.visOutline",
-                "icicle.transparent2d",
-                "icicle.motion_vectors",
-                "icicle.transparent",
-                "icicle.visTransparent",
-                "icicle.particles.render",
-                "icicle.particles.render2d",
-            ],
-            before: ["icicle.tonemap"],
+            point: ScenePoint.Upscale,
             publishes: [PublishedResources.UpscaledColor],
             setup: (graph, context) =>
             {
@@ -140,7 +127,7 @@ public static class UpscaleFeature
                         if (reactiveMask is not null)
                             reads.Add(GraphAccess.Read(reactiveMask.Value, GraphTextureUsage.Sampled));
                         var (near, far, fovY) = CameraParamsFromProjection(view.Projection);
-                        var dtMs = deltaTimeMs?.Invoke() ?? (1000.0 / 60.0);
+                        var dtMs = frame.DeltaTime * 1000.0;
                         var reset = view.ResetHistory || contextReset;
 
                         graph.ExternalPass(

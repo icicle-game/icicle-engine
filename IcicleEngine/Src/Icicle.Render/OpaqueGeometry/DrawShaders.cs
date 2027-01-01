@@ -721,7 +721,7 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
   let lit = shade(s, input, v, mode);
   let c = model::resolve(s, lit, v);
   let a = saturate(c.a);
-  var rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
+  var rgb = c.rgb * a;
   if (mode == mode_lighting) { rgb = lit * a; }
   var hides = vec3f(a);
   @if(icicle_see_through) var through = vec3f(0.0);
@@ -796,8 +796,7 @@ struct TransparentReactiveOut {
             modules[$"./sampled_pages/{id}.wesl"] = ModelEntry(model, TextureFeedback.Entry);
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
-            var premul = string.Equals(model.Id, BuiltInShadingModels.Pbr.Id, StringComparison.Ordinal) ? "true" : "false";
-            modules[$"./transparent/{id}.wesl"] = ModelEntry(model, $"{TransparentImportsWesl}const model_resolve_premultiplied = {premul};\n{TransparentBodyWesl}");
+            modules[$"./transparent/{id}.wesl"] = ModelEntry(model, TransparentImportsWesl + TransparentBodyWesl);
         }
         return ShaderLibrary.GetOrAdd("icicle_draw", modules);
     }

@@ -415,33 +415,39 @@ fn picked(position: vec4f) -> u32 {
         obj["hint"] = $"World changed since frame {frame}; {next}.";
     }
 
-    private static (Entity Entity, string? SceneId)? DecodePickId(World world, uint id)
+    /// <summary>
+    /// What is drawn by that id. Something that belongs to an Entity without being one stands on it, as grass does on a ground: its foot is where
+    /// that Entity is hit.
+    /// </summary>
+    private static (Entity Entity, string? SceneId, Vector3? Foot)? DecodePickId(World world, uint id)
     {
         if (id == 0u) return null;
         var slot = (int)((id & ~SpriteBit) - 1u);
         Entity? entity;
+        Vector3? foot = null;
         if ((id & SpriteBit) != 0u)
         {
             entity = world.GetObjectResource<SpritePool>(SpritePool.Resource)?.EntityOf(slot);
         }
         else
         {
-            var raw = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)?.Instances.EntityOf(slot);
-            entity = raw is ulong r ? new Entity(r) : null;
+            var instances = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)?.Instances;
+            var owner = instances?.OwnerOf(slot);
+            entity = owner?.Entity;
+            if (owner is { IsPart: true }) foot = instances!.OriginOf(slot);
         }
         if (entity is null || !world.Alive(entity.Value)) return null;
         var sceneId = world.GetObject<string>(entity.Value, CoreComponents.SceneId);
-        return (entity.Value, sceneId);
+        return (entity.Value, sceneId, foot);
     }
 
-    private static float[] Unproject(CameraView view, int x, int y, float depth)
+    private static Vector3 Unproject(CameraView view, int x, int y, float depth)
     {
         var (vx, vy, vw, vh) = view.Viewport;
         float ndcX = ((x - vx + 0.5f) / vw) * 2f - 1f;
         float ndcY = 1f - ((y - vy + 0.5f) / vh) * 2f;
         var worldFromClip = ViewMath.Multiply(ViewMath.FromAffine(view.Transform), ViewMath.Invert(view.Projection));
-        var pt = ViewMath.Project(worldFromClip, new Vector3(ndcX, ndcY, depth));
-        return [pt.X, pt.Y, pt.Z];
+        return ViewMath.Project(worldFromClip, new Vector3(ndcX, ndcY, depth));
     }
 
     /// <summary>Writes an image to a path on the Host; asked for before anything is drawn, as a Host may be unable to write files.</summary>
@@ -581,7 +587,7 @@ fn picked(position: vec4f) -> u32 {
 
     public static InspectionMethodDefinition PickMethod { get; } = InspectionMethodDefinition.DefineAsync(
         "render.pick",
-        "Returns the Entity drawn at pixel (x, y) of a Window (`main` by default) and world-space point if depth is present; null if none.",
+        "Returns the Entity drawn at pixel (x, y) of a Window (`main` by default) and world-space point if depth is present; null if none. Grass answers with the ground it grows on and the point where it does.",
         InspectionEffect.Read,
         new JsonObject
         {
@@ -636,7 +642,10 @@ fn picked(position: vec4f) -> u32 {
                 var res = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(hit.Value.Entity) };
                 if (hit.Value.SceneId is not null) res["sceneId"] = hit.Value.SceneId;
                 if (depth > 0f && viewIdx >= 0 && viewIdx < views.Count)
-                    res["point"] = RenderJson.Floats(Unproject(views[viewIdx], x, y, depth));
+                {
+                    var point = hit.Value.Foot ?? Unproject(views[viewIdx], x, y, depth);
+                    res["point"] = RenderJson.Floats([point.X, point.Y, point.Z]);
+                }
                 AddStaleIfNeeded(res, app, state);
                 return res;
             });

@@ -107,31 +107,9 @@ public sealed class RenderHardeningUnitTests
         var deformBase = deformer.Place(entity, gm);
         Assert.NotNull(deformBase);
 
-        var firstSlot = instances.Allocate(entity.Raw, 2);
-        instances.Write(firstSlot, new InstanceRecord
-        {
-            World = (float[])ViewMath.Identity3x4.Clone(),
-            Bounds = gm.Bounds,
-            FirstCluster = (uint)gm.Sections[0].FirstCluster,
-            ClusterCount = (uint)gm.Sections[0].ClusterCount,
-            LeafClusterCount = (uint)gm.Sections[0].LeafClusterCount,
-            Material = (uint)opaqueMat,
-            Flags = InstancePool.FlagDeformed,
-            DeformVertexBase = deformBase!.Value,
-            StaticVertexBase = (uint)gm.StaticVertexBase,
-        });
-        instances.Write(firstSlot + 1, new InstanceRecord
-        {
-            World = (float[])ViewMath.Identity3x4.Clone(),
-            Bounds = gm.Bounds,
-            FirstCluster = (uint)gm.Sections[1].FirstCluster,
-            ClusterCount = (uint)gm.Sections[1].ClusterCount,
-            LeafClusterCount = (uint)gm.Sections[1].LeafClusterCount,
-            Material = (uint)blendMat,
-            Flags = InstancePool.FlagDeformed,
-            DeformVertexBase = deformBase.Value,
-            StaticVertexBase = (uint)gm.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(entity, gm));
+        instances.Place(entity, 0, new(gm, [(uint)opaqueMat, (uint)blendMat]), ViewMath.Identity3x4, new() { DeformedVertices = deformBase });
+        var firstSlot = instances.SlotsOf(entity)!.Value.First;
 
         await session.Pipelines.ReadyAsync();
         deformer.Pose(new DeformFrame(
@@ -330,32 +308,15 @@ public sealed class RenderHardeningUnitTests
         var boxGm = geometry.Add(BakedMesh.FromMeshData(Primitives.CreateBox(1.5f, 1.5f, 1.5f)));
 
         // Slot 0: large transparent mesh placed inside camera frustum (offset left so it does not cover center).
-        var transSlot = instances.Allocate(10UL, 1);
+        var (transparent, opaque) = (new Entity(10), new Entity(11));
         var transWorld = (float[])ViewMath.Identity3x4.Clone();
         transWorld[3] = -1.5f;
-        instances.Write(transSlot, new InstanceRecord
-        {
-            World = transWorld,
-            Bounds = bigTransGm.Bounds,
-            FirstCluster = (uint)bigTransGm.Sections[0].FirstCluster,
-            ClusterCount = (uint)bigTransGm.Sections[0].ClusterCount,
-            LeafClusterCount = (uint)bigTransGm.Sections[0].LeafClusterCount,
-            Material = (uint)transMat,
-            StaticVertexBase = (uint)bigTransGm.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(transparent, bigTransGm));
+        instances.Place(transparent, 0, new(bigTransGm, [(uint)transMat]), transWorld);
 
         // Slot 1: trailing opaque green box at origin (directly in front of camera).
-        var opaqueSlot = instances.Allocate(11UL, 1);
-        instances.Write(opaqueSlot, new InstanceRecord
-        {
-            World = (float[])ViewMath.Identity3x4.Clone(),
-            Bounds = boxGm.Bounds,
-            FirstCluster = (uint)boxGm.Sections[0].FirstCluster,
-            ClusterCount = (uint)boxGm.Sections[0].ClusterCount,
-            LeafClusterCount = (uint)boxGm.Sections[0].LeafClusterCount,
-            Material = (uint)opaqueGreenMat,
-            StaticVertexBase = (uint)boxGm.StaticVertexBase,
-        });
+        Assert.True(instances.Reserve(opaque, boxGm));
+        instances.Place(opaque, 0, new(boxGm, [(uint)opaqueGreenMat]), ViewMath.Identity3x4);
 
         const int size = 32;
         using var target = session.CreateTexture(new GpuTextureDescriptor

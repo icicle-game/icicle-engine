@@ -964,7 +964,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     /// <summary>Frames after an input change until the probes keep less than 0.5% of what they held before it.</summary>
     public int FramesToConverge => Hysteresis <= 0f ? 1 : (int)Math.Ceiling(Math.Log(0.005) / Math.Log(Hysteresis));
 
-    public GpuTextureFormat DistanceFormat => _distanceFormat;
     public IGpuBuffer UniformBuffer => _uniformBuffer;
 
     private static readonly ShaderLibrary CommonLibrary = new(

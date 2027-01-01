@@ -675,11 +675,15 @@ Render Feature 以稳定名字公开的 Graph Resource，供其他 Render Featur
 _Avoid_: Blackboard entry, Global texture, Shared slot
 
 **Render Feature**:
-有 id、可被替换或停用的 Pass 与资源贡献者，由 Plugin 注册；引擎自带的渲染和第三方渲染都是 Render Feature。
+有 id、可被替换或停用的 Pass 与资源贡献者，由 Plugin 注册；引擎自带的渲染和第三方渲染都是 Render Feature。它自己说明站在画面的哪一步（Scene Point），以及是否属于每一幅 3D 或 2D 画面。
 _Avoid_: Renderer feature, Render plugin, Render module
 
+**Scene Point**:
+一幅 Scene 画面依次经过的步骤之一，例如表面画完之后、透明物体之前、超分之前、色调映射之后；Render Feature 用它说明自己何时运行，与哪条 Render Path 无关。
+_Avoid_: Render stage, Render pass event, Injection point
+
 **Render Path**:
-一个 View 运行的一组 Render Feature；Forward+ 和 Deferred 是两条不同的 Render Path。它自己说明画的是 3D 的 Scene、2D 的 Scene 还是界面，游戏自己的也一样。
+一个 View 运行的一组 Render Feature：它写明的，加上属于这一种画面的全部；Forward+ 和 Deferred 是两条不同的 Render Path。它自己说明画的是 3D 的 Scene、2D 的 Scene 还是界面，游戏自己的也一样。
 _Avoid_: Render pipeline（与 GPU pipeline 对象撞名）, Renderer, Rendering mode
 
 **View**:
@@ -765,7 +769,7 @@ _Avoid_: Mega buffer, Vertex buffer, Mesh buffer
 _Avoid_: Meshlet, Chunk（留给 ECS）, Submesh
 
 **Instance Pool**:
-GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个生命周期里占同一个槽位。
+GPU 上每个可渲染实例一条记录的共享存储；一个实例在整个生命周期里占同一个槽位，并且属于一个 Entity：要么是它的网格，要么是它另外带着的东西，比如一块地上的草、一片水的水面。
 _Avoid_: Instance buffer, Object buffer, Scene buffer
 
 **Draw Bucket**:
@@ -851,10 +855,6 @@ _Avoid_: Outline pass, Back-face outline, Silhouette（泛指轮廓）
 **Outline Normal**:
 网格为 Hull Outline 外扩另存的一套平滑法线：同一位置上的顶点共用一个方向，硬边处的外壳因此不会裂开。
 _Avoid_: Smooth normal, Baked normal, Outline vector
-
-**Screen-space Line**:
-在深度或法线不连续的地方由后处理画出的线，用于场景线和内线；线宽以像素计，与网格无关。
-_Avoid_: Edge detection, Post outline, Sobel line
 
 **Face Shadow Map**:
 脸部 Material 上的阈值图：每个纹素记录光从哪个水平角度起照亮这里。目前只存储和校验，还不参与着色。

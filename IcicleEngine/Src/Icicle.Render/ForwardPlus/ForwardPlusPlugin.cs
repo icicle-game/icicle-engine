@@ -114,7 +114,6 @@ public static class ForwardPlusPlugin
                 "icicle.deform",
                 "icicle.deform.bounds"),
             DeformExtractPlugin.DeformerResource,
-            RegistryOverrides.Order(RenderFeatureEntry.RegistryKind, "icicle.tonemap", new Anchors(After: ["icicle.opaque"])),
             RegistryOverrides.Order(SystemDefinition.Kind, "icicle.meshRenderer.extract", new Anchors(After: ["icicle.residency.sync"])),
             DeformExtractPlugin.ExtractSystem,
         ],

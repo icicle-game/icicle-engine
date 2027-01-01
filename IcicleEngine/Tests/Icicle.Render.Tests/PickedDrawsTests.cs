@@ -1,7 +1,9 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Deform;
+using Icicle.Render.ForwardPlus;
 using Icicle.Render.OpaqueGeometry;
 using Icicle.Render.Pools;
 
@@ -17,45 +19,46 @@ public sealed class PickedDrawsTests
         0f, 0f, 1f, 10f, 0f, 0f, -1f, 10f,
     ];
 
-    private static InstanceRecord Record(float x = 0f, float scale = 1f, float radius = 1f, uint material = 3u) => new()
+    /// <summary>A section of 9 clusters, of which the first <paramref name="leaves"/> are the finest level.</summary>
+    private static GeometryMesh Mesh(float radius = 1f, int leaves = 4, int? pages = null)
     {
-        World = [scale, 0f, 0f, x, 0f, scale, 0f, 0f, 0f, 0f, scale, 0f],
-        Bounds = [0f, 0f, 0f, radius],
-        FirstCluster = 40u,
-        ClusterCount = 9u,
-        LeafClusterCount = 4u,
-        Material = material,
-    };
+        var mesh = ResidentMesh.Of(radius, new GeometryMeshSection(40, 9, leaves));
+        return pages is null ? mesh : new GeometryMesh { VertexBase = 0, StaticVertexBase = 0, VertexCount = 3, Bounds = mesh.Bounds, Aabb = mesh.Aabb, Sections = mesh.Sections, PageBase = pages };
+    }
 
-    private static InstancePick Pick(InstanceRecord record)
+    private static InstancePick Pick(GeometryMesh mesh, float x = 0f, float scale = 1f, uint? deformed = null)
     {
         using var pool = new InstancePool();
-        var slot = pool.Allocate(1UL, 1);
-        pool.Write(slot, record);
+        var owner = new Entity(1);
+        Assert.True(pool.Reserve(owner, mesh));
+        pool.Place(owner, 0, new(mesh, [3u]), [scale, 0f, 0f, x, 0f, scale, 0f, 0f, 0f, 0f, scale, 0f], new() { DeformedVertices = deformed });
+        var slot = pool.SlotsOf(owner)!.Value.First;
         Assert.True(pool.TryPick(slot, out var pick));
-        Assert.Equal((slot, (int)record.Material, 40u), (pick.Slot, pick.Material, pick.FirstCluster));
+        Assert.Equal((slot, 3, 40u), (pick.Slot, pick.Material, pick.FirstCluster));
         return pick;
     }
 
     [Fact]
     public void AnInstanceIsPickedWithTheClustersThatDrawItOnce()
     {
-        Assert.Equal(4u, Pick(Record()).ClusterCount);
-        Assert.Equal(9u, Pick(Record() with { LeafClusterCount = 0u }).ClusterCount);
-        Assert.Equal(9u, Pick(Record() with { PageBase = 7u }).ClusterCount);
-        Assert.Equal(4u, Pick(Record() with { PageBase = 7u, Flags = InstancePool.FlagDeformed }).ClusterCount);
+        Assert.Equal(4u, Pick(Mesh()).ClusterCount);
+        Assert.Equal(9u, Pick(Mesh(leaves: 0)).ClusterCount);
+        Assert.Equal(9u, Pick(Mesh(pages: 7)).ClusterCount);
+        Assert.Equal(4u, Pick(Mesh(pages: 7), deformed: 5u).ClusterCount);
     }
 
     [Fact]
     public void ASlotThatDrawsNothingIsNotPicked()
     {
         using var pool = new InstancePool();
-        var slot = pool.Allocate(1UL, 1);
-        Assert.False(pool.TryPick(slot, out _));
-        pool.Write(slot, Record());
-        Assert.True(pool.TryPick(slot, out _));
-        pool.Free(1UL);
-        Assert.False(pool.TryPick(slot, out _));
+        InstanceOwner owner = new Entity(1);
+        Assert.Throws<InvalidOperationException>(() => pool.Place(owner, 0, new(Mesh(), [3u]), ViewMath.Identity3x4));
+        Assert.True(pool.Reserve(owner, Mesh()));
+        Assert.False(pool.TryPick(0, out _));
+        pool.Place(owner, 0, new(Mesh(), [3u]), ViewMath.Identity3x4);
+        Assert.True(pool.TryPick(0, out _));
+        pool.Free(owner);
+        Assert.False(pool.TryPick(0, out _));
     }
 
     [Theory]
@@ -65,7 +68,7 @@ public sealed class PickedDrawsTests
     [InlineData(13.1f, 3f, false)]
     public void AnInstanceMayTouchWhatItsScaledSphereReaches(float x, float scale, bool touches)
     {
-        var pick = Pick(Record(x, scale));
+        var pick = Pick(Mesh(), x, scale);
         Assert.Equal(touches, pick.MayTouch(Box));
         Assert.Equal(touches, pick.MayTouch(Vector3.Zero, 10f));
     }
@@ -73,9 +76,8 @@ public sealed class PickedDrawsTests
     [Fact]
     public void AnInstanceWhoseSphereSaysNothingMayTouchEverything()
     {
-        foreach (var record in new[] { Record(x: 500f) with { Flags = InstancePool.FlagDeformed }, Record(x: 500f, radius: 0f) })
+        foreach (var pick in new[] { Pick(Mesh(), x: 500f, deformed: 5u), Pick(Mesh(radius: 0f), x: 500f) })
         {
-            var pick = Pick(record);
             Assert.True(pick.MayTouch(Box));
             Assert.True(pick.MayTouch(Vector3.Zero, 10f));
         }

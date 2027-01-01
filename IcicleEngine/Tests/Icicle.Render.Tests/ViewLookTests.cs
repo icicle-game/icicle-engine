@@ -15,6 +15,10 @@ public sealed class ViewLookTests
         PostProcess = new() { AoEnabled = true, SsrEnabled = true, SsilEnabled = true, DofEnabled = true, MotionBlurEnabled = true, FogMode = FogMode.Height, VolumetricFog = true, VolumetricFogDistance = 50f },
     };
 
+    /// <summary>The Render Paths of an App, with all that they run.</summary>
+    private static readonly Dictionary<string, RenderPath> Paths =
+        RenderPathEntry.All(App.Assemble([RenderPlugins.Default, DeferredPlugin.Plugin]).Registry).ToDictionary(static path => path.Id);
+
     private static ViewLook LookOf(RenderPath path, ViewMode mode = ViewMode.Lit, string projection = "perspective", IFrameInputs? frame = null) => ViewLook.Of(
         new CameraView
         {
@@ -38,7 +42,7 @@ public sealed class ViewLookTests
     [Fact]
     public void EachViewModeHasItsOwnEffectsOnBoth3DPaths()
     {
-        foreach (var path in new[] { ForwardPlusRenderer.DefaultPath, DeferredRenderer.DefaultPath })
+        foreach (var path in new[] { Paths[ForwardPlusRenderer.PathId], Paths[DeferredRenderer.PathId] })
         foreach (var mode in Enum.GetValues<ViewMode>())
         {
             var drawn = mode switch
@@ -56,7 +60,7 @@ public sealed class ViewLookTests
     [Fact]
     public void WhatTheRenderPathTheLensOrTheSceneLeavesOutDoesNotRun()
     {
-        var path = ForwardPlusRenderer.DefaultPath;
+        var path = Paths[ForwardPlusRenderer.PathId];
         Assert.Equal("ssao fog ssr ssil motionBlur seeThrough", Drawn(LookOf(path, projection: "orthographic")));
         Assert.Equal("ssao fog ssr dof motionBlur seeThrough", Drawn(LookOf(path with { Features = [.. path.Features.Except(["icicle.ssil"])] })));
         Assert.Equal("seeThrough", Drawn(LookOf(path, frame: new StaticFrameInputs { DeltaTime = 0.02f })));

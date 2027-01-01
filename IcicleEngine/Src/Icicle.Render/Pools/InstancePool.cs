@@ -1,42 +1,46 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Shaders;
 
 namespace Icicle.Render.Pools;
 
-/// <summary>One renderable instance record (128 B = 32 u32 words) in <see cref="InstancePool"/>.</summary>
-public readonly record struct InstanceRecord
+/// <summary>
+/// Whom an Instance belongs to: the Entity whose mesh it is, or an Entity that has it beside its mesh, such as a ground its grass.
+/// What is no mesh of an Entity of its own gets its owner from <see cref="InstancePool.NewPartOf"/>.
+/// </summary>
+public readonly record struct InstanceOwner
 {
-    /// <summary>Row-major 3x4 world matrix (12 floats).</summary>
-    public required float[] World { get; init; }
-    /// <summary>Local bounding sphere: center xyz, radius (4 floats).</summary>
-    public required float[] Bounds { get; init; }
-    public required uint FirstCluster { get; init; }
-    public required uint ClusterCount { get; init; }
-    public required uint Material { get; init; }
+    internal InstanceOwner(Entity entity, uint part) => (Entity, Part) = (entity, part);
+
+    /// <summary>The Entity, which is what a pixel of the Instance answers with.</summary>
+    public Entity Entity { get; }
+
+    internal uint Part { get; }
+
+    /// <summary>Whether it is something that the Entity has beside its own mesh.</summary>
+    public bool IsPart => Part != 0u;
+
+    public static implicit operator InstanceOwner(Entity entity) => new(entity, 0u);
+}
+
+/// <summary>How one Instance is drawn, apart from its mesh.</summary>
+public readonly record struct InstanceLook
+{
+    /// <summary>The flags of <see cref="InstancePool"/>.</summary>
     public uint Flags { get; init; }
     /// <summary>What <see cref="MeshRenderer.Number"/> says; only its lower 16 bits are kept.</summary>
     public uint Number { get; init; }
-    public uint DeformVertexBase { get; init; }
-    public uint StaticVertexBase { get; init; }
     /// <summary>How many meters from the camera it is drawn no more; 0 is never. Its shadow stays.</summary>
     public float Vanish { get; init; }
-    public uint? LeafClusterCount { get; init; }
-    public uint SdfId { get; init; }
-    public uint PageBase { get; init; }
-    public uint LightmapTexture { get; init; }
-    public uint LightmapParams { get; init; }
-    public float[]? LightmapSt { get; init; }
-
-    public InstanceRecord()
-    {
-        PageBase = GeometryPool.NoStreamingPageBase;
-    }
+    /// <summary>Where the vertices begin that a deformer writes for this Instance alone; null draws those of the mesh.</summary>
+    public uint? DeformedVertices { get; init; }
 }
 
-/// <summary>Contiguous slot span owned by one entity in <see cref="InstancePool"/>.</summary>
+/// <summary>The slots of one <see cref="InstanceOwner"/> in <see cref="InstancePool"/>, which are next to each other.</summary>
 public readonly record struct InstanceSlots(int First, int Count);
 
 /// <summary>
@@ -97,8 +101,8 @@ public readonly record struct InstancePick
 /// </summary>
 public sealed class InstancePool : IDisposable
 {
-    /// <summary>Instance flag bit 0: vertex streams rewritten by a deformer.</summary>
-    public const uint FlagDeformed = 1u;
+    // Vertex streams rewritten by a deformer.
+    private const uint FlagDeformed = 1u;
     /// <summary>Instance flag bit 1: Decals leave it out.</summary>
     public const uint FlagWithoutDecals = 2u;
     /// <summary>Instance flag bit 2: drawn beyond the far end of a View as well. Only a Material whose Shading Model has the function <c>through</c> can.</summary>
@@ -146,13 +150,15 @@ struct Instance {
         });
 
     private const uint DenseEntityCap = 2_097_152u;
-    private const ulong TemporaryEntityBit = 1UL << 63;
 
-    private readonly List<ulong?> _entities = [];
+    private readonly List<InstanceOwner?> _owners = [];
     private InstanceSlots[] _denseSlots = [];
     private ulong[] _denseEntities = [];
-    private readonly Dictionary<ulong, InstanceSlots> _slots = [];
-    private int _entityCount;
+    private readonly Dictionary<InstanceOwner, InstanceSlots> _slots = [];
+    private int _ownerCount;
+    private uint _parts;
+    private readonly Dictionary<InstanceOwner, string> _refused = [];
+    private HashSet<Entity> _told = [];
     private readonly RangeAllocator _space = new();
     private readonly GpuSession? _session;
     private int _capacity;
@@ -167,7 +173,7 @@ struct Instance {
     private readonly HashSet<int> _freedSlots = [];
     private readonly Dictionary<int, int> _clustersByMaterial = [];
     private readonly HashSet<int> _deformedSlots = [];
-    private readonly Dictionary<ulong, string> _onlyIn = [];
+    private readonly Dictionary<InstanceOwner, string> _onlyIn = [];
     private int _clustersVersion;
     private GrowableBuffer? _records;
     private GrowableBuffer? _prevRecords;
@@ -192,8 +198,11 @@ struct Instance {
     /// <summary>High-water slot count handed out so far (including freed slots).</summary>
     public int Length => _space.End;
 
-    /// <summary>Number of live entities currently owning slots.</summary>
-    public int Entities => _entityCount;
+    /// <summary>How many owners have slots.</summary>
+    public int Owners => _ownerCount;
+
+    /// <summary>Those who got no room, and why.</summary>
+    public IReadOnlyDictionary<InstanceOwner, string> Refused => _refused;
 
     /// <summary>Monotonic counter incremented whenever the uploaded instance records may have changed.</summary>
     public int Revision { get; private set; }
@@ -322,13 +331,13 @@ struct Instance {
         return found;
     }
 
-    private bool TryGetSlots(ulong entity, out InstanceSlots slots)
+    private bool TryGetSlots(InstanceOwner owner, out InstanceSlots slots)
     {
-        var idx = (uint)entity;
-        if ((entity & TemporaryEntityBit) == 0UL && idx < (uint)_denseSlots.Length)
+        var idx = owner.Entity.Index;
+        if (!owner.IsPart && idx < (uint)_denseSlots.Length)
         {
             var stored = _denseSlots[idx];
-            if (stored.First != 0 && _denseEntities[idx] == entity)
+            if (stored.First != 0 && _denseEntities[idx] == owner.Entity.Raw)
             {
                 slots = new InstanceSlots(stored.First - 1, stored.Count);
                 return true;
@@ -339,18 +348,18 @@ struct Instance {
                 return false;
             }
         }
-        else if ((entity & TemporaryEntityBit) == 0UL && idx < DenseEntityCap)
+        else if (!owner.IsPart && idx < DenseEntityCap)
         {
             slots = default;
             return false;
         }
-        return _slots.TryGetValue(entity, out slots);
+        return _slots.TryGetValue(owner, out slots);
     }
 
-    private void SetSlots(ulong entity, InstanceSlots value)
+    private void SetSlots(InstanceOwner owner, InstanceSlots value)
     {
-        var idx = (uint)entity;
-        if ((entity & TemporaryEntityBit) == 0UL && idx < DenseEntityCap)
+        var idx = owner.Entity.Index;
+        if (!owner.IsPart && idx < DenseEntityCap)
         {
             if (idx >= (uint)_denseSlots.Length)
             {
@@ -361,76 +370,114 @@ struct Instance {
             var existing = _denseSlots[idx];
             if (existing.First == 0)
             {
-                if (_slots.Count > 0 && _slots.Remove(entity))
-                    _entityCount--;
+                if (_slots.Count > 0 && _slots.Remove(owner))
+                    _ownerCount--;
                 _denseSlots[idx] = new InstanceSlots(value.First + 1, value.Count);
-                _denseEntities[idx] = entity;
-                _entityCount++;
+                _denseEntities[idx] = owner.Entity.Raw;
+                _ownerCount++;
                 return;
             }
-            if (_denseEntities[idx] == entity)
+            if (_denseEntities[idx] == owner.Entity.Raw)
             {
                 _denseSlots[idx] = new InstanceSlots(value.First + 1, value.Count);
                 return;
             }
         }
-        if (!_slots.ContainsKey(entity)) _entityCount++;
-        _slots[entity] = value;
+        if (!_slots.ContainsKey(owner)) _ownerCount++;
+        _slots[owner] = value;
     }
 
-    private bool RemoveSlots(ulong entity, out InstanceSlots slots)
+    private bool RemoveSlots(InstanceOwner owner, out InstanceSlots slots)
     {
-        var idx = (uint)entity;
-        if ((entity & TemporaryEntityBit) == 0UL && idx < (uint)_denseSlots.Length)
+        var idx = owner.Entity.Index;
+        if (!owner.IsPart && idx < (uint)_denseSlots.Length)
         {
             var existing = _denseSlots[idx];
-            if (existing.First != 0 && _denseEntities[idx] == entity)
+            if (existing.First != 0 && _denseEntities[idx] == owner.Entity.Raw)
             {
                 slots = new InstanceSlots(existing.First - 1, existing.Count);
                 _denseSlots[idx] = default;
                 _denseEntities[idx] = 0UL;
-                _entityCount--;
+                _ownerCount--;
                 return true;
             }
         }
-        if (_slots.Count > 0 && _slots.Remove(entity, out slots))
+        if (_slots.Count > 0 && _slots.Remove(owner, out slots))
         {
-            _entityCount--;
+            _ownerCount--;
             return true;
         }
         slots = default;
         return false;
     }
 
-    public int Allocate(ulong entity, int count)
+    /// <summary>An owner for something that belongs to an Entity and is no Entity itself, such as a patch of grass or a surface of water.</summary>
+    public InstanceOwner NewPartOf(Entity entity) => new(entity, ++_parts);
+
+    /// <summary>
+    /// Makes room to draw the mesh <paramref name="count"/> times. An owner that has as much keeps its slots. False when the GPU has none:
+    /// the owner then has no slots and is in <see cref="Refused"/> until it is given room or freed.
+    /// </summary>
+    public bool Reserve(InstanceOwner owner, GeometryMesh mesh, int count = 1)
     {
-        if (_space.Fit(count) is null) EnsureCapacity(_space.End + count);
-        var first = _space.Allocate(count);
-        while (_entities.Count < first + count) _entities.Add(null);
-        for (var s = first; s < first + count; s++)
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        var slots = count * mesh.Sections.Count;
+        _refused.Remove(owner);
+        if ((SlotsOf(owner)?.Count ?? 0) == slots) return true;
+        Free(owner);
+        if (slots == 0) return true;
+        try
         {
-            _entities[s] = entity;
+            if (_space.Fit(slots) is null) EnsureCapacity(_space.End + slots);
+        }
+        catch (ArgumentOutOfRangeException full)
+        {
+            _refused[owner] = full.Message;
+            return false;
+        }
+        var first = _space.Allocate(slots);
+        while (_owners.Count < first + slots) _owners.Add(null);
+        for (var s = first; s < first + slots; s++)
+        {
+            _owners[s] = owner;
             _freshSlots.Add(s);
         }
-        SetSlots(entity, new InstanceSlots(first, count));
-        return first;
+        SetSlots(owner, new InstanceSlots(first, slots));
+        return true;
+    }
+
+    /// <summary>Tells of every Entity once that something of it is not drawn, until there is room for all of it again.</summary>
+    public void TellRefused(SystemLogger log)
+    {
+        if (_refused.Count == 0 && _told.Count == 0) return;
+        var without = _refused.Keys.Select(static owner => owner.Entity).ToHashSet();
+        var untold = without.Where(entity => !_told.Contains(entity)).ToArray();
+        _told = without;
+        if (untold.Length == 0) return;
+        var reason = _refused.First(one => one.Key.Entity == untold[0]).Value;
+        log.Warn($"{(untold.Length == 1 ? "1 Entity is" : $"{untold.Length} Entities are")} not drawn in full: {reason}", new JsonObject
+        {
+            ["entities"] = new JsonArray([.. untold.Take(16).Select(ValueCodec.EncodeEntityId)]),
+            ["reason"] = reason,
+        });
     }
 
     /// <summary>
-    /// Leaves the Instances of <paramref name="entity"/>, which are of blended Materials, out of all Views but <paramref name="view"/>, until it is freed.
+    /// Leaves the Instances of <paramref name="owner"/>, which are of blended Materials, out of all Views but <paramref name="view"/>, until it is freed.
     /// </summary>
-    public void ShowOnlyIn(ulong entity, string view) => _onlyIn[entity] = view;
+    public void ShowOnlyIn(InstanceOwner owner, string view) => _onlyIn[owner] = view;
 
     /// <summary>Whether the View draws what is in the slot, if that is blended.</summary>
     internal bool IsShownIn(int slot, string view) =>
-        _onlyIn.Count == 0 || _entities[slot] is not { } entity || !_onlyIn.TryGetValue(entity, out var only) || only == view;
+        _onlyIn.Count == 0 || _owners[slot] is not { } owner || !_onlyIn.TryGetValue(owner, out var only) || only == view;
 
-    public void Free(ulong entity)
+    public void Free(InstanceOwner owner)
     {
-        if (!RemoveSlots(entity, out var slots)) return;
-        _onlyIn.Remove(entity);
+        _refused.Remove(owner);
+        if (!RemoveSlots(owner, out var slots)) return;
+        _onlyIn.Remove(owner);
         for (var s = slots.First; s < slots.First + slots.Count; s++)
-            _entities[s] = null;
+            _owners[s] = null;
         _space.Free(slots.First, slots.Count);
         var trackFreed = _writtenSlots.HasDirty || _drawnSlots.HasDirty;
         for (var s = slots.First; s < slots.First + slots.Count; s++)
@@ -449,11 +496,18 @@ struct Instance {
         }
     }
 
-    public InstanceSlots? SlotsOf(ulong entity) =>
-        TryGetSlots(entity, out var s) ? s : null;
+    public InstanceSlots? SlotsOf(InstanceOwner owner) =>
+        TryGetSlots(owner, out var s) ? s : null;
 
-    public ulong? EntityOf(int slot) =>
-        (uint)slot < (uint)_entities.Count ? _entities[slot] : null;
+    public InstanceOwner? OwnerOf(int slot) =>
+        (uint)slot < (uint)_owners.Count ? _owners[slot] : null;
+
+    /// <summary>Where the origin of the mesh in the slot is, which for a plant is its root.</summary>
+    internal Vector3 OriginOf(int slot)
+    {
+        var world = MemoryMarshal.Cast<uint, float>(_words.AsSpan(slot * RecordWords, PrevWorldWords));
+        return new(world[3], world[7], world[11]);
+    }
 
     public void AdvancePrevWorlds()
     {
@@ -465,7 +519,7 @@ struct Instance {
             {
                 for (var slot = start; slot < end; slot++)
                 {
-                    if (_entities[slot] is null ||
+                    if (_owners[slot] is null ||
                         (hasFresh && _freshSlots.Contains(slot)) ||
                         (hasFreed && _freedSlots.Contains(slot)))
                     {
@@ -485,7 +539,7 @@ struct Instance {
             {
                 for (var slot = start; slot < end; slot++)
                 {
-                    if (_entities[slot] is null || (hasFreed && _freedSlots.Contains(slot)))
+                    if (_owners[slot] is null || (hasFreed && _freedSlots.Contains(slot)))
                         continue;
                     if (hasFresh && _freshSlots.Remove(slot))
                         hasFresh = _freshSlots.Count > 0;
@@ -497,37 +551,47 @@ struct Instance {
         if (hasFreed) _freedSlots.Clear();
     }
 
-    public void Write(int slot, in InstanceRecord record)
+    /// <summary>Draws a mesh for an owner that has room for it.</summary>
+    /// <param name="index">Which of the meshes that <see cref="Reserve"/> made room for.</param>
+    /// <param name="world">Row-major 3x4 world matrix.</param>
+    public void Place(InstanceOwner owner, int index, ResolvedMesh mesh, ReadOnlySpan<float> world, in InstanceLook look = default)
+    {
+        var (gm, sections) = (mesh.Mesh, mesh.Mesh.Sections);
+        if (sections.Count == 0) return;
+        var slots = SlotsOf(owner) is { } own && (uint)index < (uint)(own.Count / sections.Count) ? own : throw new InvalidOperationException($"There is no room for mesh {index} of {owner.Entity}.");
+        Span<uint> words = stackalloc uint[RecordWords];
+        words.Clear();
+        var f32 = MemoryMarshal.Cast<uint, float>(words);
+        world[..12].CopyTo(f32);
+        gm.Bounds.CopyTo(f32[12..]);
+        words[19] = look.Flags | look.Number << 16 | (look.DeformedVertices is null ? 0u : FlagDeformed);
+        words[20] = look.DeformedVertices ?? (uint)gm.VertexBase;
+        words[21] = (uint)gm.StaticVertexBase;
+        f32[22] = look.Vanish;
+        // A deformer writes the vertices of all pages in one go.
+        words[25] = look.DeformedVertices is null && gm.PageBase is { } page ? (uint)page : GeometryPool.NoStreamingPageBase;
+        for (var i = 0; i < sections.Count; i++)
+        {
+            words[16] = (uint)sections[i].FirstCluster;
+            words[17] = (uint)sections[i].ClusterCount;
+            words[18] = i < mesh.Materials.Length ? mesh.Materials[i] : 0u;
+            words[23] = (uint)sections[i].LeafClusterCount;
+            words[24] = mesh.SdfIds is { } sdfs && i < sdfs.Length ? sdfs[i] : 0u;
+            Write(slots.First + index * sections.Count + i, words);
+        }
+    }
+
+    private void Write(int slot, ReadOnlySpan<uint> words)
     {
         var at = slot * RecordWords;
-        var oldClusters = (int)_words[at + 17];
-        var oldMaterial = (int)_words[at + 18];
-        var newClusters = (int)record.ClusterCount;
-        var newMaterial = (int)record.Material;
+        var (oldClusters, oldMaterial) = ((int)_words[at + 17], (int)_words[at + 18]);
+        var (newClusters, newMaterial) = ((int)words[17], (int)words[18]);
         if (oldClusters != newClusters || oldMaterial != newMaterial)
         {
             if (oldClusters > 0) AdjustClusters(oldMaterial, -oldClusters);
             if (newClusters > 0) AdjustClusters(newMaterial, newClusters);
         }
 
-        Span<uint> words = stackalloc uint[RecordWords];
-        words.Clear();
-        var f32 = MemoryMarshal.Cast<uint, float>(words);
-        record.World.AsSpan(0, 12).CopyTo(f32);
-        record.Bounds.AsSpan(0, 4).CopyTo(f32[12..]);
-        words[16] = record.FirstCluster;
-        words[17] = record.ClusterCount;
-        words[18] = record.Material;
-        words[19] = record.Flags | record.Number << 16;
-        words[20] = record.DeformVertexBase;
-        words[21] = record.StaticVertexBase;
-        f32[22] = record.Vanish;
-        words[23] = record.LeafClusterCount ?? record.ClusterCount;
-        words[24] = record.SdfId;
-        words[25] = record.PageBase;
-        words[26] = record.LightmapTexture;
-        words[27] = record.LightmapParams;
-        if (record.LightmapSt is float[] st) st.AsSpan(0, Math.Min(4, st.Length)).CopyTo(f32[28..]);
         // An Asset that changes writes all Instances again, most of them as they were; what lies past here is no part of their shape.
         var changes = !words[..26].SequenceEqual(_words.AsSpan(at, 26));
         if (changes) NoteChange(slot);
@@ -536,13 +600,13 @@ struct Instance {
 
         if (_freshSlots.Count > 0 && _freshSlots.Contains(slot))
         {
-            record.World.AsSpan(0, 12).CopyTo(_prevWorlds.AsSpan(slot * PrevWorldWords, 12));
+            MemoryMarshal.Cast<uint, float>(words)[..PrevWorldWords].CopyTo(_prevWorlds.AsSpan(slot * PrevWorldWords));
             _prevDirty.MarkDirty(slot);
         }
         if (_freedSlots.Count > 0) _freedSlots.Remove(slot);
         _writtenSlots.MarkDirty(slot);
         _dirty.MarkDirty(slot);
-        if ((record.Flags & FlagDeformed) != 0u) _deformedSlots.Add(slot);
+        if ((words[19] & FlagDeformed) != 0u) _deformedSlots.Add(slot);
         else _deformedSlots.Remove(slot);
     }
 
@@ -622,14 +686,6 @@ struct Instance {
     {
         _prevRecords ??= new GrowableBuffer(session, PublishedResources.PrevWorlds, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc);
         return UploadRows(session, _prevRecords, MemoryMarshal.AsBytes(_prevWorlds.AsSpan()), PrevWorldBytes, _capacity, _prevDirty);
-    }
-
-    /// <summary>Drains dirty slot runs without touching a GPU buffer (for unit testing).</summary>
-    internal List<(int Start, int End)> DrainDirtyRunsForTest()
-    {
-        var runs = new List<(int, int)>();
-        _dirty.DrainRuns(_capacity, (s, e) => runs.Add((s, e)));
-        return runs;
     }
 
     private static IGpuBuffer UploadRows(

@@ -253,26 +253,16 @@ struct MotionOut {
         var deformedDraws = new List<DeformedClusterDraw>();
         return new DelegateViewFeature(
             FeatureId,
-            after:
-            [
-                "icicle.opaque",
-                "icicle.outline",
-                "icicle.visResolve",
-                "icicle.visOutline",
-                "icicle.transparent2d",
-            ],
-            before: ["icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
             publishes: [PublishedResources.MotionVectors, PublishedResources.ReactiveMask],
             setup: (graph, context) =>
             {
                 var view = CameraView.FromContext(context);
-                var forceMv = context.Options.TryGetValue("motionVectors", out var opt) && opt is true;
                 var needsMotion =
                     (view.Upscaling?.Temporal ?? false) ||
                     (view.Upscaling is not null && view.Upscaling.Backend != Core.UpscaleKind.WgslFsr1) ||
                     view.Mode is ViewMode.MotionVectors or ViewMode.ReactiveMask ||
-                    ViewLook.Of(context, frame, session).MotionBlur ||
-                    forceMv;
+                    ViewLook.Of(context, frame, session).MotionBlur;
                 if (!needsMotion) return;
 
                 var sceneDepth = graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth);

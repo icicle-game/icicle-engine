@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Nature;
 using Icicle.Render.Materials;
+using Icicle.Render.Pools;
 
 namespace Icicle.Render.Tests;
 
@@ -76,6 +77,57 @@ public sealed class PlantGpuTests
         Assert.Equal(0, Red(await stage.ShootAsync()));
     }
 
+    /// <summary>Grass is no Entity. What a click on it finds is the ground, and what is dropped on it stands where the plant does.</summary>
+    [Theory]
+    [MemberData(nameof(Paths))]
+    public async Task APixelOfGrassAnswersWithTheGroundItGrowsOn(string path)
+    {
+        var (stage, ground) = await StageAsync(path, Grass);
+        await using var _ = stage;
+        stage.LookFrom(new(0f, 0.5f, 3f), Vector3.Zero);
+        var image = await stage.ShootAsync();
+        var blades = (from y in Enumerable.Range(0, ScreenSpaceStage.Size) from x in Enumerable.Range(0, ScreenSpaceStage.Size)
+            let pixel = ScreenSpaceStage.Pixel(image, (x, y)) where pixel.X > 60f && pixel.Y < 0.1f * pixel.X select (X: x, Y: y)).ToArray();
+        Assert.True(blades.Length > 1000, $"{blades.Length} pixels of grass");
+        foreach (var (x, y) in new[] { blades[0], blades[blades.Length / 2] })
+        {
+            var picked = await CallRpcAsync(stage.App, "render.pick", new JsonObject { ["x"] = x, ["y"] = y });
+            Assert.Equal(ground.Raw, picked?["entity"]?.GetValue<ulong>());
+            Assert.Equal(0f, picked!["point"]![1]!.GetValue<float>(), 0.01f);
+        }
+        var box = await CallRpcAsync(stage.App, "render.pick_rect", new JsonObject { ["x"] = blades[0].X, ["y"] = blades[0].Y, ["width"] = 1, ["height"] = 1 });
+        Assert.Equal(ground.Raw, Assert.Single(box!["entities"]!.AsArray())!["entity"]!.GetValue<ulong>());
+    }
+
+    [Fact]
+    public async Task GrassThatHasNoRoomIsToldOfAndComesWhenThereIsSome()
+    {
+        var (stage, ground) = await StageAsync("icicle.forwardPlus", Grass);
+        await using var _ = stage;
+        stage.LookFrom(new(300f, 4f, 0.01f), new(300f, 0f, 0f));
+        Assert.Equal(0, Red(await stage.ShootAsync()));
+        // Something else takes all the room there is but that for 2048 Instances.
+        const int Most = 32768;
+        stage.Limits = new() { MaxStorageBufferBindingSize = Most * InstancePool.RecordBytes, MaxBufferSize = Most * InstancePool.RecordBytes };
+        var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
+        var taken = new List<InstanceOwner>();
+        do taken.Add(instances.NewPartOf(ground));
+        while (instances.Reserve(taken[^1], ResidentMesh.Of(1f, new GeometryMeshSection(0, 1, 1)), 1024));
+        foreach (var one in taken[^3..]) instances.Free(one);
+        stage.LookFrom(new(0f, 4f, 0.01f), Vector3.Zero);
+        for (var i = 0; i < 10; i++) stage.App.Step(1.0 / 60.0);
+        var told = Assert.Single(stage.App.Log.Read().Records, static record => record.Level >= LogLevel.Warn);
+        Assert.Contains("The Instance Pool needs", told.Message, StringComparison.Ordinal);
+        Assert.Equal(ground.Raw, Assert.Single(told.Data!["entities"]!.AsArray())!.GetValue<ulong>());
+        var some = Red(await stage.ShootAsync());
+
+        stage.Limits = null;
+        for (var i = 0; i < 40; i++) stage.App.Step(1.0 / 60.0);
+        var all = Red(await stage.ShootAsync());
+        Assert.True(0 < some && some < all, $"{some} pixels of {all}");
+        Assert.Single(stage.App.Log.Read().Records, static record => record.Level >= LogLevel.Warn);
+    }
+
     [Fact]
     public async Task TreesAreHiddenWithTheirGround()
     {
@@ -117,12 +169,12 @@ public sealed class PlantGpuTests
         for (var i = 0; i < 20; i++) stage.App.Step(1.0 / 60.0);
         var before = await stage.ShootAsync();
         var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
-        ulong?[] Owners() => [.. Enumerable.Range(0, instances.Length).Select(instances.EntityOf)];
+        InstanceOwner?[] Owners() => [.. Enumerable.Range(0, instances.Length).Select(instances.OwnerOf)];
         var owners = Owners();
         Assert.True(owners.Length > 1000);
         stage.App.GoBack(stage.App.Capture());
         Assert.Equal(before.Pixels, (await stage.ShootAsync()).Pixels);
-        Assert.Equal(owners.Where(static owner => owner >> 63 == 1), Owners().Where(static owner => owner >> 63 == 1));
+        Assert.Equal(owners.Where(static owner => owner is { IsPart: true }), Owners().Where(static owner => owner is { IsPart: true }));
     }
 
     [Fact]
@@ -131,7 +183,7 @@ public sealed class PlantGpuTests
         var (stage, _) = await StageAsync("icicle.forwardPlus", Grass);
         await using var __ = stage;
         var instances = stage.App.World.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)!.Instances;
-        int Blades() => Enumerable.Range(0, instances.Length).Count(slot => instances.EntityOf(slot) >> 63 == 1);
+        int Blades() => Enumerable.Range(0, instances.Length).Count(slot => instances.OwnerOf(slot) is { IsPart: true });
         var blades = new List<int>();
         foreach (var x in new[] { 0f, 300f, 0f })
         {

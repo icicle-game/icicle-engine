@@ -77,6 +77,8 @@ internal static class WaterRings
             (normals[7 * i + 1], normals[7 * i + 3], normals[7 * i + 6]) = (1f, 1f, 1f);
             if (x < Cells && z < Cells) indices.AddRange([i, i + Row, i + 1, i + 1, i + Row, i + Row + 1]);
         }
-        return Primitives.BuildMeshData(positions, normals, places, indices);
+        // A vertex may slide one cell away.
+        const float Reach = 0.5f * Cells + 1f;
+        return Primitives.BuildMeshData(positions, normals, places, indices) with { Bounds = [-Reach, 0f, -Reach, Reach, 0f, Reach] };
     }
 }

@@ -265,8 +265,7 @@ fn sky_background(uv: vec2f) -> vec4f {
     public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<Renderer?>? getRenderer = null) =>
         new DelegateViewFeature(
             FeatureId,
-            after: ["icicle.opaque", "icicle.visResolve", "icicle.outline", "icicle.visOutline"],
-            before: ["icicle.upscale", "icicle.tonemap"],
+            point: ScenePoint.BeforeTransparent,
             setup: (graph, context) =>
             {
                 var sky = frame.Sky;

@@ -27,29 +27,34 @@ public sealed class RenderFeatureEntry : IDefinedEntry
     public string Id { get; }
     public IRegistryKind Kind => RegistryKind;
 
+    /// <summary>The kind of Render Paths that all run it, also those of the game; null when only those do that name it.</summary>
+    public RenderPathKind? RunsIn { get; }
+
     /// <summary>Whether each feature <see cref="Resolve"/> returns is new and its caller disposes it; a registered instance or a resource's feature belongs to its owner.</summary>
     internal bool CallerOwnsFeature { get; }
 
-    public RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null)
+    public RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null, RenderPathKind? runsIn = null)
     {
         ArgumentNullException.ThrowIfNull(instance);
         Id = instance.Id;
         _instance = instance;
         _anchors = anchors;
+        RunsIn = runsIn;
     }
 
-    public RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null)
-        : this(id, factory, anchors, callerOwnsFeature: true)
+    public RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null, RenderPathKind? runsIn = null)
+        : this(id, factory, anchors, runsIn, callerOwnsFeature: true)
     {
     }
 
-    private RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors, bool callerOwnsFeature)
+    private RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors, RenderPathKind? runsIn, bool callerOwnsFeature)
     {
         ArgumentException.ThrowIfNullOrEmpty(id);
         ArgumentNullException.ThrowIfNull(factory);
         Id = id;
         _factory = factory;
         _anchors = anchors;
+        RunsIn = runsIn;
         CallerOwnsFeature = callerOwnsFeature;
     }
 
@@ -62,16 +67,26 @@ public sealed class RenderFeatureEntry : IDefinedEntry
         if (_anchors is { HasAny: true }) app.Order(RegistryKind, Id, _anchors);
     }
 
-    public static RenderFeatureEntry Define(IRenderFeature feature, Anchors? anchors = null) =>
-        new(feature, anchors);
+    /// <param name="runsIn">The kind of Render Paths that all run it, also those of the game; without one only those do that name it.</param>
+    public static RenderFeatureEntry Define(IRenderFeature feature, Anchors? anchors = null, RenderPathKind? runsIn = null) =>
+        new(feature, anchors, runsIn);
 
-    public static RenderFeatureEntry Define(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null) =>
-        new(id, factory, anchors);
+    /// <param name="runsIn">The kind of Render Paths that all run it, also those of the game; without one only those do that name it.</param>
+    public static RenderFeatureEntry Define(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null, RenderPathKind? runsIn = null) =>
+        new(id, factory, anchors, runsIn);
 
     /// <summary>Creates lazy <see cref="RenderFeatureEntry"/> definitions looking up each id from an object resource's feature list.</summary>
     public static RenderFeatureEntry[] FromResource<T>(
         ResourceDefinition resource,
         Func<T, IReadOnlyList<IRenderFeature>> getFeatures,
+        params string[] ids) where T : class =>
+        FromResource(resource, getFeatures, runsIn: null, ids);
+
+    /// <summary>The same for Render Features that every Render Path of a kind runs.</summary>
+    public static RenderFeatureEntry[] FromResource<T>(
+        ResourceDefinition resource,
+        Func<T, IReadOnlyList<IRenderFeature>> getFeatures,
+        RenderPathKind? runsIn,
         params string[] ids) where T : class
     {
         var result = new RenderFeatureEntry[ids.Length];
@@ -87,7 +102,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
                     if (f.Id == id) return f;
                 }
                 throw new InvalidOperationException($"Resource \"{resource.Id}\" does not provide Render Feature \"{id}\".");
-            }, anchors: null, callerOwnsFeature: false);
+            }, anchors: null, runsIn, callerOwnsFeature: false);
         }
         return result;
     }
@@ -105,6 +120,18 @@ public sealed class RenderPathEntry(RenderPath path) : IDefinedEntry
     public IRegistryKind Kind => RegistryKind;
 
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
+
+    /// <summary>The registered Render Paths, which run what they name and what runs in every path of their kind.</summary>
+    internal static IEnumerable<RenderPath> All(IRegistry registry)
+    {
+        var features = registry.GetEntries(RenderFeatureEntry.RegistryKind);
+        foreach (var entry in registry.GetEntries(RegistryKind))
+        {
+            if (!entry.Enabled) continue;
+            var path = entry.Value.Path;
+            yield return path with { Features = [.. path.Features.Union(features.Where(feature => feature.Value.RunsIn == path.Kind).Select(static feature => feature.Id), StringComparer.Ordinal)] };
+        }
+    }
 }
 
 /// <summary>Lightweight no-op view feature placeholder so optional downstream path features remain replaceable.</summary>

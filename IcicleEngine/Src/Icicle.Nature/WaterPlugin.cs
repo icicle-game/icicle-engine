@@ -33,6 +33,7 @@ public static class WaterPlugin
 
             if (world.GetObjectResource<WaterSurface>(WaterSurface.Definition) is not { } surface || world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract) is not { } target) return;
             surface.Show(bodies, world.Resource<RenderViews>().Views);
+            target.Instances.TellRefused(log);
             target.Instances.Upload(target.Session);
         });
 

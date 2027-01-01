@@ -12,23 +12,21 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
 {
     public static ResourceDefinition<WaterSurface> Definition { get; } = ResourceDefinition.DefineObject<WaterSurface>("icicle.water.surface", state: false);
 
-    // Entities the World makes have keys without the first bit.
-    private const ulong NoEntity = 1UL << 63;
-
-    /// <summary>The Material of a Water, and what it was made from.</summary>
-    private sealed class Look(int slot, WaterBody of)
+    /// <summary>The Material of a Water, the square drawn with it, and what it was made from.</summary>
+    private sealed class Look(GeometryMesh square, int slot, WaterBody of)
     {
         public int Slot { get; } = slot;
+        public ResolvedMesh Square { get; } = new(square, [(uint)slot]);
         public WaterBody Of { get; } = of;
     }
 
-    /// <summary>The squares of one Water in one View. Slots without one lie out of everybody's sight, so that the number of Clusters stays the same.</summary>
+    /// <summary>The squares of one Water in one View, and by what number they are drawn. Numbers without one lie out of everybody's sight, so that the number of Clusters stays the same.</summary>
     private sealed class Drawn
     {
-        public required ulong Key { get; set; }
+        public required InstanceOwner Owner { get; init; }
         public required Look Look { get; set; }
         public Vector3? Eye { get; set; }
-        public Dictionary<WaterTile, int> Slots { get; } = [];
+        public Dictionary<WaterTile, int> Squares { get; } = [];
         public Stack<int> Free { get; } = [];
     }
 
@@ -37,10 +35,9 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
     private readonly List<WaterTile> _tiles = [];
     private readonly HashSet<WaterTile> _wanted = [];
     private readonly List<WaterTile> _gone = [];
-    private ulong _keys = NoEntity;
 
     /// <summary>How many squares were drawn at last, in all Views.</summary>
-    public int Squares => _drawn.Values.Sum(static drawn => drawn.Slots.Count);
+    public int Squares => _drawn.Values.Sum(static drawn => drawn.Squares.Count);
 
     public void Show(IReadOnlyList<WaterBody> bodies, IReadOnlyList<CameraView> views)
     {
@@ -53,11 +50,11 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
         }
         foreach (var (entity, body) in shown)
         {
-            if (!_looks.TryGetValue(entity, out var look)) _looks[entity] = new(materials.Add(WaterShader.MaterialOf(body)), body);
+            if (!_looks.TryGetValue(entity, out var look)) _looks[entity] = new(square, materials.Add(WaterShader.MaterialOf(body)), body);
             else if (!look.Of.IsLike(body))
             {
                 materials.Set(look.Slot, WaterShader.MaterialOf(body));
-                _looks[entity] = new(look.Slot, body);
+                _looks[entity] = new(square, look.Slot, body);
             }
         }
 
@@ -65,7 +62,7 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
         foreach (var (place, drawn) in _drawn)
         {
             if (solid.ContainsKey(place.View) && shown.ContainsKey(place.Water)) continue;
-            instances.Free(drawn.Key);
+            instances.Free(drawn.Owner);
             _drawn.Remove(place);
         }
         foreach (var view in solid.Values)
@@ -77,72 +74,68 @@ internal sealed class WaterSurface(InstancePool instances, MaterialTable materia
         var body = look.Of;
         var eye = view.Eye;
         var isNew = !_drawn.TryGetValue((view.Id, body.Entity), out var drawn);
-        drawn ??= _drawn[(view.Id, body.Entity)] = new Drawn { Key = ++_keys, Look = look };
+        drawn ??= _drawn[(view.Id, body.Entity)] = new Drawn { Owner = instances.NewPartOf(body.Entity), Look = look };
         var again = isNew || drawn.Look != look;
         if (!again && drawn.Eye == eye) return;
         (drawn.Look, drawn.Eye) = (look, eye);
 
         var cell = WaterShader.CellOf(body.Water);
         WaterRings.Select(body.Local(eye.X, eye.Z), eye.Y - body.Center.Y, body.IsSea ? null : body.Half, cell, _tiles);
-        if (again || _tiles.Count > instances.SlotsOf(drawn.Key)!.Value.Count)
+        if (again || _tiles.Count > drawn.Squares.Count + drawn.Free.Count)
         {
-            instances.Free(drawn.Key);
-            drawn.Slots.Clear();
+            drawn.Squares.Clear();
             drawn.Free.Clear();
             var room = (int)BitOperations.RoundUpToPowerOf2((uint)_tiles.Count + 32u);
-            var first = instances.Allocate(drawn.Key, room);
-            instances.ShowOnlyIn(drawn.Key, view.Id);
+            if (!instances.Reserve(drawn.Owner, square, room))
+            {
+                drawn.Eye = null;
+                return;
+            }
+            instances.ShowOnlyIn(drawn.Owner, view.Id);
             for (var i = room - 1; i >= 0; i--)
             {
-                drawn.Free.Push(first + i);
-                Write(first + i, look, null, cell);
+                drawn.Free.Push(i);
+                Place(drawn, i, null, cell);
             }
         }
 
         _wanted.Clear();
         _wanted.UnionWith(_tiles);
         _gone.Clear();
-        foreach (var tile in drawn.Slots.Keys)
+        foreach (var tile in drawn.Squares.Keys)
         {
             if (!_wanted.Contains(tile)) _gone.Add(tile);
         }
         foreach (var tile in _gone)
         {
-            drawn.Slots.Remove(tile, out var slot);
-            drawn.Free.Push(slot);
-            Write(slot, look, null, cell);
+            drawn.Squares.Remove(tile, out var number);
+            drawn.Free.Push(number);
+            Place(drawn, number, null, cell);
         }
         foreach (var tile in _tiles)
         {
-            if (drawn.Slots.ContainsKey(tile)) continue;
-            var slot = drawn.Slots[tile] = drawn.Free.Pop();
-            Write(slot, look, tile, cell);
+            if (drawn.Squares.ContainsKey(tile)) continue;
+            var number = drawn.Squares[tile] = drawn.Free.Pop();
+            Place(drawn, number, tile, cell);
         }
     }
 
-    private void Write(int slot, Look look, WaterTile? tile, float cell)
+    private void Place(Drawn drawn, int number, WaterTile? tile, float cell)
     {
-        var body = look.Of;
+        var body = drawn.Look.Of;
         var size = tile is { } t ? MathF.ScaleB(cell, t.Level) : cell;
         var middle = tile is { } of ? (new Vector2(of.X, of.Z) + new Vector2(0.5f)) * size * WaterRings.Cells : new Vector2(1e30f);
         var (along, across) = (body.Along, new Vector2(-body.Along.Y, body.Along.X));
         var at = new Vector2(body.Center.X, body.Center.Z) + along * middle.X + across * middle.Y;
-        instances.Write(slot, new InstanceRecord
+        ReadOnlySpan<float> world =
+        [
+            along.X * size, 0f, across.X * size, at.X,
+            0f, 1f, 0f, body.Center.Y,
+            along.Y * size, 0f, across.Y * size, at.Y,
+        ];
+        instances.Place(drawn.Owner, number, drawn.Look.Square, world, new InstanceLook
         {
-            World =
-            [
-                along.X * size, 0f, across.X * size, at.X,
-                0f, 1f, 0f, body.Center.Y,
-                along.Y * size, 0f, across.Y * size, at.Y,
-            ],
-            // Around the corners, and the cell that a vertex may slide away.
-            Bounds = [0f, 0f, 0f, MathF.Sqrt(2f) * (0.5f * WaterRings.Cells + 1f)],
-            FirstCluster = (uint)square.Sections[0].FirstCluster,
-            ClusterCount = 1u,
-            Material = (uint)look.Slot,
             Flags = InstancePool.FlagWithoutDecals | (body.IsSea ? InstancePool.FlagPastFar : 0u),
-            DeformVertexBase = (uint)square.VertexBase,
-            StaticVertexBase = (uint)square.StaticVertexBase,
         });
     }
 }
