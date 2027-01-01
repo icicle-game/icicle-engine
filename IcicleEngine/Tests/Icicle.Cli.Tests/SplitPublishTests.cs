@@ -610,14 +610,16 @@ public sealed class SplitPublishTests : IDisposable
                 foreach (var project in Directory.EnumerateFiles(Path.Combine(repoRoot, "Src"), "*.csproj", SearchOption.AllDirectories))
                 {
                     var name = Path.GetFileNameWithoutExtension(project);
-                    File.WriteAllBytes(Path.Combine(outDir, (name == "Icicle.Cli" ? "icicle" : name) + ".dll"), [9]);
+                    // No Game on the desktop refers to these.
+                    if (name is not ("Icicle.Cli" or "Icicle.Host.Browser")) File.WriteAllBytes(Path.Combine(outDir, name + ".dll"), [9]);
                 }
+                File.WriteAllBytes(Path.Combine(outDir, "Icicle.Extras.dll"), [4]);
                 File.WriteAllBytes(Path.Combine(outDir, "User.Helper.dll"), [4, 5]);
                 return Task.FromResult(new PublishProcessResult(0, "", ""));
             },
             CancellationToken.None);
         Assert.Equal("PrepCheck.Game.dll", entry.Assembly);
-        Assert.Equal(["PrepCheck.Game.dll", "User.Helper.dll"], assemblies.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray());
+        Assert.Equal(["Icicle.Extras.dll", "PrepCheck.Game.dll", "User.Helper.dll"], assemblies.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray());
 
         // PublishStage lives in Icicle.Cli, rejects outputDir containing projectDir, and rolls back staging and newly created outRoot.
         var nestedProj = CreateMinimalProject(Path.Combine("app-web", "sub"));
