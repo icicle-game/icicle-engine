@@ -44,16 +44,18 @@ public sealed class WentBackTests
             // They lay the picture over the World, and it is taken off at the end of every Step.
             "icicle.cutscene.camera", "icicle.cutscene.figures", "icicle.cutscene.keys",
             "icicle.cutscene.step",
+            "icicle.followCamera",
             "icicle.input.drain: this machine",
             "icicle.input.step: this machine",
             "icicle.net.seal",
             // It says what is new since the last picture, which is the last tick alone.
             "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
-            "icicle.physics.prepare", "icicle.physics.volumes",
+            "icicle.physics.begin", "icicle.physics.prepare", "icicle.physics.volumes",
             "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step",
             "icicle.storage.report: this machine",
             "icicle.streaming.update", "icicle.terrain.ground",
+            "icicle.tiles.colliders", "icicle.tiles.sprites",
             "icicle.ui.input: this machine",
             "icicle.views.stepStart: this machine",
             "icicle.vrm.materials.show: this machine",

@@ -2,76 +2,77 @@ using System.Numerics;
 
 namespace Icicle.Core;
 
-/// <summary>Owns a set of resident blocks. Sync between Steps, once for the union of required views.</summary>
-public abstract class TileEntities : IDisposable
+/// <summary>
+/// Keeps the Entities of one sort, Sprites or Colliders, for the blocks of every <see cref="TileMapInstance"/> that are in its area.
+/// One that the game takes away stays away until its block is made again.
+/// </summary>
+internal abstract class TileEntities : IGoesBack
 {
-    private sealed record Block(TileChunk Source, IReadOnlyList<Entity> Entities);
-    private readonly Dictionary<TileChunkKey, Block> _live = [];
-    private TileSet? _set;
-    private bool _disposed;
-    protected World World { get; }
-    protected float CellSize { get; }
-    protected Vector2 Origin { get; }
+    private sealed record Block(TileChunk Tiles, Entity[] Entities);
 
-    protected TileEntities(World world, float cellSize, Vector2 origin)
+    private readonly record struct Source(TileMap Map, TileSet Set, TileArea Area, Transform At);
+
+    private sealed record Shown(Source Source, Dictionary<TileChunkKey, Block> Blocks);
+
+    // Neither this nor what it holds is changed once it is here, only replaced.
+    private Dictionary<Entity, Shown> _shown = [];
+
+    object IGoesBack.Capture() => _shown;
+
+    void IGoesBack.GoBack(object image) => _shown = (Dictionary<Entity, Shown>)image;
+
+    /// <summary>Where the corner of a map is for what <see cref="Spawn"/> makes; null when it makes nothing for this one.</summary>
+    protected abstract Transform? PlaceOf(World world, Entity map, in TileMapInstance instance);
+
+    /// <summary>Makes the Entities of a block.</summary>
+    protected abstract IEnumerable<Entity> Spawn(World world, Entity map, Transform at, TileChunk chunk, TileSet set);
+
+    protected void Update(World world, AssetStore assets)
     {
-        if (!float.IsFinite(cellSize) || cellSize <= 0) throw new ArgumentOutOfRangeException(nameof(cellSize));
-        if (!float.IsFinite(origin.X) || !float.IsFinite(origin.Y)) throw new ArgumentOutOfRangeException(nameof(origin));
-        (World, CellSize, Origin) = (world, cellSize, origin);
-    }
+        var maps = new List<(Entity Entity, TileMapInstance Instance)>();
+        foreach (var (entity, instance) in Query<TileMapInstance>.In(world)) maps.Add((entity, instance));
+        if (maps.Count == 0 && _shown.Count == 0) return;
 
-    public IReadOnlyList<Entity> Entities(TileChunkKey key) =>
-        _live.TryGetValue(key, out var block) ? block.Entities : Array.Empty<Entity>();
-
-    protected abstract IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set);
-
-    protected ComponentInit At(float x, float y) =>
-        CoreComponents.Transform.Init(new Transform { Translation = new(Origin + new Vector2(x, y) * CellSize, 0) });
-
-    protected int SyncBlocks(TileMap map, TileSet set, TileArea area)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var exiting = new HashSet<TileChunkKey>(_live.Keys);
-        var changed = new Dictionary<TileChunkKey, Block>();
-        try
+        var next = new Dictionary<Entity, Shown>();
+        foreach (var (entity, instance) in maps)
         {
-            foreach (var chunk in map.Visible(area))
+            if (PlaceOf(world, entity, instance) is not { } at) continue;
+            var old = _shown.GetValueOrDefault(entity);
+            var map = assets.GetData<TileMap>(instance.Map);
+            if (map is null || assets.GetData<TileSet>(map.TileSetHandle) is not { } set)
             {
-                if (set == _set && _live.TryGetValue(chunk.Key, out var current)
-                    && current.Source == chunk && current.Entities.All(World.Alive))
+                if (old is not null && assets.GetState(map?.TileSetHandle ?? instance.Map) == AssetState.Loading) next[entity] = old;
+                continue;
+            }
+            var source = new Source(map, set, instance.AreaOf(map), at);
+            if (old?.Source == source)
+            {
+                next[entity] = old;
+                continue;
+            }
+            var stays = old is not null && (old.Source.Set, old.Source.At) == (set, at);
+            var blocks = new Dictionary<TileChunkKey, Block>();
+            foreach (var chunk in map.Visible(source.Area))
+            {
+                blocks[chunk.Key] = stays && old!.Blocks.TryGetValue(chunk.Key, out var block) && block.Tiles == chunk
+                    ? block
+                    : new Block(chunk, [.. Spawn(world, entity, at, chunk, set)]);
+            }
+            next[entity] = new Shown(source, blocks);
+        }
+        foreach (var (entity, old) in _shown)
+        {
+            var now = next.GetValueOrDefault(entity);
+            if (ReferenceEquals(now, old)) continue;
+            foreach (var (key, block) in old.Blocks)
+            {
+                if (ReferenceEquals(now?.Blocks.GetValueOrDefault(key), block)) continue;
+                foreach (var gone in block.Entities)
                 {
-                    exiting.Remove(chunk.Key);
-                    continue;
+                    if (world.Alive(gone)) world.Despawn(gone);
                 }
-                var entities = new List<Entity>();
-                changed.Add(chunk.Key, new Block(chunk, entities.AsReadOnly()));
-                foreach (var e in Spawn(chunk, set)) entities.Add(e);
             }
         }
-        catch
-        {
-            foreach (var block in changed.Values) Release(block);
-            throw;
-        }
-        foreach (var key in exiting)
-            if (_live.Remove(key, out var previous)) Release(previous);
-        foreach (var (key, block) in changed) _live.Add(key, block);
-        _set = set;
-        return changed.Count;
-    }
-
-    private void Release(Block block)
-    {
-        foreach (var entity in block.Entities)
-            if (World.Alive(entity)) World.Despawn(entity);
-    }
-
-    public void Dispose()
-    {
-        if (_disposed) return;
-        _disposed = true;
-        foreach (var block in _live.Values) Release(block);
-        _live.Clear();
-        GC.SuppressFinalize(this);
+        _shown = next;
     }
 }

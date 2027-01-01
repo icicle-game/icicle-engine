@@ -738,7 +738,7 @@ public static class VrmPlugin
     public static SystemDefinition SpawnSpringsSystem { get; } = SystemDefinition.Define(
         "icicle.vrm.springBone.spawn",
         on: CoreSchedules.First,
-        after: [SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId],
+        after: [SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId, TransformPlugin.GenerateSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
@@ -1331,7 +1331,7 @@ public static class VrmPlugin
     public static SystemDefinition ExpressionsSystem { get; } = SystemDefinition.Define(
         "icicle.vrm.expressions",
         on: CoreSchedules.PostUpdate,
-        after: [TransformPlugin.PoseSetId],
+        after: [TransformPlugin.TransformSetId, TransformPlugin.PoseSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {

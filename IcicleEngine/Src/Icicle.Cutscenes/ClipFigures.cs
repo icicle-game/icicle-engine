@@ -89,8 +89,9 @@ internal sealed class ClipFigures
     }
 
     /// <summary>Puts figures where their marks say, moved on by the travel of the clip; at the end of a clip for the last time.</summary>
-    public static void Place(World world, IReadOnlyList<Shown> shown, ShownValues values)
+    public void Place(World world, IReadOnlyList<Shown> shown, ShownValues values)
     {
+        (Query Places, Query Parents)? rows = null;
         foreach (var one in shown)
         {
             foreach (var (who, mark, block, _, clip, length) in Blocks(world, one))
@@ -102,9 +103,11 @@ internal sealed class ClipFigures
                 var (time, wraps) = SecondOf(block, clip, MathF.Min(offset, length));
                 var travel = clip.Root is { } root ? root.Between(block.From, time, wraps, clip.Duration) : default;
                 if (TransformMath.TransformUnder(TransformMath.CurrentGlobalMatrix(world, mark)) is not { HasValue: true } at) continue;
-                var place = new Transform(
-                    at.Value.Translation + Vector3.Transform(travel.Move, at.Value.Rotation),
-                    at.Value.Rotation * SimMath.AxisAngle(Vector3.UnitY, travel.Turn));
+                // The mark only gives a place: the figure keeps its scale, and goes as far as its feet do.
+                var (places, parents) = rows ??= (Query<Transform>.In(world).Rows, Query<ChildOf>.In(world).Rows);
+                travel = travel.UpTo(who, PlayerOf(world, who, out _), places, parents)
+                    .OutOf(new Transform(default, at.Value.Rotation, own.Scale * ScaleAbove(world, who)));
+                var place = new Transform(at.Value.Translation + travel.Move, at.Value.Rotation * SimMath.AxisAngle(Vector3.UnitY, travel.Turn));
                 var above = ValueCodec.TryGetParent(world, who) is { } parent ? TransformMath.CurrentGlobalMatrix(world, parent) : [];
                 if (TransformMath.TransformUnder(TransformMath.GlobalMatrix(place), above) is not { HasValue: true } local) continue;
                 var placed = own with { Translation = local.Value.Translation, Rotation = local.Value.Rotation };
@@ -117,6 +120,19 @@ internal sealed class ClipFigures
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// The scale that what is above <paramref name="who"/> gives to something in it that stands along the axes of a mark. A mirror above it
+    /// shows as one in X there, which is how <see cref="TransformMath.TransformUnder"/> turns it.
+    /// </summary>
+    private static Vector3 ScaleAbove(World world, Entity who)
+    {
+        // shortcut: right where what is above has one size in all directions; take the whole matrix when a figure has to walk under another.
+        var scale = Vector3.One;
+        for (var next = ValueCodec.TryGetParent(world, who); next is { } above && world.TryGet(above, out Transform at); next = ValueCodec.TryGetParent(world, above)) scale *= at.Scale;
+        var size = Vector3.Abs(scale);
+        return scale.X * scale.Y * scale.Z < 0f ? size with { X = -size.X } : size;
     }
 
     /// <summary>Sends the Animation Events that clips passed after <see cref="Shown.Since"/>, but for those before <paramref name="from"/>, which were skipped.</summary>

@@ -344,4 +344,13 @@ public sealed class RootMotionTests
         var expected = Vector3.Transform(front, Matrix4x4.CreateRotationY(0.6f) * Matrix4x4.CreateTranslation(0f, 0f, 2f) * MatrixOf(start));
         Assert.InRange(Vector3.Distance(expected, Vector3.Transform(front, MatrixOf(app.World.Get<Transform>(player)))), 0f, 2e-3f);
     }
+
+    [Fact]
+    public void AFigureWithoutScaleGoesTheWayOfItsClipToTheLastBit()
+    {
+        var travel = new RootTravel(new Vector3(0.1f, 0.2f, 0.7f), 0.3f);
+        var left = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 1.1f);
+        Assert.Equal(travel, travel.OutOf(new Transform(new Vector3(3f))));
+        Assert.Equal(travel with { Move = Vector3.Transform(travel.Move, left) }, travel.OutOf(new Transform(default, left)));
+    }
 }

@@ -18,7 +18,7 @@ public sealed class TileMap
             if (value.TileSetRef is { } reference) value.TileSetHandle = ctx.Load(reference);
         }, static value => value.TileSetRef is { } reference ? [reference] : []);
 
-    /// <summary>The Asset handle of the Tile Set that the map is painted with; 0 when it names none, or when code made the map.</summary>
+    /// <summary>The Asset handle of the Tile Set that the map is painted with, which comes with a map that was loaded; code that makes one gives it. 0 when there is none.</summary>
     public uint TileSetHandle { get; private set; }
     private const int MaxBrush = 1_048_576;
     private readonly ImmutableDictionary<TileChunkKey, TileChunk> _chunks;
@@ -30,7 +30,7 @@ public sealed class TileMap
     public string? TileSetRef { get; }
     public IReadOnlyDictionary<TileChunkKey, TileChunk> Chunks => _chunks;
 
-    public TileMap(int width, int height, IEnumerable<string> layers, string? tileSetRef = null)
+    public TileMap(int width, int height, IEnumerable<string> layers, string? tileSetRef = null, uint tileSetHandle = 0)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
@@ -42,6 +42,7 @@ public sealed class TileMap
         Height = height;
         Layers = Array.AsReadOnly(names);
         TileSetRef = tileSetRef;
+        TileSetHandle = tileSetHandle;
         _chunks = ImmutableDictionary<TileChunkKey, TileChunk>.Empty;
     }
 

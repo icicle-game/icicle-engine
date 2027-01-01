@@ -32,14 +32,7 @@ public static class MeadowHall
     // The place of the parameter in Assets/Ragdoll/Animations/faller.animgraph.
     private const int SpeedParam = 0;
 
-    public static IDefinedEntry[] Entries
-    {
-        get
-        {
-            var follow = new FollowCamera();
-            return [Stroller.Definition, StrollSystem, ViewSystem(follow), follow.System("gallery.strollCamera")];
-        }
-    }
+    public static IDefinedEntry[] Entries => [Stroller.Definition, StrollSystem, ViewSystem];
 
     /// <summary>
     /// The way around the meadow: the path that was left bare of plants, but for a turn through the high grass down to the pond.
@@ -71,12 +64,12 @@ public static class MeadowHall
             }
         });
 
-    private static SystemDefinition ViewSystem(FollowCamera follow) => SystemDefinition.Define(
+    private static readonly SystemDefinition ViewSystem = SystemDefinition.Define(
         "gallery.strollView",
         on: CoreSchedules.Update,
-        run: (InputStateStore input, TimeData time, ScreenPrinter screen, Query<Mut<Stroller>, CharacterState> strollers, Query<Mut<Transform>, Mut<AnimationController>> figures) =>
+        run: static (InputStateStore input, TimeData time, ScreenPrinter screen, Query<Mut<Stroller>, CharacterState> strollers, Query<Mut<FollowCamera>> cameras, Query<Mut<Transform>, Mut<AnimationController>> figures) =>
         {
-            foreach (var (entity, row, state) in strollers)
+            foreach (var (row, state) in strollers)
             {
                 var stroller = row.Value;
                 var velocity = state.Velocity with { Y = 0f };
@@ -91,7 +84,7 @@ public static class MeadowHall
                 }
                 if (input.IsMouseDown(0)) stroller.View -= (float)input.MouseDelta.Dx * 0.005f;
                 row.Value = stroller;
-                follow.Follow(stroller.Camera, entity, new CameraOrbit(Distance: 5.2f, stroller.View, 0.22f, Pivot: new(0f, 0.6f, 0f), HalfLife: 0.08f));
+                if (cameras.TryGet(stroller.Camera, out var camera)) camera.Value = camera.Value with { Yaw = stroller.View };
                 if (!figures.TryGet(stroller.Figure, out var at, out var graph)) continue;
                 at.Value = at.Value with { Rotation = SimMath.AxisAngle(Vector3.UnitY, stroller.Heading) };
                 graph.Value = graph.Value.WithParam(SpeedParam, stroller.Stride);

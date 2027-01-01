@@ -250,7 +250,7 @@ public sealed class AnimationPlaybackTests
 
         var (singleHash, loadedA) = await RunAsync(ExecutorMode.Single, 1);
         var (parallelHash, _) = await RunAsync(ExecutorMode.Parallel, 4);
-        Assert.Equal("7b3883fe9538a804", singleHash);
+        Assert.Equal("bbddbf80cb2d8a8f", singleHash);
         Assert.Equal(singleHash, parallelHash);
 
         // Clip record equality/hash code must not drift after populating internal channel cache,

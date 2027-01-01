@@ -46,13 +46,13 @@ public static class Game
     private const int SpeedParam = 0;
     private const int InAirParam = 1;
 
-    private static SystemDefinition LookSystem(FollowCamera follow) => SystemDefinition.Define(
+    private static readonly SystemDefinition LookSystem = SystemDefinition.Define(
         "game.look",
         on: CoreSchedules.Update,
-        run: (InputStateStore input, InputFrameStore frame, TimeData time, ScreenPrinter screen, Query<Mut<Player>> players) =>
+        run: static (InputStateStore input, InputFrameStore frame, TimeData time, ScreenPrinter screen, Query<Mut<Player>> players, Query<Mut<FollowCamera>> cameras) =>
         {
             var (stickX, stickY) = input.Axis2d("look");
-            foreach (var (entity, row) in players)
+            foreach (var (_, row) in players)
             {
                 var player = row.Value;
                 var looking = player.Looking;
@@ -64,7 +64,8 @@ public static class Game
                 player.Yaw -= (float)dx * player.Look + (float)stickX * StickSpeed * time.Dt;
                 player.Pitch = Math.Clamp(player.Pitch - (float)dy * player.Look - (float)stickY * StickSpeed * time.Dt, -1.2f, 0.6f);
                 row.Value = player;
-                follow.Follow(player.Camera, entity, new CameraOrbit(Distance: 4.2f, player.Yaw, -player.Pitch, Pivot: new Vector3(0f, 0.7f, 0f), HalfLife: 0.04f));
+                // Whom it follows, and from how far, is set in the Scene.
+                if (cameras.TryGet(player.Camera, out var camera)) camera.Value = camera.Value with { Yaw = player.Yaw, Pitch = -player.Pitch };
             }
             if (time.Frame == 0)
                 screen.Print("WASD: walk | Space: jump | Click: turn the camera | Esc: free the mouse", key: "game.keys", seconds: 8);
@@ -134,22 +135,18 @@ public static class Game
             }
         });
 
-    public static IPlugin CreatePlugin()
-    {
-        var follow = new FollowCamera();
-        return new PluginDefinition(
-            "game",
-            register: [Player.Definition, LookSystem(follow), WalkSystem, AnimateSystem, StepSystem, follow.System("game.camera")],
-            startSync: static (ctx, _) =>
-            {
-                var actions = ctx.World.Resource<InputActionsStore>();
-                actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
-                actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("ArrowDown"), new KeyBinding("KeyW", -1), new KeyBinding("ArrowUp", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
-                actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));
-                actions.Bind("look.x", [new GamepadAxisBinding(GamepadAxis.RightX)]);
-                actions.Bind("look.y", [new GamepadAxisBinding(GamepadAxis.RightY)]);
-                actions.BindAxis2d("look", new Axis2dBinding("look.x", "look.y"));
-                actions.Bind("jump", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
-            });
-    }
+    public static IPlugin CreatePlugin() => new PluginDefinition(
+        "game",
+        register: [Player.Definition, LookSystem, WalkSystem, AnimateSystem, StepSystem],
+        startSync: static (ctx, _) =>
+        {
+            var actions = ctx.World.Resource<InputActionsStore>();
+            actions.Bind("walk.x", [new KeyBinding("KeyD"), new KeyBinding("ArrowRight"), new KeyBinding("KeyA", -1), new KeyBinding("ArrowLeft", -1), new GamepadAxisBinding(GamepadAxis.LeftX)]);
+            actions.Bind("walk.z", [new KeyBinding("KeyS"), new KeyBinding("ArrowDown"), new KeyBinding("KeyW", -1), new KeyBinding("ArrowUp", -1), new GamepadAxisBinding(GamepadAxis.LeftY)]);
+            actions.BindAxis2d("walk", new Axis2dBinding("walk.x", "walk.z"));
+            actions.Bind("look.x", [new GamepadAxisBinding(GamepadAxis.RightX)]);
+            actions.Bind("look.y", [new GamepadAxisBinding(GamepadAxis.RightY)]);
+            actions.BindAxis2d("look", new Axis2dBinding("look.x", "look.y"));
+            actions.Bind("jump", [new KeyBinding("Space"), new GamepadButtonBinding(GamepadButton.A)]);
+        });
 }

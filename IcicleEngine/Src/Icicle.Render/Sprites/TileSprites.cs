@@ -3,32 +3,31 @@ using Icicle.Core;
 
 namespace Icicle.Render;
 
-/// <summary>
-/// Draws a <see cref="TileMap"/> with a Sprite for every tile near the Camera; a tile that the Tile Set does not have shows in
-/// magenta.
-/// </summary>
-public sealed class TileSprites(World world, float cellSize = 1f, Vector2 origin = default) : TileEntities(world, cellSize, origin)
+/// <summary>Draws every <see cref="TileMapInstance"/> with a Sprite for each tile, below its Entity.</summary>
+internal sealed class TileSprites : TileEntities, IResource<TileSprites>
 {
-    /// <summary>
-    /// Draws the tiles in <paramref name="view"/> and removes those outside it, and returns how many blocks of 16 by 16 cells it
-    /// built: 0 when nothing had to change.
-    /// </summary>
-    public int Sync(TileMap map, TileSet tiles, TileArea view) => SyncBlocks(map, tiles, view);
+    public static ResourceDefinition<TileSprites> Definition { get; } = ResourceDefinition.DefineObject<TileSprites>("icicle.tiles.sprites", state: false);
 
-    protected override IEnumerable<Entity> Spawn(TileChunk chunk, TileSet set)
+    public static SystemDefinition UpdateSystem { get; } = SystemDefinition.Define(
+        "icicle.tiles.sprites",
+        on: CoreSchedules.First,
+        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, TransformPlugin.EndPreviewSetId],
+        @in: [TransformPlugin.GenerateSetId],
+        edit: EditPolicy.Run,
+        pinned: true,
+        run: static (World world, TileSprites tiles, AssetStore assets) => tiles.Update(world, assets));
+
+    // They move with the map, so its place is no reason to make them anew.
+    protected override Transform? PlaceOf(World world, Entity map, in TileMapInstance instance) => instance.Drawn ? new Transform() : null;
+
+    protected override IEnumerable<Entity> Spawn(World world, Entity map, Transform at, TileChunk chunk, TileSet set)
     {
         foreach (var (x, y, id) in chunk.Cells())
         {
-            var sprite = new Sprite();
-            sprite.Size = new Vector2(CellSize);
-            if (set.Tiles.TryGetValue(id, out var tile))
-            {
-                sprite.Texture = set.TextureHandle;
-                sprite.Rect = tile.Rect;
-            }
-            else sprite.Color = new Vector4(1, 0, 1, 1);
-            yield return World.Spawn(SceneComponents.Generated.Init(), At(x + .5f, y + .5f), SpriteComponents.Sprite.Init(sprite),
-                SpriteComponents.Sorting.Init(("order", chunk.Key.Layer)));
+            var sprite = set.Tiles.TryGetValue(id, out var tile)
+                ? new Sprite { Texture = set.TextureHandle, Rect = tile.Rect, Size = Vector2.One }
+                : new Sprite { Color = new Vector4(1f, 0f, 1f, 1f), Size = Vector2.One };
+            yield return world.Spawn(new Generated(), new TileMapPiece(), new ChildOf(map), new Transform(new Vector3(x + 0.5f, y + 0.5f, 0f)), sprite, new Sorting { Order = chunk.Key.Layer });
         }
     }
 }

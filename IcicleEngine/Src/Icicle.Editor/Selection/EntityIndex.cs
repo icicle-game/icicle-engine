@@ -7,7 +7,7 @@ namespace Icicle.Editor.Selection;
 public sealed class EntityIndex
 {
     private readonly HashSet<ulong> _instances;
-    // The tiles of a ground and the trees on it: thousands that nobody wants to scroll past. They are not listed.
+    // The tiles of a ground or a Tile Map and the trees on it: thousands that nobody wants to scroll past. They are not listed.
     private readonly HashSet<ulong> _pieces = [];
     private readonly Dictionary<ulong, ulong> _parent;
     private readonly Dictionary<ulong, ImmutableArray<ulong>> _children;
@@ -35,7 +35,7 @@ public sealed class EntityIndex
         _components = components;
         foreach (var e in order)
         {
-            if (ComponentsOf(e) is var names && (names.Contains("icicle.TerrainTile") || names.Contains("icicle.PlantTrunk"))) _pieces.Add(e);
+            if (ComponentsOf(e) is var names && (names.Contains("icicle.TerrainTile") || names.Contains("icicle.PlantTrunk") || names.Contains("icicle.TileMapPiece"))) _pieces.Add(e);
         }
         Order = _pieces.Count == 0 ? order : order.RemoveAll(_pieces.Contains);
 

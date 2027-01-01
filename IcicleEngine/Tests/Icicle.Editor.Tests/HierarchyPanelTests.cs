@@ -170,15 +170,17 @@ public sealed class HierarchyPanelTests
         Assert.True(set.Has("player"));
     }
 
-    /// <summary>A ground may have thousands of tiles and trees, which nobody wants to scroll past or change one by one.</summary>
-    [Fact]
-    public void ThePiecesOfAGroundAreNotListedAndATileStandsForIt()
+    /// <summary>A ground may have thousands of tiles and trees, which nobody wants to scroll past or change one by one, and so may a Tile Map.</summary>
+    [Theory]
+    [InlineData("icicle.TerrainTile")]
+    [InlineData("icicle.TileMapPiece")]
+    public void ThePiecesOfAGroundAreNotListedAndATileStandsForIt(string piece)
     {
         // The ground, a tile of it, a tree on it, and a lamp that somebody put there.
         var index = new EntityIndex(
             [1, 2, 3, 4], [], new() { [2] = 1, [4] = 1 }, new() { [1] = [2, 4] },
             new() { [1] = "ground", [4] = "lamp" }, new(StringComparer.Ordinal) { ["ground"] = 1, ["lamp"] = 4 },
-            new() { [1] = [], [2] = ["icicle.TerrainTile"], [3] = ["icicle.PlantTrunk"], [4] = [] });
+            new() { [1] = [], [2] = [piece], [3] = ["icicle.PlantTrunk"], [4] = [] });
         Assert.Equal<ulong>([1, 4], index.Order);
         Assert.Equal<ulong>([4], index.ChildrenOf(1));
         Assert.Equal((1ul, 4ul), (index.Promoted(2), index.Promoted(4)));

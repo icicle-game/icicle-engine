@@ -889,7 +889,7 @@ _Avoid_: Foliage, Vegetation, Grass layer, Scatter
 _Avoid_: Ocean, Fluid, Liquid
 
 **Follow Camera**
-绕目标旋转的根 Camera，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。相机状态由每个视图的游戏会话独立持有。
+带 `icicle.FollowCamera` 的根 Camera：绕目标旋转，按半衰期平滑跟随，在物理插值后用球形扫掠缩短受遮挡的距离。跟随到哪里了记在 `icicle.FollowCameraState` 里，随 World 回退。
 
 **Transform**:
 Entity 相对父 Entity 的平移、旋转和缩放，2D 与 3D 共用同一个；世界单位是米。
@@ -1044,7 +1044,7 @@ _Avoid_: Canvas layer, Z layer, Render layer（Render layer 指相机可见性�
 _Avoid_: Y-sort（只是 Sort Axis 的一种取值）, Custom axis, Depth axis
 
 **Tile Set 与 Tile Map**
-`.tileset` 把正整数编号映射到图集矩形和碰撞标记。`.tilemap` 以 16×16 格为一块，分层保存正交地图。零表示空白。Sprite 和物理各自决定可见或参与模拟的范围。
+`.tileset` 把正整数编号映射到图集矩形和碰撞标记。`.tilemap` 以 16×16 格为一块，分层保存正交地图。零表示空白。`icicle.TileMapInstance` 把一张地图放进 World：引擎为活动区域里的每一块生成 Sprite 和 Collider，它们是派生的，随 Step 回退。
 
 **Sprite Frame**
 引用 Tile Set 中的一格，配有持续时间和可选事件。通过 `SpriteFrames.Clip` 转换成 Animation Clip。矩形作为一个完整的值参与阶梯采样和状态切换。

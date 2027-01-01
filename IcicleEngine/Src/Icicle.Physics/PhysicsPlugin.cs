@@ -54,6 +54,7 @@ public static class PhysicsPlugin
             PhysicsComponents.PhysicsJoint,
             PhysicsComponents.PhysicsVolume,
             PhysicsComponents.BlockingVolume,
+            FollowCamera.Definition,
             FollowCameraState.Definition,
             PhysicsResources.Gravity,
             .. PhysicsResources.ConsoleGravity.Variables,
@@ -67,6 +68,8 @@ public static class PhysicsPlugin
             PhysicsMessages.SensorExited,
             PhysicsSet,
             PhysicsVolumeSet,
+            TileColliders.Definition,
+            TileColliders.UpdateSystem,
             PhysicsVolumes.SyncBlockingVolumesSystem,
             PhysicsVolumes.ApplyPhysicsVolumesSystem,
             PhysicsStep.BeginSystem,
@@ -76,10 +79,12 @@ public static class PhysicsPlugin
             PhysicsStep.WritebackSystem,
             PhysicsStep.RecordSystem,
             PhysicsStep.InterpolateSystem,
+            FollowCameras.System,
             .. PhysicsMethods.All,
         ],
         startSync: static (ctx, _) =>
         {
             ctx.World.InsertObjectResource(PhysicsResources.SyncState, new PhysicsSyncState());
+            ctx.World.SetResource(new TileColliders());
         });
 }

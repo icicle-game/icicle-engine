@@ -1052,9 +1052,12 @@ public static class SpritePlugin
                 static world => world.GetObjectResource<SpritePool>(SpritePool.Resource)?.Sorted.Slots.Count ?? 0),
             KeysSystem,
             ExtractSystem,
+            TileSprites.Definition,
+            TileSprites.UpdateSystem,
         ],
         start: static (ctx, _, _) =>
         {
+            ctx.World.SetResource(new TileSprites());
             ctx.World.InsertObjectResource<IReadOnlyList<SortingLayer>>(
                 SpriteComponents.SortingLayers,
                 [new SortingLayer("default", [0f, 0f, 1f])]);

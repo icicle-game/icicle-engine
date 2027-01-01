@@ -52,28 +52,22 @@ public static class RootMotionPlugin
             {
                 if (motions.Get<RootMotion>(row).Drive != RootMotionDrive.Character) continue;
                 var step = steps.Get<RootMotionStep>(row);
-                var (way, turn) = (step.Move, step.Turn);
                 var character = entities[row];
-                while (true)
+                while (!characters.Has(character))
                 {
-                    if (places.Locate(character, ref at) && at.Chunk!.TryGetColumn(CoreComponents.Transform, out var place))
-                    {
-                        var local = place.Get<Transform>(at.Row);
-                        way = Vector3.Transform(way * local.Scale, local.Rotation);
-                        // In a mirror a turn to the left is one to the right.
-                        if (local.Scale.X * local.Scale.Z < 0f) turn = -turn;
-                    }
-                    if (characters.Has(character)) break;
                     character = JointPose.ParentOf(parents, character)
                         ?? throw new InvalidOperationException($"RootMotion on {entities[row]} drives a character, but neither it nor an Entity above it has a CharacterController.");
                 }
-                if (!travels.TryAdd(character, new CharacterTravel(way / seconds, step.Share, step.Height)))
+                places.Locate(character, ref at);
+                at.Chunk!.TryGetColumn(CoreComponents.Transform, out var place);
+                var way = step.Travel.UpTo(character, entities[row], places, parents).OutOf(place.Get<Transform>(at.Row));
+                if (!travels.TryAdd(character, new CharacterTravel(way.Move / seconds, step.Share, step.Height)))
                     throw new InvalidOperationException($"RootMotion on {entities[row]} drives the character {character}, which another figure drives already.");
-                if (turn == 0f) continue;
+                if (way.Turn == 0f) continue;
                 characters.Locate(character, ref at);
                 at.Chunk!.TryGetColumn(CoreComponents.Transform, out var turned);
                 var now = turned.Get<Transform>(at.Row);
-                now.Rotation = Quaternion.Normalize(now.Rotation * SimMath.AxisAngle(Vector3.UnitY, turn));
+                now.Rotation = Quaternion.Normalize(now.Rotation * SimMath.AxisAngle(Vector3.UnitY, way.Turn));
                 turned.Set(at.Row, in now);
             }
         });

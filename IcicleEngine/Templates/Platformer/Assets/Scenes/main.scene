@@ -3,7 +3,6 @@ format = "icicle.scene@1"
 
 [components]
 "game.Figure" = 1
-"game.Level" = 1
 "game.Player" = 1
 "icicle.Camera" = 1
 "icicle.CharacterController2D" = 1
@@ -11,6 +10,7 @@ format = "icicle.scene@1"
 "icicle.Projection" = 1
 "icicle.Sorting" = 1
 "icicle.Sprite" = 1
+"icicle.TileMapInstance" = 1
 "icicle.Transform" = 1
 
 [[entities]]
@@ -80,7 +80,7 @@ translation = [28.8, 0.0, 0.0]
 [[entities]]
 id = "level"
 
-[entities.components."game.Level"]
+[entities.components."icicle.TileMapInstance"]
 map = "icicle.tileMap:pf4m5a6p7a"
 
 [entities.components."icicle.Transform"]

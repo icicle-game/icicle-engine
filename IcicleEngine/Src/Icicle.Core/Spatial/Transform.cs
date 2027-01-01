@@ -898,6 +898,8 @@ public static unsafe class TransformPlugin
             CoreComponents.GlobalTransform,
             CoreComponents.Transform,
             CameraShown.Definition,
+            TileMapInstance.Definition,
+            TileMapPiece.Definition,
             TransformSet,
             PoseSet,
             ViewSet,

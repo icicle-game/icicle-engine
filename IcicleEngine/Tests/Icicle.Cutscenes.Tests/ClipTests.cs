@@ -21,11 +21,15 @@ public sealed class ClipTests
         [Track([0f], [0f, 1f, 0f])], 2f, Events: [new AnimationEventData(0f, "left"), new AnimationEventData(1f, "right")],
         Root: new AnimationRootTrack(Bone, [0f, 2f], [0f, 0f, 0f, 0f, 0f, -4f], [0f, 0f])));
 
+    /// <summary>Goes ahead and a little to the right in 2 seconds, and turns to the left.</summary>
+    private static readonly AnimationRootTrack Way = new(Bone, [0f, 2f], [0f, 0f, 0f, 0.5f, 0f, -4f], [0f, 0.6f]);
+    private static readonly string Curve = AnimationCodec.ToToml(new AnimationClipData([Track([0f], [0f, 1f, 0f])], 2f, Root: Way));
+
     private static uint Bone => AnimationCodec.TargetId("Rig/Bone");
     private static AnimationChannelData Track(float[] times, float[] values) => new(Bone, "translation", times, values);
     private static string Clip(float duration, params AnimationChannelData[] tracks) => AnimationCodec.ToToml(new AnimationClipData(tracks, duration));
 
-    private static readonly Dictionary<string, string> Files = new() { ["Idle.anim"] = Idle, ["Look.anim"] = Look, ["Point.anim"] = Point, ["Walk.anim"] = Walk };
+    private static readonly Dictionary<string, string> Files = new() { ["Idle.anim"] = Idle, ["Look.anim"] = Look, ["Point.anim"] = Point, ["Walk.anim"] = Walk, ["Curve.anim"] = Curve };
 
     private static string Block(string text) => $"[[clips]]\nwho = \"guard\"\n{text.ReplaceLineEndings("\n").Replace("clip = \"", "clip = \"icicle.animationClip:")}\n";
 
@@ -151,6 +155,44 @@ public sealed class ClipTests
         stage.World.Send(new SkipCutscene());
         stage.Steps(1);
         Near(new(-10f, 0f, 9f), World());
+    }
+
+    [Theory]
+    [InlineData("guard", 2f, 2f, 2f)]
+    [InlineData("body", 2f, 2f, 2f)]
+    [InlineData("cart", 2f, 2f, 2f)]
+    [InlineData("body", 1f, 1f, 1f, 3f)]
+    [InlineData("body", -1f, 1f, 1f)]
+    [InlineData("guard", 2f, 2f, -2f)]
+    [InlineData("cart", -1f, 1f, 1f)]
+    [InlineData("cart", 2f, 2f, -2f, 0.4f)]
+    public async Task AFigureGoesFromItsMarkAsItsFeetDoHoweverItStandsInWhatIsAboveIt(string which, float x, float y, float z, float turned = 0f)
+    {
+        await using var stage = await StartAsync(
+            "duration = 8.0\n" + Block("at = 1.0\nclip = \"Curve.anim\"\nmark = \"door\""),
+            world =>
+            {
+                world.Spawn(Stage.Named("door", new Transform(new(0f, 0f, 9f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2f)) with { Scale = new(3f) }));
+                world.Set(world.FindBySceneId("guard")!.Value, new ChildOf(world.Spawn(Stage.Named("cart", new Transform(new(0f, 5f, 0f))))));
+                var one = world.FindBySceneId(which)!.Value;
+                world.Set(one, world.Get<Transform>(one) with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, turned), Scale = new(x, y, z) });
+            });
+        Vector3 Seen(Vector3 inFigure)
+        {
+            var m = TransformMath.CurrentGlobalMatrix(stage.World, stage.Find("body"));
+            return new(
+                m[0] * inFigure.X + m[1] * inFigure.Y + m[2] * inFigure.Z + m[3],
+                m[4] * inFigure.X + m[5] * inFigure.Y + m[6] * inFigure.Z + m[7],
+                m[8] * inFigure.X + m[9] * inFigure.Y + m[10] * inFigure.Z + m[11]);
+        }
+        stage.Play();
+        stage.Steps(8);
+        Near(new(0f, 0f, 9f), Seen(default));
+        // Where a point of the figure would be if the clip still moved its bones.
+        var point = new Vector3(0.3f, 1f, -1f);
+        var expected = Seen(Vector3.Transform(point, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 0.6f)) + new Vector3(0.5f, 0f, -4f));
+        stage.Steps(16);
+        Near(expected, Seen(point));
     }
 
     [Fact]

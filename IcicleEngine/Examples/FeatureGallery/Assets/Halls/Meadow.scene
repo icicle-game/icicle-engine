@@ -12,6 +12,7 @@ format = "icicle.scene@1"
 "icicle.ChildOf" = 1
 "icicle.Collider" = 1
 "icicle.DirectionalLight" = 1
+"icicle.FollowCamera" = 1
 "icicle.MeshRenderer" = 1
 "icicle.PlantPusher" = 1
 "icicle.Plants" = 1
@@ -40,6 +41,13 @@ id = "camera"
 
 [entities.components."icicle.Camera"]
 path = "icicle.forwardPlus"
+
+[entities.components."icicle.FollowCamera"]
+target = "stroller"
+distance = 5.2
+pitch = 0.22
+pivot = [0.0, 0.6, 0.0]
+halfLife = 0.08
 
 [entities.components."icicle.Projection"]
 fovY = 0.85

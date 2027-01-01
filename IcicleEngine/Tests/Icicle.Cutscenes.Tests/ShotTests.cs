@@ -342,7 +342,6 @@ public sealed class ShotTests
     {
         static async Task<(List<string> Hashes, Vector3 Seen)> RunAsync(string text)
         {
-            var rig = new FollowCamera();
             await using var stage = await Stage.StartAsync(
                 text,
                 world =>
@@ -352,10 +351,10 @@ public sealed class ShotTests
                         "ball", new Transform(new(0f, 4f, 0f)), new RigidBody { Kind = RigidBodyKind.Dynamic },
                         PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f))));
                     world.Spawn(new Transform(), new RigidBody { Kind = RigidBodyKind.Static }, PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", new[] { 9f, 0.5f, 9f })));
-                    rig.Follow(world.FindBySceneId("eye")!.Value, ball, new CameraOrbit(5f));
+                    world.Insert(world.FindBySceneId("eye")!.Value, new FollowCamera { Target = ball });
                     world.Spawn(Stage.Named("child", new Camera { Order = 3 }, new Transform(new(0f, 1f, 0f)), new ChildOf(ball)));
                 },
-                more: [VolumePlugin.Instance, JoltPhysicsPlugin.Instance, new PluginDefinition("rig", register: [rig.System("rig.follow")])]);
+                more: [VolumePlugin.Instance, JoltPhysicsPlugin.Instance]);
             stage.Play();
             var (hashes, seen) = (new List<string>(), Vector3.Zero);
             for (var i = 0; i < 60; i++)

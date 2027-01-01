@@ -1195,7 +1195,7 @@ public static class AnimationGraphRuntime
     internal static SystemDefinition CreateEnsureLayersSystem() => SystemDefinition.Define(
         AnimationPlugin.EnsureLayersSystemId,
         on: CoreSchedules.First,
-        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId],
+        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId, TransformPlugin.GenerateSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {

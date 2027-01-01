@@ -276,7 +276,7 @@ internal sealed class CutsceneRunner : IGoesBack
     public void WriteKeys(World world)
     {
         if (!_picture.Lends) _cameras.GiveBack(world);
-        ClipFigures.Place(world, _shown, _scene);
+        _figures.Place(world, _shown, _scene);
         foreach (var shown in _shown)
         {
             foreach (var (who, component, channel) in shown.Plan.Keys)

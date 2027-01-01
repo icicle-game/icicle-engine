@@ -6,7 +6,7 @@ namespace Icicle.Physics.Tests;
 
 public sealed class PhysicsCoreTests
 {
-    private static async Task<App> StartPhysicsAppAsync(AppMode mode = AppMode.Play, bool interpolate = true, int workerThreads = 0, int maxBodies = 10240)
+    private static async Task<App> StartPhysicsAppAsync(AppMode mode = AppMode.Play, bool interpolate = true, int workerThreads = 0, int maxBodies = 10240, SystemDefinition? more = null)
     {
         var cfg = new System.Text.Json.Nodes.JsonObject
         {
@@ -15,7 +15,7 @@ public sealed class PhysicsCoreTests
             ["maxBodies"] = maxBodies,
         };
         var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, (JoltPhysicsPlugin.Instance, cfg)],
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, (JoltPhysicsPlugin.Instance, cfg), new PluginDefinition("test", register: more is null ? [] : [more])],
             Mode: mode,
             ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
@@ -97,33 +97,95 @@ public sealed class PhysicsCoreTests
         Assert.Equal(0, queries.GetStats().Bodies);
     }
 
+    /// <summary>A floor of tiles, one high, as a Game makes one in code.</summary>
+    private static uint TileFloor(App app, int width)
+    {
+        var set = app.Assets.Create("icicle.tileSet:#set", new TileSet("Assets/Test.png", [new(1, new(0, 0, 1, 1), Solid: true), new(2, new(0, 0, 1, 1))]));
+        return app.Assets.Create("icicle.tileMap:#floor", new TileMap(width, 8, ["Ground"], tileSetHandle: set).Paint(0, new(0, 0, width, 1), 1), [set]);
+    }
+
+    private static List<(Entity Entity, Transform At, Vector2 Half)> TileColliders(World world)
+    {
+        var found = new List<(Entity, Transform, Vector2)>();
+        foreach (var (entity, _, at, collider) in Query<TileMapPiece, Transform, Collider2D>.In(world)) found.Add((entity, at, collider.HalfExtents));
+        return [.. found.OrderBy(static one => one.Item2.Translation.X)];
+    }
+
+    private static Entity Ball(World world, float x) => world.Spawn(
+        new Transform(new Vector3(x, 2f, 0f)), new RigidBody2D { Kind = RigidBodyKind.Dynamic },
+        new Collider2D { Shape = ColliderShape2DKind.Circle, Radius = 0.5f, Friction = 0f }, new Velocity2D { Linear = new Vector2(4f, 0f) });
+
     [Fact]
-    public async Task TileCollidersHoldAMovingBodyAcrossChunksAndReleaseOnEviction()
+    public async Task ATileMapHoldsAMovingBodyAcrossItsBlocksAndNoLongerWhereItsAreaIsNot()
     {
         await using var app = await StartPhysicsAppAsync(interpolate: false);
         var world = app.World;
-        var map = new TileMap(32, 8, ["Ground"]).Paint(0, new(0, 0, 32, 1), 1);
-        var set = new TileSet("Assets/Test.png", [new(1, new(0, 0, 1, 1), Solid: true)]);
-        using var colliders = new TileColliders(world);
-        var view = new TileArea(10, 0, 12, 8);
-        Assert.Equal(2, colliders.Sync(map, set, view));
-        Assert.Single(colliders.Entities(new(0, 0, 0)));
-        var ball = world.Spawn(
-            CoreComponents.Transform.Init(("translation", Vec3(13f, 2, 0))),
-            PhysicsComponents.RigidBody2D.Init(("kind", "dynamic")),
-            PhysicsComponents.Collider2D.Init(("shape", "circle"), ("radius", .5f), ("friction", 0f)),
-            PhysicsComponents.Velocity2D.Init(("linear", Vec2(4, 0))));
-        for (int i = 0; i < 120; i++) app.Step(1.0 / 60);
-        var pos = (float[])world.Get(ball, CoreComponents.Transform)!["translation"]!;
-        Assert.True(pos[0] > 17);
-        Assert.InRange(pos[1], 1.45f, 1.55f);
-        Assert.Equal(0, colliders.Sync(map, set, view));
-        colliders.Sync(map, set, new(0, 0, 1, 1));
-        Assert.Empty(colliders.Entities(new(0, 1, 0)));
-        for (int i = 0; i < 60; i++) app.Step(1.0 / 60);
-        Assert.True(((float[])world.Get(ball, CoreComponents.Transform)!["translation"]!)[1] < 0);
+        var level = world.Spawn(new Transform(), new TileMapInstance { Map = TileFloor(app, 48), AreaCenter = new(16f, 4f), AreaSize = new(12f, 8f) });
+        app.Step(1.0 / 60);
+        Assert.Equal([(new Vector3(8f, 0.5f, 0f), new Vector2(8f, 0.5f)), (new Vector3(24f, 0.5f, 0f), new Vector2(8f, 0.5f))], TileColliders(world).Select(static one => (one.At.Translation, one.Half)));
+        var left = TileColliders(world)[0].Entity;
+        var ball = Ball(world, 13f);
+        for (var i = 0; i < 120; i++) app.Step(1.0 / 60);
+        var at = world.Get<Transform>(ball).Translation;
+        Assert.True(at.X > 17f);
+        Assert.InRange(at.Y, 1.45f, 1.55f);
+
+        world.Set(level, world.Get<TileMapInstance>(level) with { AreaCenter = new(1f, 1f), AreaSize = new(2f, 2f) });
+        for (var i = 0; i < 60; i++) app.Step(1.0 / 60);
+        Assert.Equal(left, Assert.Single(TileColliders(world)).Entity);
+        Assert.True(world.Get<Transform>(ball).Translation.Y < 0f);
+
+        world.Set(level, world.Get<TileMapInstance>(level) with { Solid = false });
+        app.Step(1.0 / 60);
+        Assert.Empty(TileColliders(world));
     }
 
+    [Fact]
+    public async Task TheTilesAreWhereTheEntityOfTheirMapIsAndGoWithIt()
+    {
+        await using var app = await StartPhysicsAppAsync(interpolate: false);
+        var world = app.World;
+        var level = world.Spawn(new Transform(new Vector3(10f, 5f, 0f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2f), new Vector3(2f)), new TileMapInstance { Map = TileFloor(app, 16) });
+        app.Step(1.0 / 60);
+        // It stands on end: from 5 m up to 37 m, and 2 m to the left of the Entity.
+        var queries = world.GetObjectResource<PhysicsQueries>(PhysicsResources.Queries)!;
+        Assert.Equal(4f, queries.Raycast2D(new Vector2(14f, 36.5f), -Vector2.UnitX, 50f)!.Value.Distance, 1e-3f);
+        Assert.Null(queries.Raycast2D(new Vector2(14f, 37.5f), -Vector2.UnitX, 50f));
+        world.Set(level, new Transform());
+        app.Step(1.0 / 60);
+        Assert.Equal(new Vector3(8f, 0.5f, 0f), Assert.Single(TileColliders(world)).At.Translation);
+        world.Despawn(level);
+        app.Step(1.0 / 60);
+        Assert.Empty(TileColliders(world));
+    }
+
+    [Fact]
+    public async Task TheTilesAroundAPlayerGoBackWithTheSteps()
+    {
+        var follow = SystemDefinition.Define("test.follow", on: CoreSchedules.Update, run: static (Query<Mut<TileMapInstance>> levels, Query<Velocity2D, Transform> balls) =>
+        {
+            foreach (var (_, level) in levels)
+            foreach (var (_, at) in balls) level.Value = level.Value with { AreaCenter = new(at.Translation.X, at.Translation.Y) };
+        });
+        await using var app = await StartPhysicsAppAsync(more: follow);
+        var world = app.World;
+        world.Spawn(new Transform(), new TileMapInstance { Map = TileFloor(app, 64), AreaCenter = new(3f, 2f), AreaSize = new(8f, 8f) });
+        app.Step(0.0);
+        var ball = Ball(world, 3f);
+        app.Step(1.0 / 60);
+        var (test, blocks) = (new SyncTest(app, 9), new HashSet<string>());
+        for (var step = 0; step < 500; step++)
+        {
+            test.BeforeStep();
+            app.Step(1.0 / 60);
+            var different = test.AfterStep();
+            Assert.True(different is null, $"Step {step}: {string.Join('\n', (different ?? []).Take(4))}");
+            blocks.Add(string.Join(' ', TileColliders(world).Select(static one => one.At.Translation.X)));
+            if (step > 30) Assert.InRange(world.Get<Transform>(ball).Translation.Y, 1.45f, 1.55f);
+        }
+        Assert.Equal((500, 0), (test.Compared, test.Restarts));
+        Assert.Equal(["8", "8 24", "24", "24 40"], blocks);
+    }
 
     [Fact]
     public void PhysicsPlugin_RequiresBackendContract()
