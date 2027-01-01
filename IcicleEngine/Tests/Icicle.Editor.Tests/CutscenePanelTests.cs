@@ -504,6 +504,20 @@ public sealed class CutscenePanelTests
         await rig.UntilAsync(() => ProblemOf(CutsceneList.Shots, 1) == "shot 2 is seen from \"nowhere\", which has no icicle.Shot" || cutscenes.Problem == "nobody is called \"ghost\"");
     }
 
+    [Theory]
+    // A clip whose name begins as that of another.
+    [InlineData("[[texts]]", $"[[clips]]\nat = 2.5\nwho = \"hero\"\nclip = \"{Wave}Back\"\n\n[[texts]]", CutsceneList.Clips)]
+    // Somebody who is called as a block is.
+    [InlineData("view = \"far\"", "view = \"clip 1\"", CutsceneList.Shots)]
+    public async Task AProblemIsOnlyOfTheBlockThatHasIt(string good, string bad, CutsceneList list)
+    {
+        await using var shown = await ShowAsync(Alarm.Replace(good, bad));
+        var cutscenes = shown.Rig.Cutscenes;
+        await shown.Rig.UntilAsync(() => cutscenes.Problem is not null && cutscenes.Data is not null);
+        Assert.Equal(cutscenes.Problem, cutscenes.ProblemOf(MessageCatalog.EnUs, new(list, 1)));
+        Assert.Null(cutscenes.ProblemOf(MessageCatalog.EnUs, new(CutsceneList.Clips, 0)));
+    }
+
     [Fact]
     public async Task AFileThatCannotBeReadSaysWhyAndIsLeftAlone()
     {

@@ -184,7 +184,7 @@ public sealed record CutsceneData
             NotNegative(clip.FadeIn, "fadeIn", at);
             NotNegative(clip.FadeOut, "fadeOut", at);
         });
-        if (WhyTooManyClips([.. Clips.Select(clip => (clip, clip.Length ?? (clip.Loop ? Duration - clip.At : 0f)))]) is { } why) throw new FormatException(why);
+        if (WhyTooManyClips([.. Clips.Select(clip => (clip, clip.Length ?? (clip.Loop ? Duration - clip.At : 0f)))]) is var (_, why)) throw new FormatException(why);
         Each(Sounds, "sound", static s => s.At, static (sound, at, _) =>
         {
             Kinds(sound.Sound, "icicle.audio", "sound", at);
@@ -230,15 +230,15 @@ public sealed record CutsceneData
         }
     }
 
-    /// <summary>Tells when a figure has more clips at a time than it can play, or null. The length of one that the file does not give is that of the Asset, so it is known only later.</summary>
-    internal static string? WhyTooManyClips(IReadOnlyList<(CutsceneClip Clip, float Length)> clips)
+    /// <summary>The place of a clip with which a figure has more at a time than it can play, or null. The length of one that the file does not give is that of the Asset, so it is known only later.</summary>
+    internal static (int Clip, string Why)? WhyTooManyClips(IReadOnlyList<(CutsceneClip Clip, float Length)> clips)
     {
         for (var i = 0; i < clips.Count; i++)
         {
             var clip = clips[i].Clip;
             var others = clips.Where((other, o) => o != i && other.Clip.Who == clip.Who && (other.Clip.At < clip.At || (other.Clip.At == clip.At && o < i)) && clip.At < other.Clip.At + other.Length - Rounding);
             if (others.Count() >= ClipsAtOnce)
-                return $"clip {i + 1}: \"{clip.Who}\" plays {ClipsAtOnce} others already, and that is as many as go together";
+                return (i, $"clip {i + 1}: \"{clip.Who}\" plays {ClipsAtOnce} others already, and that is as many as go together");
         }
         return null;
     }

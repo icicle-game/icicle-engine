@@ -94,7 +94,7 @@ public static class CutsceneEditor
         _ => data.Fade is { } fade && part.Key < fade.Times.Length,
     };
 
-    /// <summary>What the App calls a block of <paramref name="list"/> when it tells what is wrong with one.</summary>
+    /// <summary>What a block of <paramref name="list"/> is called.</summary>
     public static string NameOf(CutsceneList list) => list switch
     {
         CutsceneList.Shots => "shot",
@@ -115,14 +115,6 @@ public static class CutsceneEditor
         CutsceneList.Keys => [data.Keys[part.Index].Who],
         _ => [],
     }).OfType<string>();
-
-    /// <summary>The Animation Clip or the sound of a block, or null.</summary>
-    public static string? AssetOf(CutsceneData data, CutscenePart part) => part.List switch
-    {
-        CutsceneList.Clips => data.Clips[part.Index].Clip,
-        CutsceneList.Sounds => data.Sounds[part.Index].Sound,
-        _ => null,
-    };
 
     private static float AtOf(CutsceneData data, CutscenePart part) => part.List switch
     {

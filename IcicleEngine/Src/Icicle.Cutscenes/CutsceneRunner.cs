@@ -23,6 +23,10 @@ internal readonly record struct Shown(Entity Entity, CutscenePlan Plan, Cutscene
     }
 }
 
+/// <summary>Why a Cutscene cannot be played.</summary>
+/// <param name="Blocks">Where that is in the file, by the name of a list there and the place in it; nowhere when it is not for a block.</param>
+internal sealed record CutsceneProblem(string Why, params IReadOnlyList<(string List, int Index)> Blocks);
+
 /// <summary>
 /// Plays every <see cref="Cutscene"/> of a World. What one shows follows from its Component, its file and the World alone, so a save and a
 /// jump need no care. Which file was checked and which Cameras were filmed with goes back with the World.
@@ -151,13 +155,13 @@ internal sealed class CutsceneRunner : IGoesBack
     }
 
     /// <summary>What <paramref name="cutscene"/> plays, or null: <paramref name="why"/> tells the reason, and is null too while something of it is loading.</summary>
-    private static CutscenePlan? PlanOf(World world, Cutscene cutscene, out string? why)
+    private static CutscenePlan? PlanOf(World world, Cutscene cutscene, out CutsceneProblem? why)
     {
         why = null;
         var assets = AssetStore.Of(world)!;
         if (cutscene.Asset.IsNone)
         {
-            why = "it has no Asset";
+            why = new("it has no Asset");
             return null;
         }
         var plan = LoadedPlan(world, cutscene);
@@ -167,7 +171,8 @@ internal sealed class CutsceneRunner : IGoesBack
             {
                 case AssetState.Loading: return null;
                 case not AssetState.Ready:
-                    why = $"\"{assets.GetRef(asset)}\" could not be loaded";
+                    why = new($"\"{assets.GetRef(asset)}\" could not be loaded", plan is null ? [] :
+                        [.. Places("clips", plan.Clips, clip => clip.Handle == asset), .. Places("sounds", plan.Sounds, sound => sound.Handle == asset)]);
                     return null;
             }
         }
@@ -178,30 +183,31 @@ internal sealed class CutsceneRunner : IGoesBack
     /// Whether all that the file names is there for it. If not, <paramref name="why"/> tells what is wrong; it is null while a Scene
     /// that somebody is in has yet to spawn.
     /// </summary>
-    private bool CanPlay(World world, in Shown shown, out string? why)
+    private bool CanPlay(World world, in Shown shown, out CutsceneProblem? why)
     {
         var plan = shown.Plan;
         if (shown.Now.Camera is { IsNone: false } camera && !world.Has<Camera>(camera))
         {
-            why = $"{NameOf(world, camera)}, which is to be its Camera, has no {Camera.Definition.Id}";
+            why = new($"{NameOf(world, camera)}, which is to be its Camera, has no {Camera.Definition.Id}");
             return false;
         }
         for (var i = 0; i < plan.Names.Count; i++)
         {
-            why = $"nobody is called \"{plan.Names[i]}\"{(plan.CastOf[i] >= 0 ? ", and its Cast gives no Entity for it" : "")}";
-            if (shown.Find(world, i).IsNone) return false;
+            if (!shown.Find(world, i).IsNone) continue;
+            why = new($"nobody is called \"{plan.Names[i]}\"{(plan.CastOf[i] >= 0 ? ", and its Cast gives no Entity for it" : "")}", BlocksOf(plan, i));
+            return false;
         }
         for (var i = 0; i < plan.Views.Length; i++)
         {
             if (plan.Views[i] < 0 || world.Has<Shot>(shown.Find(world, plan.Views[i]))) continue;
-            why = $"shot {i + 1} is seen from \"{plan.Names[plan.Views[i]]}\", which has no {Shot.Definition.Id}";
+            why = new($"shot {i + 1} is seen from \"{plan.Names[plan.Views[i]]}\", which has no {Shot.Definition.Id}", ("shots", i));
             return false;
         }
         for (var i = 0; i < plan.Keys.Length; i++)
         {
             var (who, component, channel) = plan.Keys[i];
             if (world.Has(shown.Find(world, who), component)) continue;
-            why = $"keys {i + 1} drive {channel.Path}, and \"{plan.Names[who]}\" has no {component.Id}";
+            why = new($"keys {i + 1} drive {channel.Path}, and \"{plan.Names[who]}\" has no {component.Id}", ("keys", i));
             return false;
         }
         var lengths = new (CutsceneClip Clip, float Length)[plan.Clips.Length];
@@ -209,22 +215,33 @@ internal sealed class CutsceneRunner : IGoesBack
         {
             var ((who, mark, handle), block) = (plan.Clips[i], plan.Data.Clips[i]);
             var (figure, clip) = (shown.Find(world, who), AssetStore.Of(world)!.GetData<AnimationClip>(handle)!);
-            if (_figures.PlayerOf(world, figure, out why).IsNone && why is null) return false;
-            if (mark >= 0) why ??= ClipFigures.WhyNotAt(world, figure, shown.Find(world, mark));
-            if (why is not null) why = $"clip {i + 1} is for \"{plan.Names[who]}\", and {why}";
-            else if (block.From > clip.Duration) why = $"clip {i + 1} begins after the end of its Animation Clip";
+            why = null;
+            if (_figures.PlayerOf(world, figure, out var wrong).IsNone && wrong is null) return false;
+            if (mark >= 0) wrong ??= ClipFigures.WhyNotAt(world, figure, shown.Find(world, mark));
+            if (wrong is not null) why = new($"clip {i + 1} is for \"{plan.Names[who]}\", and {wrong}", ("clips", i));
+            else if (block.From > clip.Duration) why = new($"clip {i + 1} begins after the end of its Animation Clip", ("clips", i));
             if (why is not null) return false;
             lengths[i] = (block, plan.Data.LengthOf(block, clip.Duration));
         }
-        why = CutsceneData.WhyTooManyClips(lengths);
+        why = CutsceneData.WhyTooManyClips(lengths) is var (tooMany, says) ? new(says, ("clips", tooMany)) : null;
         return why is null;
     }
 
+    /// <summary>The blocks in which somebody has the name at that place in <see cref="CutscenePlan.Names"/>.</summary>
+    private static (string, int)[] BlocksOf(CutscenePlan plan, int name) =>
+    [
+        .. Places("shots", plan.Views, view => view == name), .. Places("clips", plan.Clips, clip => clip.Who == name || clip.Mark == name),
+        .. Places("sounds", plan.Sounds, sound => sound.Who == name), .. Places("keys", plan.Keys, keys => keys.Who == name),
+    ];
+
+    private static IEnumerable<(string, int)> Places<T>(string list, T[] blocks, Func<T, bool> which) =>
+        blocks.Index().Where(block => which(block.Item)).Select(block => (list, block.Index));
+
     /// <summary>Stops a Cutscene that cannot be played, so that the game that catches the error can go on.</summary>
-    private static InvalidOperationException GivenUp(World world, Entity entity, string why)
+    private static InvalidOperationException GivenUp(World world, Entity entity, CutsceneProblem problem)
     {
         world.Set(entity, world.Get<Cutscene>(entity) with { State = CutsceneState.Stopped });
-        return new InvalidOperationException($"The Cutscene of {NameOf(world, entity)} cannot be played: {why}.");
+        return new InvalidOperationException($"The Cutscene of {NameOf(world, entity)} cannot be played: {problem.Why}.");
     }
 
     private static string NameOf(World world, Entity entity) =>
@@ -316,7 +333,7 @@ internal sealed class CutsceneRunner : IGoesBack
         {
             throw new IcicleError(
                 IcicleErrorCodes.BadState,
-                why is null ? $"The Cutscene of {NameOf(world, entity)} is still loading." : $"The Cutscene of {NameOf(world, entity)} cannot be played: {why}.",
+                why is null ? $"The Cutscene of {NameOf(world, entity)} is still loading." : $"The Cutscene of {NameOf(world, entity)} cannot be played: {why.Why}.",
                 hint: why is null ? "Step the App until it is ready, then call again." : null,
                 path: "entity");
         }
@@ -349,7 +366,8 @@ internal sealed class CutsceneRunner : IGoesBack
             ["clips"] = On(data?.Clips.Count ?? 0, i => (data!.Clips[i].At, data.LengthOf(data.Clips[i], assets.GetData<AnimationClip>(plan!.Clips[i].Handle)!.Duration))),
             ["sounds"] = On(data?.Sounds.Count ?? 0, i => (data!.Sounds[i].At, data.LengthOf(data.Sounds[i], (float)assets.GetData<Audio.AudioClip>(plan!.Sounds[i].Handle)!.Duration))),
             ["texts"] = On(data?.Texts.Count ?? 0, i => (data!.Texts[i].At, data.Texts[i].Length)),
-            ["problem"] = why,
+            ["problem"] = why?.Why,
+            ["blocks"] = new JsonArray([.. (why?.Blocks ?? []).Select(static block => new JsonObject { ["list"] = block.List, ["index"] = block.Index })]),
         };
     }
 }
