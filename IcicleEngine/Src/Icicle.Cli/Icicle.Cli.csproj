@@ -6,6 +6,7 @@
     <ApplicationIcon>Icicle.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Icicle.Cli.Tests" />
     <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
   </ItemGroup>
   <ItemGroup>

@@ -1381,7 +1381,8 @@ public static class EditorPlugin
                 Entities: _apps[CurrentWorld().Id].Cache.Hierarchy.Length,
                 UiScale: _appearance.Current.UiScale,
                 Run: (id, args) => _pump.TrackOnPump(_registry.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}"),
-                CodeError: _code.LastError);
+                CodeError: _code.LastError,
+                Publishing: _projects?.Publish.Progress?.Share);
 
             var engine = _runtime?.Atlas.Engine;
             Func<UiText, double>? measure = engine is not null && tree.Width > 0.0 ? text => MeasureText(text)!.Value : null;
@@ -1431,6 +1432,8 @@ public static class EditorPlugin
                 children.Add(settingsNode);
             if (_projectSettings.Node(ctx) is { } projectSettingsNode)
                 children.Add(projectSettingsNode);
+            if (_projects?.Publish.Node(ctx, tree.Width) is { } publishNode)
+                children.Add(publishNode);
             foreach (var menuNode in _menus.Nodes(ctx))
                 children.Add(menuNode);
             if (_palette.Node(ctx) is { } paletteNode)
@@ -1660,6 +1663,8 @@ public static class EditorPlugin
             return null;
         }
 
+        private bool ModalOpen => _settings.IsOpen || _projectSettings.IsOpen || _projects?.Publish.IsOpen == true;
+
         private EditorContextSnapshot ComputeContextSnapshot()
         {
             var input = _ui?.State;
@@ -1675,7 +1680,7 @@ public static class EditorPlugin
                 TextInputFocus: focused?.TextInput is not null,
                 ListFocus: isListRole,
                 PopupOpen: _palette.Popup is not null || _menus.Popup is not null,
-                ModalOpen: _settings.IsOpen || _projectSettings.IsOpen,
+                ModalOpen: ModalOpen,
                 Gesture: IsGestureActive(),
                 ProjectOpen: projectOpen,
                 SceneOpen: !OnStart() && sceneOpen,
@@ -1739,7 +1744,7 @@ public static class EditorPlugin
                 Theme: theme,
                 Focus: new EditorFocusState(
                     Panel: OpenedOverPanel() ?? _ui?.FocusedPanel(),
-                    Popup: _palette.Popup ?? _menus.Popup ?? (_settings.IsOpen || _projectSettings.IsOpen ? "modal" : null)),
+                    Popup: _palette.Popup ?? _menus.Popup ?? (ModalOpen ? "modal" : null)),
                 Undo: new EditorUndoState(
                     CanUndo: undo.CanUndo,
                     CanRedo: undo.CanRedo,

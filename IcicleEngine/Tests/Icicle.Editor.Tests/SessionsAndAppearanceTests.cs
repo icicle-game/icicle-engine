@@ -153,10 +153,16 @@ public sealed class SessionsAndAppearanceTests
         public Task<BrowseResult> BrowseAsync(string dir) =>
             Task.FromResult(new BrowseResult(dir == "/" ? null : "/home", ["/home/dev/alpha"]));
 
-        public Task<PublishProjectResult> PublishAsync(PublishProjectRequest request)
+        /// <summary>What a publish waits for before it ends.</summary>
+        public Task Publishing { get; set; } = Task.CompletedTask;
+        public IProgress<PublishProgress>? Progress { get; private set; }
+
+        public async Task<PublishProjectResult> PublishAsync(PublishProjectRequest request, IProgress<PublishProgress>? progress = null)
         {
             Published.Add(request);
-            return Task.FromResult(new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7, request.Timestamp));
+            Progress = progress;
+            await Publishing;
+            return new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7, request.Timestamp);
         }
 
         public Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
@@ -631,6 +637,68 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
+    public async Task PublishingAsksInOneWindowThatThenShowsHowFarItIs()
+    {
+        var ending = new TaskCompletionSource();
+        var session = new StubProjectSession { Publishing = ending.Task };
+        var host = new StubProjectsHost(session, null) { CurrentPath = "/home/dev/alpha" };
+        var controller = new ProjectController(host);
+        var services = new StubServices(new SelectionModel());
+        var registry = new EditorCommandRegistry(() => services, () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), new SelectionModel()));
+        controller.Register(registry);
+        UiNode? Window() => controller.Publish.Node(MakeBuildContext(), 1200.0);
+        UiNode In(params ReadOnlySpan<string> keys)
+        {
+            var node = Window()!;
+            foreach (var key in keys) node = FindKey(node, key)!;
+            return node;
+        }
+        void Press(params ReadOnlySpan<string> keys) => In(keys).OnClick!(default!);
+        Task<CommandOutcome> Ask() => registry.RunAsync("project.publish", source: CommandSource.Menu, interactive: true);
+
+        // Turned down, it publishes nothing.
+        Assert.Null(Window());
+        Assert.Equal("window", (await Ask()).Result!["prompted"]!.GetValue<string>());
+        Assert.NotNull(FindKey(Window()!, "profile"));
+        Press("cancel");
+        Assert.Null(Window());
+
+        await Ask();
+        Press("target", "web");
+        Assert.Null(FindKey(Window()!, "profile"));
+        Press("threads", "switch");
+        Press("splash", "switch");
+        In("name", "field").TextInput!.OnChange!("a/b");
+        Assert.Null(In("footer", "publish").OnClick);
+        In("name", "field").TextInput!.OnChange!("tale");
+        Press("footer", "publish");
+        await TestWait.WaitUntilAsync(() => session.Published.Count == 1);
+        Assert.Equal(new PublishProjectRequest(PublishTarget.Web, "/home/dev/alpha/release", "tale", Profile: "aot", WasmThreads: true, DevConsole: false, Splash: false), session.Published[0]);
+
+        session.Progress!.Report(new PublishProgress(PublishStep.Code, 0.25, 3, 12));
+        await TestWait.WaitUntilAsync(() => controller.Publish.Progress?.Share == 0.25);
+        Assert.Equal("25%", In("numbers", "share").Text!.PlainText);
+        Assert.Equal("3 / 12", In("Code", "parts").Text!.PlainText);
+        Assert.Equal(DimensionValue.Percent(25.0), In("bar", "done").Style!.Width);
+
+        // Closed, it goes on.
+        Press("footer", "background");
+        Assert.Null(Window());
+        Assert.Equal(0.25, controller.Publish.Progress?.Share);
+        Assert.True((await registry.RunAsync("project.show-publish")).Ok);
+        Assert.NotNull(Window());
+        ending.SetResult();
+        await TestWait.WaitUntilAsync(() => controller.Publish.Progress is null);
+        Assert.Null(Window());
+        Assert.False((await registry.RunAsync("project.show-publish")).Ok);
+
+        // The next time it starts from what was chosen.
+        await Ask();
+        Assert.Equal("tale", In("name", "field").TextInput!.Value);
+        Press("cancel");
+    }
+
+    [Fact]
     public async Task ProjectControllerRegistersItsCommandsManagesRecentsAndPublishes()
     {
         var session = new StubProjectSession();
@@ -656,6 +724,7 @@ public sealed class SessionsAndAppearanceTests
             "project.new",
             "project.browse-location",
             "project.publish",
+            "project.show-publish",
             "project.patch",
             "project.reveal-published",
             "project.close",
@@ -701,6 +770,7 @@ public sealed class SessionsAndAppearanceTests
         Assert.Null(session.Published[^1].WasmThreads);
         Assert.Null(session.Published[^1].IncludeFonts);
         Assert.Null(session.Published[^1].DevConsole);
+        Assert.Null(session.Published[^1].Splash);
         Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
         Assert.Equal(["/tmp/out"], session.Revealed);
 
@@ -714,12 +784,14 @@ public sealed class SessionsAndAppearanceTests
             ["wasmThreads"] = true,
             ["includeFonts"] = true,
             ["devConsole"] = true,
+            ["splash"] = false,
         });
         Assert.True(pubOpts.Ok);
         Assert.Equal("aot", session.Published[^1].Profile);
         Assert.True(session.Published[^1].WasmThreads);
         Assert.True(session.Published[^1].IncludeFonts);
         Assert.True(session.Published[^1].DevConsole);
+        Assert.False(session.Published[^1].Splash);
 
         var oldThreads = await registry.RunAsync("project.publish", new JsonObject
         {
@@ -809,23 +881,6 @@ public sealed class SessionsAndAppearanceTests
         var askCtx = registry.CreateContext(CommandSource.Menu, true);
 
         services.PickFirstWhenUnhandled = true;
-        services.OnInputBox = spec => spec.Value;
-        var publish = registry.Get("project.publish")!.Ask!;
-        var (desktopOk, desktopArgs) = await publish(askCtx);
-        Assert.True(desktopOk);
-        Assert.Equal("desktop", desktopArgs!["target"]!.GetValue<string>());
-        Assert.Equal("split", desktopArgs["profile"]?.GetValue<string>());
-        services.OnQuickPick = spec => spec is QuickPickSpec<string> modes
-            ? (true, modes.Items.Single(i => i.Id == "aot").Value) : (false, null);
-        var (_, nativeArgs) = await publish(askCtx);
-        Assert.Equal("aot", nativeArgs!["profile"]!.GetValue<string>());
-        services.OnQuickPick = spec => spec is QuickPickSpec<PublishTarget> targets
-            ? (true, targets.Items.Single(i => i.Id == "web").Value) : (false, null);
-        var (_, webArgs) = await publish(askCtx);
-        Assert.Equal("web", webArgs!["target"]!.GetValue<string>());
-        Assert.Equal("aot", webArgs["profile"]!.GetValue<string>());
-        services.OnInputBox = null;
-
         // 1) diff mode picks base folder then output folder
         services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
             ? (true, modeSpec.Items.First(i => i.Id == "diff").Value)

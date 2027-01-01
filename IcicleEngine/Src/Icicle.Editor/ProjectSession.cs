@@ -90,7 +90,29 @@ public sealed record PublishProjectRequest(
     bool? WasmThreads = null,
     bool? IncludeFonts = null,
     long? Timestamp = null,
-    bool? DevConsole = null);
+    bool? DevConsole = null,
+    bool? Splash = null);
+
+/// <summary>What a publish does, one after the other.</summary>
+public enum PublishStep
+{
+    /// <summary>Opens the Project and finds the code and the Plugins that go into the release.</summary>
+    Check,
+    /// <summary>Imports the Assets.</summary>
+    Content,
+    /// <summary>Compiles the projects of the engine and of the Game.</summary>
+    Code,
+    /// <summary>Turns what was compiled into the code of the machine, or of the browser.</summary>
+    Native,
+    /// <summary>Puts the release together and in its place.</summary>
+    Bundle,
+}
+
+/// <summary>How far a publish is.</summary>
+/// <param name="Share">How much of the whole publish is done, from 0 to 1. It never goes back.</param>
+/// <param name="Done">How many parts of this step are done.</param>
+/// <param name="Total">How many parts this step has; 0 for a step whose parts are not known.</param>
+public readonly record struct PublishProgress(PublishStep Step, double Share, int Done = 0, int Total = 0);
 
 /// <summary>Output written by <see cref="IProjectSession.PublishAsync"/>.</summary>
 public sealed record PublishProjectResult(
@@ -141,7 +163,8 @@ public interface IProjectSession
     Task CloseAsync();
     Task<IReadOnlyList<bool>> ExistsAsync(IReadOnlyList<string> paths);
     Task<BrowseResult> BrowseAsync(string dir);
-    Task<PublishProjectResult> PublishAsync(PublishProjectRequest request) =>
+    /// <param name="progress">Told from any thread how far the publish is.</param>
+    Task<PublishProjectResult> PublishAsync(PublishProjectRequest request, IProgress<PublishProgress>? progress = null) =>
         throw new NotSupportedException("Publishing is not supported by this host.");
     Task<PatchProjectResult> PatchAsync(PatchProjectRequest request) =>
         throw new NotSupportedException("Patching is not supported by this host.");
@@ -183,6 +206,7 @@ public sealed class ProjectController
     private sealed record FolderChoice(string? Use, string? Go);
 
     private readonly IProjectsHost _host;
+    private readonly PublishWindow _publish;
     private readonly List<RecentProject> _recent = [];
     private readonly Dictionary<string, bool> _found = new(StringComparer.Ordinal);
 
@@ -203,6 +227,11 @@ public sealed class ProjectController
     public ProjectController(IProjectsHost host)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _publish = new PublishWindow(new PublishWindowOptions(
+            PickFolder: (ctx, from) => PickFolderAsync(ctx, from, static (m, dir) => m.Format(I18nKeys.CommandsPublishIn, ("path", dir))),
+            Shown: Tilde,
+            Now: Now,
+            Rebuild: host.Rebuild));
         _template = host.Session.Offered.FirstOrDefault(static p => !p.IsExample);
         _example = host.Session.Offered.FirstOrDefault(static p => p.IsExample);
         _recentFile = new EditorFile(new EditorFileOptions(
@@ -220,6 +249,8 @@ public sealed class ProjectController
     private OfferedProject? Picked => _examples ? _example : _template;
 
     public bool IsPublishing => _publishing;
+    /// <summary>The window that asks how to publish, and shows how far it is.</summary>
+    internal PublishWindow Publish => _publish;
     public string? LastPublishedDir => _lastPublishedDir;
 
     /// <summary>Reads <c>recent.toml</c>, puts any currently open Project first, and probes path existence.</summary>
@@ -516,7 +547,11 @@ public sealed class ProjectController
             Run: async (ctx, args) =>
             {
                 var openPath = _host.Current();
-                if (openPath is null || !_host.Session.SupportsPublish) return null;
+                if (openPath is null || !_host.Session.SupportsPublish)
+                {
+                    _publish.End();
+                    return null;
+                }
                 var obj = args as JsonObject;
                 var target = obj is not null && JsonNodeHelpers.TryGetString(obj["target"], out var ts) && PublishTargetExtensions.TryParse(ts, out var parsed)
                     ? parsed
@@ -532,14 +567,19 @@ public sealed class ProjectController
                 bool? wasmThreads = obj is not null && JsonNodeHelpers.TryGetBool(obj["wasmThreads"], out var th) ? th : null;
                 bool? includeFonts = obj is not null && JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
                 bool? devConsole = obj is not null && JsonNodeHelpers.TryGetBool(obj["devConsole"], out var dc) ? dc : null;
+                bool? splash = obj is not null && JsonNodeHelpers.TryGetBool(obj["splash"], out var sp) ? sp : null;
                 long? timestamp = obj is not null && JsonNodeHelpers.TryGetInt64(obj["timestamp"], out var tsVal) ? tsVal : null;
 
                 _publishing = true;
-                ctx.Status(m => m.Format(I18nKeys.CommandsPublishing, ("name", name)));
-                _host.Rebuild();
+                _publish.Begin(name);
                 try
                 {
-                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp, devConsole));
+                    var publishing = _host.Session.PublishAsync(
+                        new PublishProjectRequest(target, outDir, name, bake, profile, wasmThreads, includeFonts, timestamp, devConsole, splash),
+                        new Progress<PublishProgress>(_publish.Report));
+                    // The time it has taken goes on also while nothing is told.
+                    while (await Task.WhenAny(publishing, Task.Delay(1000)) != publishing) _host.Rebuild();
+                    var result = await publishing;
                     _lastPublishedDir = result.OutputDir;
                     ctx.Status(m => m.Format(I18nKeys.CommandsPublished, ("name", name)));
                     ctx.Toast(new EditorToast(
@@ -571,7 +611,7 @@ public sealed class ProjectController
                 finally
                 {
                     _publishing = false;
-                    _host.Rebuild();
+                    _publish.End();
                 }
             })
         {
@@ -597,6 +637,7 @@ public sealed class ProjectController
                     ["wasmThreads"] = new JsonObject { ["type"] = "boolean" },
                     ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
                     ["devConsole"] = new JsonObject { ["type"] = "boolean" },
+                    ["splash"] = new JsonObject { ["type"] = "boolean" },
                     ["timestamp"] = new JsonObject { ["type"] = "integer" },
                 },
                 ["additionalProperties"] = false,
@@ -629,62 +670,21 @@ public sealed class ProjectController
                 var openPath = _host.Current();
                 if (openPath is null || !await _host.GoOnAsync(ctx)) return (false, null);
 
-                var (pickedTarget, target) = await ctx.QuickPickAsync(new QuickPickSpec<PublishTarget>(
-                    Placeholder: static m => m.Get(I18nKeys.CommandsPickPublishTarget),
-                    Items:
-                    [
-                        new QuickPickItem<PublishTarget>(
-                            Id: "desktop",
-                            Value: PublishTarget.Desktop,
-                            Label: static m => m.Get(I18nKeys.CommandsPublishTargetDesktop),
-                            Keys: static m => m.Get(I18nKeys.CommandsPublishTargetDesktopHint),
-                            Icon: IconName.Game),
-                        new QuickPickItem<PublishTarget>(
-                            Id: "web",
-                            Value: PublishTarget.Web,
-                            Label: static m => m.Get(I18nKeys.CommandsPublishTargetWeb),
-                            Keys: static m => m.Get(I18nKeys.CommandsPublishTargetWebHint),
-                            Icon: IconName.SpaceWorld),
-                    ]));
-                if (!pickedTarget) return (false, null);
-
-                var profile = "aot";
-                if (target == PublishTarget.Desktop)
-                {
-                    var (pickedProfile, choice) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
-                        Placeholder: static m => m.Get(I18nKeys.CommandsPickPublishProfile),
-                        Items:
-                        [
-                            new("split", "split", static m => m.Get(I18nKeys.CommandsPublishSplit), IconName.Game,
-                                Keys: static m => m.Get(I18nKeys.CommandsPublishSplitHint)),
-                            new("aot", "aot", static m => m.Get(I18nKeys.CommandsPublishAot), IconName.Game,
-                                Keys: static m => m.Get(I18nKeys.CommandsPublishAotHint)),
-                        ]));
-                    if (!pickedProfile || choice is null) return (false, null);
-                    profile = choice;
-                }
-
-                var defaultName = Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName;
-                var name = await ctx.InputBoxAsync(new InputBoxSpec(
-                    Placeholder: static m => m.Get(I18nKeys.CommandsPublishName),
-                    Value: defaultName,
-                    Validate: text => ContentPackPatch.IsSafeBundleName(text)
-                        ? null
-                        : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
-                if (name is null) return (false, null);
-
-                var startDir = ParentOf(openPath);
-                var outDir = await PickFolderAsync(ctx, startDir.Length > 0 ? startDir : openPath, static (m, dir) => m.Format(I18nKeys.CommandsPublishIn, ("path", dir)));
-                if (outDir is null) return (false, null);
-
-                return (true, new JsonObject
-                {
-                    ["target"] = target.ToProtocolName(),
-                    ["profile"] = profile,
-                    ["outDir"] = outDir,
-                    ["name"] = name,
-                });
+                var name = Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName;
+                return await _publish.AskAsync(ctx, openPath, name) is { } args ? (true, args) : (false, null);
             },
+        });
+
+        registry.Register(new EditorCommand(
+            Id: "project.show-publish",
+            Title: static m => m.Get(I18nKeys.CommandsProjectShowPublish),
+            Run: (_, _) =>
+            {
+                _publish.Watch();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            Enabled = _ => _publish.Progress is null ? static m => m.Get(I18nKeys.CommandsRequiresPublishing) : null,
         });
 
         registry.Register(new EditorCommand(

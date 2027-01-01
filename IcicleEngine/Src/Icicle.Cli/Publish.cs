@@ -4,6 +4,7 @@ using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Host.Native;
 using Icicle.Native;
 using Icicle.Net;
@@ -64,6 +65,10 @@ public sealed record PublishProjectOptions
     public bool DevConsole { get; init; }
     /// <summary>Whether the published desktop Game keeps a recording on the computer of the player when it fails.</summary>
     public bool CrashRecordings { get; init; } = true;
+    /// <summary>Whether the published Game shows the logo and the name of the engine while it starts.</summary>
+    public bool Splash { get; init; } = true;
+    /// <summary>Is told from any thread how far the publish is.</summary>
+    public IProgress<PublishProgress>? Progress { get; init; }
     public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
@@ -453,19 +458,20 @@ public static partial class Publish
 
     /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
     /// <param name="build">Names this build in its crash recordings; <see langword="null"/> for a Game that keeps none.</param>
-    public static string GenerateDesktopSplitProgram(string appTitle, PublishFeatures features, string? build) =>
-        RenderDesktopProgram(appTitle, features, "null", build);
+    public static string GenerateDesktopSplitProgram(string appTitle, PublishFeatures features, string? build, bool splash = true) =>
+        RenderDesktopProgram(appTitle, features, "null", build, splash);
 
     /// <summary>Generates the static Desktop entry point; a bundle with importers ships loose assets instead of Content Packs.</summary>
     /// <param name="build"><inheritdoc cref="GenerateDesktopSplitProgram" path="/param[@name='build']"/></param>
-    public static string GenerateDesktopProgram(string gameExpr, string appTitle, PublishFeatures features, string? build) =>
-        RenderDesktopProgram(appTitle, features, $"static () => {gameExpr}", build);
+    public static string GenerateDesktopProgram(string gameExpr, string appTitle, PublishFeatures features, string? build, bool splash = true) =>
+        RenderDesktopProgram(appTitle, features, $"static () => {gameExpr}", build, splash);
 
-    private static string RenderDesktopProgram(string appTitle, PublishFeatures features, string gameFactory, string? build)
+    private static string RenderDesktopProgram(string appTitle, PublishFeatures features, string gameFactory, string? build, bool splash)
     {
         var title = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
         var baked = features.Importers ? ", baked: false" : string.Empty;
         var named = build is null ? string.Empty : $", build: \"{build}\"";
+        var bare = splash ? string.Empty : ", splash: false";
         return $$"""
             {{Usings(features, "Icicle.Host.Desktop")}}
             namespace Icicle.Published;
@@ -475,7 +481,7 @@ public static partial class Publish
                 public static Task<int> Main(string[] args)
                 {
             {{RegisterFonts(features)}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
-                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}}{{named}});
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}}{{named}}{{bare}});
                 }
             }
             """;
@@ -586,8 +592,44 @@ public static partial class Publish
             """;
     }
 
+    private const string SplashStyle = """
+              #splash {
+                position: fixed;
+                inset: 0;
+                display: grid;
+                place-items: center;
+                background: #0d1015;
+                pointer-events: none;
+                transition: opacity 0.4s;
+              }
+              #splash.gone { opacity: 0; }
+              #splash svg { width: min(36vw, 110vh); }
+
+        """;
+
+    // The logo with the name for a dark ground, as SplashScreen draws it.
+    private const string SplashBody = """
+            <div id="splash">
+              <svg viewBox="0 0 725 256" role="img" aria-label="icicle">
+                <linearGradient id="ice" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="256"><stop stop-color="#58BDF7"/><stop offset="1" stop-color="#1A7AD2"/></linearGradient>
+                <clipPath id="tile"><rect width="256" height="256" rx="60"/></clipPath>
+                <g clip-path="url(#tile)">
+                  <rect width="256" height="256" fill="url(#ice)"/>
+                  <path d="M56-10H136L101.93 206.93A6 6 0 0 1 90.07 206.93Z" fill="#fff"/>
+                  <path d="M148-10H214L186.89 131.14A6 6 0 0 1 175.11 131.14Z" fill="#fff" opacity=".8"/>
+                </g>
+                <g transform="translate(290 24) scale(.86)">
+                  <g fill="#5BBCF5"><circle cx="31" cy="44" r="14.56"/><path d="M18 74H44L34.19 209.03A3.2 3.2 0 0 1 27.81 209.03Z"/><circle cx="184" cy="44" r="14.56"/><path d="M171 74H197L187.2 252.98A3.2 3.2 0 0 1 180.8 252.98Z"/><path d="M324 14H350L340.2 228.95A3.2 3.2 0 0 1 333.8 228.95Z"/></g>
+                  <g fill="none" stroke="#EAF2F8" stroke-width="26"><path d="M145.8 99.2A40 40 0 1 0 145.8 154.8"/><path d="M298.8 99.2A40 40 0 1 0 298.8 154.8"/><path d="M383 127H463A40 40 0 1 0 451.8 154.8"/></g>
+                </g>
+              </svg>
+            </div>
+
+        """;
+
     /// <summary>Generates the default full-viewport <c>index.html</c> for published Web bundles.</summary>
-    public static string GenerateWebIndexHtml(string title) =>
+    /// <param name="splash">Whether the page shows the logo and the name of the engine until the Game runs.</param>
+    public static string GenerateWebIndexHtml(string title, bool splash = true) =>
         $$"""
         <!doctype html>
         <html lang="en">
@@ -627,13 +669,13 @@ public static partial class Publish
                 white-space: normal;
               }
               #error[hidden] { display: none; }
-              #reload { padding: 8px 14px; cursor: pointer; font: inherit; }
+        {{(splash ? SplashStyle : "")}}              #reload { padding: 8px 14px; cursor: pointer; font: inherit; }
             </style>
             <script type="importmap"></script>
           </head>
           <body>
             <canvas id="icicle-canvas" tabindex="0" autofocus></canvas>
-            <section id="error" role="alert" hidden>
+        {{(splash ? SplashBody : "")}}    <section id="error" role="alert" hidden>
               <strong id="summary"></strong>
               <p><code id="diagnostic"></code></p>
               <button id="reload" type="button">Reload game</button>
@@ -641,16 +683,22 @@ public static partial class Publish
             <script>
               const errorBox = document.querySelector('#error');
               const reload = document.querySelector('#reload');
+              const splash = document.querySelector('#splash');
               function showFailure(code) {
                 if (!errorBox.hidden) return;
                 const step = typeof code === 'string' && /^ICICLE-STEP-[0-9]{1,10}$/.test(code);
                 document.querySelector('#summary').textContent = step ? 'The game stopped.' : 'The game could not start.';
                 document.querySelector('#diagnostic').textContent = step ? code : 'ICICLE-START';
+                splash?.remove();
                 errorBox.hidden = false;
                 reload.focus();
               }
               reload.addEventListener('click', () => location.reload());
               window.addEventListener('icicle:failure', e => showFailure(e.detail));
+              window.addEventListener('icicle:started', () => {
+                splash?.addEventListener('transitionend', () => splash.remove());
+                splash?.classList.add('gone');
+              });
               window.addEventListener('error', e => {
                 if (e.target instanceof HTMLScriptElement) showFailure('ICICLE-START');
               }, true);
@@ -701,7 +749,7 @@ public static partial class Publish
         return $$"""
             import { dotnet } from './_framework/dotnet.js';
 
-            import { reportFailure } from './icicle-browser.js';
+            import { reportFailure, reportStarted } from './icicle-browser.js';
 
             try {
               const { getAssemblyExports, getConfig } = await dotnet.create();
@@ -710,6 +758,7 @@ public static partial class Publish
               const rootUrl = new URL('./', import.meta.url).href;
               const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
             {{urlLines}}  {{bootCall}}
+              reportStarted();
             } catch {
               reportFailure('ICICLE-START');
             }
@@ -721,7 +770,7 @@ public static partial class Publish
     {
         var (urlLines, bootCall) = BuildWebBootLines(includeTextWasm, includeJoltWasm);
         return $$"""
-            import { receiveCanvas, reportFailure } from './icicle-browser.js';
+            import { receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
 
             self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
 
@@ -754,6 +803,7 @@ public static partial class Publish
               const rootUrl = new URL('./', import.meta.url).href;
               const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
             {{urlLines}}  {{bootCall}}
+              reportStarted();
             } catch {
               reportFailure('ICICLE-START');
             }
@@ -790,6 +840,8 @@ public static partial class Publish
         var target = new PublishStageOptions(options.ProjectDir, options.OutDir, suffix, options.Name,
             options.Bake, options.GamePlugin, options.Engine ?? CliEnginePlugins.Default);
 
+        var meter = new PublishMeter(options.Progress, options.Target, options.Profile);
+        meter.Begin(PublishStep.Check);
         return PublishStage.WithPublishTargetAsync(target, async stage =>
         {
             var prepared = await PreparedProjectBuild.PrepareAsync(
@@ -799,9 +851,9 @@ public static partial class Publish
             try
             {
                 var result = mobile
-                    ? await ExportMobileAsync(options, stage, prepared, cancellationToken).ConfigureAwait(false)
-                    : web ? await PublishWebAsync(options, stage, prepared, tempDir, cancellationToken).ConfigureAwait(false)
-                    : await PublishDesktopAsync(options, stage, prepared, tempDir, suffix, cancellationToken).ConfigureAwait(false);
+                    ? await ExportMobileAsync(options, stage, prepared, meter, cancellationToken).ConfigureAwait(false)
+                    : web ? await PublishWebAsync(options, stage, prepared, tempDir, meter, cancellationToken).ConfigureAwait(false)
+                    : await PublishDesktopAsync(options, stage, prepared, tempDir, suffix, meter, cancellationToken).ConfigureAwait(false);
                 if (stage.ShouldBake && !mobile)
                     File.Copy(Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
                         Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName), overwrite: true);
@@ -820,12 +872,13 @@ public static partial class Publish
         PreparedProjectBuild prepared,
         string tempDir,
         string rid,
+        PublishMeter meter,
         CancellationToken ct)
     {
         var repoRoot = prepared.RepoRoot;
         var features = prepared.Features;
         var profile = options.Profile;
-        var runner = options.RunProcess ?? RunProcessAsync;
+        var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
         var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, features.Has(JoltPhysicsPlugin.Name), rid);
         if (missingLibs.Count > 0)
         {
@@ -849,9 +902,10 @@ public static partial class Publish
         {
             var bakeRes = await stage.BakeIntoAsync(
                 stage.StagingDir,
+                meter,
                 ct,
                 buildTimestamp: options.BuildTimestamp,
-                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct),
+                buildCode: () => prepared.BuildCustomerAssembliesAsync(stage.Name, runner, ct, meter),
                 codeHash: prepared.CodeHash).ConfigureAwait(false);
             bakedAssets = bakeRes.Assets;
             buildTimestamp = bakeRes.BuildTimestamp;
@@ -867,24 +921,27 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(
                 hostProgramPath,
-                GenerateDesktopSplitProgram(stage.Name, features, Build()),
+                GenerateDesktopSplitProgram(stage.Name, features, Build(), options.Splash),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
 
+            meter.BeginBuild(PublishStep.Native, hostCsprojPath);
             _ = await RunDesktopDotnetPublishAsync(
                 hostCsprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop split host", runner, tempDir, ct).ConfigureAwait(false);
+            meter.Begin(PublishStep.Bundle);
             CopyDirectoryRecursive(publishOut, stage.StagingDir, ct, excludePdb: true);
         }
         else
         {
             if (stage.ShouldBake)
             {
-                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp, codeHash: prepared.CodeHash).ConfigureAwait(false);
+                var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, meter, ct, buildTimestamp: options.BuildTimestamp, codeHash: prepared.CodeHash).ConfigureAwait(false);
                 bakedAssets = bakeRes.Assets;
                 buildTimestamp = bakeRes.BuildTimestamp;
             }
             else
             {
+                meter.Begin(PublishStep.Content);
                 await stage.CheckContentAsync(ct).ConfigureAwait(false);
                 CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
             }
@@ -901,12 +958,14 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(
                 programPath,
-                GenerateDesktopProgram(gameExpr, stage.Name, features, Build()),
+                GenerateDesktopProgram(gameExpr, stage.Name, features, Build(), options.Splash),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
 
+            meter.BeginBuild(PublishStep.Code, csprojPath);
             var builtExe = await RunDesktopDotnetPublishAsync(
                 csprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop executable", runner, tempDir, ct).ConfigureAwait(false);
+            meter.Begin(PublishStep.Bundle);
             File.Copy(builtExe, destExe, overwrite: true);
         }
         if (!OperatingSystem.IsWindows())
@@ -969,7 +1028,8 @@ public static partial class Publish
         PreparedProjectBuild prepared,
         string bundleName,
         PublishProcessRunner runner,
-        CancellationToken ct)
+        CancellationToken ct,
+        PublishMeter? meter = null)
     {
         var entry = prepared.Entry;
         var entryAsmFile = $"{bundleName}.Game.dll";
@@ -998,6 +1058,7 @@ public static partial class Publish
                 $"-p:ArtifactsPath={cacheDir}",
                 "-o", gameOut,
             };
+            meter?.BeginBuild(PublishStep.Code, gameCsprojPath);
             var proc = await runner("dotnet", buildArgs, tempDir, ct).ConfigureAwait(false);
             if (proc.ExitCode != 0)
                 throw new IcicleError("icicle.build_failed", $"Failed to build customer game assemblies: {FormatProcessFailure(proc)}");
@@ -1034,18 +1095,19 @@ public static partial class Publish
         }
     }
 
-    internal static PublishProcessRunner DefaultProcessRunner => RunProcessAsync;
+    internal static PublishProcessRunner DefaultProcessRunner => static (file, args, dir, ct) => RunProcessAsync(file, args, dir, ct);
 
     private static async Task<PublishProjectResult> PublishWebAsync(
         PublishProjectOptions options,
         PublishStageContext stage,
         PreparedProjectBuild prepared,
         string tempDir,
+        PublishMeter meter,
         CancellationToken ct)
     {
         var repoRoot = prepared.RepoRoot;
         var profile = options.Profile;
-        var runner = options.RunProcess ?? RunProcessAsync;
+        var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
         var browserJs = FindWebAsset(repoRoot,
             Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-browser.js"),
             Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
@@ -1074,7 +1136,7 @@ public static partial class Publish
         {
             await File.WriteAllTextAsync(
                 Path.Combine(wwwroot, "index.html"),
-                GenerateWebIndexHtml(stage.Name),
+                GenerateWebIndexHtml(stage.Name, options.Splash),
                 Utf8NoBom,
                 ct).ConfigureAwait(false);
         }
@@ -1129,6 +1191,7 @@ public static partial class Publish
         // Bake before calling dotnet publish so broken asset refs fail fast.
         var bakeRes = await stage.BakeIntoAsync(
             stage.StagingDir,
+            meter,
             ct,
             buildTimestamp: options.BuildTimestamp,
             writePackIndex: true,
@@ -1145,12 +1208,14 @@ public static partial class Publish
             $"-p:ArtifactsPath={artifactsDir}",
             "-o", publishOut,
         };
+        meter.BeginBuild(PublishStep.Code, csprojPath);
         var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
         if (proc.ExitCode != 0)
         {
             var detail = FormatProcessFailure(proc);
             throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail}");
         }
+        meter.Begin(PublishStep.Bundle);
 
         CopyDirectoryRecursive(wwwroot, stage.StagingDir, ct);
         var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
@@ -1294,8 +1359,20 @@ public static partial class Publish
         string fileName,
         IReadOnlyList<string> args,
         string workingDirectory,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<string>? onLine = null)
     {
+        static async Task<string> ReadAsync(StreamReader from, Action<string>? onLine, CancellationToken ct)
+        {
+            var text = new StringBuilder();
+            while (await from.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
+            {
+                text.AppendLine(line);
+                onLine?.Invoke(line);
+            }
+            return text.ToString();
+        }
+
         var psi = new ProcessStartInfo(fileName)
         {
             WorkingDirectory = workingDirectory,
@@ -1308,8 +1385,8 @@ public static partial class Publish
 
         using var proc = Process.Start(psi)
             ?? throw new IcicleError("icicle.build_failed", $"Could not start \"{fileName}\".");
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        var stdoutTask = ReadAsync(proc.StandardOutput, onLine, ct);
+        var stderrTask = ReadAsync(proc.StandardError, null, ct);
         await proc.WaitForExitAsync(ct).ConfigureAwait(false);
         return new PublishProcessResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
     }

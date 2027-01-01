@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Icicle.Audio;
 using Icicle.Core;
+using Icicle.Editor;
 using Icicle.Physics.Jolt;
 
 namespace Icicle.Cli;
@@ -10,12 +11,13 @@ public static partial class Publish
 {
     // Exporting source is intentionally independent of the Android SDK, Xcode and application signing.
     private static async Task<PublishProjectResult> ExportMobileAsync(PublishProjectOptions options, PublishStageContext stage,
-        PreparedProjectBuild build, CancellationToken ct)
+        PreparedProjectBuild build, PublishMeter meter, CancellationToken ct)
     {
         bool android = options.Target == PublishTarget.Android;
         string platform = android ? "Android" : "Ios";
         string project = stage.Name + ".csproj";
-        var bundle = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp, codeHash: build.CodeHash).ConfigureAwait(false);
+        var bundle = await stage.BakeIntoAsync(stage.StagingDir, meter, ct, buildTimestamp: options.BuildTimestamp, codeHash: build.CodeHash).ConfigureAwait(false);
+        meter.Begin(PublishStep.Bundle);
         string Destination(string name) => Path.Combine(stage.StagingDir, name);
         File.Copy(Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName), Destination(ProjectManifestCodec.FileName));
         foreach (var file in build.Sources)
@@ -37,12 +39,12 @@ public static partial class Publish
         var entry = build.Entry.Expression;
         string pack = $"content/base-{bundle.BuildTimestamp}.icpak";
         var digest = android ? await Host.Native.MobileContent.DigestAsync(stage.StagingDir, pack, ct).ConfigureAwait(false) : null;
-        await File.WriteAllTextAsync(Destination("MobileBoot.cs"), GenerateMobileBoot(entry, build.Features, pack, digest), Utf8NoBom, ct).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Destination("MobileBoot.cs"), GenerateMobileBoot(entry, build.Features, pack, digest, options.Splash), Utf8NoBom, ct).ConfigureAwait(false);
         return new(options.Target, stage.OutputDir, Path.Combine(stage.OutputDir, project), bundle.Assets, "project", bundle.BuildTimestamp);
     }
 
     /// <summary>Generates the mobile entry: the exported Pack, Android's install Digest, and one call that starts the Game with its Plugins.</summary>
-    public static string GenerateMobileBoot(string gameExpr, PublishFeatures features, string pack, string? digest)
+    public static string GenerateMobileBoot(string gameExpr, PublishFeatures features, string pack, string? digest, bool splash = true)
     {
         var digestConst = digest is null ? string.Empty : $"    internal const string Digest = \"{digest}\";\n";
         var audio = features.Has(AudioPlugin.PluginName) ? "true" : "false";
@@ -57,7 +59,7 @@ public static partial class Publish
                 internal static Task StartAsync(MobileGame game, string root, string storage, CancellationToken ct)
                 {
             {{RegisterFonts(features)}}        return game.StartAsync(root, storage, {{gameExpr}},
-                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}, audio: {{audio}}, ct);
+                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}, audio: {{audio}}, splash: {{(splash ? "true" : "false")}}, ct);
                 }
             }
             """;

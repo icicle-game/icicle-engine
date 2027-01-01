@@ -166,6 +166,9 @@ public sealed class CommandContext
         return _services.QuickPickAsync(anchored);
     }
 
+    /// <summary>Tells who ran the command that a window of its own asks the user now.</summary>
+    internal void Prompted() => _onPromptOpened?.Invoke("window");
+
     public Task<string?> InputBoxAsync(InputBoxSpec spec)
     {
         _onPromptOpened?.Invoke("input");

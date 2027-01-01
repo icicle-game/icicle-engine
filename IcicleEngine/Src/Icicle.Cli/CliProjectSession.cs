@@ -188,7 +188,7 @@ public sealed class CliProjectSession : IProjectSession
         return Task.FromResult(new BrowseResult(parent, folders));
     }
 
-    public async Task<EditorPublishResult> PublishAsync(PublishProjectRequest request)
+    public async Task<EditorPublishResult> PublishAsync(PublishProjectRequest request, IProgress<PublishProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var root = _host.Project?.Root
@@ -204,7 +204,8 @@ public sealed class CliProjectSession : IProjectSession
                 IcicleErrorCodes.InvalidInput,
                 $"Unknown publish profile \"{bad}\" (expected \"aot\" or \"split\")."),
         };
-        var res = await Publish.PublishProjectAsync(new PublishProjectOptions
+        // Importing keeps the thread it runs on busy, and the window of the editor shows how far it is.
+        var res = await Task.Run(() => Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = root,
             Target = cliTarget,
@@ -216,11 +217,13 @@ public sealed class CliProjectSession : IProjectSession
             WasmThreads = request.WasmThreads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             DevConsole = request.DevConsole ?? false,
+            Splash = request.Splash ?? true,
+            Progress = progress,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,
             Engine = _cliOptions?.Engine ?? CliEnginePlugins.Default,
             RunProcess = _cliOptions?.ProcessRunner,
-        }).ConfigureAwait(false);
+        })).ConfigureAwait(false);
         _lastPublishedDir = Path.GetFullPath(res.OutputDir);
         var editorTarget = res.Target == CliPublishTarget.Web
             ? EditorPublishTarget.Web

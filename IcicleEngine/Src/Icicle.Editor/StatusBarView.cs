@@ -15,6 +15,7 @@ public enum StatusItemKey
     Play,
     Message,
     Counts,
+    Publish,
     Jobs,
     Selection,
     Frame,
@@ -33,7 +34,8 @@ public sealed record StatusBarViewModel(
     int Entities,
     double UiScale,
     Action<string, JsonNode?> Run,
-    string? CodeError = null);
+    string? CodeError = null,
+    double? Publishing = null);
 
 public sealed record StatusBarFit(double Width, Func<UiText, double> Measure);
 
@@ -242,7 +244,23 @@ public static class StatusBarView
         void AddPlain(StatusItemKey key, string nodeKey, UiText shown, UiTooltip tip, string? command = null, JsonNode? args = null, UiStyle? extra = null) =>
             items.Add((key, measure(shown), Item(nodeKey, [new UiNode { Key = "label", Text = shown }], tip, command: command, args: args, extraStyle: extra)));
 
-        // 4. Jobs.
+        // 4. The publish that goes on.
+        if (view.Publishing is { } share)
+        {
+            const double BarWidth = 56.0;
+            var shown = Caption(msg.Format(I18nKeys.PublishStatus, ("share", ctx.Formatters.Percent(share))));
+            items.Add((
+                StatusItemKey.Publish,
+                measure(shown) + LeadGap + BarWidth,
+                Item(
+                    "publish",
+                    [new UiNode { Key = "label", Text = shown }, EditorControls.ProgressBar(t, "bar", shown.PlainText, share, height: 4.0, width: BarWidth)],
+                    tooltip: new UiTooltip(shown.PlainText, Description: msg.Get(I18nKeys.PublishStatusHint)),
+                    name: shown.PlainText,
+                    command: "project.show-publish")));
+        }
+
+        // 5. Jobs.
         if (feed.Jobs is { } jobs)
         {
             AddPlain(
@@ -253,14 +271,14 @@ public static class StatusBarView
                 command: "panel.focus.console");
         }
 
-        // 5. Selection count.
+        // 6. Selection count.
         AddPlain(
             StatusItemKey.Selection,
             "selection",
             Caption(msg.Format(I18nKeys.ShellEntities, ("selected", view.Selected), ("entities", view.Entities))),
             new UiTooltip(msg.Get(I18nKeys.ShellSelection), Description: msg.Get(I18nKeys.ShellSelectionHint)));
 
-        // 6. FPS.
+        // 7. FPS.
         if (feed.Fps is { } fps)
         {
             var fpsText = fps > 0.0
@@ -275,7 +293,7 @@ public static class StatusBarView
                 args: new JsonObject { ["page"] = "viewport" });
         }
 
-        // 7. GPU.
+        // 8. GPU.
         if (feed.Gpu is { } gpu)
         {
             var gpuText = gpu.Software
@@ -291,7 +309,7 @@ public static class StatusBarView
                 extra: gpu.Software ? new UiStyle { Color = t.Color.Status.Warning } : null);
         }
 
-        // 8. Upscaler.
+        // 9. Upscaler.
         if (feed.Upscaler is { } up)
         {
             var upName = Upscalers.TryGetValue(up.Backend, out var nice) ? nice : up.Backend;
@@ -304,7 +322,7 @@ public static class StatusBarView
                 args: new JsonObject { ["page"] = ProjectSettingsModal.RenderPage });
         }
 
-        // 9. UI Scale (only shown when != 100%).
+        // 10. UI Scale (only shown when != 100%).
         if (Math.Abs(view.UiScale - 1.0) > 1e-6)
         {
             AddPlain(

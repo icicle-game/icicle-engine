@@ -677,6 +677,8 @@ public static class EditorShot
                 RunCommandAsync(editor, "project.settings", null, ct),
             ["project-rendering"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "project.settings", new JsonObject { ["page"] = "icicle.render" }, ct),
+            ["publish"] = static (editor, _, _, ct) =>
+                RunCommandAsync(editor, "project.publish", null, ct, interactive: true),
             ["field-menu"] = async (editor, main, play, ct) =>
             {
                 await SelectLastEntityAsync(editor, main, play, ct).ConfigureAwait(false);
@@ -832,10 +834,10 @@ public static class EditorShot
     }
 
     // The shot steps the paused Editor by hand, and the Editor runs a command in its next Step.
-    private static async Task<JsonNode?> RunCommandAsync(ProtocolClient editor, string id, JsonObject? args, CancellationToken ct)
+    private static async Task<JsonNode?> RunCommandAsync(ProtocolClient editor, string id, JsonObject? args, CancellationToken ct, bool interactive = false)
     {
         const int MaxSteps = 1000;
-        var p = new JsonObject { ["id"] = id };
+        var p = new JsonObject { ["id"] = id, ["interactive"] = interactive };
         if (args is not null) p["args"] = args;
         var run = editor.CallAsync("editor.run_command", p, ct);
         for (var steps = 0; !run.IsCompleted; steps++)

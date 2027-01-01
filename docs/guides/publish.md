@@ -8,6 +8,8 @@ icicle publish Trail --target web --wasm-threads        # 网页：游戏在后�
 icicle preview Trail/release/Trail-web                  # 在本机看网页版
 ```
 
+编辑器里选**文件 ▸ 发布项目…**，在一个窗口里选好平台、打包方式、名称和位置。发布时窗口显示做到哪一步、完成了多少。选“在后台继续”就能接着编辑，状态栏上的进度条可以点回来。在终端里运行 `icicle publish` 时，同样的进度显示在一行里。
+
 都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。手机版见[移动工程](mobile.md)。
 
 发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。
@@ -16,12 +18,25 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 | --- | --- |
 | `--rid <rid>` | 目标系统，例如 `win-x64`。`aot` 只能在同一种系统上构建 |
 | `--name <name>` | 换一个程序名 |
+| `--no-splash` | 游戏启动时不显示引擎的标志和名称 |
 | `--dev-console` | 玩家可以打开[命令行](dev-console.md) |
 | `--include-fonts` | 带上全部内置字体 |
 | `--no-crash-recordings` | 桌面游戏出错时不在玩家的电脑上留下录制 |
 | `--timestamp <int64>` | 指定构建时间，补丁按它比较新旧 |
 
 全部选项见 `icicle publish --help`。
+
+## 启动画面
+
+发布的游戏启动时先显示引擎的标志和名称，盖住加载素材和编译着色器的时间。第一幅画面完整以后它才淡出，游戏的时间也从这时开始走，所以开头的动画不会被盖住，这期间的按键和点击也不会传给游戏。
+
+桌面和手机上它至少显示 2 秒。网页上它从页面一打开就在，没有最短时间。用 `--headless`、`--frames`、`--fixed-dt` 运行或者回放录制时没有它。
+
+不要它，就在发布窗口里关掉**启动画面**，或者加上 `--no-splash`。用自己的 `index.html` 时页面完全由你决定，引擎不加任何东西。第一幅画面完整时页面会收到 `icicle:started` 事件，可以用来移除自己的加载画面：
+
+```js
+window.addEventListener('icicle:started', () => document.querySelector('#loading').remove());
+```
 
 ## 网页版有什么不同
 

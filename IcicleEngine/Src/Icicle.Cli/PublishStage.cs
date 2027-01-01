@@ -1,6 +1,7 @@
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.Net;
+using PublishStep = Icicle.Editor.PublishStep;
 
 namespace Icicle.Cli;
 
@@ -35,14 +36,16 @@ public sealed class PublishStageContext(
     public bool ShouldBake { get; } = shouldBake;
 
     /// <param name="buildCode">Builds the assemblies that go into the pack, once the content is known to be good.</param>
-    public async Task<BakeResult> BakeIntoAsync(
+    internal async Task<BakeResult> BakeIntoAsync(
         string destDir,
+        PublishMeter meter,
         CancellationToken cancellationToken = default,
         long? buildTimestamp = null,
         Func<Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)>>? buildCode = null,
         bool writePackIndex = false,
         string? codeHash = null)
     {
+        meter.Begin(PublishStep.Content);
         var result = await ProjectBaker.BakeAsync(
             ProjectDir,
             destDir,
@@ -53,7 +56,8 @@ public sealed class PublishStageContext(
             buildCode,
             writePackIndex,
             Opened,
-            codeHash).ConfigureAwait(false);
+            codeHash,
+            meter.Part).ConfigureAwait(false);
         Refuse(result.Problems);
         return result;
     }
@@ -260,9 +264,10 @@ public sealed class PreparedProjectBuild
             features.Has(NetPlugin.Instance.Name) ? game.Hash() : null);
     }
 
-    public Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
+    internal Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
         string bundleName,
         PublishProcessRunner? runner = null,
-        CancellationToken cancellationToken = default) =>
-        Publish.BuildCustomerAssembliesAsync(this, bundleName, runner ?? Publish.DefaultProcessRunner, cancellationToken);
+        CancellationToken cancellationToken = default,
+        PublishMeter? meter = null) =>
+        Publish.BuildCustomerAssembliesAsync(this, bundleName, runner ?? Publish.DefaultProcessRunner, cancellationToken, meter);
 }

@@ -108,6 +108,7 @@ Publishes a desktop or web bundle, or exports an Android or iOS project.
   --wasm-threads                      Enable WebAssembly multithreading (WasmEnableThreads); web bundles only
   --include-fonts                     Always link built-in embedded fonts even without detected UI/text usage
   --dev-console                       Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts
+  --no-splash                         Do not show the logo and the name of the engine while the game starts
   --no-crash-recordings               Keep no recording on the computer of the player when the game fails (desktop only)
 ```
 
@@ -240,7 +241,7 @@ Runs main and the Editor App headlessly, sets each named state via RPC, and writ
   --ui-scale <factor>          The Editor's UI scale, 0.75 to 2; 1 by default
   --scale <s>[,<s>]            Shoots <size> logical pixels at each UI scale to <out>/<theme>-<state>@<s>x.png
   --locale <tag>[,<tag>]|all   en-US by default; one of en-US, zh-CN, en-XA
-  --state <state>[,<state>]    default by default; one of default, selected, hover, tooltip, focus, palette, console, toast, animate, anim-graph, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, cutscene, cutscene-shot, material, theme-editor, play, settings, keymap, settings-viewport, project-settings, project-rendering, field-menu, assets, code, prototype, console-editor, play-viewport, play-past, stats
+  --state <state>[,<state>]    default by default; one of default, selected, hover, tooltip, focus, palette, console, toast, animate, anim-graph, vfx, vfx-graph, menu, menu-scroll, palette-assets, palette-help, layout-pick, drag, drag-row, start, fields, timeline, cutscene, cutscene-shot, material, theme-editor, play, settings, keymap, settings-viewport, project-settings, project-rendering, publish, field-menu, assets, code, prototype, console-editor, play-viewport, play-past, stats
   --adapter software|hardware  software by default
   --hide-stats                 Hides the FPS/frame stats overlay
 ```

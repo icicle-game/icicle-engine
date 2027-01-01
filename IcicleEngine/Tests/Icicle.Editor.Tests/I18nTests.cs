@@ -23,10 +23,11 @@ public sealed class I18nTests
         ("profiler", 13),
         ("dock", 35),
         ("menus", 10),
-        ("commands", 259),
-        ("descriptions", 257),
+        ("commands", 249),
+        ("descriptions", 258),
         ("settings", 43),
         ("projectSettings", 30),
+        ("publish", 30),
         ("plugins", 20),
         ("pluginHints", 20),
         ("optionHints", 19),
@@ -91,8 +92,8 @@ public sealed class I18nTests
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(36, en.Sections.Count);
-        Assert.Equal(36, zh.Sections.Count);
+        Assert.Equal(37, en.Sections.Count);
+        Assert.Equal(37, zh.Sections.Count);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), en.TotalCount);
         Assert.Equal(ExpectedSections.Sum(section => section.Item2), zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);

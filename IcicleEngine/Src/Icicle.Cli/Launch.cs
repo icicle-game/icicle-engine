@@ -64,7 +64,7 @@ public static partial class Launch
         "default", "selected", "hover", "tooltip", "focus", "palette", "console", "toast",
         "animate", "anim-graph", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
         "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "cutscene", "cutscene-shot", "material",
-        "theme-editor", "play", "settings", "keymap", "settings-viewport", "project-settings", "project-rendering",
+        "theme-editor", "play", "settings", "keymap", "settings-viewport", "project-settings", "project-rendering", "publish",
         "field-menu", "assets", "code", "prototype", "console-editor", "play-viewport", "play-past", "stats",
     ];
 
@@ -200,6 +200,7 @@ public static partial class Launch
         new("wasm-threads", "Enable WebAssembly multithreading (WasmEnableThreads); web bundles only", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
         new("dev-console", "Let players open the Dev Console with ` and change settings of the running game; links the built-in fonts", IsBoolean: true),
+        new("no-splash", "Do not show the logo and the name of the engine while the game starts", IsBoolean: true),
         new("no-crash-recordings", "Keep no recording on the computer of the player when the game fails (desktop only)", IsBoolean: true),
     ];
 

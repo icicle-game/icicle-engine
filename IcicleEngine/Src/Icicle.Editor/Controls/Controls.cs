@@ -407,6 +407,38 @@ public static class EditorControls
         };
     }
 
+    /// <summary>A bar that is full as far as something has come.</summary>
+    /// <param name="share">From 0 to 1.</param>
+    /// <param name="glides">Whether it glides to a new length. It also glides after its place, so only for a bar that stays where it is.</param>
+    public static UiNode ProgressBar(DesignTokens tokens, string key, string name, double share, double height = 6.0, DimensionValue? width = null, bool glides = false)
+    {
+        ArgumentNullException.ThrowIfNull(tokens);
+        return new UiNode
+        {
+            Key = key,
+            Role = UiRole.Group,
+            Name = name,
+            Style = new UiStyle
+            {
+                Width = width ?? DimensionValue.Percent(100),
+                Height = height,
+                FlexShrink = 0.0,
+                Radius = tokens.Radius.Full,
+                Background = tokens.Color.Surface.Input,
+                Overflow = OverflowMode.Clip,
+            },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "done",
+                    LayoutTransition = glides,
+                    Style = new UiStyle { Width = DimensionValue.Percent(Math.Clamp(share, 0.0, 1.0) * 100.0), Height = height, Radius = tokens.Radius.Full, Background = tokens.Color.Accent.Solid },
+                },
+            ],
+        };
+    }
+
     /// <summary>Single-choice segmented button bar.</summary>
     public static UiNode Segmented(DesignTokens tokens, SegmentedSpec spec)
     {

@@ -82,6 +82,9 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("InputPlugin.Instance,", aot);
         Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
+        Assert.DoesNotContain("splash: false", aot);
+        Assert.Contains("splash: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([]), build: null, splash: false));
+        Assert.Contains("splash: false", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([]), build: null, splash: false));
         Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true), build: null));
         var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
         Assert.Contains("[JSExport]", web);

@@ -542,6 +542,8 @@ public static class CliApp
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
         var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
+        // A script that reads what the command prints gets no bar.
+        using var bar = ReferenceEquals(io.Stderr, Console.Error) && !Console.IsErrorRedirected ? new PublishBar(io.Stderr) : null;
         var result = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = dir,
@@ -556,11 +558,14 @@ public static class CliApp
             IncludeFonts = bag.GetBool("include-fonts"),
             DevConsole = bag.GetBool("dev-console"),
             CrashRecordings = !bag.GetBool("no-crash-recordings"),
+            Splash = !bag.GetBool("no-splash"),
+            Progress = bar,
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
             Engine = opts.Engine,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);
+        bar?.Dispose();
 
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
         return 0;
