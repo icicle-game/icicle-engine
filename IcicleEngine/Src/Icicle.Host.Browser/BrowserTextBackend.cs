@@ -42,13 +42,14 @@ public sealed class BrowserTextBackend : ITextRasterBackend
         return new BrowserTextBackend(bridge, init.Version, init.Sha256);
     }
 
+    /// <summary>Loads <c>icicle-text.wasm</c> of the bundle at <paramref name="rootUrl"/>, which shapes all text of the page from then on.</summary>
     [SupportedOSPlatform("browser")]
-    public static void RegisterAsDefault(string wasmUrl = "./icicle-text.wasm", string moduleUrl = "../icicle-browser.js") =>
-        TextEngine.RegisterDefaultBackendFactory(async () =>
-        {
-            var bridge = await BrowserInterop.CreateBridgeAsync(moduleUrl).ConfigureAwait(false);
-            return await LoadAsync(bridge, wasmUrl).ConfigureAwait(false);
-        });
+    public static async Task RegisterAsync(string rootUrl)
+    {
+        var bridge = await BrowserInterop.CreateBridgeAsync(rootUrl).ConfigureAwait(false);
+        var backend = await LoadAsync(bridge, rootUrl + "icicle-text.wasm").ConfigureAwait(false);
+        TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(backend));
+    }
 
     public static void RegisterAsDefault(IBrowserBridge bridge, string wasmUrl = "./icicle-text.wasm")
     {

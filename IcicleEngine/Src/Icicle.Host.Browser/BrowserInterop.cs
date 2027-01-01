@@ -14,26 +14,10 @@ public static partial class BrowserInterop
 {
     public const string ModuleName = "icicle-browser";
 
-    private static Task? s_importTask;
-    private static string? s_importedUrl;
-
-    /// <summary>Loads <c>icicle-browser.js</c> once via <see cref="JSHost.ImportAsync"/>.</summary>
-    public static Task ImportAsync(string moduleUrl = "../icicle-browser.js")
+    /// <summary>Imports <c>icicle-browser.js</c> of the bundle at <paramref name="rootUrl"/>, which a page does once however often it is asked to, and returns the live <see cref="IBrowserBridge"/>.</summary>
+    public static async Task<IBrowserBridge> CreateBridgeAsync(string rootUrl)
     {
-        if (s_importTask is { IsFaulted: false, IsCanceled: false } &&
-            string.Equals(s_importedUrl, moduleUrl, StringComparison.Ordinal))
-        {
-            return s_importTask;
-        }
-        s_importedUrl = moduleUrl;
-        s_importTask = JSHost.ImportAsync(ModuleName, moduleUrl);
-        return s_importTask;
-    }
-
-    /// <summary>Imports the JS module if needed and returns the live <see cref="IBrowserBridge"/>.</summary>
-    public static async Task<IBrowserBridge> CreateBridgeAsync(string moduleUrl = "../icicle-browser.js")
-    {
-        await ImportAsync(moduleUrl).ConfigureAwait(false);
+        await JSHost.ImportAsync(ModuleName, rootUrl + "icicle-browser.js").ConfigureAwait(false);
         return DefaultBrowserBridge.Instance;
     }
 

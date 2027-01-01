@@ -45,12 +45,14 @@ public sealed class MobileGame : IAsyncDisposable
         Surface.Detach();
     }
 
-    /// <summary>Starts the published Game in <paramref name="root"/>; <paramref name="audio"/> plays it through <see cref="MobileAudio"/>.</summary>
+    /// <summary>Has the Game play its sounds through <see cref="MobileAudio"/>, whose library its project links. To call before <see cref="StartAsync"/>.</summary>
+    public void UseAudio() => Audio = new MobileAudio(Lifecycle);
+
+    /// <summary>Starts the published Game in <paramref name="root"/>.</summary>
     /// <param name="splash">Whether the logo and the name of the engine are there until the Game has loaded.</param>
-    public async Task StartAsync(string root, string storage, IPlugin game, EnginePlugins engine, bool audio, bool splash, CancellationToken ct)
+    public async Task StartAsync(string root, string storage, IPlugin game, EnginePlugins engine, bool splash, CancellationToken ct)
     {
         if (_published is not null) throw new InvalidOperationException("The mobile game has already started.");
-        if (audio) Audio = new MobileAudio(Lifecycle);
         var backend = new NativeStorage(storage);
         HostStorage PlayerStorageOf(string storageId) => PlayerStorage.ForProject(backend, storageId);
         _published = await PublishedGame.OpenAsync(new PublishedGameOptions

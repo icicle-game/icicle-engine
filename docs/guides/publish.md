@@ -12,7 +12,7 @@ icicle preview Trail/release/Trail-web                  # 在本机看网页版
 
 都需要 .NET 11 SDK。`aot` 还需要目标平台的 C++ 工具链，网页版需要 `dotnet workload install wasm-tools wasm-experimental`。成品默认放在项目的 `release/` 里，`--out` 换位置。中途失败或被打断时，原来的成品保持不变，命令的退出码不是 0（被打断是 130），所以写在 `icicle publish … &&` 后面的上传命令不会执行。手机版见[移动工程](mobile.md)。
 
-发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。
+发布的游戏只带 `project.icicle` 里启用的[可选插件](../concepts/plugins.md)。成品里的 `LICENSES/` 是它带着的第三方代码和字体的许可证，要和游戏一起交给玩家。
 
 | 选项 | 作用 |
 | --- | --- |

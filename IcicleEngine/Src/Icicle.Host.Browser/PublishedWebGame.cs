@@ -3,7 +3,6 @@ using System.Text;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Render;
-using Icicle.Text;
 
 namespace Icicle.Host.Browser;
 
@@ -15,19 +14,14 @@ public static class PublishedWebGame
 {
     private static BrowserAppHost? s_host;
 
-    /// <summary>Boots the Game in the page: imports the browser bridge, loads text shaping when the bundle ships it, starts, and is done when the first picture is whole.</summary>
-    /// <param name="textWasmUrl"><c>icicle-text.wasm</c>, or <see langword="null"/> when the bundle links no text.</param>
+    /// <summary>Boots the Game in the page: imports the browser bridge, starts, and is done when the first picture is whole.</summary>
+    /// <param name="rootUrl">The address of the bundle, which is the folder of the page, with the slash at its end.</param>
     /// <param name="game">Makes the Plugin of the Game, once for each start.</param>
     /// <param name="engine">The engine Plugins the bundle links: those of every Game, and the Optional ones its Project turned on.</param>
     [SupportedOSPlatform("browser")]
-    public static async Task BootAsync(string bridgeUrl, string? textWasmUrl, string rootUrl, Func<IPlugin> game, EnginePlugins engine)
+    public static async Task BootAsync(string rootUrl, Func<IPlugin> game, EnginePlugins engine)
     {
-        var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
-        if (textWasmUrl is not null)
-        {
-            var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
-            TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
-        }
+        var bridge = await BrowserInterop.CreateBridgeAsync(rootUrl).ConfigureAwait(false);
         s_host = await StartAsync(bridge, rootUrl, game, engine, BrowserInterop.ReportFailure).ConfigureAwait(false);
         // The page takes its splash screen away when this is done.
         await FirstPicture.WholeAsync(s_host.App).ConfigureAwait(false);

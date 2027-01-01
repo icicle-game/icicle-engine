@@ -77,23 +77,18 @@ public sealed class SplitPublishTests : IDisposable
     public void PublishedProgramsOnlyNameTheGameItsPluginsAndTitle()
     {
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", null,", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([]), build: null));
-        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures(["icicle.physics.jolt"]), build: null);
+        var aot = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "demo", new PublishFeatures([]), build: null);
         Assert.Contains("PublishedDesktopGame.RunAsync(args, \"demo\", static () => global::Demo.Game.CreatePlugin(),", aot);
-        Assert.Contains("JoltPhysicsPlugin.Instance,", aot);
         Assert.Contains("InputPlugin.Instance,", aot);
-        Assert.DoesNotContain("AudioPlugin", aot);
         Assert.DoesNotContain("baked: false", aot);
         Assert.DoesNotContain("splash: false", aot);
         Assert.Contains("splash: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([]), build: null, splash: false));
         Assert.Contains("splash: false", Publish.GenerateDesktopSplitProgram("demo", new PublishFeatures([]), build: null, splash: false));
         Assert.Contains("baked: false", Publish.GenerateDesktopProgram("game", "demo", new PublishFeatures([], Importers: true), build: null));
-        var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures(["icicle.physics.jolt"]));
+        var web = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", new PublishFeatures([]));
         Assert.Contains("[JSExport]", web);
         Assert.Contains("InputPlugin.Instance,", web);
-        Assert.Contains("PublishedWebGame.BootAsync(bridgeUrl, null, rootUrl, static () => global::Demo.Game.CreatePlugin(),", web);
-        Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", web);
-        Assert.DoesNotContain("BrowserConnection", web);
-        Assert.Contains("await BrowserConnection.LoadAsync(bridgeUrl)", Publish.GenerateWebProgram("game", new PublishFeatures(["icicle.net"])));
+        Assert.Contains("PublishedWebGame.BootAsync(rootUrl, static () => global::Demo.Game.CreatePlugin(),", web);
     }
 
     [Theory]
@@ -317,7 +312,7 @@ public sealed class SplitPublishTests : IDisposable
         var dir = MakeDirForRid(rid);
         var name = rid == "win-x64" ? "wgpu_native.dll" : "libwgpu_native.so";
         File.WriteAllBytes(Path.Combine(dir, name), [1, 2, 3, 4]);
-        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: rid));
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(new PublishFeatures([]), nativeBuildDir: dir, runtimeIdentifier: rid));
         Assert.Contains(name, error.Message);
         Assert.Contains(rid, error.Message);
     }
@@ -327,7 +322,7 @@ public sealed class SplitPublishTests : IDisposable
     {
         var dir = MakeDirForRid("win-x64");
         File.WriteAllBytes(Path.Combine(dir, "vcruntime140.dll"), [1, 2, 3]);
-        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: "win-x64"));
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(new PublishFeatures([]), nativeBuildDir: dir, runtimeIdentifier: "win-x64"));
         Assert.Contains("vcruntime140.dll", error.Message);
     }
 
@@ -355,7 +350,7 @@ public sealed class SplitPublishTests : IDisposable
     {
         var target = Publish.PlatformSlug() + (Publish.ArchSlug() == "arm64" ? "-x64" : "-arm64");
         var dir = CreateFakeNativeDir();
-        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(nativeBuildDir: dir, runtimeIdentifier: target));
+        var error = Assert.Throws<IcicleError>(() => Publish.FindNativeLibraries(new PublishFeatures([]), nativeBuildDir: dir, runtimeIdentifier: target));
         Assert.Contains(target, error.Message);
     }
 

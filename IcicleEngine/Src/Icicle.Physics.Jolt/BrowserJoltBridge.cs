@@ -17,11 +17,11 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
 
     private BrowserJoltBridge() { }
 
-    /// <summary>Imports the browser bridge module on demand and instantiates <c>icicle-jolt.wasm</c>.</summary>
-    public static async Task<IJoltBridge> LoadAsync(string bridgeUrl, string wasmUrl)
+    /// <summary>Imports the browser bridge module on demand and instantiates <c>icicle-jolt.wasm</c>, both of the bundle at <paramref name="rootUrl"/>.</summary>
+    public static async Task<IJoltBridge> LoadAsync(string rootUrl)
     {
-        await JSHost.ImportAsync(ModuleName, bridgeUrl).ConfigureAwait(false);
-        await JoltLoadAsync(wasmUrl).ConfigureAwait(false);
+        await JSHost.ImportAsync(ModuleName, rootUrl + "icicle-browser.js").ConfigureAwait(false);
+        await JoltLoadAsync(rootUrl + "icicle-jolt.wasm").ConfigureAwait(false);
         return Shared;
     }
 

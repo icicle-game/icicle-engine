@@ -3,12 +3,11 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Editor;
 using Icicle.Host.Native;
 using Icicle.Native;
-using Icicle.Net;
-using Icicle.Physics.Jolt;
 using Icicle.UI;
 
 namespace Icicle.Cli;
@@ -136,21 +135,14 @@ public static partial class Publish
 
     /// <summary>Collects required native desktop shared libraries alongside their missing filenames.</summary>
     public static (IReadOnlyList<NamedArtifact> Found, IReadOnlyList<string> Missing) FindNativeLibraries(
+        PublishFeatures features,
         string? repoRoot = null,
         string? nativeBuildDir = null,
-        bool includePhysics = false,
         string? runtimeIdentifier = null)
     {
         var rid = runtimeIdentifier ?? ResolveCurrentRid();
         var target = new DesktopLibraryTarget(rid);
-        var specs = new List<(string BaseName, string EnvVar)>(4)
-        {
-            ("wgpu_native", "ICICLE_WGPU_NATIVE_LIB"),
-            ("icicle_desktop", "ICICLE_DESKTOP_ADDON"),
-            ("icicle_text", "ICICLE_TEXT_LIB"),
-        };
-        if (includePhysics)
-            specs.Add(("icicle_jolt", "ICICLE_JOLT_LIB"));
+        var libraries = CliEnginePlugins.Parts(features, Releases.Desktop).Where(static part => part.File is not null).ToArray();
 
         var searchDirs = new List<string>();
         void AddDir(string? d)
@@ -161,7 +153,7 @@ public static partial class Publish
 
         AddDir(nativeBuildDir);
         // A set override that names no file throws rather than letting another copy be packaged.
-        var envPaths = specs.Select(s => NativeLibSearch.EnvOverridePath(s.BaseName, s.EnvVar, target.Name(s.BaseName)) is { } p ? Path.GetFullPath(p) : null).ToArray();
+        var envPaths = libraries.Select(library => NativeLibSearch.EnvOverridePath(library.File!, library.Override!, target.Name(library.File!)) is { } p ? Path.GetFullPath(p) : null).ToArray();
         foreach (var envPath in envPaths)
             AddDir(Path.GetDirectoryName(envPath));
         if (!string.IsNullOrEmpty(repoRoot))
@@ -177,11 +169,11 @@ public static partial class Publish
         }
         if (rid == ResolveCurrentRid()) AddDir(AppContext.BaseDirectory);
 
-        var found = new List<NamedArtifact>(specs.Count);
+        var found = new List<NamedArtifact>(libraries.Length);
         var missing = new List<string>();
-        for (var i = 0; i < specs.Count; i++)
+        for (var i = 0; i < libraries.Length; i++)
         {
-            var fileName = target.Name(specs[i].BaseName);
+            var fileName = target.Name(libraries[i].File!);
             var resolved = envPaths[i];
             if (resolved is null)
             {
@@ -223,40 +215,14 @@ public static partial class Publish
         return (found, missing);
     }
 
-    /// <summary>Collects third-party native license files from the engine repository.</summary>
-    public static IReadOnlyList<NamedArtifact> FindLicenseFiles(string? repoRoot, bool includePhysics = false)
+    /// <summary>Puts the licences of what a release carries beside it.</summary>
+    private static void CopyLicenses(string repoRoot, PublishFeatures features, Releases release, string stagingDir)
     {
-        if (string.IsNullOrEmpty(repoRoot)) return [];
-        var candidates = new List<string>
-        {
-            Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-APACHE"),
-            Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-MIT"),
-            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "GLFW-Zlib.txt"),
-            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "IRC_Composite-PublicDomain.txt"),
-            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "miniaudio-MIT-0.txt"),
-            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "stb_vorbis-MIT.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "FTL.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "HarfBuzz-MIT.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "Lucide-ISC.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-Inter.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-JetBrainsMono.txt"),
-            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-NotoSansSC.txt"),
-        };
-        if (includePhysics)
-            candidates.Add(Path.Combine(repoRoot, "Native", "Jolt", "Licenses", "JoltPhysics-MIT.txt"));
-
-        var result = new List<NamedArtifact>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in candidates)
-        {
-            if (File.Exists(path))
-            {
-                var name = Path.GetFileName(path);
-                if (seen.Add(name))
-                    result.Add(new NamedArtifact(name, path));
-            }
-        }
-        return result;
+        var licenses = CliEnginePlugins.Parts(features, release).SelectMany(static part => part.Licenses ?? []).Distinct(StringComparer.Ordinal).ToArray();
+        if (licenses.Length == 0) return;
+        var to = Directory.CreateDirectory(Path.Combine(stagingDir, "LICENSES")).FullName;
+        foreach (var license in licenses)
+            File.Copy(EngineFile(repoRoot, license), Path.Combine(to, Path.GetFileName(license)));
     }
 
     /// <summary>Whether code draws text of its own, as far as the names in it tell.</summary>
@@ -265,34 +231,6 @@ public static partial class Publish
         var text = File.ReadAllText(file, Encoding.UTF8);
         return TextTokens.Any(token => text.Contains(token, StringComparison.Ordinal));
     });
-
-    private static readonly HashSet<string> EngineAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Icicle.Animation.dll",
-        "Icicle.Audio.dll",
-        "Icicle.Core.dll",
-        "Icicle.Editor.dll",
-        "Icicle.Cutscenes.dll",
-        "Icicle.Generators.dll",
-        "Icicle.Gpu.dll",
-        "Icicle.Host.Browser.dll",
-        "Icicle.Host.Desktop.dll",
-        "Icicle.Host.Native.dll",
-        "Icicle.Importers.dll",
-        "Icicle.Nature.dll",
-        "Icicle.Net.dll",
-        "Icicle.Particles.dll",
-        "Icicle.Physics.Jolt.dll",
-        "Icicle.Physics.dll",
-        "Icicle.Render.dll",
-        "Icicle.Text.Fonts.dll",
-        "Icicle.Text.dll",
-        "Icicle.UI.dll",
-        "Icicle.Vrm.dll",
-        "Icicle.WebGpu.Native.dll",
-        "Icicle.WebRunner.dll",
-        "icicle.dll",
-    };
 
     /// <summary>Generates the temporary self-contained NativeAOT Desktop <c>.csproj</c>.</summary>
     public static string GenerateDesktopCsproj(
@@ -391,13 +329,12 @@ public static partial class Publish
     private static string Usings(PublishFeatures features, string host)
     {
         IEnumerable<string> namespaces = ["Icicle.Core", host, .. CliEnginePlugins.Namespaces(features)];
-        if (RegisterFonts(features).Length > 0) namespaces = namespaces.Append("Icicle.Text.Fonts");
         return string.Concat(namespaces.Distinct().Order(StringComparer.Ordinal).Select(static ns => $"using {ns};\n"));
     }
 
-    /// <summary>The line of an entry point that brings the fonts; the UI Plugin brings them itself.</summary>
-    private static string RegisterFonts(PublishFeatures features) =>
-        features.Fonts && !features.Has(UiPlugin.PluginId) ? "        BuiltInFonts.Register();\n" : string.Empty;
+    /// <summary>The lines of an entry point that make ready what the release carries.</summary>
+    private static string StartLines(PublishFeatures features, Releases release) =>
+        string.Concat(CliEnginePlugins.Parts(features, release).Where(static part => part.Start is not null).Select(static part => $"        {part.Start}\n"));
 
     /// <summary>Generates the desktop split-mode entry point, whose Game comes from the Content Packs' assemblies.</summary>
     /// <param name="build">Names this build in its crash recordings; <see langword="null"/> for a Game that keeps none.</param>
@@ -423,7 +360,7 @@ public static partial class Publish
             {
                 public static Task<int> Main(string[] args)
                 {
-            {{RegisterFonts(features)}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
+            {{StartLines(features, Releases.Desktop)}}        return PublishedDesktopGame.RunAsync(args, {{title}}, {{gameFactory}},
                     {{CliEnginePlugins.PublishedExpression(features, "        ")}}{{baked}}{{named}}{{bare}});
                 }
             }
@@ -473,9 +410,7 @@ public static partial class Publish
         string[] baseProjects,
         PublishFeatures features)
     {
-        IEnumerable<string> projects = [.. baseProjects, .. CliEnginePlugins.Projects(features)];
-        if (features.Fonts) projects = projects.Append("Icicle.Text.Fonts");
-        foreach (var proj in projects.Distinct(StringComparer.Ordinal))
+        foreach (var proj in baseProjects.Concat(CliEnginePlugins.Projects(features)).Distinct(StringComparer.Ordinal))
             AppendProjectRef(sb, repoRoot, proj);
 
         // Only the Dev Console tells a player what a setting is for.
@@ -499,41 +434,30 @@ public static partial class Publish
     }
 
     /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c> for <c>main.js</c> and <c>worker.js</c>.</summary>
-    public static string GenerateWebProgram(string gameExpr, PublishFeatures features)
-    {
-        var includeText = features.Fonts;
-        var includeJolt = features.Has(JoltPhysicsPlugin.Name);
-        var paramList = new List<string>(4) { "string bridgeUrl" };
-        if (includeText) paramList.Add("string textWasmUrl");
-        if (includeJolt) paramList.Add("string joltWasmUrl");
-        paramList.Add("string rootUrl");
-        var joltInit = includeJolt
-            ? "        JoltPhysicsBackend.RegisterDefaultBridge(await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false));\n"
-            : string.Empty;
-        var netInit = features.Has(NetPlugin.Instance.Name) ? "        await BrowserConnection.LoadAsync(bridgeUrl).ConfigureAwait(false);\n" : string.Empty;
-        return $$"""
-            using System.Runtime.InteropServices.JavaScript;
-            using System.Runtime.Versioning;
-            {{Usings(features, "Icicle.Host.Browser")}}
-            namespace Icicle.Published.Web;
+    public static string GenerateWebProgram(string gameExpr, PublishFeatures features) =>
+        $$"""
+        using System.Runtime.InteropServices.JavaScript;
+        using System.Runtime.Versioning;
+        {{Usings(features, "Icicle.Host.Browser")}}
+        namespace Icicle.Published.Web;
 
-            public static class Program
-            {
-                public static void Main(string[] args) { }
-            }
+        public static class Program
+        {
+            public static void Main(string[] args) { }
+        }
 
-            [SupportedOSPlatform("browser")]
-            public static partial class WebBoot
+        [SupportedOSPlatform("browser")]
+        public static partial class WebBoot
+        {
+            // The address of the folder of the page says where all the rest is.
+            [JSExport]
+            public static async Task BootAsync(string rootUrl)
             {
-                [JSExport]
-                public static async Task BootAsync({{string.Join(", ", paramList)}})
-                {
-            {{joltInit}}{{netInit}}{{RegisterFonts(features)}}        await PublishedWebGame.BootAsync(bridgeUrl, {{(includeText ? "textWasmUrl" : "null")}}, rootUrl, static () => {{gameExpr}},
-                    {{CliEnginePlugins.PublishedExpression(features, "        ")}}).ConfigureAwait(false);
-                }
+        {{StartLines(features, Releases.Web)}}        await PublishedWebGame.BootAsync(rootUrl, static () => {{gameExpr}},
+                    {{CliEnginePlugins.PublishedExpression(features, "            ")}}).ConfigureAwait(false);
             }
-            """;
-    }
+        }
+        """;
 
     private const string SplashStyle = """
               #splash {
@@ -651,45 +575,21 @@ public static partial class Publish
         </html>
         """;
 
-    private static (string UrlLines, string BootCall) BuildWebBootLines(bool includeTextWasm, bool includeJoltWasm)
-    {
-        var urls = new StringBuilder();
-        var args = new List<string>(4) { "bridgeUrl" };
-        if (includeTextWasm)
-        {
-            urls.Append("  const textWasmUrl = new URL('./icicle-text.wasm', import.meta.url).href;\n");
-            args.Add("textWasmUrl");
-        }
-        if (includeJoltWasm)
-        {
-            urls.Append("  const joltWasmUrl = new URL('./icicle-jolt.wasm', import.meta.url).href;\n");
-            args.Add("joltWasmUrl");
-        }
-        args.Add("rootUrl");
-        return (urls.ToString(), $"await exports.Icicle.Published.Web.WebBoot.BootAsync({string.Join(", ", args)});");
-    }
-
     /// <summary>Generates the default ES module bootstrap script for published Web bundles.</summary>
-    public static string GenerateWebMainJs(bool includeTextWasm = true, bool wasmThreads = false, bool includeJoltWasm = false)
-    {
-        if (wasmThreads)
-        {
-            return """
-                import { giveCanvasToWorker, reportFailure } from './icicle-browser.js';
+    public static string GenerateWebMainJs(bool wasmThreads = false) => wasmThreads
+        ? """
+            import { giveCanvasToWorker, reportFailure } from './icicle-browser.js';
 
-                try {
-                  // Workers do not inherit the document importmap, so resolve fingerprinted dotnet.js here.
-                  const dotnetUrl = import.meta.resolve('./_framework/dotnet.js');
-                  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-                  giveCanvasToWorker('#icicle-canvas', worker, dotnetUrl);
-                } catch {
-                  reportFailure('ICICLE-START');
-                }
-                """;
-        }
-
-        var (urlLines, bootCall) = BuildWebBootLines(includeTextWasm, includeJoltWasm);
-        return $$"""
+            try {
+              // Workers do not inherit the document importmap, so resolve fingerprinted dotnet.js here.
+              const dotnetUrl = import.meta.resolve('./_framework/dotnet.js');
+              const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+              giveCanvasToWorker('#icicle-canvas', worker, dotnetUrl);
+            } catch {
+              reportFailure('ICICLE-START');
+            }
+            """
+        : """
             import { dotnet } from './_framework/dotnet.js';
 
             import { reportFailure, reportStarted } from './icicle-browser.js';
@@ -698,60 +598,52 @@ public static partial class Publish
               const { getAssemblyExports, getConfig } = await dotnet.create();
               const config = getConfig();
               const exports = await getAssemblyExports(config.mainAssemblyName);
-              const rootUrl = new URL('./', import.meta.url).href;
-              const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
-            {{urlLines}}  {{bootCall}}
+              await exports.Icicle.Published.Web.WebBoot.BootAsync(new URL('./', import.meta.url).href);
               reportStarted();
             } catch {
               reportFailure('ICICLE-START');
             }
             """;
-    }
 
     /// <summary>Generates the Dedicated Worker ES module entry point for threaded Web bundles.</summary>
-    public static string GenerateWebWorkerJs(bool includeTextWasm = true, bool includeJoltWasm = false)
-    {
-        var (urlLines, bootCall) = BuildWebBootLines(includeTextWasm, includeJoltWasm);
-        return $$"""
-            import { receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
+    public static string GenerateWebWorkerJs() =>
+        """
+        import { receiveCanvas, reportFailure, reportStarted } from './icicle-browser.js';
 
-            self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
+        self.addEventListener('unhandledrejection', () => reportFailure('ICICLE-START'));
 
-            try {
-              const { dotnetUrl } = await receiveCanvas();
+        try {
+          const { dotnetUrl } = await receiveCanvas();
 
-              // Marks this Dedicated Worker as the Mono runtime host instead of a spawned pthread worker.
-              globalThis.dotnetSidecar = true;
-              const { dotnet } = await import(dotnetUrl);
-              const poolSize = Math.min(28, Math.max(16, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 10) + 14));
-              // Work around .NET 11 dotnet.native.js capturing ENVIRONMENT_IS_WORKER before initializeReplacements,
-              // and pre-size the pthread pool for Mono runtime threads plus ParallelExecutor workers.
-              const savedWgs = globalThis.WorkerGlobalScope;
-              let runtime;
-              try {
-                if (savedWgs !== undefined) globalThis.WorkerGlobalScope = undefined;
-                runtime = await dotnet
-                  .withConfig({
-                    jsThreadBlockingMode: 'DangerousAllowBlockingWait',
-                    pthreadPoolInitialSize: poolSize,
-                    pthreadPoolUnusedSize: 6,
-                  })
-                  .create();
-              } finally {
-                if (savedWgs !== undefined) globalThis.WorkerGlobalScope = savedWgs;
-              }
-              const { getAssemblyExports, getConfig } = runtime;
-              const config = getConfig();
-              const exports = await getAssemblyExports(config.mainAssemblyName);
-              const rootUrl = new URL('./', import.meta.url).href;
-              const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
-            {{urlLines}}  {{bootCall}}
-              reportStarted();
-            } catch {
-              reportFailure('ICICLE-START');
-            }
-            """;
-    }
+          // Marks this Dedicated Worker as the Mono runtime host instead of a spawned pthread worker.
+          globalThis.dotnetSidecar = true;
+          const { dotnet } = await import(dotnetUrl);
+          const poolSize = Math.min(28, Math.max(16, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 10) + 14));
+          // Work around .NET 11 dotnet.native.js capturing ENVIRONMENT_IS_WORKER before initializeReplacements,
+          // and pre-size the pthread pool for Mono runtime threads plus ParallelExecutor workers.
+          const savedWgs = globalThis.WorkerGlobalScope;
+          let runtime;
+          try {
+            if (savedWgs !== undefined) globalThis.WorkerGlobalScope = undefined;
+            runtime = await dotnet
+              .withConfig({
+                jsThreadBlockingMode: 'DangerousAllowBlockingWait',
+                pthreadPoolInitialSize: poolSize,
+                pthreadPoolUnusedSize: 6,
+              })
+              .create();
+          } finally {
+            if (savedWgs !== undefined) globalThis.WorkerGlobalScope = savedWgs;
+          }
+          const { getAssemblyExports, getConfig } = runtime;
+          const config = getConfig();
+          const exports = await getAssemblyExports(config.mainAssemblyName);
+          await exports.Icicle.Published.Web.WebBoot.BootAsync(new URL('./', import.meta.url).href);
+          reportStarted();
+        } catch {
+          reportFailure('ICICLE-START');
+        }
+        """;
 
     /// <summary>Publishes a Project as a standalone Desktop or static Web bundle, cleaning temporary directories in all paths.</summary>
     public static Task<PublishProjectResult> PublishProjectAsync(
@@ -777,6 +669,7 @@ public static partial class Publish
             var prepared = await PreparedProjectBuild.PrepareAsync(
                 stage.ProjectDir, stage.Opened, repoRoot, includeImporters: !stage.ShouldBake,
                 includeFonts: options.IncludeFonts, cancellationToken: cancellationToken, devConsole: options.DevConsole).ConfigureAwait(false);
+            CopyLicenses(repoRoot, prepared.Features, mobile ? Releases.Mobile : web ? Releases.Web : Releases.Desktop, stage.StagingDir);
             var tempDir = CreateTempStagingDir();
             try
             {
@@ -809,13 +702,13 @@ public static partial class Publish
         var features = prepared.Features;
         var profile = options.Profile;
         var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
-        var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir, features.Has(JoltPhysicsPlugin.Name), rid);
+        var (nativeLibs, missingLibs) = FindNativeLibraries(features, repoRoot, options.NativeBuildDir, rid);
         if (missingLibs.Count > 0)
         {
             throw new IcicleError(
                 IcicleErrorCodes.BadState,
                 $"Missing required native shared library for {ResolveCurrentRid()} to {rid} ({profile}): {string.Join(", ", missingLibs)}.",
-                hint: $"Build target libraries into IcicleEngine/Native/Build/{rid}/ or set ICICLE_WGPU_NATIVE_LIB, ICICLE_DESKTOP_ADDON, ICICLE_TEXT_LIB, and ICICLE_JOLT_LIB.");
+                hint: $"Build target libraries into IcicleEngine/Native/Build/{rid}/ or set {string.Join(", ", CliEnginePlugins.Parts(features, Releases.Desktop).Select(static part => part.Override).OfType<string>())}.");
         }
 
         var bakedAssets = 0;
@@ -903,15 +796,6 @@ public static partial class Publish
             new DesktopLibraryTarget(rid).Check(path);
         }
 
-        var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Has(JoltPhysicsPlugin.Name));
-        if (licenses.Count > 0)
-        {
-            var licDir = Path.Combine(stage.StagingDir, "LICENSES");
-            Directory.CreateDirectory(licDir);
-            foreach (var lic in licenses)
-                File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
-        }
-
         return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, Path.Combine(stage.OutputDir, exeName), bakedAssets, profileSlug, buildTimestamp);
     }
 
@@ -991,6 +875,7 @@ public static partial class Publish
             if (!Directory.Exists(gameOut))
                 throw new IcicleError("icicle.build_failed", "Expected customer assembly output directory was not produced.");
 
+            var engine = EngineAssemblies(prepared.RepoRoot);
             var assemblies = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var dlls = new DirectoryInfo(gameOut)
                 .EnumerateFiles("*.dll", SearchOption.TopDirectoryOnly)
@@ -1001,7 +886,7 @@ public static partial class Publish
                 ct.ThrowIfCancellationRequested();
                 var fileName = dll.Name;
                 var isEntry = string.Equals(fileName, entryAsmFile, StringComparison.OrdinalIgnoreCase);
-                if (!isEntry && EngineAssemblyNames.Contains(fileName))
+                if (!isEntry && engine.Contains(fileName))
                     continue;
                 if (!AssetManifest.IsSafeAssemblyName(fileName))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Unsafe customer assembly name \"{fileName}\".");
@@ -1020,6 +905,13 @@ public static partial class Publish
         }
     }
 
+    /// <summary>The files that the projects of the engine build.</summary>
+    private static HashSet<string> EngineAssemblies(string repoRoot) =>
+        Directory.EnumerateDirectories(Path.Combine(repoRoot, "Src"))
+            .SelectMany(static folder => Directory.EnumerateFiles(folder, "*.csproj"))
+            .Select(static project => (XDocument.Load(project).Descendants("AssemblyName").FirstOrDefault()?.Value ?? Path.GetFileNameWithoutExtension(project)) + ".dll")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     internal static PublishProcessRunner DefaultProcessRunner => static (file, args, dir, ct) => RunProcessAsync(file, args, dir, ct);
 
     private static async Task<PublishProjectResult> PublishWebAsync(
@@ -1033,7 +925,6 @@ public static partial class Publish
         var repoRoot = prepared.RepoRoot;
         var profile = options.Profile;
         var runner = options.RunProcess ?? ((file, args, dir, token) => RunProcessAsync(file, args, dir, token, meter.Line));
-        var browserJs = EngineFile(repoRoot, Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"));
 
         var codeDir = prepared.CodeDir;
         var sources = prepared.Sources;
@@ -1063,33 +954,11 @@ public static partial class Publish
                 ct).ConfigureAwait(false);
         }
 
-        var includeText = features.Fonts;
-        var includeJolt = features.Has(JoltPhysicsPlugin.Name);
-        if (features.Has(NetPlugin.Instance.Name))
-            File.Copy(Path.Combine(Path.GetDirectoryName(browserJs)!, "icicle-net.js"), Path.Combine(wwwroot, "icicle-net.js"));
-
-        await File.WriteAllTextAsync(
-            Path.Combine(wwwroot, "main.js"),
-            GenerateWebMainJs(includeText, options.WasmThreads, includeJolt),
-            Utf8NoBom,
-            ct).ConfigureAwait(false);
+        foreach (var file in CliEnginePlugins.Parts(features, Releases.Web).Select(static part => part.File).OfType<string>())
+            File.Copy(EngineFile(repoRoot, file), Path.Combine(wwwroot, Path.GetFileName(file)));
+        await File.WriteAllTextAsync(Path.Combine(wwwroot, "main.js"), GenerateWebMainJs(options.WasmThreads), Utf8NoBom, ct).ConfigureAwait(false);
         if (options.WasmThreads)
-        {
-            await File.WriteAllTextAsync(
-                Path.Combine(wwwroot, "worker.js"),
-                GenerateWebWorkerJs(includeText, includeJolt),
-                Utf8NoBom,
-                ct).ConfigureAwait(false);
-        }
-        File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
-        if (includeText)
-        {
-            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-text.wasm")), Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
-        }
-        if (includeJolt)
-        {
-            File.Copy(EngineFile(repoRoot, Path.Combine("Native", "Wasm", "icicle-jolt.wasm")), Path.Combine(wwwroot, "icicle-jolt.wasm"), overwrite: true);
-        }
+            await File.WriteAllTextAsync(Path.Combine(wwwroot, "worker.js"), GenerateWebWorkerJs(), Utf8NoBom, ct).ConfigureAwait(false);
 
         await File.WriteAllTextAsync(
             csprojPath,
@@ -1129,40 +998,6 @@ public static partial class Publish
         var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
         if (Directory.Exists(publishedWwwroot))
             CopyDirectoryRecursive(publishedWwwroot, stage.StagingDir, ct);
-        if (!includeText)
-        {
-            foreach (var file in new[] { "icicle-text.wasm", "icicle-text.wasm.br", "icicle-text.wasm.gz" })
-                File.Delete(Path.Combine(stage.StagingDir, file));
-        }
-        if (!includeJolt)
-        {
-            foreach (var file in new[] { "icicle-jolt.wasm", "icicle-jolt.wasm.br", "icicle-jolt.wasm.gz" })
-                File.Delete(Path.Combine(stage.StagingDir, file));
-        }
-        if (!options.WasmThreads)
-        {
-            foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
-                File.Delete(Path.Combine(stage.StagingDir, file));
-        }
-
-        var webLicDir = Path.Combine(repoRoot, "Native", "Text", "Licenses");
-        if (Directory.Exists(webLicDir))
-        {
-            var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
-            Directory.CreateDirectory(destLicDir);
-            foreach (var licPath in Directory.EnumerateFiles(webLicDir))
-                File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
-        }
-        if (includeJolt)
-        {
-            var joltLic = Path.Combine(repoRoot, "Native", "Jolt", "Licenses", "JoltPhysics-MIT.txt");
-            if (File.Exists(joltLic))
-            {
-                var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
-                Directory.CreateDirectory(destLicDir);
-                File.Copy(joltLic, Path.Combine(destLicDir, "JoltPhysics-MIT.txt"), overwrite: true);
-            }
-        }
 
         var entryHtml = Path.Combine(stage.OutputDir, "index.html");
         return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
