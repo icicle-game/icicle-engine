@@ -684,14 +684,14 @@ public static class VfxAsset
     public static int CumulativeEmitterSpawns(
         VfxEmitter emitter,
         double time,
-        string loopOverride,
+        ParticleLoop loop,
         double emissionScale)
     {
         if (time <= 0.0) return 0;
         var rawU = time - emitter.StartDelay;
         if (rawU + TimeEps < 0.0) return 0;
         var u = Math.Max(0.0, rawU);
-        var looping = loopOverride == "asset" ? emitter.Looping : loopOverride == "on";
+        var looping = loop == ParticleLoop.Asset ? emitter.Looping : loop == ParticleLoop.On;
         var duration = emitter.Duration;
         var activeTime = looping ? u : Math.Min(u, duration);
 
@@ -721,12 +721,12 @@ public static class VfxAsset
         VfxEmitter emitter,
         double prevTime,
         double nextTime,
-        string loopOverride,
+        ParticleLoop loop,
         double emissionScale)
     {
-        var baseSeq = CumulativeEmitterSpawns(emitter, prevTime, loopOverride, emissionScale);
+        var baseSeq = CumulativeEmitterSpawns(emitter, prevTime, loop, emissionScale);
         if (nextTime <= prevTime) return new IntervalSpawnResult(0, baseSeq);
-        var endSeq = CumulativeEmitterSpawns(emitter, nextTime, loopOverride, emissionScale);
+        var endSeq = CumulativeEmitterSpawns(emitter, nextTime, loop, emissionScale);
         return new IntervalSpawnResult(Math.Max(0, endSeq - baseSeq), baseSeq);
     }
 

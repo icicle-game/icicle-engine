@@ -39,7 +39,7 @@ public partial struct Bell
 }
 ```
 
-**耳朵在哪里。** 默认就在窗口的相机上。想放在别处，比如第三人称的人物头上，给那个实体加 `icicle.AudioListener`。
+**耳朵在哪里。** 默认就在窗口的相机上，过场动画放镜头时跟着镜头走。想放在别处，比如第三人称的人物头上，给那个实体加 `icicle.AudioListener`。
 
 **房间。** 用一个 `icicle.Volume` 框住房间，再加 `icicle.AudioVolume`：
 

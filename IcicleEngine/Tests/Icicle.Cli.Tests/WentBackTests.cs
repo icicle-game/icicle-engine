@@ -41,15 +41,13 @@ public sealed class WentBackTests
             "icicle.audio.step",
             "icicle.audio.syncClock: this machine",
             "icicle.console.input: this machine",
-            // They lay the picture over the World, and it is taken off at the end of every Step.
+            // What they show follows from the World and is the same at every machine.
             "icicle.cutscene.camera", "icicle.cutscene.figures", "icicle.cutscene.keys",
             "icicle.cutscene.step",
             "icicle.followCamera",
             "icicle.input.drain: this machine",
             "icicle.input.step: this machine",
             "icicle.net.seal",
-            // It says what is new since the last picture, which is the last tick alone.
-            "icicle.particles.step",
             // By the variables of the Dev Console, which are for one who tries something out.
             "icicle.physics.begin", "icicle.physics.prepare",
             "icicle.plants.trunks", "icicle.spawnSceneInstances", "icicle.stateTree.step",

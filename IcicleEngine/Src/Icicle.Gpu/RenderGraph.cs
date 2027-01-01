@@ -194,7 +194,7 @@ public interface IFrameFeature : IRenderFeature
     void Setup(IGraphBuilder graph);
 }
 
-/// <summary>What a Render Path draws.</summary>
+/// <summary>What a Render Path draws. Of several Views of a window, the one with the lowest shows the Scene.</summary>
 public enum RenderPathKind
 {
     /// <summary>The Scene in 3D. All that is made for 3D, such as particles, water, plants and upscaling, comes with it.</summary>

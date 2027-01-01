@@ -15,7 +15,7 @@ public sealed class SceneViewTests
 
     private static async Task<(App App, RenderViews Views, Entity[] Cameras)> StartAsync(FaultingGpuDevice device, string cameras)
     {
-        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, PlantsPlugin.Instance]));
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, PlantsPlugin.Instance, new PluginDefinition("game", register: [new RenderPathEntry(Paths[2])]), new PluginDefinition("icicle.testPaths", register: [new RenderPathEntry(Paths[4])])]));
         await app.StartAsync();
         var views = app.World.Resource<RenderViews>();
         DrawTo(views, device, "main");
@@ -71,6 +71,9 @@ public sealed class SceneViewTests
         var pushers = string.Join(' ', app.World.Resource<MovingAir>().Pushers.Take(MovingAir.MostPushers).Select(static pusher => pusher.X / Apart).Distinct());
         var upscaled = string.Join(' ', views.Views.Where(static view => view.Upscaling is not null).Select(view => Array.IndexOf(entities, view.Camera)));
         Assert.Equal($"Volume {scene}, grass {scene}, upscaling {scene}", $"Volume {exposure - 1f}, grass {pushers}, upscaling {upscaled}");
+        // Also what goes by the World alone, such as the ears, takes its Camera.
+        Assert.True(WindowCamera.TryFind(app.World, 1, out var main));
+        Assert.Equal(entities[scene], main);
     }
 
     /// <summary>None where there is no number.</summary>

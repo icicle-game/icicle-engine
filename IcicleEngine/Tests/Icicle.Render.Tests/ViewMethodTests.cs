@@ -221,10 +221,10 @@ public sealed class ViewMethodTests
         Assert.Equal([forAll.Raw, one.Raw], await DrawnAsync(1));
         Assert.Equal([forAll.Raw, two.Raw], await DrawnAsync(2));
         app.World.Despawn(forAll);
-        Assert.True(WindowCamera.TryFind(app.World, app.World.Resource<LocalPlayer>(), out var mine, out var _));
+        Assert.True(WindowCamera.TryFind(app.World, 2, out var mine));
         Assert.Equal(two, mine);
         // What all machines work out in the same way does not go by who sits here.
-        Assert.True(WindowCamera.TryFind(app.World, null, out var same, out var _));
+        Assert.True(WindowCamera.TryFind(app.World, null, out var same));
         Assert.Equal(one, same);
     }
 

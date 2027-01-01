@@ -65,63 +65,22 @@ public partial struct ParticleForceField
     public bool Enabled = true;
 }
 
-/// <summary>One entity's deterministic time advance recorded by the <c>Update</c> step system for <c>Extract</c>.</summary>
-public struct ParticleStepCommand
+/// <summary>
+/// Send it to have a <see cref="ParticleSystem"/> emit particles at once, on top of those that its effect emits: the sparks of a hit,
+/// a splash.
+/// </summary>
+[IcicleMessage("icicle.EmitParticles", Local = true)]
+public partial struct EmitParticles
 {
-    public Entity Entity;
-    public float PrevTime;
-    public float NextTime;
-    public float Dt;
-    public uint StepCount;
-    public uint ResetNonce;
-}
+    /// <summary>The Entity with the <see cref="ParticleSystem"/>.</summary>
+    public Entity System;
 
-/// <summary>One runtime burst queued via protocol or gameplay code.</summary>
-/// <param name="Entity">The Entity with the <see cref="ParticleSystem"/>.</param>
-/// <param name="Emitter">The number of an Emitter in the effect, or its name; null for every one.</param>
-/// <param name="Count">How many particles each Emitter adds.</param>
-public readonly record struct PendingParticleBurst(Entity Entity, object? Emitter, int Count);
+    /// <summary>The name of an Emitter in the effect; empty for every one.</summary>
+    public FixedString64 Emitter;
 
-/// <summary>What the Particle Systems do in this Step, and the bursts that the game asks for.</summary>
-public sealed class ParticleStepBuffer : IResource<ParticleStepBuffer>
-{
-    static ResourceDefinition<ParticleStepBuffer> IResource<ParticleStepBuffer>.Definition => ParticleEcsPlugin.ParticleStepState;
-
-    private readonly List<ParticleStepCommand> _commands = [];
-    private readonly List<PendingParticleBurst> _pendingBursts = [];
-
-    public int Count { get; private set; }
-    public IReadOnlyList<ParticleStepCommand> Commands => _commands;
-    public IReadOnlyList<PendingParticleBurst> PendingBursts => _pendingBursts;
-
-    public void Reset() => Count = 0;
-
-    public void Push(Entity entity, float prevTime, float nextTime, float dt, uint stepCount, uint resetNonce)
-    {
-        var idx = Count++;
-        var cmd = new ParticleStepCommand
-        {
-            Entity = entity,
-            PrevTime = prevTime,
-            NextTime = nextTime,
-            Dt = dt,
-            StepCount = stepCount,
-            ResetNonce = resetNonce,
-        };
-        if (idx < _commands.Count) _commands[idx] = cmd;
-        else _commands.Add(cmd);
-    }
-
-    /// <summary>Lets a <see cref="ParticleSystem"/> emit particles at once, on top of those that its effect emits.</summary>
-    public void QueueBurst(PendingParticleBurst burst) => _pendingBursts.Add(burst);
-
-    public PendingParticleBurst[] DrainBursts()
-    {
-        if (_pendingBursts.Count == 0) return [];
-        var copy = _pendingBursts.ToArray();
-        _pendingBursts.Clear();
-        return copy;
-    }
+    /// <summary>How many particles each Emitter adds.</summary>
+    [IcicleField(Min = 0)]
+    public int Count;
 }
 
 /// <summary>Whether a <see cref="ParticleSystem"/> starts over at its end; Asset leaves it to the effect.</summary>
@@ -161,17 +120,20 @@ public partial struct ParticleSystem
     [IcicleField(Min = 0, Max = 100)]
     public float EmissionScale = 1f;
 
-    /// <summary>How long the effect has played, which the engine counts up each Step. To start over, set it to 0 and change <see cref="ResetNonce"/>.</summary>
+    /// <summary>How long the effect has played, which the engine counts up each Step. What is emitted follows from it. To start over, set it to 0 and change <see cref="ResetNonce"/>.</summary>
     [IcicleField(Unit = "s")]
     public float Time;
     /// <summary>Steps the effect has played, counted by the engine. It varies the particles that other particles give off.</summary>
     public uint StepCount;
     /// <summary>Any change to this number removes all living particles. It leaves <see cref="Time"/> as it is.</summary>
     public uint ResetNonce;
+
+    /// <summary>How much of its time passes in a Step of <paramref name="dt"/> seconds.</summary>
+    internal readonly float PlayedIn(float dt) => Playing ? MathF.Max(0f, dt) * MathF.Max(0f, PlaybackSpeed) : 0f;
 }
 
 /// <summary>
-/// Registers <c>icicle.ParticleSystem</c>, <c>icicle.ParticleForceField</c>, <c>icicle.ParticleStepState</c>,
+/// Registers <c>icicle.ParticleSystem</c>, <c>icicle.ParticleForceField</c>, <c>icicle.EmitParticles</c>,
 /// and the deterministic <c>icicle.particles.step</c> update system.
 /// </summary>
 public static class ParticleEcsPlugin
@@ -180,48 +142,20 @@ public static class ParticleEcsPlugin
 
     public static ComponentDefinition<ParticleForceField> ParticleForceField => global::Icicle.Particles.ParticleForceField.Definition;
 
-    public static ResourceDefinition<ParticleStepBuffer> ParticleStepState { get; } =
-        ResourceDefinition.DefineObject<ParticleStepBuffer>("icicle.ParticleStepState", state: false);
-
     public static SystemDefinition StepSystem { get; } = SystemDefinition.Define(
         "icicle.particles.step",
         on: CoreSchedules.Update,
-        paramsMap: new()
+        run: static (TimeData time, Query<Mut<ParticleSystem>> systems) =>
         {
-            ["systems"] = SystemParam.Query([QueryTerm.Write(ParticleSystem)]),
-            ["time"] = SystemParam.Res(CoreResources.Time),
-            ["world"] = SystemParam.World(),
-        },
-        run: static ctx =>
-        {
-            var stepState = ctx.World.GetObjectResource<ParticleStepBuffer>(ParticleStepState);
-            if (stepState is null) return;
-            stepState.Reset();
-            var baseDt = MathF.Max(0f, ctx.World.GetResource(CoreResources.Time).Dt);
-            ctx.Query("systems").ForEach((entity, row) =>
+            foreach (Mut<ParticleSystem> system in systems)
             {
-                var sys = row.Read(ParticleSystem)!;
-                if ((uint)sys["playing"]! == 0u) return;
-                var speed = MathF.Max(0f, (float)sys["playbackSpeed"]!);
-                var dtEff = baseDt * speed;
-                if (dtEff <= 0f) return;
-                var prevTime = (float)sys["time"]!;
-                var nextTime = prevTime + dtEff;
-                var nextStep = unchecked((uint)sys["stepCount"]! + 1u);
-                var resetNonce = (uint)sys["resetNonce"]!;
-                row.SetField(ParticleSystem, "time", nextTime);
-                row.SetField(ParticleSystem, "stepCount", nextStep);
-                stepState.Push(entity, prevTime, nextTime, dtEff, nextStep, resetNonce);
-            });
+                var dt = system.Value.PlayedIn(time.Dt);
+                if (dt > 0f) system.Value = system.Value with { Time = system.Value.Time + dt, StepCount = unchecked(system.Value.StepCount + 1u) };
+            }
         });
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.particleEcs",
         requires: [TransformPlugin.Instance, VisibilityPlugin.Plugin],
-        register: [VfxAsset.Kind, ParticleSystem, ParticleForceField, ParticleStepState, StepSystem],
-        start: static (ctx, _, _) =>
-        {
-            ctx.World.InsertObjectResource(ParticleStepState, new ParticleStepBuffer());
-            return ValueTask.CompletedTask;
-        });
+        register: [VfxAsset.Kind, ParticleSystem, ParticleForceField, EmitParticles.Definition, StepSystem]);
 }

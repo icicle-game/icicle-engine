@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render;
@@ -19,24 +20,30 @@ public sealed record ParticleEmitterFrameParams
     public required VfxEmitter Emitter { get; init; }
     public required float[] World { get; init; }
     public uint Seed { get; init; }
-    public int SpawnCount { get; init; }
-    public int SpawnSeqBase { get; init; }
+    /// <summary>The second at which the effect is.</summary>
+    public double Time { get; init; }
+    /// <summary>The second after which it emits when it starts, or when its time was set back.</summary>
+    public double Began { get; init; }
+    /// <summary>Whether it starts, without any particle that still lives.</summary>
+    public bool Starts { get; init; }
+    public ParticleLoop Loop { get; init; }
+    public float EmissionScale { get; init; } = 1f;
+    /// <summary>Particles to emit on top of those of the effect.</summary>
+    public int Extra { get; init; }
     public uint StepCount { get; init; }
-    public float Dt { get; init; }
     public float Elapsed { get; init; }
     public uint TextureHandle { get; init; }
     public int DrawVertexCount { get; init; } = 6;
     public int ClusterCount { get; init; } = 1;
     public IReadOnlyList<ParticleSubEmitterLink>? Children { get; init; }
-    public bool Reset { get; init; }
 }
 
 public readonly record struct ParticleForceFieldInput(
-    string Kind,
-    string Shape,
-    (float X, float Y, float Z) Position,
-    (float X, float Y, float Z) Direction,
-    (float X, float Y, float Z) HalfExtents,
+    ForceFieldKind Kind,
+    ForceFieldShape Shape,
+    Vector3 Position,
+    Vector3 Direction,
+    Vector3 HalfExtents,
     float Strength,
     float Radius,
     float Falloff,
@@ -49,24 +56,6 @@ public readonly record struct ParticleCounterSnapshot(
     uint DrawVertexCount,
     uint DrawInstanceCount,
     uint EventCount);
-
-public readonly record struct ReadbackParticle(
-    float X,
-    float Y,
-    float Z,
-    float Age,
-    float Vx,
-    float Vy,
-    float Vz,
-    float Lifetime,
-    float R,
-    float G,
-    float B,
-    float A,
-    float Size,
-    float Rotation,
-    float AngularVelocity,
-    uint SeedRibbon);
 
 public record DepthHistoryTarget(string ViewId, int Width, int Height);
 
@@ -1043,8 +1032,12 @@ public sealed class ParticleSimulator : IDisposable
         public bool NeedsInit = true;
         public bool IsRibbon;
         public bool HasDepthCollision;
+        /// <summary>The second at which the effect is, and the one that was simulated last.</summary>
+        public double Time, Simulated;
+        /// <summary>What was asked for on top of the effect: since then, and before.</summary>
+        public int Extra, ExtraBefore;
+        /// <summary>All that it emits with the next picture.</summary>
         public int SpawnCount;
-        public int Unspawned;
     }
 
     private readonly ulong? _budget;
@@ -1115,11 +1108,6 @@ public sealed class ParticleSimulator : IDisposable
         _bufConfigs.Size +
         _bufEvents.Size +
         _bufDispatchUniforms.Size;
-    public IGpuBuffer ParticlesBuffer => _bufParticles.Buffer;
-    public IGpuBuffer ListsBuffer => _bufLists.Buffer;
-    public IGpuBuffer CountersBuffer => _bufCounters.Buffer;
-    public IGpuBuffer IndirectBuffer => _bufIndirect.Buffer;
-    public IGpuBuffer ConfigsBuffer => _bufConfigs.Buffer;
     public DepthHistoryTarget? DepthHistoryTarget => _activeDepthTarget;
 
     public ParticleSimulator(ParticleSimulatorOptions options)
@@ -1389,30 +1377,40 @@ public sealed class ParticleSimulator : IDisposable
         _configsDirty = true;
     }
 
-    public void SetEmitter(ParticleEmitterHandle handle, ParticleEmitterFrameParams p)
+    /// <summary>
+    /// Says at which second its effect is now. What the next picture emits, and how far it moves what lives, follows from the second that
+    /// was simulated last, whoever was shown nothing of what came in between.
+    /// </summary>
+    /// <returns>How many particles came due since this was said before.</returns>
+    public int SetEmitter(ParticleEmitterHandle handle, ParticleEmitterFrameParams p)
     {
-        if (!_activeEmitters.TryGetValue(handle.EmitterSlot, out var slot)) return;
+        if (!_activeEmitters.TryGetValue(handle.EmitterSlot, out var slot)) return 0;
         slot.TopoDepth = p.Emitter.TopoDepth;
         var isRibbon = p.Emitter.Render.Mode == "ribbon";
         // Ribbon ring counters and alive/dead lists are not interchangeable, so a mode switch restarts the slot.
         var modeChanged = isRibbon != slot.IsRibbon;
         slot.IsRibbon = isRibbon;
         slot.HasDepthCollision = p.Emitter.Update.Collision.Mode == "depthBuffer";
-        if (p.Reset || modeChanged)
-        {
-            slot.NeedsInit = true;
-            slot.Unspawned = 0;
-        }
-        var unspawned = Math.Min(slot.Unspawned, handle.Capacity);
-        slot.SpawnCount = p.SpawnCount + unspawned;
+        slot.NeedsInit |= p.Starts || modeChanged;
+        if (p.Starts) (slot.Extra, slot.ExtraBefore, slot.SpawnCount) = (0, 0, 0);
+        if (p.Starts || p.Time < slot.Simulated) slot.Simulated = p.Began;
+        slot.Time = p.Time;
+        slot.Extra += p.Extra;
+        var (count, sequence) = VfxAsset.CountIntervalSpawns(p.Emitter, slot.Simulated, p.Time, p.Loop, p.EmissionScale);
+        var before = slot.SpawnCount;
+        slot.SpawnCount = count + slot.Extra;
         PackEmitterConfig(
             MemoryMarshal.Cast<byte, float>(_configCpu.AsSpan()),
             MemoryMarshal.Cast<byte, uint>(_configCpu.AsSpan()),
             handle.EmitterSlot * (EmitterConfigBytes / 4),
             handle,
-            p with { SpawnCount = slot.SpawnCount, SpawnSeqBase = p.SpawnSeqBase - unspawned });
+            p,
+            slot.SpawnCount,
+            sequence + slot.ExtraBefore,
+            (float)(p.Time - slot.Simulated));
         _configsDirty = true;
         _pendingSim = true;
+        return Math.Max(0, slot.SpawnCount - before);
     }
 
     public void SetDepthHistoryCamera(DepthHistoryCamera? camera) => _currentDepthCamera = camera;
@@ -1429,7 +1427,7 @@ public sealed class ParticleSimulator : IDisposable
             _forceFieldsCpu[o + 1] = f.Position.Y;
             _forceFieldsCpu[o + 2] = f.Position.Z;
             _forceFieldsCpu[o + 3] = f.Strength;
-            var len = MathF.Sqrt(f.Direction.X * f.Direction.X + f.Direction.Y * f.Direction.Y + f.Direction.Z * f.Direction.Z);
+            var len = f.Direction.Length();
             if (len == 0f) len = 1f;
             _forceFieldsCpu[o + 4] = f.Direction.X / len;
             _forceFieldsCpu[o + 5] = f.Direction.Y / len;
@@ -1439,8 +1437,9 @@ public sealed class ParticleSimulator : IDisposable
             _forceFieldsCpu[o + 9] = f.HalfExtents.Y;
             _forceFieldsCpu[o + 10] = f.HalfExtents.Z;
             _forceFieldsCpu[o + 11] = f.Falloff;
-            _forceFieldsCpu[o + 12] = ForceKindIndex(f.Kind);
-            _forceFieldsCpu[o + 13] = ForceShapeIndex(f.Shape);
+            // The shader counts them in the same order.
+            _forceFieldsCpu[o + 12] = (float)f.Kind;
+            _forceFieldsCpu[o + 13] = (float)f.Shape;
             _forceFieldsCpu[o + 14] = f.Frequency;
             _forceFieldsCpu[o + 15] = 0f;
         }
@@ -1593,11 +1592,7 @@ public sealed class ParticleSimulator : IDisposable
                 var pInit = _pipeInitDead.Pipeline;
                 var pSpawn = _pipeSpawn.Pipeline;
                 var pSim = _pipeSimulate.Pipeline;
-                if (pPrepSpawn is null || pPrepSim is null || pFinalize is null || pInit is null || pSpawn is null || pSim is null)
-                {
-                    foreach (var slot in activeList) slot.Unspawned = slot.SpawnCount;
-                    return;
-                }
+                if (pPrepSpawn is null || pPrepSim is null || pFinalize is null || pInit is null || pSpawn is null || pSim is null) return;
 
                 var pBuf = res.Buffer(particlesH);
                 var lBuf = res.Buffer(listsH);
@@ -1734,7 +1729,7 @@ public sealed class ParticleSimulator : IDisposable
                 pass.SetPipeline(pFinalize);
                 pass.SetBindGroup(0, controlGroup, dyn);
                 pass.DispatchWorkgroups(ctrlWg);
-                foreach (var slot in activeList) slot.Unspawned = 0;
+                foreach (var slot in activeList) (slot.Simulated, slot.ExtraBefore, slot.Extra, slot.SpawnCount) = (slot.Time, slot.ExtraBefore + slot.Extra, 0, 0);
             });
 
         graph.Output(countersH);
@@ -1750,47 +1745,6 @@ public sealed class ParticleSimulator : IDisposable
         var c = MemoryMarshal.Cast<byte, uint>(cBytes);
         var ind = MemoryMarshal.Cast<byte, uint>(iBytes);
         return new ParticleCounterSnapshot(c[0], c[5], c[1], ind[4], ind[5], c[6]);
-    }
-
-    public async Task<ReadbackParticle[]> ReadParticlesAsync(ParticleEmitterHandle handle)
-    {
-        var snap = await ReadCountersAsync(handle).ConfigureAwait(false);
-        if (snap.Alive == 0u) return [];
-        var isRibbon = _activeEmitters.TryGetValue(handle.EmitterSlot, out var st) && st.IsRibbon;
-        var pBase = handle.ParticleBase;
-        var cap = handle.Capacity;
-
-        var indices = new uint[snap.Alive];
-        if (isRibbon)
-        {
-            var cBytes = await Session.ReadBufferAsync(_bufCounters.Buffer, (ulong)(handle.EmitterSlot * EmitterCounterBytes), EmitterCounterBytes).ConfigureAwait(false);
-            var head = MemoryMarshal.Cast<byte, uint>(cBytes)[7];
-            for (var i = 0; i < indices.Length; i++)
-                indices[i] = (uint)(pBase + (int)((head + (uint)i) % (uint)cap));
-        }
-        else
-        {
-            var listOffset = (ulong)(3 * pBase + (snap.PingPong == 0u ? cap : 2 * cap)) * 4UL;
-            var listBytes = await Session.ReadBufferAsync(_bufLists.Buffer, listOffset, snap.Alive * 4UL).ConfigureAwait(false);
-            MemoryMarshal.Cast<byte, uint>(listBytes).CopyTo(indices);
-        }
-
-        var rawBytes = await Session.ReadBufferAsync(_bufParticles.Buffer, (ulong)pBase * ParticleBytes, (ulong)cap * ParticleBytes).ConfigureAwait(false);
-        var rawF32 = MemoryMarshal.Cast<byte, float>(rawBytes);
-        var rawU32 = MemoryMarshal.Cast<byte, uint>(rawBytes);
-        var outArr = new ReadbackParticle[indices.Length];
-        for (var i = 0; i < indices.Length; i++)
-        {
-            var local = (int)indices[i] - pBase;
-            var w = local * 16;
-            outArr[i] = new ReadbackParticle(
-                rawF32[w + 0], rawF32[w + 1], rawF32[w + 2], rawF32[w + 3],
-                rawF32[w + 4], rawF32[w + 5], rawF32[w + 6], rawF32[w + 7],
-                rawF32[w + 8], rawF32[w + 9], rawF32[w + 10], rawF32[w + 11],
-                rawF32[w + 12], rawF32[w + 13], rawF32[w + 14], rawU32[w + 15]);
-        }
-        Array.Sort(outArr, static (a, b) => (a.SeedRibbon & 0xfffffu).CompareTo(b.SeedRibbon & 0xfffffu));
-        return outArr;
     }
 
     public async Task ReadyAsync()
@@ -1845,7 +1799,10 @@ public sealed class ParticleSimulator : IDisposable
         Span<uint> outU32,
         int o,
         ParticleEmitterHandle handle,
-        ParticleEmitterFrameParams p)
+        ParticleEmitterFrameParams p,
+        int spawnCount,
+        int spawnSeqBase,
+        float dt)
     {
         var em = p.Emitter;
         outU32.Slice(o, EmitterConfigBytes / 4).Clear();
@@ -1866,8 +1823,8 @@ public sealed class ParticleSimulator : IDisposable
         outU32[o + 14] = flags;
         outU32[o + 15] = p.Seed;
 
-        outU32[o + 16] = (uint)Math.Max(0, p.SpawnCount);
-        outU32[o + 17] = unchecked((uint)p.SpawnSeqBase);
+        outU32[o + 16] = (uint)spawnCount;
+        outU32[o + 17] = unchecked((uint)spawnSeqBase);
         outU32[o + 18] = p.StepCount;
         outU32[o + 19] = (uint)(handle.EmitterSlot * EventsPerEmitter);
 
@@ -1915,7 +1872,7 @@ public sealed class ParticleSimulator : IDisposable
         outF32[o + 40] = (float)em.Shape.HalfExtents[0];
         outF32[o + 41] = (float)em.Shape.HalfExtents[1];
         outF32[o + 42] = (float)em.Shape.HalfExtents[2];
-        outF32[o + 43] = MathF.Max(0f, p.Dt);
+        outF32[o + 43] = dt;
 
         outF32[o + 44] = (float)em.Shape.Offset[0];
         outF32[o + 45] = (float)em.Shape.Offset[1];
@@ -2049,21 +2006,5 @@ public sealed class ParticleSimulator : IDisposable
         "alpha" => 1u,
         "additive" => 2u,
         _ => 0u,
-    };
-
-    private static float ForceKindIndex(string kind) => kind switch
-    {
-        "wind" => 0f,
-        "attractor" => 1f,
-        "repulsor" => 2f,
-        "vortex" => 3f,
-        _ => 4f,
-    };
-
-    private static float ForceShapeIndex(string shape) => shape switch
-    {
-        "sphere" => 1f,
-        "box" => 2f,
-        _ => 0f,
     };
 }

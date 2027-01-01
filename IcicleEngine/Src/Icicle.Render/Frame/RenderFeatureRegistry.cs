@@ -109,7 +109,7 @@ public sealed class RenderFeatureEntry : IDefinedEntry
 }
 
 /// <summary>Registry entry for <c>icicle.renderPath</c> (<see cref="Verb.Add"/> and <see cref="Verb.Replace"/>).</summary>
-public sealed class RenderPathEntry(RenderPath path) : IDefinedEntry
+public sealed class RenderPathEntry(RenderPath path) : IDefinedEntry, ICameraPath
 {
     public static readonly RegistryKind<RenderPathEntry> RegistryKind = new(
         "icicle.renderPath",
@@ -118,6 +118,7 @@ public sealed class RenderPathEntry(RenderPath path) : IDefinedEntry
     public RenderPath Path { get; } = path;
     public string Id => Path.Id;
     public IRegistryKind Kind => RegistryKind;
+    int ICameraPath.Rank => (int)Path.Kind;
 
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
 

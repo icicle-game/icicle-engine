@@ -56,7 +56,7 @@ public static class ParticlesLoad
         on: CoreSchedules.Update,
         before: ["icicle.particles.step", "stress.particles.sway"],
         pinned: true,
-        run: static (World world, ParticleStepBuffer particles, Query<StressConfig, ParticleAssets> configs,
+        run: static (World world, MessageWriter<EmitParticles> emits, Query<StressConfig, ParticleAssets> configs,
             Query<With<ParticlesSpawned>> spawned, Query<With<ParticleSystem>> systems, MessageReader<ParticlesBurst> bursts) =>
         {
             if (!configs.TryFirst(out var config, out var handles)) return;
@@ -135,7 +135,7 @@ public static class ParticlesLoad
 
             foreach (var _ in bursts)
             {
-                foreach (var (entity, _) in systems) particles.QueueBurst(new PendingParticleBurst(entity, null, BurstCounts[targetTier]));
+                foreach (var (entity, _) in systems) emits.Write(new EmitParticles { System = entity, Count = BurstCounts[targetTier] });
             }
         });
 

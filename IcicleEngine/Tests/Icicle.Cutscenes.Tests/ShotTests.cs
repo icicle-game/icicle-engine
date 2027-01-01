@@ -1,12 +1,15 @@
 using System.Numerics;
+using Icicle.Audio;
 using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
 using Icicle.Render;
 
 namespace Icicle.Cutscenes.Tests;
 
-/// <summary>Shots laid over the Camera of the game, and the Camera given back.</summary>
+/// <summary>Cameras of the game that show shots, and then what they see themselves again.</summary>
 public sealed class ShotTests
 {
     /// <summary>The game until 1, a cut to <c>near</c>, a cut to <c>far</c> at 2, back to the game from 3 to 4.</summary>
@@ -38,8 +41,8 @@ public sealed class ShotTests
 
     private static (Vector3 Place, Vector3 Forward) See(Stage stage, string camera = "eye")
     {
-        var m = stage.World.Get<GlobalTransform>(stage.Find(camera));
-        return (m.Translation, -new Vector3(m.X.Z, m.Y.Z, m.Z.Z));
+        var m = CameraShown.EyeOf(stage.World, stage.Find(camera));
+        return (new(m[3], m[7], m[11]), -new Vector3(m[2], m[6], m[10]));
     }
 
     private static CameraShown Shown(Stage stage, string camera = "eye") => stage.World.TryGet(stage.Find(camera), out CameraShown shown) ? shown : default;
@@ -75,7 +78,7 @@ public sealed class ShotTests
         Assert.Equal((Home, 0f, 2u), (See(stage).Place, Shown(stage).FovY, Shown(stage).Cut));
         stage.Steps(10);
         Assert.Equal((Home, 2u, CutsceneState.Stopped), (See(stage).Place, Shown(stage).Cut, stage.Now.State));
-        Assert.Equal(new Transform(Home), stage.World.Get<Transform>(stage.Find("eye")));
+        Assert.Equal((new Transform(Home), Home), (stage.World.Get<Transform>(stage.Find("eye")), stage.World.Get<GlobalTransform>(stage.Find("eye")).Translation));
     }
 
     [Theory]
@@ -168,8 +171,7 @@ public sealed class ShotTests
         jumped.Steps(1);
         jumped.World.Set(jumped.Alarm, jumped.Now with { Time = 1.375f });
         jumped.Steps(1);
-        Assert.Equal(played.World.Get<GlobalTransform>(played.Find("eye")), jumped.World.Get<GlobalTransform>(jumped.Find("eye")));
-        Assert.Equal(Shown(played).FovY, Shown(jumped).FovY);
+        Assert.Equal(Shown(played), Shown(jumped));
     }
 
     [Fact]
@@ -236,12 +238,12 @@ public sealed class ShotTests
         const string text = "duration = 4.0\n[[shots]]\nat = 0.0\nview = \"far\"";
         await using var stage = await Stage.StartAsync(text, static world =>
         {
-            world.Spawn(Stage.Named("hud", new Camera { Path = "icicle.ui", Order = 5 }, new Transform()));
-            world.Spawn(Stage.Named("flat", new Camera { Path = "icicle.2d", Order = 4 }, new Transform()));
+            world.Spawn(Stage.Named("hud", new Camera { Path = "icicle.ui", Order = -5 }, new Transform()));
+            world.Spawn(Stage.Named("flat", new Camera { Path = "icicle.2d", Order = -4 }, new Transform()));
             world.Spawn(Stage.Named("mirror", new Camera { Target = CameraTarget.Image, Order = -3 }, new Transform()));
             world.Spawn(Stage.Named("second", new Camera { Order = 2 }, new Transform()));
             Place(world);
-        });
+        }, more: [new PluginDefinition("icicle.testPaths", register: [new RenderPathEntry(new("icicle.ui", [], Kind: RenderPathKind.Interface)), new RenderPathEntry(new("icicle.2d", [], Kind: RenderPathKind.Scene2D))])]);
         stage.Play();
         stage.Steps(1);
         string Moved() => string.Join(" ", new[] { "hud", "flat", "mirror", "second", "eye" }.Where(id => See(stage, id).Place.X == 100f));
@@ -249,6 +251,88 @@ public sealed class ShotTests
         stage.World.Set(stage.Alarm, stage.Now with { Camera = stage.Find("second") });
         stage.Steps(1);
         Assert.Equal("second", Moved());
+    }
+
+    /// <summary>Two machines of one game, with a Camera for each player and a part of the World that comes in where a shot looks from.</summary>
+    /// <param name="hasSource">Whether the game says around what the World is to be there.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EveryPlayerSeesTheShotAndTheirWorldsStayTheSame(bool hasSource)
+    {
+        async Task<Stage> StartAsync(uint player)
+        {
+            var land = "id = \"land000001\"\nformat = \"icicle.scene@1\"\n\n[components]\n\"icicle.Transform\" = 1\n\n[[entities]]\nid = \"tree\"\n\n[entities.components.\"icicle.Transform\"]\n";
+            var stage = await Stage.StartAsync(
+                Tour,
+                world =>
+                {
+                    Place(world);
+                    world.Despawn(world.FindBySceneId("eye")!.Value);
+                    world.Spawn(Stage.Named("one", new Camera { Player = 1 }, new Projection { FovY = 1f }, new Transform(Home)));
+                    world.Spawn(Stage.Named("two", new Camera { Player = 2 }, new Projection { FovY = 1f }, new Transform(-Home)));
+                    if (hasSource) world.Spawn(new Transform(), WorldStreamingComponents.StreamingSource.Init());
+                    foreach (var (name, at) in new[] { ("home", 0f), ("island", 100f) })
+                    {
+                        world.Spawn(Stage.Named(
+                            name, new Transform(new(at, 0f, 0f)), new Volume { HalfExtents = Vector3.One },
+                            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:Land.scene"), ("loadRadius", 10f), ("unloadRadius", 20f))));
+                    }
+                },
+                new Dictionary<string, string> { ["Land.scene"] = land },
+                [WorldStreamingPlugin.Instance]);
+            stage.World.Resource<LocalPlayer>().Number = player;
+            stage.Play();
+            return stage;
+        }
+        await using var one = await StartAsync(1);
+        await using var two = await StartAsync(2);
+        static string Loaded(Stage stage) => string.Join(" ", new[] { "home", "island" }.Where(id => stage.World.Children(stage.Find(id)).Count > 0));
+        var loaded = new List<string>();
+        for (var step = 1; step <= 40; step++)
+        {
+            foreach (var stage in new[] { one, two })
+            {
+                stage.Steps(1);
+                await stage.App.Assets.SettledAsync();
+            }
+            Assert.Equal((step, WorldHasher.Compute(one.World).Hash), (step, WorldHasher.Compute(two.World).Hash));
+            // The hash leaves out what came in with a Scene.
+            Assert.Equal((step, Loaded(one)), (step, Loaded(two)));
+            // Nor does what is worked out from the World differ, which a System of the game may go by.
+            foreach (var camera in new[] { "one", "two" })
+            {
+                Assert.Equal((Shown(one, camera), one.World.Get<GlobalTransform>(one.Find(camera))), (Shown(two, camera), two.World.Get<GlobalTransform>(two.Find(camera))));
+                if (step is >= 16 and < 24) Assert.Equal(new(100f, 0f, 0f), See(one, camera).Place);
+            }
+            loaded.Add(Loaded(one));
+        }
+        // From the cut at the 16th Step on the island is loaded, until the picture has gone back to the game. What is around the
+        // players stays, for they are there again at once.
+        Assert.All(loaded.Skip(2), static at => Assert.StartsWith("home", at, StringComparison.Ordinal));
+        Assert.Equal(("home", "home island", "home"), (loaded[14], loaded[20], loaded[^1]));
+    }
+
+    /// <summary>Who hears with a Camera hears from where its picture is seen; ears elsewhere stay there.</summary>
+    [Theory]
+    [InlineData("", 100f)]
+    [InlineData("eye", 100f)]
+    [InlineData("near", 10f)]
+    public async Task TheEarsAreWhereThePictureIsSeenFrom(string listener, float meanwhile)
+    {
+        await using var stage = await Stage.StartAsync(Tour, world =>
+        {
+            Place(world);
+            if (listener.Length > 0) world.Insert(world.FindBySceneId(listener)!.Value, new AudioListener());
+        }, more: [InspectionPlugin.Instance]);
+        var client = new ProtocolClient(stage.App.Inspection.CreateHandler(new InspectionServeOptions()));
+        async Task<float> Ears() => (await client.CallAsync("audio.status"))!["listener"]!["position"]![0]!.GetValue<float>();
+        stage.Play();
+        stage.Steps(17);
+        Assert.Equal(meanwhile, await Ears());
+        stage.World.Send(new SkipCutscene());
+        stage.Steps(1);
+        Assert.Equal(listener == "near" ? meanwhile : Home.X, await Ears());
     }
 
     [Fact]
@@ -307,10 +391,10 @@ public sealed class ShotTests
         await using var stage = await Stage.StartAsync(Tour, Place);
         stage.Play();
         stage.Steps(9);
-        var seen = stage.World.Get<GlobalTransform>(stage.Find("eye"));
+        var seen = Shown(stage);
         stage.App.Clock.Paused = true;
         stage.Steps(3);
-        Assert.Equal((seen, 1u), (stage.World.Get<GlobalTransform>(stage.Find("eye")), Shown(stage).Cut));
+        Assert.Equal((1u, seen), (seen.Cut, Shown(stage)));
     }
 
     [Fact]
@@ -361,7 +445,7 @@ public sealed class ShotTests
             {
                 stage.Steps(1);
                 if (i == 12) seen = See(stage).Place;
-                hashes.Add(WorldHasher.Compute(stage.World).Hash);
+                hashes.Add($"{WorldHasher.Compute(stage.World).Hash} {stage.World.Get<GlobalTransform>(stage.Find("eye"))}");
             }
             return (hashes, seen);
         }

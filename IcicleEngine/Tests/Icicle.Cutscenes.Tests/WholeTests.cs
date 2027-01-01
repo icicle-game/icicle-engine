@@ -150,7 +150,6 @@ public sealed class WholeTests
     private static void NothingIsShown(Stage stage)
     {
         var (world, eye) = (stage.World, stage.Find("eye"));
-        Assert.Equal(new Vector3(0f, 8f, 12f), world.Get<GlobalTransform>(eye).Translation);
         Assert.True(!world.TryGet(eye, out CameraShown shown) || shown with { Cut = 0 } == new CameraShown());
         Assert.Equal(new CutsceneNow(), world.Resource<CutsceneNow>());
         Assert.Empty(stage.Voices);
@@ -226,8 +225,8 @@ public sealed class WholeTests
             Assert.Equal(Left(stage), Left(later));
         }
 
-        static (Vector3 Eye, CameraShown Shown, CutsceneNow Now, Vector3 Bone, int Voices) Seen(Stage stage) => (
-            stage.World.Get<GlobalTransform>(stage.Find("eye")).Translation, stage.World.Get<CameraShown>(stage.Find("eye")) with { Cut = 0 }, stage.World.Resource<CutsceneNow>(),
+        static (CameraShown Shown, CutsceneNow Now, Vector3 Bone, int Voices) Seen(Stage stage) => (
+            stage.World.Get<CameraShown>(stage.Find("eye")) with { Cut = 0 }, stage.World.Resource<CutsceneNow>(),
             stage.World.Get<Transform>(stage.Find("guard_bone")).Translation, stage.Voices.Count);
     }
 }

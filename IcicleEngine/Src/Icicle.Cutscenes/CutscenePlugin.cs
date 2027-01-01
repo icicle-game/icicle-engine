@@ -20,7 +20,7 @@ public static class CutscenePlugin
     /// <summary>The System of <see cref="CoreSchedules.PostUpdate"/> that puts figures at their marks and writes keys, after Animation Clips and before the places in the world are known.</summary>
     public const string KeysSystemId = "icicle.cutscene.keys";
 
-    /// <summary>The System of <see cref="CoreSchedules.PostUpdate"/> that lays the shot over the place of the Camera.</summary>
+    /// <summary>The System of <see cref="CoreSchedules.PostUpdate"/> that has the Cameras show the shot.</summary>
     public const string CameraSystemId = "icicle.cutscene.camera";
 
     private static readonly ResourceDefinition<CutsceneRunner> Runner =

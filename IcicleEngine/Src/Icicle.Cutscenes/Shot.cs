@@ -29,7 +29,7 @@ public partial struct Shot
     public float ShakeSpeed = 1f;
 }
 
-/// <summary>Lays the shots of Cutscenes over the Cameras of the game: into where a Camera is in the world, never into its Transform.</summary>
+/// <summary>Has the Cameras of the game show the shots of Cutscenes: by what a Camera shows, never by where it is.</summary>
 internal sealed class ShotCameras
 {
     /// <summary>Seconds in which the bars come in at the beginning and go at the end.</summary>
@@ -45,43 +45,58 @@ internal sealed class ShotCameras
     private Dictionary<Entity, Last> _last = [];
     private Dictionary<Entity, Last> _now = [];
 
-    /// <summary>What each Camera showed in the last Step: a game that goes back would not get its Camera back without it.</summary>
+    /// <summary>What each Camera showed in the last Step: a game that goes back would not know without it which of them to give back.</summary>
     public object Capture() => new Dictionary<Entity, Last>(_last);
 
     public void GoBack(object image) => _last = new((Dictionary<Entity, Last>)image);
 
-    /// <summary>Has the places in the world of all Cameras that showed something else worked out again, also of one that stands still.</summary>
-    public void GiveBack(World world)
-    {
-        foreach (var camera in _last.Keys)
-        {
-            if (world.TryGet(camera, out Transform own)) world.Set(camera, own);
-        }
-    }
-
-    /// <summary>A Camera of a Cutscene that has yet to start is told that it may be covered, for that takes a moment to prepare.</summary>
+    /// <summary>The Cameras of a Cutscene that has yet to start are told that they may be covered, for that takes a moment to prepare.</summary>
     public static void Prepare(World world, in Cutscene cutscene, CutsceneData data)
     {
         if (data is { Fade: null, Bars: null }) return;
-        var camera = CameraOf(world, cutscene);
-        if (!camera.IsNone && !world.Has<CameraShown>(camera)) world.Set(camera, new CameraShown());
+        foreach (var camera in CamerasOf(world, cutscene))
+        {
+            if (!world.Has<CameraShown>(camera)) world.Set(camera, new CameraShown());
+        }
     }
 
-    private static Entity CameraOf(World world, in Cutscene cutscene) =>
-        !cutscene.Camera.IsNone ? world.Has<Camera>(cutscene.Camera) ? cutscene.Camera : Entity.None : WindowCamera.TryFind(world, world.Resource<LocalPlayer>(), out var main, out _) ? main : Entity.None;
-
-    /// <summary>Shows the picture of <paramref name="cutscene"/> at its second, unless its Camera shows another one already. <paramref name="find"/> gives the Entity of a name of its file.</summary>
-    public void Show(World world, Entity entity, in Cutscene cutscene, CutscenePlan plan, Func<int, Entity> find, ShownValues values)
+    /// <summary>The one that it names, or else the main Camera of every player: also of those at other machines, whose World is the same as this one.</summary>
+    private static HashSet<Entity> CamerasOf(World world, in Cutscene cutscene)
     {
-        var camera = CameraOf(world, cutscene);
-        if (camera.IsNone || plan.Data is { Shots.Count: 0, Fade: null, Bars: null } || _now.ContainsKey(camera) || !world.TryGet(camera, out GlobalTransform global)) return;
-        var (data, time) = (plan.Data, cutscene.Time);
+        if (!cutscene.Camera.IsNone) return world.Has<Camera>(cutscene.Camera) ? [cutscene.Camera] : [];
+        var players = new HashSet<uint>();
+        foreach (var (_, camera) in Query<Camera>.In(world))
+        {
+            if (camera is { Target: CameraTarget.Window, Player: not 0 }) players.Add(camera.Player);
+        }
+        if (players.Count == 0) players.Add(0);
+        var cameras = new HashSet<Entity>();
+        foreach (var player in players)
+        {
+            if (WindowCamera.TryFind(world, player, out var main)) cameras.Add(main);
+        }
+        return cameras;
+    }
+
+    /// <summary>Shows the picture of <paramref name="cutscene"/> at its second, on those of its Cameras that show no other one already. <paramref name="find"/> gives the Entity of a name of its file.</summary>
+    public void Show(World world, Entity entity, in Cutscene cutscene, CutscenePlan plan, Func<int, Entity> find)
+    {
+        if (plan.Data is { Shots.Count: 0, Fade: null, Bars: null }) return;
+        foreach (var camera in CamerasOf(world, cutscene))
+        {
+            if (!_now.ContainsKey(camera) && world.TryGet(camera, out GlobalTransform own)) Show(world, camera, own, entity, cutscene.Time, plan, find);
+        }
+    }
+
+    private void Show(World world, Entity camera, in GlobalTransform own, Entity entity, float time, CutscenePlan plan, Func<int, Entity> find)
+    {
+        var data = plan.Data;
 
         var at = -1;
         while (at + 1 < data.Shots.Count && data.Shots[at + 1].At <= time) at++;
         var shot = at < 0 ? null : data.Shots[at];
         var part = shot is null || shot.Blend == 0f ? 1f : Math.Clamp((time - shot.At) / shot.Blend, 0f, 1f);
-        var game = new Pose(global.Translation, TurnOf(global, Quaternion.Identity), world.TryGet(camera, out Projection lens) ? lens.FovY : 0f);
+        var game = new Pose(own.Translation, TurnOf(own), world.TryGet(camera, out Projection lens) ? lens.FovY : 0f);
         var to = at < 0 ? null : Of(plan.Views[at]);
         var from = part < 1f && at > 0 ? Of(plan.Views[at - 1]) : null;
         var isGame = to is null && (part >= 1f || from is null);
@@ -99,9 +114,7 @@ internal sealed class ShotCameras
                 var s = shot!.Linear ? part : part * part * (3f - 2f * part);
                 pose = new Pose(SimMath.Lerp(start.Place, pose.Place, s), SimMath.Slerp(start.Turn, pose.Turn, s), SimMath.Lerp(start.FovY, pose.FovY, s));
             }
-            shown.FovY = pose.FovY;
-            var m = TransformMath.GlobalMatrix(new Transform(pose.Place, pose.Turn));
-            values.Set(world, camera, new GlobalTransform { X = new(m[0], m[1], m[2], m[3]), Y = new(m[4], m[5], m[6], m[7]), Z = new(m[8], m[9], m[10], m[11]) });
+            (shown.Place, shown.Turn, shown.FovY) = (pose.Place, pose.Turn, pose.FovY);
         }
         if (data.Fade is { } fade) shown.Cover = new Vector4(fade.Color, ValueAt(fade.Times, fade.Values, time));
         if (data.Bars is { } bars) (shown.Bars, shown.BarsIn) = (bars, Math.Clamp(MathF.Min(time, data.Duration - time) / BarSeconds, 0f, 1f));
@@ -143,7 +156,7 @@ internal sealed class ShotCameras
 
     private static Pose PoseOf(World world, in Shot shot, in GlobalTransform place, float time, float fovY)
     {
-        var (eye, turn) = (place.Translation, TurnOf(place, Quaternion.Identity));
+        var (eye, turn) = (place.Translation, TurnOf(place));
         if (!shot.LookAt.IsNone && world.TryGet(shot.LookAt, out GlobalTransform target))
         {
             var back = eye - (target.Translation + shot.LookOffset);
@@ -160,10 +173,10 @@ internal sealed class ShotCameras
         return new Pose(eye, Quaternion.Normalize(turn), shot.FovY > 0f ? shot.FovY : fovY);
     }
 
-    private static Quaternion TurnOf(in GlobalTransform global, Quaternion otherwise) =>
+    private static Quaternion TurnOf(in GlobalTransform global) =>
         TransformMath.TransformUnder(
             [global.X.X, global.X.Y, global.X.Z, global.X.W, global.Y.X, global.Y.Y, global.Y.Z, global.Y.W, global.Z.X, global.Z.Y, global.Z.Z, global.Z.W]) is { HasValue: true } own
-            ? own.Value.Rotation : otherwise;
+            ? own.Value.Rotation : Quaternion.Identity;
 
     private static float ValueAt(float[] times, float[] values, float time)
     {

@@ -287,7 +287,7 @@ _Avoid_: Signal, Trigger, Animation Event（那是动画播到某处发出的）
 _Avoid_: Timeline（那是编辑它的面板）, Sequence, Cinematic
 
 **Shot**（镜头，`icicle.Shot`）:
-过场动画从哪里看世界，一个带 `icicle.Shot` 的 Entity。它不是 Camera，自己不画任何东西。
+过场动画从哪里看世界，一个带 `icicle.Shot` 的 Entity。它不是 Camera，自己不画任何东西。放它的 Camera 留在原处，只在 `icicle.CameraShown` 里记着现在从哪里看。
 _Avoid_: Virtual camera, Camera cut
 
 **Cast**（角色表）:
@@ -817,7 +817,7 @@ VFX Effect 中按自身发射、形状、初始化、更新与渲染配置驱动
 _Avoid_: Spawner, Particle layer, Particle channel
 
 **Particle System**:
-挂在 Entity 上、引用一份 VFX Effect 并以确定性时钟控制播放、循环、倍率与随机种子的 Component。
+挂在 Entity 上、引用一份 VFX Effect 并以确定性时钟控制播放、循环、倍率与随机种子的 Component。发射多少由它的时刻决定，与画了几次无关；要当场多发一些，就发 `icicle.EmitParticles` 消息。
 _Avoid_: Particle emitter（Emitter 是资产内的单元）, VFX component, Particle controller
 
 **Particle Force Field**:
@@ -1278,7 +1278,7 @@ _Avoid_: Prefab variant, Child prefab, Inherited level
 _Avoid_: Streaming level, Map chunk, Sub-level, Prefab cell
 
 **Streaming Source**:
-为 Sub-Scene 距离评估提供世界空间观测点、通道掩码与半径倍率的 Entity 组件（`icicle.StreamingSource`）；当 World 中不存在启用的 Streaming Source 时，确定性回退到按 `(order asc, entity asc)` 选出的主窗口 Camera。
+为 Sub-Scene 距离评估提供世界空间观测点、通道掩码与半径倍率的 Entity 组件（`icicle.StreamingSource`）；当 World 中不存在启用的 Streaming Source 时，确定性回退到主窗口里显示 Scene 的 Camera（3D 先于 2D，再按 order）。正在放的 Shot 看着的地方总是另算一个。
 _Avoid_: Streaming anchor, Loader target, World origin
 
 ### 超分、自绘 UI 与桌面宿主
@@ -1356,7 +1356,7 @@ _Avoid_: Sensor（那是物理碰撞器的无响应模式）, Physics trigger
 _Avoid_: Overlap list
 
 **Ears**:
-带位置的声音按它的位置和朝向算出左右耳各听到多响。是启用的 `icicle.AudioListener` 里优先级最高的那个，没有就是窗口的 Camera；在编辑器里试听时是视口相机。
+带位置的声音按它的位置和朝向算出左右耳各听到多响。是启用的 `icicle.AudioListener` 里优先级最高的那个，没有就是窗口的 Camera；长在 Camera 上时，那台 Camera 放 Shot 就跟着去 Shot 的位置。在编辑器里试听时是视口相机。
 _Avoid_: Mic, Receiver
 
 **Room**:
