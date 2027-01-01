@@ -320,9 +320,8 @@ struct ProbeOut {
 
     private static void Setup(IGraphBuilder graph, ViewContext context, GpuSession session, World world)
     {
-        var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
         var view = CameraView.FromContext(context);
-        var mode = views?.ModeOf(view.Id) ?? ViewMode.Lit;
+        var mode = view.Mode;
         var format = view.Target.Format;
         var decodeSrgb = FullscreenPass.IsSrgbFormat(format) ? 1.0 : 0.0;
 

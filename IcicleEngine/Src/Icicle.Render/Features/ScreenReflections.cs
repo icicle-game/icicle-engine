@@ -199,12 +199,6 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
 }
 """ + FullscreenPass.VertexShader);
 
-    /// <summary>Whether a View shows screen-space reflections, for which its opaque pass records the surfaces it shades.</summary>
-    public static bool IsOn(CameraView view, PostProcessSettings? post, ViewMode mode) =>
-        post is { SsrEnabled: true, SsrIntensity: > 0f, SsrMaxRoughness: > 0f } &&
-        mode is ViewMode.Lit or ViewMode.LitWireframe &&
-        view.Path.Features.Contains(FeatureId);
-
     public static IViewFeature Create(GpuSession session, IFrameInputs frame) =>
         new DelegateViewFeature(
             FeatureId,
@@ -212,10 +206,10 @@ fn trace(start: vec3f, dir: vec3f, size: vec2f) -> Hit {
             before: ["icicle.wireframe", "icicle.outline", "icicle.visOutline", "icicle.ssao", "icicle.volumetricFog", "icicle.sky", "icicle.upscale", "icicle.tonemap"],
             setup: (graph, context) =>
             {
+                if (ViewLook.Of(context, frame, session) is not { Reflections: true, Post: { } post }) return;
+                // Missing while the pipelines that record it still compile.
+                if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface) return;
                 var view = CameraView.FromContext(context);
-                if (graph.TryPublished<GraphTexture>(PublishedResources.SceneSurface) is not { } surface || frame.PostProcess is not { } post) return;
-                // Another effect may have asked for the surfaces. They are only there in the View Modes that show either.
-                if (!IsOn(view, post, ViewMode.Lit)) return;
                 var color = graph.Published<GraphTexture>(PublishedResources.SceneColor);
                 var depth = graph.Published<GraphTexture>(PublishedResources.SceneDepth);
                 var normal = graph.Published<GraphTexture>(PublishedResources.SceneNormal);

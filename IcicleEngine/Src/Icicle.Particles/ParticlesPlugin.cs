@@ -738,7 +738,6 @@ public static class ParticlePlugin
             await renderer.OnSession(r =>
             {
                 var residency = world.GetObjectResource<AssetResidency>(AssetResidency.Resource);
-                var views = world.GetObjectResource<RenderViews>(RenderViews.Resource)!;
                 var sim = new ParticleSimulator(new ParticleSimulatorOptions { Session = r.Session, Budget = budget });
                 var pr = new ParticleRenderer(new ParticleRendererOptions
                 {
@@ -747,7 +746,6 @@ public static class ParticlePlugin
                     Pages = r.Pages,
                     Textures = r.Textures,
                     Geometry = residency?.Geometry,
-                    Views = views,
                     Frame = SceneLightingResources.FromWorld(world),
                 });
                 preview = r.Own(RuntimeResource, new ParticleRuntime(sim, pr, preview)).Preview;

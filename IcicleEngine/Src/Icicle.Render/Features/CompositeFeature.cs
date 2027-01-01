@@ -400,10 +400,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     graph.Published<GraphTexture>(PublishedResources.SceneColor);
                 var format = view.Target.Format;
                 var encodeSrgb = FullscreenPass.IsSrgbFormat(format) ? 0.0 : 1.0;
-                var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-                var post = postDisabled ? null : frame?.PostProcess;
-
-                if (post is null)
+                if (ViewLook.Of(context, frame, session).Post is not { } post)
                 {
                     var neutral = context.Options.TryGetValue("tonemap", out var tm) && tm is "pbrNeutral";
                     FullscreenPass.Add(graph, session, new FullscreenPassSpec

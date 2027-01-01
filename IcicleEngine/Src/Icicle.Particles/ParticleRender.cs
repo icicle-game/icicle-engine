@@ -33,7 +33,6 @@ public sealed record ParticleRendererOptions
     public required TexturePages Pages { get; init; }
     public required TextureTable Textures { get; init; }
     public GeometryPool? Geometry { get; init; }
-    public required RenderViews Views { get; init; }
     public required IFrameInputs Frame { get; init; }
 }
 
@@ -45,22 +44,6 @@ public sealed record ParticleRendererOptions
 public sealed class ParticleRenderer : IDisposable
 {
     private const int DrawUniformStride = ParticleSimulator.EmitterDispatchStride;
-
-    private static readonly HashSet<ViewMode> SkipViewModes =
-    [
-        ViewMode.Normals,
-        ViewMode.Depth,
-        ViewMode.Instances,
-        ViewMode.Clusters,
-        ViewMode.Lod,
-        ViewMode.Triangles,
-        ViewMode.GiIrradiance,
-        ViewMode.GiProbes,
-        ViewMode.GlobalSdf,
-        ViewMode.Lightmap,
-        ViewMode.LightmapDensity,
-        ViewMode.MotionVectors,
-    ];
 
     private const string RenderCommonWesl = """
         import icicle_particles_common::{
@@ -613,7 +596,6 @@ public sealed class ParticleRenderer : IDisposable
     private readonly TexturePages _pages;
     private readonly TextureTable _textures;
     private readonly GeometryPool? _geometry;
-    private readonly RenderViews _views;
     private readonly IFrameInputs _frame;
     private readonly ParticleBitonicSorter _sorter;
     private readonly ShaderLibraries _libraries;
@@ -647,7 +629,6 @@ public sealed class ParticleRenderer : IDisposable
         _pages = options.Pages;
         _textures = options.Textures;
         _geometry = options.Geometry;
-        _views = options.Views;
         _frame = options.Frame;
         _sorter = new ParticleBitonicSorter(_session);
 
@@ -883,8 +864,8 @@ public sealed class ParticleRenderer : IDisposable
 
         if (_drawList.Length == 0 || _simulator.ActiveEmitterCount == 0) return;
         var view = CameraView.FromContext(context);
-        var viewMode = _views.Modes.TryGetValue(context.Id, out var vm) ? vm : ViewMode.Lit;
-        if (SkipViewModes.Contains(viewMode)) return;
+        // In 2D they lie between Sprites, which every View Mode shows.
+        if (is3d && !ViewLook.Of(context, _frame, _session).SeeThrough) return;
 
         var activeDraws = is3d ? _drawList : _drawList.Where(static d => d.RenderMode != "mesh").ToArray();
         if (activeDraws.Length == 0) return;
@@ -972,7 +953,7 @@ public sealed class ParticleRenderer : IDisposable
 
         var viewData = PackParticleView(view, _frame.Lighting, sceneDepth is not null, shadowMap is not null && sceneView is not null);
         var drawData = new uint[plannedDraws.Count * (DrawUniformStride / 4)];
-        var unlitOverride = viewMode == ViewMode.Unlit ? 1u : 0u;
+        var unlitOverride = view.Mode == ViewMode.Unlit ? 1u : 0u;
         for (var i = 0; i < plannedDraws.Count; i++)
         {
             var d = plannedDraws[i];

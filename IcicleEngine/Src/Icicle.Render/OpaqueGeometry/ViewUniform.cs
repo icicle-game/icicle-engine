@@ -86,7 +86,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         CameraView view,
         ViewMatrices matrices,
         Lighting lighting,
-        ViewMode mode,
+        ViewLook look,
         float time,
         bool skipShadow = false,
         uint envTextureHandle = 0u,
@@ -94,8 +94,6 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         float envIntensity = 0f,
         float envRotCos = 1f,
         float envRotSin = 0f,
-        PostProcessSettings? postProcess = null,
-        float fogVolumeRange = 0f,
         SunPages? pages = null,
         MovingAir? air = null)
     {
@@ -128,9 +126,9 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
         f32[65] = lighting.Ground[1];
         f32[66] = lighting.Ground[2];
 
-        u32[68] = (uint)mode;
+        u32[68] = (uint)view.Mode;
         u32[69] = envTextureHandle;
-        u32[70] = ScreenReflections.IsOn(view, postProcess, mode) ? 1u : 0u;
+        u32[70] = look.Reflections ? 1u : 0u;
 
         f32[72] = time;
         f32[73] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
@@ -143,7 +141,7 @@ fn fog_volume_before(view: View, volume: texture_2d_array<f32>, smp: sampler, wo
 
         matrices.Sun.Pack(f32[SunAt..], cast: !skipShadow, pages?.Depth);
         pages?.Pack(f32[PagesAt..]);
-        MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, postProcess, fogVolumeRange));
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(f32[FogAt..]), FogUniform.Of(view, look.Post, look.FogRange));
         PackAir(f32, air);
 
         return bytes;

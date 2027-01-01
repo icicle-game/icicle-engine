@@ -270,11 +270,9 @@ fn sky_background(uv: vec2f) -> vec4f {
             setup: (graph, context) =>
             {
                 var sky = frame.Sky;
-                var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-                var post = postDisabled ? null : frame.PostProcess;
                 var view = CameraView.FromContext(context);
-                var hasFroxels = graph.TryPublished<GraphTexture>(PublishedResources.FogVolume) is not null;
-                var fog = FogUniform.Of(view, post, hasFroxels ? post!.VolumetricFogDistance : 0f);
+                var look = ViewLook.Of(context, frame, session);
+                var fog = FogUniform.Of(view, look.Post, look.FogRange);
                 if (sky is null && fog is { Mode: 0u, VolumeRange: 0f }) return;
 
                 var color = graph.TryPublished<GraphTexture>(PublishedResources.SceneColor);

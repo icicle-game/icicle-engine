@@ -38,7 +38,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
     private readonly Dictionary<string, ResolvedViewOverride> _overrides = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ViewMode> _windowModes = new(StringComparer.Ordinal);
     private readonly Dictionary<Entity, ViewMode> _cameraModes = [];
-    private readonly Dictionary<string, ViewMode> _resolvedModes = new(StringComparer.Ordinal);
     private bool _editing;
     private MainCameras _main = MainCameras.None;
     private readonly HashSet<string> _overriddenIds = new(StringComparer.Ordinal);
@@ -118,7 +117,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
 
     void IGoesBack.GoBack(object image) => (_extracted, _views) = ((List<CameraView>, List<CameraView>))image;
 
-    public IReadOnlyDictionary<string, ViewMode> Modes => _resolvedModes;
     public IReadOnlyDictionary<string, GridSettings> Grids => _grids;
 
     public IReadOnlyDictionary<string, WindowSummary> Windows
@@ -271,9 +269,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
         Resolve();
     }
 
-    public ViewMode ModeOf(string viewId) =>
-        _resolvedModes.TryGetValue(viewId, out var m) ? m : ViewMode.Lit;
-
     public bool IsOverridden(string viewId) => _overriddenIds.Contains(viewId);
 
     /// <summary>
@@ -360,7 +355,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
 
     private void Resolve()
     {
-        _resolvedModes.Clear();
         _overriddenIds.Clear();
         var next = new List<CameraView>(_extracted);
         foreach (var (window, ov) in _overrides)
@@ -406,7 +400,6 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
                 mode = cm;
             else if (v.Window is not null && _windowModes.TryGetValue(v.Window, out var wm))
                 mode = wm;
-            if (mode != ViewMode.Lit) _resolvedModes[v.Id] = mode;
             var path = ResolvePath(v, mode);
             if (path != v.Path) v = v with { Path = path };
 
@@ -455,6 +448,7 @@ public sealed class RenderViews : IResource<RenderViews>, IGoesBack
             next[i] = v with
             {
                 Path = path,
+                Mode = mode,
                 RenderSize = resolved?.RenderSize,
                 Upscaling = resolved?.Upscaling,
                 JitterPx = jitterPx,
@@ -648,7 +642,7 @@ public static class RenderViewsPlugin
                         JsonValue.Create(v.Viewport.Y),
                         JsonValue.Create(v.Viewport.Width),
                         JsonValue.Create(v.Viewport.Height)),
-                    ["mode"] = rv.ModeOf(v.Id).ToWireName(),
+                    ["mode"] = v.Mode.ToWireName(),
                     ["overridden"] = rv.IsOverridden(v.Id),
                     ["transform"] = RenderJson.Floats(v.Transform),
                     ["projection"] = RenderJson.Floats(v.Projection),

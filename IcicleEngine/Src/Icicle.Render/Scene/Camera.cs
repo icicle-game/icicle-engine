@@ -76,6 +76,8 @@ public sealed record CameraView
     /// <summary>What the Camera shows for now in place of what its own Components say; <see cref="Projection"/> has the angle already. Null when it never did.</summary>
     public CameraShown? Shown { get; init; }
     public ResolvedUpscaling? Upscaling { get; init; }
+    /// <summary>What is drawn of the Scene; <see cref="ViewMode.Lit"/> is what a player sees.</summary>
+    public ViewMode Mode { get; init; }
 
     /// <summary>Where in the world the View is seen from.</summary>
     public Vector3 Eye => new(Transform[3], Transform[7], Transform[11]);

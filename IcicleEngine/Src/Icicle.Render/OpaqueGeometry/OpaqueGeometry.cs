@@ -448,8 +448,6 @@ public sealed class OpaqueGeometry : IDisposable
             setup: SetupTransparent);
     }
 
-    public ViewMode GetViewMode(string viewId) => _views.ModeOf(viewId);
-
     public ShaderSource Link(
         string root,
         IReadOnlyDictionary<string, bool>? conditions = null,
@@ -811,10 +809,8 @@ public sealed class OpaqueGeometry : IDisposable
         float envRotSin = 0f;
         if (_frame.Sky is { Mode: SkyMode.Hdri, ResolvedEnvMap: not null } sky)
             (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
-        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-        var post = postDisabled ? null : _frame.PostProcess;
+        var look = ViewLook.Of(context, _frame, _session);
         var suppressProbes = context.Options.TryGetValue("suppressReflectionProbes", out var sp) && sp is true;
-        var fogVolumeRange = VolumetricFog.RangeOf(_session, view, _frame, post, GetViewMode(view.Id));
         var placed = suppressProbes ? null : PlacePages(graph, view);
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
@@ -822,7 +818,7 @@ public sealed class OpaqueGeometry : IDisposable
                 view,
                 matrices,
                 lighting,
-                GetViewMode(view.Id),
+                look,
                 _frame.Time,
                 skipShadow: !_frame.CastShadows,
                 envTextureHandle: envHandle,
@@ -830,8 +826,6 @@ public sealed class OpaqueGeometry : IDisposable
                 envIntensity: envIntensity,
                 envRotCos: envRotCos,
                 envRotSin: envRotSin,
-                postProcess: post,
-                fogVolumeRange: fogVolumeRange,
                 pages: placed?.Pages,
                 air: _frame.Air));
 
@@ -872,7 +866,7 @@ public sealed class OpaqueGeometry : IDisposable
             GeometryBuffer = geomBuf,
         };
         var state = _culler.SetupPass1(graph, cullFrame);
-        _culled.AddOrUpdate(context, new CulledView(cullFrame, state, matrices, placed?.Pages, placed?.Map, fogVolumeRange > 0f));
+        _culled.AddOrUpdate(context, new CulledView(cullFrame, state, matrices, placed?.Pages, placed?.Map, look.FogRange > 0f));
 
         GraphBuffer? reflProbesBuf = null;
         if (!suppressProbes && _frame.ReflectionProbeStore is { } probeStore)
@@ -1001,11 +995,7 @@ public sealed class OpaqueGeometry : IDisposable
     /// </summary>
     public GraphTexture? SurfaceOf(IGraphBuilder graph, ViewContext context)
     {
-        var view = CameraView.FromContext(context);
-        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
-        var post = postDisabled ? null : _frame.PostProcess;
-        var mode = GetViewMode(view.Id);
-        if (!ScreenReflections.IsOn(view, post, mode) && !ScreenLight.IsOn(view, post, mode)) return null;
+        if (ViewLook.Of(context, _frame, _session) is { Reflections: false, IndirectLight: false }) return null;
         if (_path.OpaqueEntries is not null && !_drawsSurfaces)
         {
             var ready = true;
@@ -1016,7 +1006,7 @@ public sealed class OpaqueGeometry : IDisposable
             if (!ready) return null;
             _drawsSurfaces = true;
         }
-        var (width, height) = ViewSizeOf(view);
+        var (width, height) = ViewSizeOf(CameraView.FromContext(context));
         var surface = graph.CreateTexture(PublishedResources.SceneSurface, new GraphTextureDescriptor { Format = SurfaceFormat, Size = [width, height] });
         graph.Publish(PublishedResources.SceneSurface, surface);
         return surface;
@@ -1395,7 +1385,7 @@ public sealed class OpaqueGeometry : IDisposable
 
     private void SetupOutline(IGraphBuilder graph, ViewContext context)
     {
-        if (GetViewMode(context.Id) == ViewMode.Wireframe) return;
+        if (CameraView.FromContext(context).Mode == ViewMode.Wireframe) return;
         Draw(
             graph,
             context,
@@ -1413,10 +1403,7 @@ public sealed class OpaqueGeometry : IDisposable
         Capacities();
         if (_transparentSlots.Count == 0) return;
 
-        var viewMode = GetViewMode(context.Id);
-        if (viewMode is not (ViewMode.Lit or ViewMode.Unlit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.ReactiveMask))
-            return;
-
+        if (!ViewLook.Of(context, _frame, _session).SeeThrough) return;
         if (graph.TryPublished<GraphTexture>(PublishedResources.SceneColor) is not { } sceneColor ||
             graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth) is not { } sceneDepth)
             return;
