@@ -118,7 +118,7 @@ public static class CliEnginePlugins
                 new(Releases.Web, "Src/Icicle.Host.Browser/wwwroot/icicle-net.js", Start: "await BrowserConnection.LoadAsync(rootUrl).ConfigureAwait(false);"),
                 new(Releases.Mobile, Permission: "android.permission.INTERNET"),
             ]),
-        new(typeof(UiPlugin), UiPlugin.Plugin),
+        new(typeof(UiPlugin), UiPlugin.Plugin, [new(Releases.All, Licenses: ["Src/Icicle.UI/Licenses/WindowsTerminal-MIT.txt"])]),
     ];
 
     /// <summary>All of them; <c>--without</c> leaves one out.</summary>

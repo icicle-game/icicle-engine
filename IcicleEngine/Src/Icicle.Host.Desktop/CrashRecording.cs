@@ -72,14 +72,19 @@ internal sealed class CrashRecording(string folder, PublishedBuild game, AppLaun
         Delete();
     }
 
-    /// <summary>Ends the recording with what stopped the game, and returns where it is; null when there is none.</summary>
+    /// <summary>Ends the recording with what stopped the game, and returns where it is; null when there is none, as when the graphics card went for good.</summary>
     /// <param name="thrown">What did, when it was not a Step.</param>
     public async Task<string?> KeepAsync(string code, Exception? thrown)
     {
         try
         {
             var cause = _recorder?.Failure ?? thrown;
-            if (cause is null) return null;
+            if (cause is null)
+            {
+                // No Step did it, so a replay would end well.
+                await DiscardAsync().ConfigureAwait(false);
+                return null;
+            }
             var failure = new RecordedFailure(code, _recorder?.Count ?? 0, cause.GetType().FullName!, [.. Methods(cause)]);
             if (_recording is not null)
             {

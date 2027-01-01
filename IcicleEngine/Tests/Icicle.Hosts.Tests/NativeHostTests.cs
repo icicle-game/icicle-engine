@@ -1539,18 +1539,18 @@ public sealed class NativeHostTests : IDisposable
     {
         private readonly MemoryStorage _disk = new();
         public override string Backend => "slow";
-        protected override async ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
+        protected internal override async ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken)
         {
             await Task.Delay(readMs, cancellationToken);
             return await _disk.GetAsync(key, cancellationToken);
         }
-        protected override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
+        protected internal override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
         {
             await Task.Delay(300, cancellationToken);
             await _disk.SetAsync(key, value, cancellationToken);
         }
-        protected override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => _disk.RemoveAsync(key, cancellationToken);
-        protected override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => _disk.KeysAsync(prefix, cancellationToken);
+        protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => _disk.RemoveAsync(key, cancellationToken);
+        protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => _disk.KeysAsync(prefix, cancellationToken);
     }
 
     [Fact]

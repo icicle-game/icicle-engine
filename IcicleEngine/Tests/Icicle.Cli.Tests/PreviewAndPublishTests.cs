@@ -496,6 +496,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     private const string TextLicenses = "LICENSES/FTL.txt LICENSES/HarfBuzz-MIT.txt ";
     private const string SoundLicenses = "LICENSES/IRC_Composite-PublicDomain.txt LICENSES/miniaudio-MIT-0.txt LICENSES/stb_vorbis-MIT.txt ";
     private const string FontLicenses = "LICENSES/Lucide-ISC.txt LICENSES/OFL-1.1-Inter.txt LICENSES/OFL-1.1-JetBrainsMono.txt LICENSES/OFL-1.1-NotoSansSC.txt ";
+    private const string UiLicenses = "LICENSES/WindowsTerminal-MIT.txt " + FontLicenses;
 
     /// <summary>What a release has of the engine beside its code, the calls that make it ready and the permissions: without any Plugin, and what each Plugin adds. One that is not here adds nothing.</summary>
     private static (string Always, Dictionary<string, string> Brought) WhatIsCarried(PublishTarget target) => target switch
@@ -505,7 +506,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
-                ["icicle.ui"] = "BuiltInFonts.Register " + FontLicenses,
+                ["icicle.ui"] = "BuiltInFonts.Register " + UiLicenses,
             }),
         PublishTarget.Web => (
             "icicle-browser.js " + EngineLicenses,
@@ -513,16 +514,16 @@ public sealed class PreviewAndPublishTests : IDisposable
             {
                 ["icicle.physics.jolt"] = "icicle-jolt.wasm JoltPhysicsBackend.RegisterDefaultBridge BrowserJoltBridge.LoadAsync LICENSES/JoltPhysics-MIT.txt",
                 ["icicle.net"] = "icicle-net.js BrowserConnection.LoadAsync",
-                ["icicle.ui"] = "icicle-text.wasm BrowserTextBackend.RegisterAsync BuiltInFonts.Register " + TextLicenses + FontLicenses,
+                ["icicle.ui"] = "icicle-text.wasm BrowserTextBackend.RegisterAsync BuiltInFonts.Register " + TextLicenses + UiLicenses,
             }),
         _ => (
-            "wgpu_native icicle_text LICENSES/dotnet-android-ThirdPartyNotices.txt " + EngineLicenses + WebGpuLicenses + TextLicenses,
+            "wgpu_native icicle_text " + (target == PublishTarget.Android ? "LICENSES/dotnet-android-ThirdPartyNotices.txt " : "") + EngineLicenses + WebGpuLicenses + TextLicenses,
             new()
             {
                 ["icicle.physics.jolt"] = "icicle_jolt LICENSES/JoltPhysics-MIT.txt",
                 ["icicle.audio"] = "icicle_mobile_audio game.UseAudio " + SoundLicenses,
-                ["icicle.net"] = "android.permission.INTERNET",
-                ["icicle.ui"] = "BuiltInFonts.Register " + FontLicenses,
+                ["icicle.net"] = target == PublishTarget.Android ? "android.permission.INTERNET" : "",
+                ["icicle.ui"] = "BuiltInFonts.Register " + UiLicenses,
             }),
     };
 
@@ -530,6 +531,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     [InlineData(PublishTarget.Desktop)]
     [InlineData(PublishTarget.Web)]
     [InlineData(PublishTarget.Android)]
+    [InlineData(PublishTarget.Ios)]
     public async Task AReleaseCarriesWhatThePluginsThatAreOnBringAndNothingElse(PublishTarget target)
     {
         var (always, brought) = WhatIsCarried(target);
@@ -545,7 +547,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     public async Task ReleasesWhoseCodeDrawsTextCarryTheFontsWithoutTheUi()
     {
         foreach (var target in new[] { PublishTarget.Desktop, PublishTarget.Web, PublishTarget.Android })
-            Assert.Equal(await CarriedAsync(target, ["icicle.ui"]), await CarriedAsync(target, [], includeFonts: true));
+            Assert.Equal((await CarriedAsync(target, ["icicle.ui"])).Except(["LICENSES/WindowsTerminal-MIT.txt"]), await CarriedAsync(target, [], includeFonts: true));
     }
 
     /// <summary>A release with loose Assets imports them while it runs.</summary>
@@ -561,7 +563,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     public async Task AReleaseWithoutTheLicenceOfWhatItCarriesIsRefusedBeforeAnythingIsBuilt(PublishTarget target, string license)
     {
         var engine = Path.Combine(_tempRoot, "engine");
-        foreach (var folder in new[] { "Src/Icicle.Host.Native/Licenses", "Src/Icicle.Importers/Licenses", "Src/Icicle.Render/Licenses", "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
+        foreach (var folder in new[] { "Src/Icicle.Host.Native/Licenses", "Src/Icicle.Importers/Licenses", "Src/Icicle.Render/Licenses", "Src/Icicle.UI/Licenses", "Native/Desktop/Licenses", "Native/Text/Licenses", "Native/WebGpu", "Native/Wasm", "Src/Icicle.Host.Browser/wwwroot", "Mobile/Android" })
         {
             var to = Directory.CreateDirectory(Path.Combine(engine, folder)).FullName;
             foreach (var file in Directory.EnumerateFiles(Path.Combine(Publish.FindRepoRoot()!, folder))) File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
@@ -605,10 +607,10 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         string[] files = [.. Directory.EnumerateFiles(result.OutputDir, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(result.OutputDir, file).Replace('\\', '/'))];
         var linked = names.Where(name => files.Contains(Publish.SharedLibFileName(name)));
-        if (target == PublishTarget.Android)
+        if (target is PublishTarget.Android or PublishTarget.Ios)
         {
             program = await File.ReadAllTextAsync(Path.Combine(result.OutputDir, "MobileBoot.cs"));
-            linked = Regex.Matches(await File.ReadAllTextAsync(result.Entry), @"android-arm64/lib(\w+)\.so").Select(static library => library.Groups[1].Value);
+            linked = Regex.Matches(await File.ReadAllTextAsync(result.Entry), @"(?:android-arm64/lib(\w+)\.so|\$\(RuntimeIdentifier\)/lib(\w+)\.a)").Select(static library => library.Groups[1].Value + library.Groups[2].Value);
         }
         var calls = Regex.Matches(program, @"(\w+\.(?:Register\w*|LoadAsync|UseAudio)|android\.permission\.\w+)[(""]").Select(static call => call.Groups[1].Value);
         return

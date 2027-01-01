@@ -70,13 +70,14 @@ public sealed class MobileGame : IAsyncDisposable
             _splash = new SplashScreen(Surface, await GetDevice());
             _splash.Present();
         }
+        var (screen, picture) = (_splash, Task.CompletedTask);
         var launch = _launch = await OpenedLaunch.OpenAsync(_published.Launch, ct);
         await BuildAsync(null);
-        if (_splash is { } screen)
+        if (screen is not null)
         {
             await screen.HoldAsync(App!.Assets.SettledAsync(), () => !ct.IsCancellationRequested);
             ct.ThrowIfCancellationRequested();
-            _ = screen.FadeOverAsync(App);
+            picture = screen.FadeOverAsync(App);
             _splash = null;
         }
         Lifecycle.Start(App!);
@@ -119,6 +120,7 @@ public sealed class MobileGame : IAsyncDisposable
             {
                 await App!.DisposeAsync();
                 await BuildAsync(start);
+                if (!picture.IsCompleted) picture = screen!.FadeOverAsync(App);
                 Lifecycle.Start(App);
                 done.SetResult();
             }

@@ -224,7 +224,12 @@ public sealed class DesktopAppHost : IAsyncDisposable
                     }
                     options.OnAppsChanged?.Invoke();
                 },
-                OnStarting = options.OnStarting,
+                OnStarting = async (appId, app) =>
+                {
+                    // That the first App stands still behind the splash screen is nobody's pause, so one that takes its place goes on.
+                    app.AwaitsPicture = options.SplashScreen && appHost is null;
+                    if (options.OnStarting is { } onStarting) await onStarting(appId, app).ConfigureAwait(false);
+                },
                 OnStartedAgain = options.OnStartedAgain,
                 Lend = appId => new LentHostOptions
                 {
@@ -443,6 +448,8 @@ public static class DesktopDriver
         var thread = new DesktopWindowThread();
         DesktopAppHost? running = null;
         HttpServing? server = null;
+        // Done once the first App goes on, covered by the splash screen if there is one: what takes its place waits for that.
+        var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
@@ -508,6 +515,7 @@ public static class DesktopDriver
                 OnStartedAgain = async (appId, app) =>
                 {
                     if (appId != "main") return;
+                    await goesOn.Task.ConfigureAwait(false);
                     // A recording is of one App: the last.
                     if (recording is not null) await recording.EndAsync().ConfigureAwait(false);
                     recording = Record(app);
@@ -545,6 +553,7 @@ public static class DesktopDriver
                     AppDriver.Resume(main);
                 }
             }
+            goesOn.SetResult();
             string? failure = null;
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
@@ -598,6 +607,7 @@ public static class DesktopDriver
         }
         finally
         {
+            goesOn.TrySetCanceled(CancellationToken.None);
             try
             {
                 if (server is not null)

@@ -135,6 +135,24 @@ public sealed class CrashRecordingTests : IDisposable
         Assert.Empty(Kept());
     }
 
+    /// <summary>As when the graphics card is gone for good: a replay could not fail in the same way.</summary>
+    [Fact]
+    public async Task AGameThatIsEndedByNoStepAndNoExceptionKeepsNoRecording()
+    {
+        var launch = new AppLaunchInputs { GamePlugin = Game(), GpuAdapter = GpuAdapterPreference.Software };
+        var crash = new CrashRecording(_crash, new("test aot 7", "", _root), launch);
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions { App = launch, WatchCode = false, Window = new DesktopWindowOptions { Width = 160, Height = 100, Headless = true } },
+            MaxFrames = 2,
+            OnStarted = crash.BeginAsync,
+        });
+        Assert.Single(Kept());
+
+        Assert.Null(await crash.KeepAsync("ICICLE-STEP-2", null));
+        Assert.Empty(Kept());
+    }
+
     [Fact]
     public async Task AGamePublishedWithoutCrashRecordingsKeepsNoneAndPlaysNone()
     {

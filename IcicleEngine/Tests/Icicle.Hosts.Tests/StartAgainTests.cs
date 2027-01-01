@@ -177,10 +177,10 @@ public sealed class StartAgainTests : IDisposable
         private readonly MemoryStorage _disk = new();
         public TaskCompletionSource Goes { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override string Backend => "slow";
-        protected override ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken) => _disk.GetAsync(key, cancellationToken);
-        protected override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => _disk.RemoveAsync(key, cancellationToken);
-        protected override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => _disk.KeysAsync(prefix, cancellationToken);
-        protected override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
+        protected internal override ValueTask<string?> ReadAsync(string key, CancellationToken cancellationToken) => _disk.GetAsync(key, cancellationToken);
+        protected internal override ValueTask DeleteAsync(string key, CancellationToken cancellationToken) => _disk.RemoveAsync(key, cancellationToken);
+        protected internal override ValueTask<IReadOnlyList<string>> ListAsync(string prefix, CancellationToken cancellationToken) => _disk.KeysAsync(prefix, cancellationToken);
+        protected internal override async ValueTask PutAsync(string key, string value, CancellationToken cancellationToken)
         {
             await Goes.Task;
             await _disk.SetAsync(key, value, cancellationToken);

@@ -47,6 +47,9 @@ public sealed class StepNumber
     /// <summary>How the Step that runs now is made. Between two of them there is nothing special about it.</summary>
     internal StepPlan Plan { get; set; }
 
+    /// <summary>Whether what runs now is no Step: the App only draws again.</summary>
+    internal bool IsRedraw { get; set; }
+
     /// <summary>
     /// The real seconds since the last picture, where the Driver knows them: a Step of an App that is edited takes none of the game, and a picture of
     /// a game that waits for others has no Step.
