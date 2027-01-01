@@ -1392,9 +1392,13 @@ public sealed partial class InspectorPanel : IEditorPanel
         var labelVerbatim = !localized;
         var disabled = readOnly ? ctx.Messages.Get(I18nKeys.InspectorNotEditable) : null;
         var ids = OwnerIds(owner);
-        var shownValues = ids.Select(id => f.Shape.Shown(ValueAt(owner, path, f.Default, id))).ToList();
+        var kept = ids.Select(id => ValueAt(owner, path, f.Default, id)).ToList();
+        // What all keep alike is worked out once, and a text can be typed from it. Of values that differ there may be thousands.
+        var alike = kept.TrueForAll(value => JsonNode.DeepEquals(value, kept[0]));
+        Func<JsonNode?, JsonNode?> show = alike ? f.Shape.Shown : f.Shape.Seen;
+        var shownValues = (alike ? kept.Take(1) : kept).Select(show).ToList();
         var merged = InspectorSchema.Merge(shownValues);
-        var defShown = f.Shape.Shown(f.Default);
+        var defShown = show(f.Default);
 
         switch (f.Shape)
         {

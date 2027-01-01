@@ -1026,6 +1026,58 @@ public sealed partial class InspectorPanelTests
         Assert.Equal((1.56, "89.381°"), (await KeptAsync(), Shown(rig.In(MessageCatalog.EnUs), angle)));
     }
 
+    [Fact]
+    public async Task AnAngleThatSeveralEntitiesHaveAlikeIsShownAndTypedForAllAndTheirOthersStay()
+    {
+        const string rotation = "icicle.Transform/rotation";
+        await using var rig = await Rig.StartAsync();
+        // 30° about X, with Y at the pole and half way to it.
+        await SpawnTurnedAsync(rig, "up", 0.18301271, 0.6830127, -0.18301271, 0.6830127);
+        await SpawnTurnedAsync(rig, "half", 0.23868318, 0.3735341, -0.100088164, 0.8907777);
+        await rig.SelectAsync("up", "half");
+        string[] Angles() => [.. Enumerable.Range(0, 3).Select(axis => Shown(rig.In(MessageCatalog.EnUs), $"{rotation}.{axis}"))];
+        async Task<string[]> OfAsync(string id)
+        {
+            await rig.SelectAsync(id);
+            return Angles();
+        }
+
+        Assert.Equal(["30.0°", "—", "0.0°"], Angles());
+        rig.App.Click(FindNode(rig, $"{rotation}.0", "value").Id);
+        await rig.App.SettleAsync();
+        rig.App.Key("a", InputModifier.Control);
+        rig.App.Type("31");
+        rig.App.Key("Enter");
+        await rig.App.SettleAsync();
+        Assert.Equal(["31.0°", "90.0°", "0.0°"], await OfAsync("up"));
+        Assert.Equal(["31.0°", "45.5°", "0.0°"], await OfAsync("half"));
+    }
+
+    [Fact]
+    public async Task AnglesWithManyDecimalsTakeNoMoreToShowOfManyEntitiesThanRoundOnes()
+    {
+        await using var rig = await Rig.StartAsync();
+        async Task<long> AllocatedAsync(string name, Func<int, double> degrees)
+        {
+            var ids = Enumerable.Range(0, 200).Select(i => $"{name}{i}").ToArray();
+            for (var i = 0; i < ids.Length; i++)
+            {
+                var (sin, cos) = Math.SinCos(degrees(i) * Math.PI / 360.0);
+                await SpawnTurnedAsync(rig, ids[i], 0.0, sin, 0.0, cos);
+            }
+            await rig.SelectAsync(ids);
+            Assert.Equal("—", Shown(rig.In(MessageCatalog.EnUs), "icicle.Transform/rotation.1"));
+            return Allocations.Measure(() => rig.In(MessageCatalog.EnUs));
+        }
+
+        var round = await AllocatedAsync("round", static i => i * 0.5);
+        var many = await AllocatedAsync("many", static i => i * 0.4567891);
+        Assert.True(many < round * 1.15, $"{many} bytes, and {round} of round ones");
+    }
+
+    private static Task SpawnTurnedAsync(Rig rig, string id, params double[] rotation) =>
+        rig.App.SpawnAsync(id, new JsonObject { ["icicle.Transform"] = new JsonObject { ["rotation"] = new JsonArray([.. rotation.Select(static part => (JsonNode)part)]) } });
+
     [Theory]
     [InlineData("rad", "°")]
     [InlineData("rad/s", "°/s")]

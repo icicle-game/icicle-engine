@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Fields;
@@ -25,6 +26,8 @@ public sealed class FieldShapeTests
         (new VectorFieldShape(2, NumberFieldShape.Of(new NumberSpec(Unit: "rad/s"))), "[3.1415927,-0.5235988]", "180, -30"),
         (new RotationFieldShape(), "[0,0.70710678,0,0.70710678]", "0, 90, 0"),
         (new RotationFieldShape(), "[0,0.28652456,0,0.9580729]", "0, 33.3, 0"),
+        (new RotationFieldShape(), "[0.18301271,0.6830127,-0.18301271,0.6830127]", "30, 90, 0"),
+        (new RotationFieldShape(), "[0.18301271,-0.6830127,0.18301271,0.6830127]", "30, -90, 0"),
         (new ColorFieldShape(Alpha: true, Linear: true), "[1,0.21404114,0,0.5]", "1, 0.5, 0, 0.5"),
         (new ColorFieldShape(Alpha: false, Linear: true), "[4,0.21404114,0]", "1.8247963, 0.5, 0, 1"),
         (new ColorFieldShape(Alpha: false, Linear: false), "[1,0.5,0]", "1, 0.5, 0, 1"),
@@ -56,6 +59,7 @@ public sealed class FieldShapeTests
             var value = JsonNode.Parse(kept);
             Assert.Equal((shape, text), (shape, shape.Text(shape.Shown(value))));
             AssertSame(shape, value, shape.Kept(shape.Parse(text)));
+            AssertSame(shape, value, shape.Kept(shape.Seen(value)));
             AssertSame(shape, shape.Zero, shape.Kept(shape.Parse(shape.Text(shape.Shown(shape.Zero)))));
         }
     }
@@ -110,6 +114,40 @@ public sealed class FieldShapeTests
     [InlineData(typeof(EntityFieldShape), "ghost", "no Entity has this name")]
     public void ATextThatSaysNoValueIsRefusedWithWhatTheFieldTakes(Type shape, string text, string why) =>
         Assert.Equal(why, Assert.Throws<FormatException>(() => Samples.First(sample => sample.Shape.GetType() == shape).Shape.Parse(text)).Message);
+
+    /// <summary>Of the many angles that make one rotation at a pole any may be shown, but none that make another one.</summary>
+    [Fact]
+    public void TheAnglesThatAreShownMakeTheSameRotationAlsoAtThePolesAndBesideThem()
+    {
+        var shape = new RotationFieldShape();
+        foreach (var y in new[] { -90.0, -89.9999, -89.99, -89.0, -45.0, 0.0, 45.0, 89.0, 89.99, 89.9999, 90.0 })
+        // No rotation of another test: the angles that are kept here are remembered for all.
+        foreach (var x in new[] { -179.0, -79.0, 0.0, 12.345, 41.0, 150.0 })
+        foreach (var z in new[] { -170.5, -66.25, 7.75, 25.1, 133.0 })
+        {
+            var q = About(Vector3.UnitZ, z) * About(Vector3.UnitY, y) * About(Vector3.UnitX, x);
+            var kept = JsonNodeHelpers.ArrayOf(new[] { q.X, q.Y, q.Z, q.W }.Select(ValueCodec.ShortestF32));
+            var text = shape.Text(shape.Shown(kept));
+            var off = DegreesBetween(kept, shape.Kept(shape.Parse(text)));
+            Assert.True(off < 1e-4, $"{x}, {y}, {z} is shown as {text}, which is {off} degrees off");
+        }
+
+        static Quaternion About(Vector3 axis, double degrees) => Quaternion.CreateFromAxisAngle(axis, (float)(degrees * Math.PI / 180.0));
+
+        static double DegreesBetween(JsonNode one, JsonNode? other)
+        {
+            double[] a = Unit(one), b = Unit(other!);
+            double Apart(double sign) => Math.Sqrt(a.Zip(b, (x, y) => (x - sign * y) * (x - sign * y)).Sum());
+            return 4.0 * Math.Asin(Math.Min(Apart(1.0), Apart(-1.0)) / 2.0) * 180.0 / Math.PI;
+        }
+
+        static double[] Unit(JsonNode rotation)
+        {
+            var q = JsonNodeHelpers.Doubles(rotation, 4)!;
+            var length = Math.Sqrt(q.Sum(static part => part * part));
+            return [.. q.Select(part => part / length)];
+        }
+    }
 
     /// <summary>At the poles a rotation is made by many angles. Which were typed is known for the last ones only.</summary>
     [Fact]
