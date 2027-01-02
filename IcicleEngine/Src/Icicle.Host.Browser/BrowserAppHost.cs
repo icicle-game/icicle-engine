@@ -48,6 +48,8 @@ public sealed class BrowserAppHost : IAsyncDisposable
             if (_options.CanvasSelector is { } canvas) host.AttachWindow("main", canvas);
             app = _options.CreateApp(host);
             await app.StartAsync().ConfigureAwait(false);
+            // The page tells each App anew which gamepads are there, and what is held on them.
+            if (start is not null) app.World.FindObjectResource<InputFrameStore>(HostInputPlugin.InputFrame)?.Follow();
             if (_options.Begin is { } begin) await begin(app).ConfigureAwait(false);
         }
         catch

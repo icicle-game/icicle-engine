@@ -172,6 +172,16 @@ public abstract class BrowserPageContractTests : IDisposable
     }
 
     [Fact]
+    public void AWindowWithoutTheFocusSaysSoFromTheStart()
+    {
+        _node.Page("document.focused = false");
+        _input.AttachWindow("main", "#icicle-canvas");
+        AssertInput(new FocusInputEvent("main", false));
+        _node.Page("""fire(window, "focus")""");
+        AssertInput(new FocusInputEvent("main", true));
+    }
+
+    [Fact]
     public void AGamepadArrivesChangesAndLeaves()
     {
         GamepadInputEvent AfterAFrame(string change)

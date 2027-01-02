@@ -940,6 +940,37 @@ public sealed class BrowserHostTests
         }
     }
 
+    /// <summary>As the one that chose to play again. The page tells every App anew what the gamepads are like.</summary>
+    [Fact]
+    public async Task AButtonThatIsStillHeldWhenAWebGameStartsAgainCountsOnceItWasLetGo()
+    {
+        static byte[] Pad(GamepadButton buttons) => [8, 4, 0, 0, 0, .. "main"u8, 1, 0, 0, 0, 1, .. BitConverter.GetBytes((int)buttons), .. new byte[6 * sizeof(float)]];
+        var bridge = new FakeBrowserBridge();
+        await using var web = await BrowserAppHost.MountAsync(bridge, new BrowserAppMountOptions(host =>
+        {
+            bridge.InputEventsBin = Pad(GamepadButton.A);
+            return App.Create(new AppOptions([InputPlugin.Instance], Host: host));
+        }));
+        bool Pressed(GamepadButton? held = null)
+        {
+            if (held is { } buttons) bridge.InputEventsBin = Pad(buttons);
+            bridge.PumpOneFrame(0);
+            var input = web.App.World.Resource<InputStateStore>();
+            Assert.NotNull(input.Gamepad(1));
+            return input.Gamepad(1)!.Buttons.HasFlag(GamepadButton.A);
+        }
+        Assert.True(Pressed());
+
+        var again = web.App.Host.StartAgainAsync(new StartData(1));
+        for (var frame = 0; frame < 5 && !again.IsCompleted; frame++) bridge.PumpOneFrame(0);
+        await again.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.False(Pressed());
+        Assert.False(Pressed(GamepadButton.A | GamepadButton.B));
+        Assert.False(Pressed(GamepadButton.None));
+        Assert.True(Pressed(GamepadButton.A));
+    }
+
     [Fact]
     public async Task MountedAppSkipsItsStepWhileFramePacingIsNotReady()
     {

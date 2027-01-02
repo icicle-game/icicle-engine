@@ -607,6 +607,11 @@ public sealed class DesktopHostTests
         router.Retain([("main", "once more")]);
         Assert.Empty(input.Drain().OfType<GamepadInputEvent>());
 
+        // The one before lost the focus with the window, and the next one hears of it as well.
+        router.Route([new FocusInputEvent("main", false)]);
+        router.Retain([("main", "unseen")]);
+        Assert.False(Assert.IsType<FocusInputEvent>(Assert.Single(input.Drain())).Focused);
+
         (GamepadButton, float) Heard(GamepadButton buttons, float axis)
         {
             router.Route([new GamepadInputEvent("main", 1, true, buttons, [axis, 0, 0, 0, 0, 0])]);
@@ -931,15 +936,17 @@ public sealed class DesktopHostTests
             while (!atOnce && AppDriver.GetPaused(first!) != true) await Task.Yield();
             await first!.Host.StartAgainAsync(new StartData(1, new byte[] { 1 }));
         }
+        // So that its own picture is never whole.
+        static void LoadForever(App app) => app.Assets.Load("icicle.material:endless/Red.material");
         IPlugin Game() => new PluginDefinition("test.again",
             register: [new EndlessFiles(), SystemDefinition.Define("test.step", on: CoreSchedules.Update, run: (StartData start, TimeData time) =>
             {
                 if (start.Data.IsEmpty)
                 {
                     if (time.Frame != 0) return;
-                    // So that its own picture is never whole.
-                    if (!loads) first!.Assets.Load("icicle.material:endless/Red.material");
-                    if (!atOnce) _ = StartAgainAsync();
+                    if (atOnce) return;
+                    LoadForever(first!);
+                    _ = StartAgainAsync();
                     return;
                 }
                 if (++steps == 1) waits = next!.AwaitsPicture;
@@ -962,12 +969,14 @@ public sealed class DesktopHostTests
             },
             OnStarted = (host, started) =>
             {
-                if (first is null)
+                if (first is not null)
                 {
-                    first = started;
-                    if (atOnce) _ = StartAgainAsync();
+                    next = started;
+                    return Task.CompletedTask;
                 }
-                else next = started;
+                first = started;
+                if (atOnce && !loads) LoadForever(first);
+                if (atOnce) _ = StartAgainAsync();
                 return Task.CompletedTask;
             },
         }, enough.Token);

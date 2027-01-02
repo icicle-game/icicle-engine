@@ -450,6 +450,7 @@ public static class DesktopDriver
         HttpServing? server = null;
         // Done once the first App goes on, covered by the splash screen if there is one: what takes its place waits for that.
         var goesOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nextWaits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
@@ -515,6 +516,7 @@ public static class DesktopDriver
                 OnStartedAgain = async (appId, app) =>
                 {
                     if (appId != "main") return;
+                    nextWaits.TrySetResult();
                     await goesOn.Task.ConfigureAwait(false);
                     // A recording is of one App: the last.
                     if (recording is not null) await recording.EndAsync().ConfigureAwait(false);
@@ -543,7 +545,8 @@ public static class DesktopDriver
                 if (options.OnStarted is { } onStarted) await onStarted(running, main).ConfigureAwait(false);
                 if (running.SplashScreen is { } splash)
                 {
-                    await splash.HoldAsync(main.Assets.SettledAsync(), () =>
+                    // Nobody needs what the first App still loads once the next one is there.
+                    await splash.HoldAsync(Task.WhenAny(main.Assets.SettledAsync(), nextWaits.Task), () =>
                     {
                         // The window notices only so that it is to close.
                         running.Thread.Invoke(running.TakeInput);

@@ -1589,7 +1589,7 @@ const inputWindows = new Map();
 const readyInputEvents = [];
 let recentPaste = null;
 
-// Calls dispatch with "focus", "blur" or "background" whenever that changes.
+// Calls dispatch with "focus", "blur" or "background" whenever that changes, and at once when it is not "focus".
 function watchWindowFocus(doc, dispatch) {
   const view = doc.defaultView;
   let state = "focus";
@@ -1607,7 +1607,7 @@ function watchWindowFocus(doc, dispatch) {
   view.addEventListener("pageshow", show);
   view.addEventListener("focus", focus);
   view.addEventListener("blur", blur);
-  if (doc.hidden) hide();
+  show();
   return () => {
     doc.removeEventListener("visibilitychange", show);
     view.removeEventListener("pagehide", hide);

@@ -23,12 +23,15 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     private readonly HashSet<int> _typed = [];
 
     private readonly Dictionary<string, WindowFocus> _focus = new(StringComparer.Ordinal);
-    // Whether what comes from now on is lost.
+    // All of these are about what comes, not what was, like the events that wait.
+    // Whether what comes from now on is lost, and whether what waits for the next Step is.
     private volatile bool _ignores;
-    /// <summary>Whether what waits for the next Step is lost, but for who has the focus and which gamepads are there.</summary>
-    internal bool IsLost { get; private set; }
-    // What was held on the gamepads while all was lost. Like the events that wait it is what comes, not what was.
+    private bool _isLost;
+    private bool _follows;
+    // What was held on the gamepads before the game listened.
     private readonly Dictionary<int, GamepadSnapshot> _held = [];
+    // What a redraw has heard that the next Step has to hear as well.
+    private readonly List<HostInputEvent> _lasting = [];
 
     /// <summary>
     /// Whether the window has focus, and what changed about that in this Step; a window that never sent a
@@ -103,21 +106,25 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     }
 
     /// <summary>Has all that the player does go lost until <see cref="Listen"/>, and what waits already as well. Only which window has the focus and which gamepads are there still counts.</summary>
-    internal void Ignore() => _ignores = IsLost = true;
+    internal void Ignore() => _ignores = _isLost = true;
 
     /// <summary>Ends <see cref="Ignore"/> with the next Step: what came before it is lost too, and what is held on a gamepad counts once it was let go.</summary>
     internal void Listen() => _ignores = false;
 
+    /// <summary>To call before the first Step of an App that takes the place of another: what is held on a gamepad by then counts once it was let go.</summary>
+    internal void Follow() => _follows = true;
+
     private HostInputEvent Heard(HostInputEvent ev)
     {
-        if (ev is not GamepadInputEvent pad || (!IsLost && !_held.ContainsKey(pad.GamepadId))) return ev;
+        var masks = _isLost || _follows;
+        if (ev is not GamepadInputEvent pad || (!masks && !_held.ContainsKey(pad.GamepadId))) return ev;
         if (!pad.Connected)
         {
             _held.Remove(pad.GamepadId);
             return ev;
         }
         var (buttons, axes) = (pad.Buttons, GamepadTracker.NormalizeAxes(pad.Axes));
-        if (IsLost) _held[pad.GamepadId] = new GamepadSnapshot(pad.GamepadId, buttons, (float[])axes.Clone());
+        if (masks) _held[pad.GamepadId] = new GamepadSnapshot(pad.GamepadId, buttons, (float[])axes.Clone());
         InputStateStore.LeaveOutHeld(_held, pad.GamepadId, ref buttons, axes);
         return pad with { Buttons = buttons, Axes = axes };
     }
@@ -129,10 +136,7 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
     /// <param name="again">The events of a Step that is made again, in place of those: the UI had left them alone, and does not see them now.</param>
     public IReadOnlyList<HostInputEvent> Step(IReadOnlyList<HostInputEvent>? again = null)
     {
-        Fills++;
-        _consumed.Clear();
-        _taken.Clear();
-        _typed.Clear();
+        Begin();
         var batch = new List<HostInputEvent>();
         if (again is not null)
         {
@@ -142,15 +146,14 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         else
         {
             var came = HostInput?.Drain() ?? [];
+            batch.AddRange(_lasting);
+            _lasting.Clear();
             // A gamepad says only once that it is there.
-            batch.AddRange((IsLost ? came.Where(static ev => ev is FocusInputEvent or GamepadInputEvent) : came).Select(Heard));
-            IsLost = _ignores;
+            batch.AddRange((_isLost ? came.Where(static ev => ev is FocusInputEvent or GamepadInputEvent) : came).Select(Heard));
+            (_isLost, _follows) = (_ignores, false);
             batch.AddRange(_queued);
             _queued.Clear();
         }
-        foreach (var (window, state) in _focus)
-            if (state.LostFocus || state.RegainedFocus || state.EnteredBackground)
-                _focus[window] = new WindowFocus(state.Focused, state.Background);
         foreach (var ev in batch)
         {
             if (ev is not FocusInputEvent change) continue;
@@ -164,6 +167,36 @@ public sealed class InputFrameStore(IHostInput? hostInput = null) : IResource<In
         }
         _current = batch.ToArray();
         return _current;
+    }
+
+    private void Begin()
+    {
+        Fills++;
+        _consumed.Clear();
+        _taken.Clear();
+        _typed.Clear();
+        foreach (var (window, state) in _focus)
+            if (state.LostFocus || state.RegainedFocus || state.EnteredBackground)
+                _focus[window] = new WindowFocus(state.Focused, state.Background);
+    }
+
+    /// <summary>
+    /// Fills <see cref="Events"/> for what runs while the App only draws again. The game misses what comes meanwhile, but its next Step hears
+    /// what was let go, who has the focus and which gamepads are there.
+    /// </summary>
+    internal void Redraw()
+    {
+        Begin();
+        // What is lost waits for the next Step, which knows what to keep of it.
+        _current = _isLost ? [] : [.. (HostInput?.Drain() ?? []).Select(Heard), .. _queued];
+        if (!_isLost) _queued.Clear();
+        foreach (var ev in _current)
+        {
+            if (ev is GamepadInputEvent pad) _lasting.RemoveAll(before => before is GamepadInputEvent { Connected: true } same && same.GamepadId == pad.GamepadId);
+            if (ev is FocusInputEvent or GamepadInputEvent or KeyInputEvent { Phase: KeyPhase.Up }
+                or PointerInputEvent { Phase: PointerPhase.Up or PointerPhase.Cancel } or TouchInputEvent { Phase: TouchPhase.End or TouchPhase.Cancel })
+                _lasting.Add(ev);
+        }
     }
 }
 
@@ -200,8 +233,8 @@ public static class HostInputPlugin
         run: ctx =>
         {
             var (frame, step) = (ctx.Resource<InputFrameStore>("frame"), ctx.Resource<StepNumber>("step"));
-            // Of what comes while a game stands still for its first picture, its next Step hears who has the focus and which gamepads are there.
-            frame.Step(step.IsRedraw && frame.IsLost ? [] : step.Plan.Events);
+            if (step.IsRedraw) frame.Redraw();
+            else frame.Step(step.Plan.Events);
         });
 
     /// <summary>Brings <see cref="InputFrameStore"/>, the raw input events; every game has it without asking.</summary>

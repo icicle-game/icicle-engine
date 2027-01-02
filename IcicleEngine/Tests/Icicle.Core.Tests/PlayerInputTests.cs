@@ -142,6 +142,38 @@ public sealed class PlayerInputTests
         Assert.Empty(frame.Events);
     }
 
+    /// <summary>As when the Editor has paused it and somebody changes something, which draws it again.</summary>
+    [Fact]
+    public async Task WhatIsLetGoWhileAPausedGameIsDrawnIsLetGoInItsNextStep()
+    {
+        var host = new HostInputQueue();
+        await using var app = App.Create(new AppOptions([InputPlugin.Instance], Host: new MultithreadedHost(input: host)));
+        await app.StartAsync();
+        var (frame, input) = (app.World.Resource<InputFrameStore>(), app.World.Resource<InputStateStore>());
+        host.Push(
+            new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w"),
+            new PointerInputEvent("main", PointerPhase.Down, 1, 5, 5, 0, 1),
+            new GamepadInputEvent("main", 1, true, GamepadButton.A, [1f]));
+        app.Step(0);
+        Assert.Equal((true, true, GamepadButton.A), (input.IsKeyDown("KeyW"), input.IsMouseDown(0), input.Gamepad(1)!.Buttons));
+
+        host.Push(
+            new KeyInputEvent("main", KeyPhase.Up, "KeyW", "w"),
+            new PointerInputEvent("main", PointerPhase.Up, 1, 5, 5, 0, 0),
+            new GamepadInputEvent("main", 1, true, GamepadButton.A, [0.5f]),
+            new GamepadInputEvent("main", 1, true, GamepadButton.None, [0f]),
+            new KeyInputEvent("main", KeyPhase.Down, "KeyE", "e"));
+        app.Redraw();
+        // The interface of the paused game sees all of it.
+        Assert.Equal(5, frame.Events.Count);
+        app.Redraw();
+        Assert.Empty(frame.Events);
+
+        app.Step(0);
+        Assert.Equal((false, false, GamepadButton.None), (input.IsKeyDown("KeyW"), input.IsMouseDown(0), input.Gamepad(1)!.Buttons));
+        Assert.Equal((false, 3), (input.IsKeyDown("KeyE"), frame.Events.Count));
+    }
+
     [Fact]
     public async Task RebindingRoundTripsThroughProfileSettingsAndKeepsAllControllerOptions()
     {
