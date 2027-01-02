@@ -192,8 +192,7 @@ public sealed class InputFocusRouter
         Show(_shown with { Ime = null });
         _focus = next;
         Show(_outputs.GetValueOrDefault(next.AppId, DefaultOutput));
-        if (_windowFocused)
-            QueueFor(next.AppId).Add(new FocusInputEvent(next.Window, true));
+        QueueFor(next.AppId).Add(new FocusInputEvent(next.Window, _windowFocused));
         foreach (var (id, pad) in _gamepads)
         {
             _gamepadsHeld[id] = new GamepadSnapshot(id, pad.Buttons, GamepadTracker.NormalizeAxes(pad.Axes));
